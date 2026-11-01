@@ -1,0 +1,83 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "review-kit"
+version = "0.1.0"
+description = "Portable multi-project Code Review, Layered Hybrid Security, Peer-PR Onboarding, Business-Accuracy Verification & Monthly Audit Ecosystem"
+readme = "README.md"
+license = { file = "LICENSE" }
+requires-python = ">=3.9"
+keywords = [
+  "code-review",
+  "pull-request",
+  "ai-agents",
+  "claude-code",
+  "antigravity",
+  "static-analysis",
+  "sarif",
+  "github",
+  "mcp",
+]
+classifiers = [
+  "Development Status :: 5 - Production/Stable",
+  "Environment :: Console",
+  "Intended Audience :: Developers",
+  "License :: OSI Approved :: MIT License",
+  "Operating System :: OS Independent",
+  "Programming Language :: Python :: 3",
+  "Programming Language :: Python :: 3.9",
+  "Programming Language :: Python :: 3.10",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Software Development :: Quality Assurance",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/nv-minh/review-kit"
+Repository = "https://github.com/nv-minh/review-kit"
+Issues = "https://github.com/nv-minh/review-kit/issues"
+Changelog = "https://github.com/nv-minh/review-kit/blob/main/CHANGELOG.md"
+
+[project.scripts]
+rk = "core.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["core*", "packs*"]
+
+[tool.setuptools.package-data]
+"*" = ["*.json", "*.html", "*.md", "*.template"]
+
+[tool.setuptools.data-files]
+"share/review-kit" = ["plugin.json.template"]
+"share/review-kit/bin" = ["bin/rk"]
+"share/review-kit/assets" = [
+  "assets/cockpit-template.html",
+  "assets/triage-template.html",
+  "assets/audit-template.html",
+]
+"share/review-kit/profiles/default" = ["profiles/default/profile.json"]
+"share/review-kit/profiles/_template" = [
+  "profiles/_template/profile.json",
+  "profiles/_template/probes.py.example",
+]
+"share/review-kit/profiles/example-microservices" = [
+  "profiles/example-microservices/profile.json",
+  "profiles/example-microservices/probes.py",
+]
+"share/review-kit/skills/rk-onboard" = ["skills/rk-onboard/SKILL.md"]
+"share/review-kit/skills/rk-triage" = ["skills/rk-triage/SKILL.md"]
+"share/review-kit/skills/rk-orchestrator" = ["skills/rk-orchestrator/SKILL.md"]
+"share/review-kit/skills/rk-spec" = ["skills/rk-spec/SKILL.md"]
+"share/review-kit/skills/rk-brief" = ["skills/rk-brief/SKILL.md"]
+"share/review-kit/skills/rk-map" = ["skills/rk-map/SKILL.md"]
+"share/review-kit/skills/rk-impact" = ["skills/rk-impact/SKILL.md"]
+"share/review-kit/skills/rk-biz" = ["skills/rk-biz/SKILL.md"]
+"share/review-kit/skills/rk-quality" = ["skills/rk-quality/SKILL.md"]
+"share/review-kit/skills/rk-audit" = ["skills/rk-audit/SKILL.md"]
+"share/review-kit/skills/rk-sec" = ["skills/rk-sec/SKILL.md"]
+"share/review-kit/skills/rk-judge" = ["skills/rk-judge/SKILL.md"]
+"share/review-kit/skills/rk-cockpit" = ["skills/rk-cockpit/SKILL.md"]
