@@ -861,3 +861,311 @@ def compute_finding_fingerprint(finding: Dict[str, Any]) -> str:
     fpath = str(finding.get("file") or "").strip()
     norm_path = re.sub(r"\d+", "#", fpath)
     return f"{rid}|{repo}|{norm_path}"
+
+
+def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["spec contract must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "spec"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['spec']}, got {payload.get('schema')!r}"
+        )
+    for key in ("spec_id", "generated_at", "sources", "requirements"):
+        if key not in payload:
+            errors.append(f"missing required top-level key: {key}")
+    if "sources" in payload and not isinstance(payload["sources"], list):
+        errors.append("sources must be a list")
+    if "requirements" in payload and not isinstance(payload["requirements"], list):
+        errors.append("requirements must be a list")
+    seen_req = set()
+    for idx, req in enumerate(payload.get("requirements", [])):
+        if not isinstance(req, dict):
+            errors.append(f"requirements[{idx}] must be an object")
+            continue
+        for field in ("id", "category", "title", "statement", "source_ref"):
+            if not req.get(field):
+                errors.append(f"requirements[{idx}] missing non-empty field {field!r}")
+        rid = req.get("id")
+        if rid in seen_req:
+            errors.append(f"duplicate requirement id: {rid!r}")
+        seen_req.add(rid)
+    return errors
+
+
+def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["lens output must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "lens"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['lens']}, got {payload.get('schema')!r}"
+        )
+    if not payload.get("lens"):
+        errors.append("missing non-empty 'lens'")
+    findings = payload.get("findings", [])
+    if not isinstance(findings, list):
+        errors.append("findings must be a list")
+        return errors
+    for idx, f in enumerate(findings):
+        if not isinstance(f, dict):
+            errors.append(f"findings[{idx}] must be an object")
+            continue
+        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+            if not f.get(req):
+                errors.append(f"findings[{idx}] missing non-empty field {req!r}")
+        if f.get("severity") not in SEVERITY_ORDER:
+            errors.append(f"findings[{idx}].severity invalid: {f.get('severity')!r}")
+        if f.get("evidence_tier") not in EVIDENCE_TIERS:
+            errors.append(f"findings[{idx}].evidence_tier invalid: {f.get('evidence_tier')!r}")
+        if "category" in f and f["category"] not in FINDING_CATEGORIES:
+            errors.append(f"findings[{idx}].category invalid: {f['category']!r}")
+        if "confidence" in f:
+            conf = f["confidence"]
+            if not isinstance(conf, (int, float)) or conf < 0 or conf > 100:
+                errors.append(f"findings[{idx}].confidence must be 0..100, got {conf!r}")
+        if "verification_status" in f and f["verification_status"] not in VERIFICATION_STATUSES:
+            errors.append(
+                f"findings[{idx}].verification_status invalid: {f['verification_status']!r}"
+            )
+        if "comment_kind" in f and f["comment_kind"] and f["comment_kind"] not in COMMENT_KINDS:
+            errors.append(
+                f"findings[{idx}].comment_kind invalid: {f['comment_kind']!r}"
+            )
+    return errors
+
+
+def validate_judge_verdicts(payload: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["judge verdicts must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "judge"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['judge']}, got {payload.get('schema')!r}"
+        )
+    verdicts = payload.get("verdicts")
+    if not isinstance(verdicts, list):
+        errors.append("verdicts must be a list")
+        return errors
+    for idx, v in enumerate(verdicts):
+        if not isinstance(v, dict):
+            errors.append(f"verdicts[{idx}] must be an object")
+            continue
+        if not v.get("finding_id"):
+            errors.append(f"verdicts[{idx}] missing finding_id")
+        if v.get("decision") not in ("KEEP", "DROP", "DOWNGRADE"):
+            errors.append(f"verdicts[{idx}].decision invalid: {v.get('decision')!r}")
+        if "confidence" in v:
+            conf = v["confidence"]
+            if not isinstance(conf, (int, float)) or conf < 0 or conf > 100:
+                errors.append(f"verdicts[{idx}].confidence must be 0..100, got {conf!r}")
+        if "verification_status" in v and v["verification_status"] not in VERIFICATION_STATUSES:
+            errors.append(
+                f"verdicts[{idx}].verification_status invalid: {v['verification_status']!r}"
+            )
+    return errors
+
+
+def validate_context_investigation(payload: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["investigation payload must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "investigation"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['investigation']}, got {payload.get('schema')!r}"
+        )
+    for key in ("investigation_id", "generated_at", "pr_signals", "confluence_pages", "figma_targets", "discovery_log"):
+        if key not in payload:
+            errors.append(f"missing required top-level key: {key}")
+    if "pr_signals" in payload and not isinstance(payload["pr_signals"], dict):
+        errors.append("pr_signals must be an object")
+    for list_key in ("confluence_pages", "figma_targets", "discovery_log"):
+        if list_key in payload and not isinstance(payload[list_key], list):
+            errors.append(f"{list_key} must be a list")
+    return errors
+
+
+def validate_ticket_brief(payload: Dict[str, Any]) -> List[str]:
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["ticket brief must be a JSON object"]
+    if payload.get("schema") and not _schema_matches(payload.get("schema"), "brief"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['brief']}, got {payload.get('schema')!r}"
+        )
+    if "perspective" in payload and payload["perspective"] not in REVIEW_PERSPECTIVES:
+        errors.append(f"invalid ticket_brief.perspective: {payload['perspective']!r}")
+    for obj_key in ("biz_summary", "tech_summary"):
+        if obj_key in payload and not isinstance(payload[obj_key], dict):
+            errors.append(f"ticket_brief.{obj_key} must be an object")
+    for list_key in ("reviewer_questions", "context_lineage", "screens"):
+        if list_key in payload and not isinstance(payload[list_key], list):
+            errors.append(f"ticket_brief.{list_key} must be a list")
+    return errors
+
+
+def validate_review_payload(payload: Dict[str, Any], low_cap: int = 5) -> List[str]:
+    """Fail-closed schema validation for `review-kit.board.v1` (or legacy `mint-review-board.v1`)."""
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["payload must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "board"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['board']}, got {payload.get('schema')!r}"
+        )
+    for key in (
+        "review_id",
+        "generated_at",
+        "title",
+        "verdict",
+        "prs",
+        "summary",
+        "impact_vector",
+        "reading_tour",
+        "findings",
+    ):
+        if key not in payload:
+            errors.append(f"missing required top-level key: {key}")
+
+    if "review_tier" in payload and payload["review_tier"] not in REVIEW_TIERS:
+        errors.append(f"invalid review_tier: {payload['review_tier']!r}")
+
+    if "review_perspective" in payload and payload["review_perspective"] not in REVIEW_PERSPECTIVES:
+        errors.append(f"invalid review_perspective: {payload['review_perspective']!r}")
+
+    if "ticket_brief" in payload and payload["ticket_brief"] is not None:
+        errors.extend(validate_ticket_brief(payload["ticket_brief"]))
+
+    verdict = payload.get("verdict")
+    if isinstance(verdict, dict):
+        if verdict.get("status") not in ("DO_NOT_MERGE", "NEEDS_CHANGES", "APPROVE_WITH_NOTES", "LOOKS_GOOD"):
+            errors.append(f"invalid verdict.status: {verdict.get('status')!r}")
+        if verdict.get("highest_severity") not in (*SEVERITY_ORDER, "CLEAN"):
+            errors.append(f"invalid verdict.highest_severity: {verdict.get('highest_severity')!r}")
+    elif verdict is not None:
+        errors.append("verdict must be an object")
+
+    if "scorecards" in payload:
+        sc = payload["scorecards"]
+        if not isinstance(sc, dict):
+            errors.append("scorecards must be an object")
+        else:
+            for sc_key in ("code_quality", "business_accuracy"):
+                if sc_key in sc and not isinstance(sc[sc_key], dict):
+                    errors.append(f"scorecards.{sc_key} must be an object")
+
+    seen_ids = set()
+    low_count = 0
+    for idx, f in enumerate(payload.get("findings", [])):
+        if not isinstance(f, dict):
+            errors.append(f"findings[{idx}] must be an object")
+            continue
+        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+            if not f.get(req):
+                errors.append(f"findings[{idx}] missing non-empty field {req!r}")
+        fid = f.get("id")
+        if fid in seen_ids:
+            errors.append(f"duplicate finding id: {fid!r}")
+        seen_ids.add(fid)
+        sev = f.get("severity")
+        if sev not in SEVERITY_ORDER:
+            errors.append(f"findings[{idx}].severity invalid: {sev!r}")
+        if sev == "LOW":
+            low_count += 1
+        tier = f.get("evidence_tier")
+        if tier not in EVIDENCE_TIERS:
+            errors.append(f"findings[{idx}].evidence_tier invalid: {tier!r}")
+        if "category" in f and f["category"] not in FINDING_CATEGORIES:
+            errors.append(f"findings[{idx}].category invalid: {f['category']!r}")
+        if "confidence" in f:
+            conf = f["confidence"]
+            if not isinstance(conf, (int, float)) or conf < 0 or conf > 100:
+                errors.append(f"findings[{idx}].confidence must be 0..100, got {conf!r}")
+        if "verification_status" in f and f["verification_status"] not in VERIFICATION_STATUSES:
+            errors.append(
+                f"findings[{idx}].verification_status invalid: {f['verification_status']!r}"
+            )
+        if "comment_kind" in f and f["comment_kind"] and f["comment_kind"] not in COMMENT_KINDS:
+            errors.append(
+                f"findings[{idx}].comment_kind invalid: {f['comment_kind']!r}"
+            )
+
+    if low_count > low_cap:
+        errors.append(
+            f"too many LOW findings displayed ({low_count} > cap {low_cap}); collapse excess into low_omitted_count"
+        )
+
+    for idx, row in enumerate(payload.get("spec_coverage", [])):
+        if not isinstance(row, dict):
+            errors.append(f"spec_coverage[{idx}] must be an object")
+            continue
+        st = row.get("status")
+        if st and str(st).upper() not in SPEC_STATUSES and str(st).lower() not in ("pass", "covered", "missing", "gap", "partial", "drift", "untested"):
+            errors.append(f"spec_coverage[{idx}].status invalid: {st!r}")
+
+    for idx, stop in enumerate(payload.get("reading_tour", [])):
+        if not isinstance(stop, dict):
+            errors.append(f"reading_tour[{idx}] must be an object")
+            continue
+        for req in ("stop_no", "layer_id", "title", "est_minutes", "files"):
+            if req not in stop:
+                errors.append(f"reading_tour[{idx}] missing field {req!r}")
+
+    return errors
+
+
+def safe_json_for_html_script(obj: Any) -> str:
+    """Serialize compact JSON safely for embedding inside `<script type="application/json">`."""
+    raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
+    return (
+        raw.replace("<", "\\u003c")
+        .replace(">", "\\u003e")
+        .replace("&", "\\u0026")
+        .replace("\u2028", "\\u2028")
+        .replace("\u2029", "\\u2029")
+    )
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Crash-safe atomic UTF-8 file write via same-directory temporary file + `os.replace`."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=str(path.parent))
+    tmp_path = Path(tmp_name)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            fh.write(text)
+            fh.flush()
+            try:
+                os.fsync(fh.fileno())
+            except OSError:
+                pass
+        os.replace(str(tmp_path), str(path))
+    except Exception:
+        try:
+            tmp_path.unlink()
+        except OSError:
+            pass
+        raise
+
+
+def append_jsonl_safe(path: Path, record: Dict[str, Any]) -> None:
+    """Concurrency-safe single-line JSONL append with best-effort POSIX advisory locking."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    line = json.dumps(record, ensure_ascii=False, separators=(",", ":")) + "\n"
+    with path.open("a", encoding="utf-8") as fh:
+        locked = False
+        if fcntl is not None:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+                locked = True
+            except OSError:
+                locked = False
+        try:
+            fh.write(line)
+            fh.flush()
+        finally:
+            if locked and fcntl is not None:
+                try:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                except OSError:
+                    pass
