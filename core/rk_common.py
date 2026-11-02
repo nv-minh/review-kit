@@ -287,3 +287,314 @@ def parse_figma_url(url: str) -> Optional[Dict[str, Any]]:
         "normalized_node_id": norm_node,
         "supported_mcp_tools": supported,
     }
+
+
+def run_cmd(
+    argv: Sequence[str],
+    *,
+    input_text: Optional[str] = None,
+    timeout: int = 120,
+    check: bool = True,
+) -> subprocess.CompletedProcess:
+    try:
+        proc = subprocess.run(
+            list(argv),
+            input=input_text,
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise ReviewKitError(f"required binary not found: {argv[0]}") from exc
+    except subprocess.TimeoutExpired as exc:
+        raise ReviewKitError(
+            f"command timed out after {timeout}s: {' '.join(argv[:4])}"
+        ) from exc
+
+    if check and proc.returncode != 0:
+        stderr = (proc.stderr or proc.stdout or "").strip()
+        raise ReviewKitError(
+            f"command failed (exit {proc.returncode}): {' '.join(argv[:5])}\n{stderr[:600]}"
+        )
+    return proc
+
+
+def decode_gh_axi_b64_lines(stdout: str) -> List[Any]:
+    """Decode one or more base64-encoded JSON payloads printed by `gh-axi api` or `gh api`."""
+    results: List[Any] = []
+    for raw_line in stdout.splitlines():
+        line = raw_line.strip()
+        if not line:
+            continue
+        if line.startswith("api_response:") or line.startswith("truncated:"):
+            continue
+        if line.startswith("body:"):
+            line = line[len("body:") :].strip()
+        if len(line) >= 2 and line[0] == '"' and line[-1] == '"':
+            try:
+                line = json.loads(line)
+            except json.JSONDecodeError:
+                line = line[1:-1]
+        if not line:
+            continue
+        try:
+            decoded = base64.b64decode(line).decode("utf-8")
+            results.append(json.loads(decoded))
+        except Exception as exc:
+            raise ReviewKitError(
+                f"failed to decode gh base64 JSON payload: {line[:120]!r}"
+            ) from exc
+    return results
+
+
+def resolve_binary(name: str, extra_paths: Sequence[Path] = ()) -> Optional[str]:
+    """Locate a CLI/AXI binary on PATH or standard user launcher paths."""
+    found = shutil.which(name)
+    if found:
+        return found
+    home = Path.home()
+    candidates = [
+        home / ".local" / "bin" / name,
+        home / ".volta" / "bin" / name,
+        Path("/opt/homebrew/bin") / name,
+        *extra_paths,
+    ]
+    for p in candidates:
+        if p.is_file() and os.access(str(p), os.X_OK):
+            return str(p)
+    return None
+
+
+def detect_transports(
+    profile: Optional[Dict[str, Any]] = None,
+    workspace_root: Optional[Path] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """Inspect active MCP / AXI / CLI transports available in the current environment."""
+    gh_axi = resolve_binary("gh-axi")
+    gh_cli = resolve_binary("gh")
+    twg_bin = resolve_binary("twg")
+    acli_bin = resolve_binary("acli")
+    lavish_bin = resolve_binary("lavish-axi")
+    chrome_bin = resolve_binary("chrome-devtools-axi")
+    cbm_bin = resolve_binary("codebase-memory-mcp")
+    home = Path.home()
+    figma_mcp_dir = home / ".gemini" / "antigravity" / "mcp" / "figma_figma"
+    figma_plugin_dir = home / ".gemini" / "config" / "plugins" / "figma"
+
+    # Scan cwd or configured profile repos for a repo-level `.mcp.json` declaring figma
+    repo_has_figma_mcp = False
+    mcp_candidates: List[Path] = [Path.cwd() / ".mcp.json"]
+    if profile:
+        ws = pl.get_workspace_root(profile, override=workspace_root)
+        if ws is not None:
+            mcp_candidates.append(ws / ".mcp.json")
+        for r in profile.get("repos") or []:
+            if isinstance(r, dict) and r.get("name"):
+                rp = pl.resolve_repo_local_path(profile, str(r["name"]), workspace_root=workspace_root)
+                if rp is not None:
+                    mcp_candidates.append(rp / ".mcp.json")
+    for cand in mcp_candidates:
+        if cand.is_file():
+            try:
+                if "figma" in cand.read_text(encoding="utf-8", errors="replace").lower():
+                    repo_has_figma_mcp = True
+                    break
+            except Exception:
+                continue
+
+    has_antigravity_figma_mcp = figma_mcp_dir.is_dir() or figma_plugin_dir.is_dir()
+    has_figma_token = bool(os.environ.get("FIGMA_ACCESS_TOKEN") or os.environ.get("FIGMA_TOKEN"))
+    if has_antigravity_figma_mcp:
+        figma_active, figma_kind = "figma_figma", "mcp"
+    elif repo_has_figma_mcp:
+        figma_active, figma_kind = "mcp__figma", "mcp"
+    elif has_figma_token:
+        figma_active, figma_kind = "figma-rest-api", "cli"
+    else:
+        figma_active, figma_kind = "local-file", "file"
+
+    return {
+        "github": {
+            "active": "gh-axi" if gh_axi else ("gh" if gh_cli else "none"),
+            "kind": "axi" if gh_axi else ("cli" if gh_cli else "none"),
+            "axi": gh_axi,
+            "cli": gh_cli,
+        },
+        "atlassian": {
+            "active": "twg" if twg_bin else ("acli" if acli_bin else "mcp-or-file"),
+            "kind": "cli" if (twg_bin or acli_bin) else "mcp",
+            "twg": twg_bin,
+            "acli": acli_bin,
+            "mcp_hint": "mcp__atlassian__getConfluencePage / mcp__atlassian__getJiraIssue",
+        },
+        "figma": {
+            "active": figma_active,
+            "kind": figma_kind,
+            "antigravity_mcp": has_antigravity_figma_mcp,
+            "repo_mcp_declared": repo_has_figma_mcp,
+            "api_token_present": has_figma_token,
+            "mcp_hint": "figma_figma (get_design_context / get_metadata / get_comments / get_screenshot) or mcp__figma__*",
+        },
+        "board": {
+            "active": "lavish-axi" if lavish_bin else "html-file",
+            "kind": "axi" if lavish_bin else "file",
+            "axi": lavish_bin,
+        },
+        "browser": {
+            "active": "chrome-devtools-axi" if chrome_bin else "none",
+            "kind": "axi" if chrome_bin else "none",
+            "axi": chrome_bin,
+        },
+        "code_graph": {
+            "active": "codebase-memory-mcp" if cbm_bin else "git-grep",
+            "kind": "mcp" if cbm_bin else "cli",
+            "mcp_binary": cbm_bin,
+        },
+    }
+
+
+def gh_current_user(*, force_refresh: bool = False) -> str:
+    """Return the authenticated GitHub login via gh-axi/gh (cached; returns '' on offline/error)."""
+    global _CACHED_GH_USER
+    if _CACHED_GH_USER is not None and not force_refresh:
+        return _CACHED_GH_USER
+    try:
+        res = gh_api_json("/user", "{login}", timeout=15)
+        login = str((res or {}).get("login") or "").strip() if isinstance(res, dict) else ""
+    except ReviewKitError:
+        login = ""
+    _CACHED_GH_USER = login
+    return login
+
+
+def _select_github_transport() -> Tuple[str, str]:
+    pref = os.environ.get("REVIEW_KIT_GH_TRANSPORT", "auto").strip().lower()
+    gh_axi = resolve_binary("gh-axi")
+    gh_cli = resolve_binary("gh")
+    if pref == "cli" and gh_cli:
+        return "cli", gh_cli
+    if pref == "axi" and gh_axi:
+        return "axi", gh_axi
+    if gh_axi:
+        return "axi", gh_axi
+    if gh_cli:
+        return "cli", gh_cli
+    raise ReviewKitError("neither `gh-axi` (AXI) nor `gh` (CLI) found on PATH")
+
+
+def gh_api_json(
+    endpoint: str,
+    jq_expr: str = ".",
+    *,
+    method: str = "GET",
+    paginate: bool = False,
+    input_obj: Optional[Dict[str, Any]] = None,
+    timeout: int = 120,
+) -> Any:
+    """Call GitHub API via `gh-axi` (AXI preferred) with lossless fallback to `gh` (CLI)."""
+    kind, gh_bin = _select_github_transport()
+    wrapped_jq = f"({jq_expr}) | tojson | @base64"
+    stdin_text: Optional[str] = None
+    if input_obj is not None:
+        stdin_text = json.dumps(input_obj)
+
+    if kind == "axi":
+        argv: List[str] = [gh_bin, "api"]
+        if method.upper() != "GET":
+            argv.append(method.upper())
+        argv.extend([endpoint, "--full", "--jq", wrapped_jq])
+        if paginate:
+            argv.append("--paginate")
+        if input_obj is not None:
+            argv.extend(["--input", "-"])
+    else:
+        argv = [gh_bin, "api", "-X", method.upper(), endpoint, "--jq", wrapped_jq]
+        if paginate:
+            argv.append("--paginate")
+        if input_obj is not None:
+            argv.extend(["--input", "-"])
+
+    proc = run_cmd(argv, input_text=stdin_text, timeout=timeout, check=True)
+    items = decode_gh_axi_b64_lines(proc.stdout)
+    if not items:
+        return [] if paginate else None
+    if paginate:
+        merged: List[Any] = []
+        for page in items:
+            if isinstance(page, list):
+                merged.extend(page)
+            else:
+                merged.append(page)
+        return merged
+    return items[0]
+
+
+def gh_pr_diff_full(owner: str, repo: str, number: int, timeout: int = 120) -> str:
+    """Fetch complete unified PR diff text via `gh-axi` (AXI) or `gh` (CLI fallback)."""
+    kind, gh_bin = _select_github_transport()
+    if kind == "axi":
+        proc = run_cmd(
+            [gh_bin, "pr", "diff", str(number), "-R", f"{owner}/{repo}", "--full"],
+            timeout=timeout,
+            check=True,
+        )
+        for raw_line in proc.stdout.splitlines():
+            stripped = raw_line.strip()
+            if stripped.startswith("diff:"):
+                val = stripped[len("diff:") :].strip()
+                if val.startswith('"'):
+                    return json.loads(val)
+                return val
+        return proc.stdout
+    proc = run_cmd(
+        [gh_bin, "pr", "diff", str(number), "-R", f"{owner}/{repo}"],
+        timeout=timeout,
+        check=True,
+    )
+    return proc.stdout
+
+
+def twg_run_json(
+    args: Sequence[str],
+    *,
+    timeout: int = 90,
+) -> Tuple[Optional[Any], Optional[str]]:
+    """Run Atlassian Teamwork Graph CLI (`twg`) in agent JSON mode and return (data, error)."""
+    twg_bin = resolve_binary("twg")
+    if not twg_bin:
+        return None, "twg CLI not installed"
+    env = dict(os.environ)
+    env["TWG_AGENT_DEFAULTS"] = "1"
+    try:
+        proc = subprocess.run(
+            [twg_bin, *args],
+            text=True,
+            capture_output=True,
+            timeout=timeout,
+            check=False,
+            env=env,
+        )
+    except Exception as exc:
+        return None, f"twg execution failed: {exc}"
+    if proc.returncode != 0:
+        msg = (proc.stderr or proc.stdout or "").strip()[:300]
+        return None, f"twg exited {proc.returncode}: {msg}"
+
+    out = proc.stdout.strip()
+    if not out:
+        return None, "twg returned empty output"
+    if out.startswith("{") or out.startswith("["):
+        try:
+            return json.loads(out), None
+        except json.JSONDecodeError as exc:
+            return None, f"invalid twg JSON: {exc}"
+    m = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
+    if m:
+        p = Path(m.group(1))
+        if p.is_file():
+            try:
+                return json.loads(p.read_text(encoding="utf-8")), None
+            except Exception as exc:
+                return None, f"failed reading twg stdout file {p}: {exc}"
+    return None, f"could not locate JSON payload in twg output: {out[:160]}"
