@@ -1,0 +1,327 @@
+{
+  "schema": "review-kit.profile.v1",
+  "id": "default",
+  "brand": {
+    "name": "PR Review Kit",
+    "short": "RK",
+    "ui_lang": "vi",
+    "comment_lang": "en",
+    "default_actor": "End User / Operator"
+  },
+  "workspace_root": "",
+  "owner": "",
+  "repos": [],
+  "platform_repos": [],
+  "stacks": ["auto"],
+  "stacks_config": {
+    "go": {
+      "max_func_lines": 70,
+      "high_func_lines": 120,
+      "max_nesting": 4,
+      "check_err_wrap": false
+    },
+    "ts_react": {
+      "check_storage": true,
+      "check_hex_colors": true
+    },
+    "proto_grpc": {
+      "proto_module": "",
+      "proto_repo": ""
+    },
+    "graphql": {
+      "client": "auto",
+      "check_user_errors": false,
+      "check_refetch_policy": false
+    },
+    "python": {
+      "max_func_lines": 80,
+      "high_func_lines": 140
+    }
+  },
+  "ssot": {
+    "always": [],
+    "by_language": {},
+    "bot_patterns": "",
+    "external_sources": "",
+    "local_spec_dirs": [],
+    "auto_discover_repo_docs": [
+      "REVIEW.md",
+      "AGENTS.md",
+      "CLAUDE.md",
+      "CONTRIBUTING.md"
+    ]
+  },
+  "trackers": {
+    "github_issues": {
+      "enabled": true
+    },
+    "atlassian": {
+      "enabled": false,
+      "site": "",
+      "space_key": "",
+      "folders": {},
+      "common_pages": {},
+      "service_erds": {}
+    },
+    "figma": {
+      "enabled": true,
+      "files": {},
+      "client_frameworks": "react",
+      "client_languages": "typescript,css"
+    }
+  },
+  "signals": {
+    "ticket_key_pattern": "\\b([A-Z]{2,10}-\\d+)\\b",
+    "screen_id_patterns": [
+      "\\b(SCR[-_]?\\d+(?:[-_]\\d+)*|SC[-_]\\d+(?:[-_]\\d+)*|UI[-_]\\d+(?:[-_]\\d+)*)\\b"
+    ]
+  },
+  "quality_thresholds": {
+    "go_max_func_lines": 70,
+    "go_high_func_lines": 120,
+    "go_max_nesting": 4,
+    "confidence_drop_threshold": 50,
+    "confidence_likely_threshold": 65,
+    "confidence_proven_threshold": 85,
+    "dismiss_auto_suppress_min_count": 2,
+    "noisy_rule_dismiss_rate": 0.35,
+    "noisy_rule_min_samples": 3,
+    "quick_tier_max_prod_loc": 150,
+    "deep_tier_min_prod_loc": 800
+  },
+  "protected_suppression": {
+    "severities": ["BLOCKER"],
+    "categories": ["SECURITY", "BIZ"],
+    "rule_prefixes": [
+      "RK-STALE",
+      "SEC-",
+      "SCA-",
+      "SAST-",
+      "REV-SQL",
+      "REV-LIKE",
+      "REV-PLATFORM",
+      "FE-UNSAFE",
+      "PY-UNSAFE",
+      "INFRA-K8S",
+      "INFRA-TF",
+      "INFRA-GHA"
+    ]
+  },
+  "security": {
+    "enabled": true,
+    "scanners": "auto",
+    "sca": "auto",
+    "allowed_registries": [],
+    "private_package_prefixes": [],
+    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"],
+    "fail_on_secret": true
+  },
+  "disabled_rules": [],
+  "discovery_limits": {
+    "max_jira_issues": 4,
+    "max_github_issues": 4,
+    "max_search_queries": 6,
+    "max_tree_expansions": 2,
+    "max_confluence_pages": 8,
+    "max_figma_nodes": 6,
+    "max_figma_design_context_nodes": 2,
+    "min_relevance_score": 45,
+    "max_reqs_per_primary_doc": 45,
+    "max_reqs_per_background_doc": 15,
+    "max_total_spec_requirements": 120
+  },
+  "severity_levels": [
+    {
+      "id": "BLOCKER",
+      "rank": 0,
+      "review_md_map": "Blocking",
+      "gate": "Hard Stop - Cannot merge under any circumstance"
+    },
+    {
+      "id": "CRITICAL",
+      "rank": 1,
+      "review_md_map": "Blocking",
+      "gate": "Must Fix before Approve (or explicit reviewer waiver)"
+    },
+    {
+      "id": "HIGH",
+      "rank": 2,
+      "review_md_map": "Important",
+      "gate": "Fix in PR (or spawn tracked follow-up ticket)"
+    },
+    {
+      "id": "MEDIUM",
+      "rank": 3,
+      "review_md_map": "Important",
+      "gate": "Triage: Fix or Dismiss with reason"
+    },
+    {
+      "id": "LOW",
+      "rank": 4,
+      "review_md_map": "Nit",
+      "gate": "Collapsed by default (capped at 5 displayed)"
+    }
+  ],
+  "low_cap": 5,
+  "generated_patterns": [
+    "(^|/)module/(go|python|typescript)/",
+    "\\.pb\\.go$",
+    "_grpc\\.pb\\.go$",
+    "_pb2(_grpc)?\\.pyi?$",
+    "_(pb|grpc_pb)\\.(ts|js|d\\.ts)$",
+    "(^|/)(gql|graphql)/generated/",
+    "(^|/)__generated__/",
+    "\\.gql\\.ts$",
+    "(^|/)generated/generated\\.go$",
+    "(^|/)models_gen\\.go$",
+    "(^|/)graph/generated/",
+    "(^|/)sqlc/.*\\.sql\\.go$",
+    "(^|/)mock_[^/]+\\.go$",
+    "(^|/)mocks?/[^/]+\\.go$",
+    "\\.snap$",
+    "(^|/)pnpm-lock\\.yaml$",
+    "(^|/)package-lock\\.json$",
+    "(^|/)yarn\\.lock$",
+    "(^|/)poetry\\.lock$",
+    "(^|/)uv\\.lock$",
+    "(^|/)Cargo\\.lock$",
+    "(^|/)Gemfile\\.lock$",
+    "(^|/)go\\.sum$"
+  ],
+  "layers": [
+    {
+      "id": "L0",
+      "order": 0,
+      "name": "DB Migrations & Schema",
+      "short": "DB & Schema",
+      "minutes_per_100_loc": 4.0,
+      "why": "Schema changes ripple to running services, are hard to roll back, and can break downstream analytics or ORM models.",
+      "patterns": [
+        "(^|/)migrations?/.*\\.(sql|py|ts|js|rb)$",
+        "(^|/)alembic/versions/.*\\.py$",
+        "(^|/)prisma/schema\\.prisma$",
+        "(^|/)schema\\.sql$",
+        "(^|/)sqlc\\.ya?ml$",
+        "(^|/)dbt/models/.*\\.sql$"
+      ]
+    },
+    {
+      "id": "L1",
+      "order": 1,
+      "name": "Public Contracts (API / Proto / GraphQL / Package Pins)",
+      "short": "Contracts",
+      "minutes_per_100_loc": 3.5,
+      "why": "Wire & API contracts govern service-to-service and backend-to-frontend boundaries. Catching contract flaws first saves downstream review effort.",
+      "patterns": [
+        "\\.proto$",
+        "\\.graphqls?$",
+        "(^|/)(openapi|swagger)[^/]*\\.(ya?ml|json)$",
+        "(^|/)src/(gql|graphql)/(queries|mutations)/.*\\.ts$",
+        "(^|/)gqlgen\\.ya?ml$",
+        "(^|/)buf\\.ya?ml$",
+        "(^|/)go\\.mod$",
+        "(^|/)package\\.json$",
+        "(^|/)pyproject\\.toml$"
+      ]
+    },
+    {
+      "id": "L2",
+      "order": 2,
+      "name": "Authz, Security, Infra & Delivery Config",
+      "short": "Authz & Infra",
+      "minutes_per_100_loc": 3.5,
+      "why": "Authorization guards, secrets, IaC, Helm/K8s manifests, and CI workflows carry direct security and deployment blast radius.",
+      "patterns": [
+        "\\.tf$",
+        "\\.tfvars$",
+        "(^|/)(deploy/charts|helm|k8s|kubernetes|terraform)/",
+        "(^|/)\\.github/workflows/",
+        "(^|/)\\.github/actions/",
+        "(^|/)\\.github/dependabot\\.ya?ml$",
+        "(^|/)Dockerfile",
+        "(^|/)docker-compose",
+        "(^|/)(auth|authz|middleware|security|permission|policy|rbac)[^/]*\\.(go|ts|tsx|js|py|java|kt|rs|rb)$",
+        "^(?!.*(?:^|/)(?:test|tests|__tests__|fixtures|testdata)/).*(?:^|/)(?:registry|config|configs|policy|policies|rbac|security)/[^/]+\\.(?:ya?ml|json|toml)$",
+        "(^|/)next\\.config\\.",
+        "(^|/)csp[^/]*\\.(ts|js)$"
+      ]
+    },
+    {
+      "id": "L3",
+      "order": 3,
+      "name": "Core Domain, Usecases & Business Rules",
+      "short": "Domain Logic",
+      "minutes_per_100_loc": 3.0,
+      "why": "Houses core business invariants, workflows, calculations, and state transitions.",
+      "patterns": [
+        "(^|/)(domain|usecase|usecases|application|service|services|business|core)/",
+        "(^|/)(validator|validation|rules|mapper|calculator|workflow)[^/]*\\.(go|ts|tsx|js|py|java|kt|rs|rb)$"
+      ]
+    },
+    {
+      "id": "L4",
+      "order": 4,
+      "name": "Persistence, SQL Queries & Repositories",
+      "short": "SQL & Data",
+      "minutes_per_100_loc": 3.0,
+      "why": "High-risk data integrity surface: SQL filters, pagination stability, soft-delete guards, transactions, and wildcard escaping.",
+      "patterns": [
+        "(^|/)(repo|repository|repositories|infrastructure|persistence|dao|store|stores|db|queries|models)/",
+        "_stub\\.go$",
+        "\\.sql$"
+      ]
+    },
+    {
+      "id": "L5",
+      "order": 5,
+      "name": "Transport, API Handlers & Resolvers",
+      "short": "API & Transport",
+      "minutes_per_100_loc": 2.5,
+      "why": "Boundary validation, authorization enforcement, error code mapping, and request/response serialization.",
+      "patterns": [
+        "(^|/)(presentation|handler|handlers|grpc|server|resolver|resolvers|controller|controllers|endpoint|endpoints|router|routers|routes|api)/"
+      ]
+    },
+    {
+      "id": "L6",
+      "order": 6,
+      "name": "Frontend State, Hooks & UI Components",
+      "short": "Frontend UI",
+      "minutes_per_100_loc": 2.0,
+      "why": "Client state, API hooks, error handling, loading/empty states, accessibility, and design-system compliance.",
+      "patterns": [
+        "(^|/)(components|containers|pages|screens|views|features|hooks|ui)/.*\\.(tsx|jsx|ts|js|vue|svelte|swift|dart|kt)$",
+        "\\.(tsx|jsx|vue|svelte|css|scss|less)$"
+      ]
+    },
+    {
+      "id": "L7",
+      "order": 7,
+      "name": "Tests, Fixtures & Documentation",
+      "short": "Tests & Docs",
+      "minutes_per_100_loc": 0.6,
+      "why": "Verify AC coverage, negative/authz test paths, and real-behavior assertions.",
+      "patterns": [
+        "_test\\.go$",
+        "(^|/)test_[^/]+\\.py$",
+        "_test\\.py$",
+        "\\.(test|spec)\\.(ts|tsx|js|jsx|py|rb)$",
+        "Test\\.(java|kt|swift)$",
+        "(^|/)docs/(integration|component|contract)-test/",
+        "(^|/)(test|tests|__tests__|spec|component-test|integration-test|contract-test|e2e|pact|fixtures|testdata)/",
+        "\\.md$"
+      ]
+    },
+    {
+      "id": "L8",
+      "order": 8,
+      "name": "Generated Code & Mechanical Noise",
+      "short": "Generated",
+      "minutes_per_100_loc": 0.2,
+      "why": "Auto-generated artifacts collapsed by default; flagged only if hand-edit markers or generator drift are detected.",
+      "patterns": []
+    }
+  ],
+  "custom_rules": [],
+  "custom_probes": []
+}
