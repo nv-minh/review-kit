@@ -598,3 +598,266 @@ def twg_run_json(
             except Exception as exc:
                 return None, f"failed reading twg stdout file {p}: {exc}"
     return None, f"could not locate JSON payload in twg output: {out[:160]}"
+
+
+def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) -> str:
+    """Extract a unified-diff snippet around `target_line` with exact `@@ -old +new @@` header."""
+    raw = hunk.get("raw_lines", [])
+    if not raw:
+        return ""
+    old_line = int(hunk.get("old_start", 1))
+    new_line = int(hunk.get("new_start", 1))
+    coords: List[Tuple[int, int, str]] = []
+    hit_idx = -1
+    for ln in raw[1:]:
+        coords.append((old_line, new_line, ln))
+        if ln.startswith("+") and not ln.startswith("+++"):
+            if new_line == target_line and hit_idx < 0:
+                hit_idx = len(coords) - 1
+            new_line += 1
+        elif ln.startswith("-") and not ln.startswith("---"):
+            old_line += 1
+        elif ln.startswith("\\"):
+            pass
+        else:
+            old_line += 1
+            new_line += 1
+    if not coords:
+        return raw[0]
+    if hit_idx < 0:
+        lo, hi = 0, min(len(coords), 9)
+    else:
+        lo = max(0, hit_idx - radius)
+        hi = min(len(coords), hit_idx + radius + 1)
+    s_old, s_new, _ = coords[lo]
+    ctx = hunk.get("context", "")
+    header = f"@@ -{s_old} +{s_new} @@" + (f" {ctx}" if ctx else "")
+    return "\n".join([header] + [c[2] for c in coords[lo:hi]])
+
+
+def git_run(repo_dir: Path, *args: str, check: bool = True, timeout: int = 90) -> subprocess.CompletedProcess:
+    """Run git using `-C <abs-path>` (never `cd`)."""
+    return run_cmd(["git", "-C", str(repo_dir.resolve()), *args], check=check, timeout=timeout)
+
+
+def ensure_bare_cache(cache_dir: Path, owner: str, repo: str) -> Path:
+    bare_dir = cache_dir / f"{repo}.git"
+    bare_dir.parent.mkdir(parents=True, exist_ok=True)
+    if not bare_dir.is_dir():
+        run_cmd(["git", "init", "-q", "--bare", str(bare_dir)], check=True)
+    return bare_dir
+
+
+HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+
+
+@functools.lru_cache(maxsize=512)
+def _compile_regex(pattern: str) -> re.Pattern:
+    return re.compile(pattern)
+
+
+def parse_patch_hunks(patch_text: str) -> List[Dict[str, Any]]:
+    """Parse a single file's unified diff patch into hunks with exact new-side line numbers."""
+    hunks: List[Dict[str, Any]] = []
+    if not patch_text:
+        return hunks
+
+    current: Optional[Dict[str, Any]] = None
+    old_line = 0
+    new_line = 0
+
+    for raw in patch_text.splitlines():
+        m = HUNK_HEADER_RE.match(raw)
+        if m:
+            if current is not None:
+                hunks.append(current)
+            old_line = int(m.group(1))
+            new_line = int(m.group(3))
+            current = {
+                "header": raw,
+                "context": m.group(5).strip(),
+                "old_start": old_line,
+                "old_count": int(m.group(2) or "1"),
+                "new_start": new_line,
+                "new_count": int(m.group(4) or "1"),
+                "added": [],
+                "removed": [],
+                "raw_lines": [raw],
+            }
+            continue
+
+        if current is None:
+            continue
+
+        current["raw_lines"].append(raw)
+        if raw.startswith("+") and not raw.startswith("+++"):
+            current["added"].append({"line": new_line, "text": raw[1:]})
+            new_line += 1
+        elif raw.startswith("-") and not raw.startswith("---"):
+            current["removed"].append({"line": old_line, "text": raw[1:]})
+            old_line += 1
+        elif raw.startswith("\\"):
+            pass
+        else:
+            old_line += 1
+            new_line += 1
+
+    if current is not None:
+        hunks.append(current)
+    return hunks
+
+
+def get_file_hunks(fentry: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Return parsed hunks for a slice logic_file, parsing compact `patch` lazily when needed."""
+    hunks = fentry.get("hunks")
+    if isinstance(hunks, list) and (hunks or "patch" not in fentry):
+        return hunks
+    patch = fentry.get("patch") or fentry.get("patch_preview") or ""
+    if not patch:
+        return []
+    return parse_patch_hunks(str(patch))
+
+
+def is_generated_file(filename: str, rules: Dict[str, Any]) -> bool:
+    for pattern in rules.get("generated_patterns", []):
+        if _compile_regex(pattern).search(filename):
+            return True
+    return False
+
+
+def _repo_role(rules: Dict[str, Any], repo: Optional[str]) -> str:
+    if not repo:
+        return ""
+    entry = pl.find_repo_entry(rules, repo)
+    if entry:
+        return str(entry.get("role") or "").strip().lower()
+    return ""
+
+
+def _repo_skip_layers(rules: Dict[str, Any], repo: Optional[str], filename: str) -> set:
+    skip: set = set()
+    entry = pl.find_repo_entry(rules, repo or "") if repo else None
+    role = str((entry or {}).get("role") or "").strip().lower()
+    if role in ("backend", "be", "be-bff", "contract", "infra", "data"):
+        skip.add("L6")
+    if role in ("frontend", "fe", "mobile"):
+        skip.add("L4")
+    if entry:
+        for lid in entry.get("skip_layers") or []:
+            skip.add(str(lid))
+        for prefix in entry.get("skip_l4_prefixes") or []:
+            if filename.startswith(str(prefix)):
+                skip.add("L4")
+    return skip
+
+
+def classify_file_layer(
+    filename: str, rules: Dict[str, Any], repo: Optional[str] = None
+) -> Dict[str, Any]:
+    """Classify a repo file path into L0..L8 layer metadata using profile rules & repo role."""
+    layers = rules.get("layers", [])
+    by_id = {layer["id"]: layer for layer in layers}
+    if is_generated_file(filename, rules):
+        return by_id["L8"]
+
+    skip_layers = _repo_skip_layers(rules, repo, filename)
+    role = _repo_role(rules, repo)
+
+    # Check tests BEFORE general L3/L4/L5/L6 patterns so test files stay in L7 unless L0/L1/L2.
+    priority_first = ["L0", "L1", "L2", "L7", "L3", "L4", "L5", "L6"]
+    for lid in priority_first:
+        if lid in skip_layers:
+            continue
+        layer = by_id.get(lid)
+        if not layer:
+            continue
+        for pat in layer.get("patterns", []):
+            if _compile_regex(pat).search(filename):
+                return layer
+
+    if role in ("frontend", "fe", "mobile") or re.search(r"\.(tsx|jsx|vue|svelte|css|scss|less)$", filename):
+        return by_id.get("L6", by_id["L3"])
+    if re.search(r"\.(ts|js)$", filename) and role not in ("backend", "be", "be-bff", "contract", "infra"):
+        return by_id.get("L6", by_id["L3"])
+    if re.search(r"\.(go|py|sql|proto|tf|sh|java|kt|rs|rb|cs|cpp|c|h)$", filename):
+        return by_id["L3"]
+    return by_id["L7"]
+
+
+def estimate_review_minutes(layer: Dict[str, Any], real_loc: int) -> float:
+    rate = float(layer.get("minutes_per_100_loc", 2.0))
+    if real_loc <= 0:
+        return 0.5
+    mins = (real_loc / 100.0) * rate
+    return round(max(0.5, min(mins, 45.0)), 1)
+
+
+def severity_max(levels: Sequence[str]) -> str:
+    best = "LOW"
+    best_rank = 99
+    for lvl in levels:
+        u = str(lvl).upper()
+        if u in SEVERITY_RANK and SEVERITY_RANK[u] < best_rank:
+            best = u
+            best_rank = SEVERITY_RANK[u]
+    return best if best_rank < 99 else "CLEAN"
+
+
+def _schema_matches(value: Any, kind: str) -> bool:
+    return str(value or "") in SCHEMA_ALIASES.get(kind, ())
+
+
+def validate_triage_payload(payload: Dict[str, Any]) -> List[str]:
+    """Fail-closed schema validation for `review-kit.triage.v1` (or legacy `mint-triage-board.v1`)."""
+    errors: List[str] = []
+    if not isinstance(payload, dict):
+        return ["payload must be a JSON object"]
+    if not _schema_matches(payload.get("schema"), "triage"):
+        errors.append(
+            f"schema must be one of {SCHEMA_ALIASES['triage']}, got {payload.get('schema')!r}"
+        )
+    for key in ("generated_at", "title", "prs", "edges", "conflicts"):
+        if key not in payload:
+            errors.append(f"missing required top-level key: {key}")
+    if "prs" in payload and not isinstance(payload["prs"], list):
+        errors.append("prs must be a list")
+    for idx, pr in enumerate(payload.get("prs", [])):
+        if not isinstance(pr, dict):
+            errors.append(f"prs[{idx}] must be an object")
+            continue
+        for req in ("id", "repo", "number", "url", "title", "author", "base", "head", "risk_level", "real_loc", "generated_loc"):
+            if req not in pr:
+                errors.append(f"prs[{idx}] missing field {req!r}")
+        rl = pr.get("risk_level")
+        if rl not in (*SEVERITY_ORDER, "CLEAN"):
+            errors.append(f"prs[{idx}].risk_level invalid: {rl!r}")
+    return errors
+
+
+def infer_finding_category(finding: Dict[str, Any]) -> str:
+    """Infer a canonical category for a finding when not explicitly set."""
+    cat = str(finding.get("category", "")).upper().strip()
+    if cat in FINDING_CATEGORIES:
+        return cat
+    rid = str(finding.get("rule_id", "")).upper()
+    pn = str(finding.get("pass_name", "")).lower()
+    if rid.startswith(("BIZ-", "SPEC-", "MAP-")) or "spec" in pn or "business" in pn:
+        return "BIZ"
+    if rid.startswith(("MINT-L3", "REV-LIKE", "REV-SQL-INJECTION", "FE-UNSAFE", "FE-TARGET-BLANK", "PY-UNSAFE", "SEC-", "SCA-", "SAST-", "INFRA-K8S", "INFRA-TF", "INFRA-GHA", "INFRA-DOCKER-ROOT")) or "security" in pn or "authz" in pn:
+        return "SECURITY"
+    if rid.startswith(("QUAL-", "REV-ERR-WRAP", "FE-TYPE", "FE-CONSOLE", "FE-MUTATION", "PY-")) or "quality" in pn or "standard" in pn:
+        return "QUALITY"
+    if rid.startswith(("FE-TEST", "PY-TEST", "TEST-")) or "test" in pn:
+        return "TEST"
+    if rid.startswith(("MINT-L1", "PROTO-PIN", "REV-PLATFORM", "REV-SQL-DESTRUCTIVE", "MINT-L4", "RK-STALE", "MINT-STALE")) or "platform" in pn or "blast" in pn or "impact" in pn:
+        return "IMPACT"
+    return "CORRECTNESS"
+
+
+def compute_finding_fingerprint(finding: Dict[str, Any]) -> str:
+    """Stable suppression/dedup fingerprint keyed by (rule_id, repo, normalized file path)."""
+    rid = str(finding.get("rule_id") or finding.get("pass_name") or "UNKNOWN").strip().upper()
+    repo = str(finding.get("repo") or "").strip().lower()
+    fpath = str(finding.get("file") or "").strip()
+    norm_path = re.sub(r"\d+", "#", fpath)
+    return f"{rid}|{repo}|{norm_path}"
