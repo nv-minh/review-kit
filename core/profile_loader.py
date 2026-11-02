@@ -311,3 +311,273 @@ def _load_profile_file(path: Path, *, _seen: Optional[set] = None) -> Dict[str, 
         "is_default": str(merged.get("id") or "") == "default",
     }
     return merged
+
+
+def _discover_cwd_profile(cwd: Optional[Path] = None) -> Optional[Path]:
+    cur = (cwd or Path.cwd()).resolve()
+    home = Path.home().resolve()
+    for _ in range(12):
+        cand = cur / ".review-kit" / "profile.json"
+        if cand.is_file():
+            return cand
+        if (cur / ".git").exists() or cur == home or cur.parent == cur:
+            break
+        cur = cur.parent
+    return None
+
+
+def _extract_owner_repo_pairs(pr_refs: Sequence[Any]) -> List[Tuple[str, str]]:
+    pairs: List[Tuple[str, str]] = []
+    url_re = re.compile(r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/\d+")
+    short_re = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)(?:#\d+)?$")
+    for item in pr_refs:
+        if isinstance(item, (tuple, list)) and len(item) >= 2:
+            o, r = str(item[0]).strip().lower(), str(item[1]).strip().lower()
+            if o and r and (o, r) not in pairs:
+                pairs.append((o, r))
+            continue
+        if isinstance(item, dict):
+            o = str(item.get("owner") or "").strip().lower()
+            r = str(item.get("repo") or "").strip().lower()
+            if o and r and (o, r) not in pairs:
+                pairs.append((o, r))
+            continue
+        s = str(item or "").strip()
+        m = url_re.search(s)
+        if m:
+            pair = (m.group(1).lower(), m.group(2).lower())
+            if pair not in pairs:
+                pairs.append(pair)
+            continue
+        m2 = short_re.match(s)
+        if m2:
+            pair = (m2.group(1).lower(), m2.group(2).lower())
+            if pair not in pairs:
+                pairs.append(pair)
+    return pairs
+
+
+def list_available_profiles() -> List[Dict[str, Any]]:
+    """List all discovered user and built-in profiles (excluding `_template`)."""
+    results: List[Dict[str, Any]] = []
+    seen_ids: set = set()
+    for scope, root in (("user", get_user_profiles_dir()), ("builtin", BUILTIN_PROFILES_DIR)):
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if child.name.startswith("_"):
+                continue
+            pfile = (child / "profile.json") if child.is_dir() else (child if child.suffix == ".json" else None)
+            if not pfile or not pfile.is_file():
+                continue
+            try:
+                raw = _load_raw_json(pfile)
+            except Exception:
+                continue
+            pid = str(raw.get("id") or child.stem)
+            if pid in seen_ids:
+                continue
+            seen_ids.add(pid)
+            results.append(
+                {
+                    "id": pid,
+                    "scope": scope,
+                    "path": str(pfile.resolve()),
+                    "brand": str((raw.get("brand") or {}).get("name") or pid),
+                    "owner": str(raw.get("owner") or ""),
+                    "repos": [
+                        str(r.get("github") or r.get("name") or "")
+                        for r in (raw.get("repos") or [])
+                        if isinstance(r, dict)
+                    ],
+                }
+            )
+    return results
+
+
+def _match_profile_by_repos(pairs: Sequence[Tuple[str, str]]) -> Optional[Path]:
+    if not pairs:
+        return None
+    pair_set = set(pairs)
+    for root in (get_user_profiles_dir(), BUILTIN_PROFILES_DIR):
+        if not root.is_dir():
+            continue
+        for child in sorted(root.iterdir()):
+            if child.name.startswith("_") or child.name == "default":
+                continue
+            pfile = (child / "profile.json") if child.is_dir() else (child if child.suffix == ".json" else None)
+            if not pfile or not pfile.is_file():
+                continue
+            try:
+                raw = _load_raw_json(pfile)
+            except Exception:
+                continue
+            owner_def = str(raw.get("owner") or "").strip().lower()
+            for r in raw.get("repos") or []:
+                if not isinstance(r, dict):
+                    continue
+                gh = str(r.get("github") or "").strip().lower()
+                rname = str(r.get("name") or "").strip().lower()
+                if "/" in gh:
+                    ro, rr = gh.split("/", 1)
+                    if (ro, rr) in pair_set:
+                        return pfile
+                elif owner_def and rname and (owner_def, rname) in pair_set:
+                    return pfile
+    return None
+
+
+def resolve_profile(
+    profile_arg: Optional[str] = None,
+    *,
+    rules_path: Optional[Path] = None,
+    pr_refs: Sequence[Any] = (),
+    cwd: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Resolve and load the active Review Kit profile using the 5-level cascade."""
+    # Level 1a: legacy --rules path
+    if rules_path is not None:
+        rp = Path(rules_path).expanduser()
+        if not rp.is_file():
+            raise FileNotFoundError(f"rules/profile file not found: {rp}")
+        prof = _load_profile_file(rp)
+        prof["_meta"]["resolved_via"] = "explicit-rules"
+        return prof
+
+    # Level 1b: explicit --profile <path|name>
+    explicit = str(profile_arg or "").strip()
+    if explicit:
+        ep = Path(explicit).expanduser()
+        if ep.is_dir():
+            ep = ep / "profile.json"
+        if ep.is_file():
+            prof = _load_profile_file(ep)
+            prof["_meta"]["resolved_via"] = "explicit-path"
+            return prof
+        named = _find_named_profile(explicit)
+        if named is not None:
+            prof = _load_profile_file(named)
+            prof["_meta"]["resolved_via"] = "explicit-name"
+            return prof
+        raise FileNotFoundError(
+            f"profile {explicit!r} not found (checked path, {get_user_profiles_dir()}, and {BUILTIN_PROFILES_DIR})"
+        )
+
+    # Level 2: $REVIEW_KIT_PROFILE
+    env_prof = os.environ.get("REVIEW_KIT_PROFILE", "").strip()
+    if env_prof:
+        prof = resolve_profile(env_prof, cwd=cwd)
+        prof["_meta"]["resolved_via"] = "env"
+        return prof
+
+    # Level 3: <git-root>/.review-kit/profile.json
+    cwd_prof = _discover_cwd_profile(cwd)
+    if cwd_prof is not None:
+        prof = _load_profile_file(cwd_prof)
+        prof["_meta"]["resolved_via"] = "cwd-repo"
+        return prof
+
+    # Level 4: Auto-match by PR owner/repo
+    pairs = _extract_owner_repo_pairs(pr_refs)
+    matched = _match_profile_by_repos(pairs)
+    if matched is not None:
+        prof = _load_profile_file(matched)
+        prof["_meta"]["resolved_via"] = "auto-pr-match"
+        return prof
+
+    # Level 5: Zero-Config Default Profile
+    default_path = BUILTIN_PROFILES_DIR / "default" / "profile.json"
+    prof = _load_profile_file(default_path)
+    prof["_meta"]["resolved_via"] = "default-zero-config"
+    if pairs and not prof.get("owner"):
+        prof["owner"] = pairs[0][0]
+    return prof
+
+
+def get_workspace_root(profile: Dict[str, Any], override: Optional[Path] = None) -> Optional[Path]:
+    if override is not None:
+        return Path(override).expanduser().resolve()
+    env_ws = os.environ.get("REVIEW_KIT_WORKSPACE", "").strip()
+    if env_ws:
+        return Path(env_ws).expanduser().resolve()
+    ws = str(profile.get("workspace_root") or "").strip()
+    if ws:
+        return Path(ws).expanduser().resolve()
+    # If profile came from `<repo>/.review-kit/profile.json`, repo parent is workspace root
+    meta = profile.get("_meta") or {}
+    pdir = str(meta.get("profile_dir") or "")
+    if pdir and Path(pdir).name == ".review-kit":
+        return Path(pdir).parent.resolve()
+    return None
+
+
+def resolve_workspace_path(
+    rel_or_abs: str,
+    profile: Dict[str, Any],
+    workspace_root: Optional[Path] = None,
+) -> Path:
+    p = Path(str(rel_or_abs)).expanduser()
+    if p.is_absolute():
+        return p
+    base = get_workspace_root(profile, override=workspace_root)
+    if base is not None:
+        return base / p
+    return Path.cwd() / p
+
+
+def find_repo_entry(profile: Dict[str, Any], repo_name: str) -> Optional[Dict[str, Any]]:
+    target = str(repo_name or "").strip().lower()
+    if not target:
+        return None
+    for r in profile.get("repos") or []:
+        if not isinstance(r, dict):
+            continue
+        if str(r.get("name") or "").strip().lower() == target:
+            return r
+        gh = str(r.get("github") or "").strip().lower()
+        if gh == target or gh.endswith("/" + target):
+            return r
+    for pr in profile.get("platform_repos") or []:
+        if isinstance(pr, dict) and str(pr.get("name") or "").strip().lower() == target:
+            return pr
+    return None
+
+
+def resolve_repo_local_path(
+    profile: Dict[str, Any],
+    repo_name: str,
+    workspace_root: Optional[Path] = None,
+) -> Optional[Path]:
+    entry = find_repo_entry(profile, repo_name)
+    if entry and entry.get("local_path"):
+        cand = resolve_workspace_path(str(entry["local_path"]), profile, workspace_root)
+        if cand.is_dir():
+            return cand
+    base = get_workspace_root(profile, override=workspace_root)
+    if base is not None:
+        for rel in (repo_name, f"projects/{repo_name}"):
+            cand = base / rel
+            if cand.is_dir():
+                return cand
+        if base.name.lower() == repo_name.lower() and (base / ".git").exists():
+            return base
+    # Check cwd itself
+    cwd = Path.cwd()
+    if cwd.name.lower() == repo_name.lower() and (cwd / ".git").exists():
+        return cwd
+    return None
+
+
+VALID_TOPOLOGY_KINDS = {
+    "proto_module",
+    "graphql_client",
+    "openapi_client",
+    "http_rpc_call",
+    "package_dep",
+    "shared_db",
+    "event_pubsub",
+    "deploy_helm",
+    "deploy_terraform",
+    "ci_trigger",
+    "other",
+}
