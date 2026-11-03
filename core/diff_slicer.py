@@ -252,3 +252,187 @@ def fetch_pr_with_files(
             pass
 
     return pr_meta, file_list
+
+
+def _group_key_for_stop(repo: str, filename: str, layer_id: str) -> str:
+    """Group files inside a layer by service / top-level module for clean Guided Reading stops."""
+    parts = filename.split("/")
+    if not parts:
+        return f"{layer_id}:{repo}"
+    if len(parts) >= 2 and (parts[0] in ("services", "packages", "crates", "modules") or parts[0].endswith("-service")):
+        return f"{layer_id}:{repo}/{parts[1]}"
+    if parts[0].endswith("-bff") or parts[0] == "bff":
+        return f"{layer_id}:{repo}/{parts[0]}"
+    if parts[0] == "apps" and len(parts) >= 4:
+        if len(parts) >= 5 and parts[3] in ("containers", "features", "pages", "components", "modules", "screens", "views"):
+            return f"{layer_id}:{parts[1]}/{parts[3]}/{parts[4]}"
+        return f"{layer_id}:{parts[1]}/{parts[2]}/{parts[3]}"
+    if parts[0] in ("deploy", "infra", "terraform", "helm", "k8s"):
+        return f"{layer_id}:{repo}/{parts[0]}"
+    if parts[0] in ("products", "environments") and len(parts) >= 2:
+        return f"{layer_id}:{repo}/{parts[0]}/{parts[1]}"
+    if parts[0] in ("src", "internal", "cmd", "app", "lib") and len(parts) >= 3:
+        return f"{layer_id}:{repo}/{parts[0]}/{parts[1]}"
+    return f"{layer_id}:{repo}"
+
+
+def _append_unique(store: List[str], val: str, limit: int = 24) -> None:
+    v = str(val or "").strip()
+    if v and v not in store and len(store) < limit:
+        store.append(v)
+
+
+def extract_pr_signals(
+    pr_summaries: Sequence[Dict[str, Any]],
+    classified_files: Sequence[Dict[str, Any]],
+    rules: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Deterministically harvest search clues from PR metadata, comments, file paths, and added diffs."""
+    jira_keys: List[str] = []
+    primary_jira_keys: List[str] = []
+    screen_ids: List[str] = []
+    services: List[str] = []
+    rpc_ops: List[str] = []
+    graphql_ops: List[str] = []
+    graphql_file_stems: List[str] = []
+    db_tables: List[str] = []
+    routes: List[str] = []
+    ui_labels_ja: List[str] = []
+    explicit_urls: List[str] = []
+    github_issues = gh_tracker.extract_github_issue_refs({"prs": list(pr_summaries)})
+
+    for pr in pr_summaries:
+        for k in rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules):
+            _append_unique(primary_jira_keys, k, 12)
+            _append_unique(jira_keys, k, 16)
+        for k in pr.get("jira_keys", []):
+            _append_unique(jira_keys, k, 16)
+        texts = [
+            str(pr.get("title") or ""),
+            str(pr.get("head") or ""),
+            str(pr.get("body") or ""),
+            *[str(c.get("body") or "") for c in (pr.get("comments") or []) if isinstance(c, dict)],
+        ]
+        for txt in texts:
+            for sid in rk.extract_screen_ids(txt, profile=rules):
+                _append_unique(screen_ids, sid, 12)
+            for u in URL_RE.findall(txt):
+                clean_u = u.rstrip(".,;)>]")
+                low = clean_u.lower()
+                if any(
+                    dom in low
+                    for dom in (
+                        "atlassian.net/wiki",
+                        "atlassian.net/browse",
+                        "figma.com/",
+                        "docs.google.com/",
+                        "drive.google.com/",
+                        "github.com/",
+                    )
+                ):
+                    if "github.com/" in low and "/issues/" not in low:
+                        continue
+                    _append_unique(explicit_urls, clean_u, 40)
+
+    for rec in classified_files:
+        fname = str(rec.get("filename") or "")
+        for sid in rk.extract_screen_ids(fname, profile=rules):
+            _append_unique(screen_ids, sid, 12)
+
+        parts = fname.split("/")
+        if len(parts) >= 2 and (parts[0] in ("services", "packages", "crates") or parts[0].endswith("-service")):
+            _append_unique(services, parts[1], 10)
+        for idx, seg in enumerate(parts):
+            if seg in ("pages", "containers", "features", "modules", "screens", "views", "routes") and idx + 1 < len(parts):
+                cand = re.sub(r"\.(tsx?|jsx?|vue|svelte|py|go)$", "", parts[idx + 1])
+                if cand.lower() not in GENERIC_SIGNAL_STOPWORDS and len(cand) >= 4:
+                    _append_unique(routes, cand, 16)
+        if "/gql/" in fname or "/graphql/" in fname:
+            stem = Path(fname).stem
+            if stem.lower() not in GENERIC_SIGNAL_STOPWORDS and len(stem) >= 4:
+                _append_unique(graphql_file_stems, stem, 16)
+
+        for hunk in rk.get_file_hunks(rec):
+            for added in hunk.get("added", []):
+                line_txt = str(added.get("text") or "")
+                for sid in rk.extract_screen_ids(line_txt):
+                    _append_unique(screen_ids, sid, 12)
+                if fname.endswith(".proto"):
+                    for m in PROTO_RPC_RE.findall(line_txt):
+                        if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
+                            _append_unique(rpc_ops, m, 20)
+                if fname.endswith((".graphql", ".graphqls", ".ts", ".tsx")):
+                    for m in GQL_OP_DEF_RE.findall(line_txt):
+                        if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
+                            _append_unique(graphql_ops, m, 20)
+                    if fname.endswith((".graphql", ".graphqls")):
+                        for m in GQL_SCHEMA_FIELD_RE.findall(line_txt):
+                            if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
+                                _append_unique(graphql_ops, m, 20)
+                if fname.endswith((".sql", ".go")) and ("SELECT" in line_txt.upper() or "TABLE" in line_txt.upper() or "JOIN" in line_txt.upper() or "FROM " in line_txt.upper()):
+                    for tbl in SQL_TABLE_RE.findall(line_txt):
+                        if tbl.lower() not in GENERIC_SIGNAL_STOPWORDS and "_" in tbl:
+                            _append_unique(db_tables, tbl.lower(), 16)
+                if fname.endswith((".tsx", ".ts", ".jsx")) and not fname.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
+                    for lbl in JA_QUOTED_LABEL_RE.findall(line_txt):
+                        s = lbl.strip()
+                        cjk_count = len(JA_CHAR_RE.findall(s))
+                        if cjk_count >= 3 and len(s) <= 32 and not s.startswith(("//", "/*", "*")):
+                            _append_unique(ui_labels_ja, s, 16)
+
+    # Prioritize explicit GraphQL op definitions over filename stems, and prefer ops matching PR title/head words
+    title_words = {
+        w.lower()
+        for p in pr_summaries
+        for w in re.findall(r"[A-Za-z]{4,}", f"{p.get('title', '')} {p.get('head', '')}")
+        if w.lower() not in GENERIC_SIGNAL_STOPWORDS and w.lower() not in ("feat", "integrate", "function", "create", "update", "digital")
+    }
+    for stem in graphql_file_stems:
+        _append_unique(graphql_ops, stem, 24)
+    if title_words:
+        graphql_ops.sort(
+            key=lambda op: (
+                0 if any(w in op.lower() for w in title_words) else 1,
+                0 if ("-" not in op and any(ch.isupper() for ch in op)) else 1,
+            )
+        )
+
+    return {
+        "primary_jira_keys": primary_jira_keys,
+        "jira_keys": jira_keys,
+        "github_issues": github_issues,
+        "screen_ids": screen_ids,
+        "services": services,
+        "rpc_ops": rpc_ops,
+        "graphql_ops": graphql_ops,
+        "db_tables": db_tables,
+        "routes": routes,
+        "ui_labels_ja": ui_labels_ja,
+        "explicit_urls": explicit_urls,
+    }
+
+
+def resolve_review_perspective(
+    pr_summaries: Sequence[Dict[str, Any]],
+    *,
+    requested: str = "auto",
+    reviewer_login: Optional[str] = None,
+) -> Tuple[str, str]:
+    """Return (perspective, reviewer_login) where perspective is 'peer' or 'self'."""
+    req = str(requested or "auto").strip().lower()
+    login = reviewer_login if reviewer_login is not None else rk.gh_current_user()
+    if req in ("peer", "self"):
+        return req, login
+    authors = [
+        str(p.get("author") or "").strip().lower()
+        for p in pr_summaries
+        if str(p.get("author") or "").strip() and str(p.get("author")).strip().lower() != "local"
+    ]
+    if not authors:
+        return "self", login
+    if login and all(a == login.lower() for a in authors):
+        return "self", login
+    if login and any(a != login.lower() for a in authors):
+        return "peer", login
+    # Offline fallback when current GH login is unknown: non-local PR defaults to peer-safe posture
+    return "peer", login
