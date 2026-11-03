@@ -581,3 +581,296 @@ VALID_TOPOLOGY_KINDS = {
     "ci_trigger",
     "other",
 }
+
+
+def compute_topological_stack_order(
+    repos: Sequence[Dict[str, Any]],
+    edges: Sequence[Dict[str, Any]],
+) -> Tuple[Dict[str, int], List[str]]:
+    """Compute 1-based stack_order via Kahn's topological sort on `topology.edges[]`.
+
+    Edge direction: `{"from": A, "to": B}` means A depends on / calls / deploys B,
+    so B (upstream contract/service) MUST rank BEFORE A (`stack_order[B] < stack_order[A]`).
+    Returns `(order_map, cycle_repos)`.
+    """
+    repo_names: List[str] = []
+    role_rank_map = {"contract": 1, "backend": 2, "fullstack": 2, "frontend": 3, "infra": 4}
+    tie_meta: Dict[str, Tuple[int, int, str]] = {}
+    for idx, r in enumerate(repos):
+        if not isinstance(r, dict) or not r.get("name"):
+            continue
+        name = str(r["name"]).strip()
+        if not name or name in tie_meta:
+            continue
+        repo_names.append(name)
+        role_r = role_rank_map.get(str(r.get("role") or "").lower(), 5)
+        explicit_ord = int(r.get("stack_order") or 99)
+        tie_meta[name] = (role_r, explicit_ord, name.lower())
+
+    known = set(repo_names)
+    in_degree: Dict[str, int] = {n: 0 for n in repo_names}
+    downstream: Dict[str, List[str]] = {n: [] for n in repo_names}
+    seen_pairs: set = set()
+
+    for e in edges or ():
+        if not isinstance(e, dict):
+            continue
+        src = str(e.get("from") or "").strip()
+        dst = str(e.get("to") or "").strip()
+        if not src or not dst or src == dst or src not in known or dst not in known:
+            continue
+        if (src, dst) in seen_pairs:
+            continue
+        seen_pairs.add((src, dst))
+        # dst is upstream of src -> dst comes first, src waits on dst
+        downstream[dst].append(src)
+        in_degree[src] += 1
+
+    def _sort_key(name: str) -> Tuple[int, int, str]:
+        return tie_meta.get(name, (5, 99, name.lower()))
+
+    ready = sorted([n for n, d in in_degree.items() if d == 0], key=_sort_key)
+    ordered: List[str] = []
+    while ready:
+        cur = ready.pop(0)
+        ordered.append(cur)
+        for nxt in sorted(downstream.get(cur, ()), key=_sort_key):
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                ready.append(nxt)
+        ready.sort(key=_sort_key)
+
+    cycle_repos = sorted([n for n in repo_names if n not in set(ordered)], key=_sort_key)
+    ordered.extend(cycle_repos)
+    return {name: idx for idx, name in enumerate(ordered, start=1)}, cycle_repos
+
+
+def get_downstream_repos(
+    profile: Dict[str, Any],
+    source_repo: str,
+    *,
+    layer_id: Optional[str] = None,
+    kinds: Optional[Sequence[str]] = None,
+) -> List[Dict[str, Any]]:
+    """Return topology edges whose upstream target `to` matches `source_repo`.
+
+    If `layer_id` is given, edges declaring non-empty `trigger_layers` only match when
+    `layer_id` is included (edges without `trigger_layers` always match).
+    """
+    target = str(source_repo or "").strip().lower()
+    if not target:
+        return []
+    topo = profile.get("topology") or {}
+    edges = topo.get("edges") if isinstance(topo, dict) else None
+    if not isinstance(edges, list):
+        return []
+    allowed_kinds = {str(k).strip().lower() for k in kinds} if kinds else None
+    matches: List[Dict[str, Any]] = []
+    for e in edges:
+        if not isinstance(e, dict):
+            continue
+        to_name = str(e.get("to") or "").strip().lower()
+        from_name = str(e.get("from") or "").strip()
+        if not from_name or to_name != target:
+            continue
+        ekind = str(e.get("kind") or "other").strip().lower()
+        if allowed_kinds and ekind not in allowed_kinds:
+            continue
+        if layer_id:
+            t_layers = [str(x).strip().upper() for x in (e.get("trigger_layers") or []) if str(x).strip()]
+            if t_layers and str(layer_id).strip().upper() not in t_layers:
+                continue
+        matches.append(e)
+    return matches
+
+
+VALID_RULE_MODES = {"forbid", "require_in_file", "import_boundary", "naming"}
+
+_REDOS_PATTERNS = (
+    (
+        re.compile(r"\((?:\?:)?[^()\\]*(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
+        "nested unbounded quantifier (catastrophic backtracking risk)",
+    ),
+    (
+        re.compile(r"\((?:\?:)?(?:\\[wdsWD]|[.\[])(?:[^()]*?)(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
+        "nested character-class quantifier (catastrophic backtracking risk)",
+    ),
+    (
+        re.compile(r"(?:\.\*){2,}|(?:\.\+){2,}"),
+        "adjacent wildcard quantifiers (.*.* or .+.+)",
+    ),
+    (
+        re.compile(r"\((?:\?:)?([^()|]+)\|\1\)\s*(?:[+*]|\{\d+,\})"),
+        "overlapping identical alternation under quantifier",
+    ),
+)
+
+
+def check_regex_safety(pattern: str) -> Optional[str]:
+    """Lightweight deterministic ReDoS guard for user/AI-supplied regex rules.
+
+    Returns an actionable error message if the pattern looks unsafe, or None if safe.
+    """
+    s = str(pattern or "")
+    if len(s) > 500:
+        return f"regex length {len(s)} exceeds safe cap (500 chars)"
+    for rx, reason in _REDOS_PATTERNS:
+        if rx.search(s):
+            return reason
+    return None
+
+
+def validate_custom_rule(cr: Any, label: str = "custom_rule") -> List[str]:
+    """Validate a single declarative custom_rule across all 4 supported modes + ReDoS safety."""
+    errors: List[str] = []
+    if not isinstance(cr, dict):
+        return [f"{label} must be an object"]
+    mode = str(cr.get("mode") or "forbid").strip().lower()
+    if mode not in VALID_RULE_MODES:
+        errors.append(f"{label}.mode={mode!r} not in {sorted(VALID_RULE_MODES)}")
+        return errors
+    for req_f in ("id", "severity", "title"):
+        if not cr.get(req_f):
+            errors.append(f"{label} missing required field {req_f!r}")
+
+    if mode == "forbid":
+        if not cr.get("pattern"):
+            errors.append(f"{label} (mode=forbid) missing required field 'pattern'")
+    elif mode == "require_in_file":
+        if not cr.get("trigger_pattern"):
+            errors.append(f"{label} (mode=require_in_file) missing required field 'trigger_pattern'")
+        if not cr.get("must_contain_pattern"):
+            errors.append(f"{label} (mode=require_in_file) missing required field 'must_contain_pattern'")
+    elif mode == "import_boundary":
+        forb = cr.get("forbidden_imports")
+        allow = cr.get("allowed_imports")
+        if not (isinstance(forb, list) and forb) and not (isinstance(allow, list) and allow):
+            errors.append(
+                f"{label} (mode=import_boundary) requires non-empty 'forbidden_imports' or 'allowed_imports'"
+            )
+        for field_name, items in (("forbidden_imports", forb), ("allowed_imports", allow)):
+            if not isinstance(items, list):
+                continue
+            for idx, item in enumerate(items):
+                spec = str(item or "").strip()
+                if spec.startswith("re:"):
+                    pat = spec[3:]
+                    try:
+                        re.compile(pat)
+                    except re.error as exc:
+                        errors.append(f"{label}.{field_name}[{idx}] invalid regex: {exc}")
+                        continue
+                    redos_err = check_regex_safety(pat)
+                    if redos_err:
+                        errors.append(f"{label}.{field_name}[{idx}] rejected by ReDoS guard: {redos_err}")
+    elif mode == "naming":
+        if not cr.get("filename_regex"):
+            errors.append(f"{label} (mode=naming) missing required field 'filename_regex'")
+
+    for rx_field in (
+        "pattern",
+        "exclude_pattern",
+        "file_regex",
+        "require_absence_in_file",
+        "trigger_pattern",
+        "must_contain_pattern",
+        "filename_regex",
+    ):
+        raw_rx = cr.get(rx_field)
+        if raw_rx:
+            try:
+                re.compile(str(raw_rx))
+            except re.error as exc:
+                errors.append(f"{label}.{rx_field} invalid regex: {exc}")
+                continue
+            redos_err = check_regex_safety(str(raw_rx))
+            if redos_err:
+                errors.append(f"{label}.{rx_field} rejected by ReDoS guard: {redos_err}")
+    return errors
+
+
+def validate_profile(profile: Dict[str, Any]) -> List[str]:
+    """Validate structural integrity of a loaded review-kit profile."""
+    errors: List[str] = []
+    if not isinstance(profile, dict):
+        return ["profile must be a JSON object"]
+    if profile.get("schema") not in ("review-kit.profile.v1", "mint-review-rules.v1"):
+        errors.append(f"unsupported profile schema: {profile.get('schema')!r}")
+    if not profile.get("id"):
+        errors.append("profile missing non-empty 'id'")
+    layers = profile.get("layers")
+    if not isinstance(layers, list) or not layers:
+        errors.append("profile missing non-empty 'layers' list")
+    else:
+        layer_ids = {str(x.get("id")) for x in layers if isinstance(x, dict)}
+        for req_l in ("L0", "L3", "L7", "L8"):
+            if req_l not in layer_ids:
+                errors.append(f"profile layers missing required core layer {req_l!r}")
+    for idx, cr in enumerate(profile.get("custom_rules") or []):
+        errors.extend(validate_custom_rule(cr, label=f"custom_rules[{idx}]"))
+
+    dr_global = profile.get("disabled_rules")
+    if dr_global is not None and not isinstance(dr_global, list):
+        errors.append("disabled_rules must be a list of rule ID strings")
+
+    sec_cfg = profile.get("security")
+    if sec_cfg is not None:
+        if not isinstance(sec_cfg, dict):
+            errors.append("security must be an object")
+        else:
+            if sec_cfg.get("allowed_registries") is not None and not isinstance(sec_cfg.get("allowed_registries"), list):
+                errors.append("security.allowed_registries must be a list of hostnames")
+            if sec_cfg.get("exclude_fp_categories") is not None and not isinstance(sec_cfg.get("exclude_fp_categories"), list):
+                errors.append("security.exclude_fp_categories must be a list of strings")
+            sca_mode = str(sec_cfg.get("sca") or "auto").strip().lower()
+            if sca_mode not in ("auto", "osv-api", "osv-cli", "off", "none"):
+                errors.append(f"security.sca={sca_mode!r} must be one of auto|osv-api|osv-cli|off")
+    sc = profile.get("stacks_config")
+    if isinstance(sc, dict):
+        for st_name, st_cfg in sc.items():
+            if isinstance(st_cfg, dict) and st_cfg.get("disabled_rules") is not None:
+                if not isinstance(st_cfg.get("disabled_rules"), list):
+                    errors.append(f"stacks_config.{st_name}.disabled_rules must be a list")
+
+    convs = profile.get("coding_conventions")
+    if convs is not None:
+        if not isinstance(convs, list):
+            errors.append("coding_conventions must be a list")
+        else:
+            for idx, conv in enumerate(convs):
+                if not isinstance(conv, dict):
+                    errors.append(f"coding_conventions[{idx}] must be an object")
+                    continue
+                for req_f in ("id", "title", "good_pattern"):
+                    if not str(conv.get(req_f) or "").strip():
+                        errors.append(f"coding_conventions[{idx}] missing required field {req_f!r}")
+                for list_f in ("languages", "repos", "layers", "exemplars"):
+                    lv = conv.get(list_f)
+                    if lv is not None and not isinstance(lv, list):
+                        errors.append(f"coding_conventions[{idx}].{list_f} must be a list")
+
+    topo = profile.get("topology")
+    if topo is not None:
+        if not isinstance(topo, dict):
+            errors.append("topology must be an object")
+        else:
+            edges = topo.get("edges")
+            if edges is not None and not isinstance(edges, list):
+                errors.append("topology.edges must be a list")
+            elif isinstance(edges, list):
+                for idx, e in enumerate(edges):
+                    if not isinstance(e, dict):
+                        errors.append(f"topology.edges[{idx}] must be an object")
+                        continue
+                    efrom = str(e.get("from") or "").strip()
+                    eto = str(e.get("to") or "").strip()
+                    ekind = str(e.get("kind") or "").strip()
+                    if not efrom or not eto:
+                        errors.append(f"topology.edges[{idx}] missing 'from' or 'to'")
+                    elif efrom == eto:
+                        errors.append(f"topology.edges[{idx}] self-edge not allowed ({efrom!r})")
+                    if ekind and ekind not in VALID_TOPOLOGY_KINDS:
+                        errors.append(
+                            f"topology.edges[{idx}].kind={ekind!r} not in {sorted(VALID_TOPOLOGY_KINDS)}"
+                        )
+    return errors
