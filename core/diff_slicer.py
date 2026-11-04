@@ -436,3 +436,294 @@ def resolve_review_perspective(
         return "peer", login
     # Offline fallback when current GH login is unknown: non-local PR defaults to peer-safe posture
     return "peer", login
+
+
+def slice_entries(
+    entries: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]],
+    rules: Dict[str, Any],
+    *,
+    max_patch_lines_per_file: int = 240,
+    max_test_patch_lines_per_file: int = 60,
+    perspective: str = "auto",
+    reviewer_login: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Classify and slice one or more (pr_meta, files) pairs into a compact `review-kit.slice.v1`."""
+    layers_by_id = {layer["id"]: layer for layer in rules.get("layers", [])}
+    repo_order = {r["name"]: int(r.get("stack_order", 99)) for r in rules.get("repos", [])}
+
+    pr_summaries: List[Dict[str, Any]] = []
+    classified_files: List[Dict[str, Any]] = []
+    generated_files: List[Dict[str, Any]] = []
+    suspect_generated: List[Dict[str, Any]] = []
+    lockfile_security_diffs: List[Dict[str, Any]] = []
+    tour_previews: Dict[Tuple[str, str], Tuple[str, bool]] = {}
+
+    total_real_loc = 0
+    total_prod_loc = 0
+    total_test_loc = 0
+    total_gen_loc = 0
+    layer_loc: Dict[str, int] = defaultdict(int)
+    layer_file_counts: Dict[str, int] = defaultdict(int)
+
+    for pr_meta, files in entries:
+        repo = pr_meta["repo"]
+        pr_real = 0
+        pr_prod = 0
+        pr_test = 0
+        pr_gen = 0
+
+        for f in files:
+            fname = f.get("filename", "")
+            adds = int(f.get("additions", 0))
+            dels = int(f.get("deletions", 0))
+            loc = adds + dels
+            patch = f.get("patch", "") or ""
+            layer = rk.classify_file_layer(fname, rules, repo=repo)
+            lid = layer["id"]
+            hunks = parse_patch_hunks(patch)
+
+            layer_loc[lid] += loc
+            layer_file_counts[lid] += 1
+
+            if lid == "L8":
+                total_gen_loc += loc
+                pr_gen += loc
+                # Mechanical check for possible hand-edits in generated code
+                suspect_reasons: List[str] = []
+                for h in hunks:
+                    for a in h["added"]:
+                        if HAND_EDIT_SUSPECT_RE.search(a["text"]):
+                            suspect_reasons.append(
+                                f"line {a['line']}: suspicious manual marker ({a['text'].strip()[:60]})"
+                            )
+                            break
+                if fname.endswith(".pb.go") and f.get("status") == "added" and patch:
+                    if not GENERATED_HEADER_RE.search(patch[:800]):
+                        suspect_reasons.append("new .pb.go lacks standard Code generated header")
+
+                gen_rec = {
+                    "pr_id": pr_meta["id"],
+                    "repo": repo,
+                    "filename": fname,
+                    "status": f.get("status", "modified"),
+                    "additions": adds,
+                    "deletions": dels,
+                    "loc": loc,
+                    "suspect_hand_edit": bool(suspect_reasons),
+                    "suspect_reasons": suspect_reasons,
+                }
+                generated_files.append(gen_rec)
+                if suspect_reasons:
+                    suspect_generated.append(gen_rec)
+                if Path(fname).name.lower() in LOCKFILE_BASENAMES and hunks:
+                    sec_lines: List[Dict[str, Any]] = []
+                    for h in hunks:
+                        for a in h["added"]:
+                            txt = str(a["text"])
+                            if LOCKFILE_SEC_LINE_RE.search(txt):
+                                sec_lines.append({"line": int(a["line"]), "text": txt[:260]})
+                                if len(sec_lines) >= 400:
+                                    break
+                        if len(sec_lines) >= 400:
+                            break
+                    if sec_lines:
+                        lockfile_security_diffs.append(
+                            {
+                                "pr_id": pr_meta["id"],
+                                "repo": repo,
+                                "filename": fname,
+                                "added_lines": sec_lines,
+                            }
+                        )
+                continue
+
+            total_real_loc += loc
+            pr_real += loc
+            if lid == "L7":
+                total_test_loc += loc
+                pr_test += loc
+            else:
+                total_prod_loc += loc
+                pr_prod += loc
+            patch_lines = patch.splitlines()
+            cap = max_test_patch_lines_per_file if lid == "L7" else max_patch_lines_per_file
+            truncated = len(patch_lines) > cap
+            display_patch = "\n".join(patch_lines[:cap])
+            if truncated:
+                display_patch += f"\n... ({len(patch_lines) - cap} more diff lines omitted)"
+            tour_previews[(pr_meta["id"], fname)] = (display_patch, truncated)
+
+            classified_files.append(
+                {
+                    "pr_id": pr_meta["id"],
+                    "repo": repo,
+                    "filename": fname,
+                    "status": f.get("status", "modified"),
+                    "layer_id": lid,
+                    "layer_order": int(layer["order"]),
+                    "layer_name": layer["name"],
+                    "additions": adds,
+                    "deletions": dels,
+                    "loc": loc,
+                    "est_minutes": rk.estimate_review_minutes(layer, loc),
+                    "hunk_count": len(hunks),
+                    "patch": patch,
+                    "patch_truncated": truncated,
+                }
+            )
+
+        pr_copy = dict(pr_meta)
+        pr_copy["prod_loc"] = pr_prod
+        pr_copy["test_loc"] = pr_test
+        pr_copy["real_loc"] = pr_real
+        pr_copy["generated_loc"] = pr_gen
+        pr_copy["total_loc"] = pr_real + pr_gen
+        pr_copy["noise_pct"] = (
+            round((pr_gen / (pr_real + pr_gen)) * 100.0, 1)
+            if (pr_real + pr_gen) > 0
+            else 0.0
+        )
+        pr_summaries.append(pr_copy)
+
+    # Sort logic files by Layer order -> Repo stack order -> LOC desc
+    classified_files.sort(
+        key=lambda x: (x["layer_order"], repo_order.get(x["repo"], 99), -x["loc"], x["filename"])
+    )
+
+    # Group into Guided Reading Tour stops
+    grouped: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    group_order: List[str] = []
+    for rec in classified_files:
+        gk = _group_key_for_stop(rec["repo"], rec["filename"], rec["layer_id"])
+        if gk not in grouped:
+            group_order.append(gk)
+        grouped[gk].append(rec)
+
+    reading_tour: List[Dict[str, Any]] = []
+    total_est_mins = 0.0
+    for idx, gk in enumerate(group_order, start=1):
+        flist = grouped[gk]
+        lid = flist[0]["layer_id"]
+        layer = layers_by_id[lid]
+        scope_label = gk.split(":", 1)[1]
+        stop_loc = sum(f["loc"] for f in flist)
+        stop_adds = sum(f["additions"] for f in flist)
+        stop_dels = sum(f["deletions"] for f in flist)
+        est_min = round(max(0.5, sum(f["est_minutes"] for f in flist)), 1)
+        total_est_mins += est_min
+
+        reading_tour.append(
+            {
+                "stop_no": idx,
+                "id": f"STOP-{idx:02d}",
+                "layer_id": lid,
+                "layer_short": layer["short"],
+                "scope": scope_label,
+                "title": f"{layer['short']} · {scope_label}",
+                "why_read": layer["why"],
+                "est_minutes": est_min,
+                "additions": stop_adds,
+                "deletions": stop_dels,
+                "real_loc": stop_loc,
+                "focus_checks": [],
+                "files": [
+                    {
+                        "pr_id": f["pr_id"],
+                        "repo": f["repo"],
+                        "filename": f["filename"],
+                        "status": f["status"],
+                        "additions": f["additions"],
+                        "deletions": f["deletions"],
+                        "hunk_count": f["hunk_count"],
+                        "patch_preview": tour_previews[(f["pr_id"], f["filename"])][0],
+                        "patch_truncated": tour_previews[(f["pr_id"], f["filename"])][1],
+                    }
+                    for f in flist
+                ],
+            }
+        )
+
+    grand_total = total_real_loc + total_gen_loc
+    noise_pct = round((total_gen_loc / grand_total) * 100.0, 1) if grand_total > 0 else 0.0
+
+    # Derive a clean review_id
+    if len(pr_summaries) == 1:
+        p0 = pr_summaries[0]
+        review_id = f"{p0['repo']}-{p0['number']}"
+        title = f"{p0['repo']} #{p0['number']}: {p0['title']}"
+    else:
+        jiras = []
+        for p in pr_summaries:
+            for j in p.get("jira_keys", []):
+                if j not in jiras:
+                    jiras.append(j)
+        review_id = (jiras[0].lower() if jiras else "review-slice") + f"-{len(pr_summaries)}prs"
+        title = (
+            f"{', '.join(jiras[:2])} Cross-Repo Review ({len(pr_summaries)} PRs)"
+            if jiras
+            else f"Cross-Repo Review ({len(pr_summaries)} PRs)"
+        )
+
+    signals = extract_pr_signals(pr_summaries, classified_files, rules=rules)
+    resolved_perspective, resolved_reviewer = resolve_review_perspective(
+        pr_summaries, requested=perspective, reviewer_login=reviewer_login
+    )
+
+    return {
+        "schema": "review-kit.slice.v1",
+        "profile_id": str(rules.get("id") or "default"),
+        "review_id": re.sub(r"[^a-zA-Z0-9._-]+", "-", review_id).strip("-"),
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": title,
+        "review_perspective": resolved_perspective,
+        "reviewer_login": resolved_reviewer,
+        "prs": pr_summaries,
+        "signals": signals,
+        "stats": {
+            "pr_count": len(pr_summaries),
+            "logic_files": len(classified_files),
+            "generated_files": len(generated_files),
+            "suspect_generated_files": len(suspect_generated),
+            "prod_loc": total_prod_loc,
+            "test_loc": total_test_loc,
+            "real_loc": total_real_loc,
+            "generated_loc": total_gen_loc,
+            "total_loc": grand_total,
+            "noise_stripped_pct": noise_pct,
+            "est_review_minutes": round(total_est_mins, 1),
+            "layer_loc": dict(sorted(layer_loc.items())),
+            "layer_file_counts": dict(sorted(layer_file_counts.items())),
+        },
+        "reading_tour": reading_tour,
+        "logic_files": classified_files,
+        "generated_files": generated_files,
+        "suspect_generated": suspect_generated,
+        "lockfile_security_diffs": lockfile_security_diffs,
+    }
+
+
+def slice_diff_texts(
+    pr_diffs: Sequence[Tuple[Dict[str, Any], str]],
+    rules: Dict[str, Any],
+    *,
+    perspective: str = "auto",
+    reviewer_login: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Convenience helper turning [(pr_meta, unified_diff_text), ...] into review-kit.slice.v1."""
+    entries: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    for meta, diff_text in pr_diffs:
+        m = dict(meta)
+        m.setdefault("owner", rules.get("owner", ""))
+        m.setdefault("author", "")
+        m.setdefault("base", "main")
+        m.setdefault("head", "")
+        m.setdefault("sha", "")
+        m.setdefault("url", "")
+        m.setdefault("jira_keys", rk.extract_jira_keys(m.get("title"), m.get("head"), m.get("body"), profile=rules))
+        entries.append((m, split_unified_diff(diff_text)))
+    return slice_entries(
+        entries,
+        rules,
+        perspective=perspective,
+        reviewer_login=reviewer_login if reviewer_login is not None else "",
+    )
