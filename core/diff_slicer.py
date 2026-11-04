@@ -727,3 +727,232 @@ def slice_diff_texts(
         perspective=perspective,
         reviewer_login=reviewer_login if reviewer_login is not None else "",
     )
+
+
+def fetch_local_git_diff_entry(
+    repo_path: Path,
+    *,
+    git_range: Optional[str] = None,
+    staged: bool = False,
+    repo_override: Optional[str] = None,
+    title: Optional[str] = None,
+    rules: Optional[Dict[str, Any]] = None,
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Build a `(pr_meta, files)` entry strictly read-only via `git -C <abs-path> diff`."""
+    rpath = repo_path.expanduser().resolve()
+    if not rpath.is_dir():
+        raise rk.ReviewKitError(f"local git repo directory not found: {rpath}")
+    top_proc = rk.run_cmd(["git", "-C", str(rpath), "rev-parse", "--show-toplevel"], check=False, timeout=15)
+    if top_proc.returncode != 0:
+        raise rk.ReviewKitError(f"not a git repository: {rpath}")
+    git_root = Path(top_proc.stdout.strip())
+
+    # Infer owner/repo from remote origin URL (read-only)
+    owner = str((rules or {}).get("owner") or "")
+    inferred_repo = git_root.name
+    rem_proc = rk.run_cmd(["git", "-C", str(git_root), "remote", "get-url", "origin"], check=False, timeout=10)
+    if rem_proc.returncode == 0:
+        rm = re.search(r"[:/]([^/:]+)/([^/]+?)(?:\.git)?$", rem_proc.stdout.strip())
+        if rm:
+            owner = rm.group(1)
+            inferred_repo = rm.group(2)
+    repo_name = repo_override or inferred_repo
+
+    branch_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "--abbrev-ref", "HEAD"], check=False, timeout=10)
+    head_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "local"
+    sha_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "HEAD"], check=False, timeout=10)
+    head_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+
+    diff_cmd = ["git", "-C", str(git_root), "diff", "--unified=3", "--no-color"]
+    base_ref = "main"
+    range_label = "staged"
+    if staged:
+        diff_cmd.append("--cached")
+    elif git_range:
+        diff_cmd.append(git_range)
+        range_label = git_range
+        if ".." in git_range:
+            base_ref = git_range.split("..", 1)[0] or "main"
+    else:
+        raise rk.ReviewKitError("fetch_local_git_diff_entry requires either git_range or staged=True")
+
+    diff_proc = rk.run_cmd(diff_cmd, check=False, timeout=60)
+    if diff_proc.returncode != 0:
+        raise rk.ReviewKitError(f"git diff failed ({range_label}): {diff_proc.stderr.strip()}")
+    files = split_unified_diff(diff_proc.stdout)
+
+    commit_msgs: List[str] = []
+    if git_range:
+        log_proc = rk.run_cmd(
+            ["git", "-C", str(git_root), "log", "--format=%s", "-n", "50", git_range],
+            check=False,
+            timeout=15,
+        )
+        if log_proc.returncode == 0:
+            commit_msgs = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]
+
+    pr_meta: Dict[str, Any] = {
+        "owner": owner,
+        "repo": repo_name,
+        "number": 0,
+        "id": f"{repo_name}#local",
+        "title": title or f"Local branch review ({repo_name}: {range_label})",
+        "body": "\n".join(f"- {m}" for m in commit_msgs[:10]),
+        "author": "local",
+        "base": base_ref,
+        "head": head_branch,
+        "sha": head_sha,
+        "url": "",
+        "draft": False,
+        "state": "open",
+        "mergeable_state": "unknown",
+        "commit_count": len(commit_msgs),
+        "jira_keys": rk.extract_jira_keys(title or "", head_branch, *commit_msgs[:10], profile=rules),
+    }
+    return pr_meta, files
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Slice PR or local Git diffs into L0..L8 cognitive layers and a Guided Reading Tour."
+    )
+    ap.add_argument("--prs", nargs="*", default=[], help="One or more GitHub PR URLs or owner/repo#num refs")
+    ap.add_argument("--local-diff", help="Offline unified diff file (for local branch review or tests)")
+    ap.add_argument("--git-range", help="Read-only local git diff range (e.g. main..HEAD or origin/main...HEAD)")
+    ap.add_argument("--staged", action="store_true", help="Read-only local git staged diff (`git diff --cached`)")
+    ap.add_argument("--repo-path", help="Target local git repository path for --git-range / --staged (default: cwd)")
+    ap.add_argument("--since-run", help="Prior review.json path for Round 2+ incremental delta comparison")
+    ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
+    ap.add_argument("--repo", default="", help="Optional repo name override for --local-diff / --git-range")
+    ap.add_argument("--title", help="Optional override title")
+    ap.add_argument("--pr-number", type=int, default=0, help="Optional PR number for --local-diff")
+    ap.add_argument(
+        "--perspective",
+        choices=["auto", "peer", "self"],
+        default="auto",
+        help="Review perspective: auto (compare PR author vs GitHub user), peer, or self",
+    )
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--pretty", action="store_true", help="Pretty-print JSON with indent=2 (compact by default)")
+    ap.add_argument("--out", help="Write slice JSON to file (default: stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    from core import delta_tracker as dt_mod
+    from core import profile_loader as pl
+
+    args = parse_args(argv)
+    local_repo_path = Path(args.repo_path).expanduser().resolve() if args.repo_path else (Path.cwd() if (args.git_range or args.staged) else None)
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile,
+        pr_refs=args.prs or (),
+        cwd=local_repo_path,
+    )
+    default_owner = str(rules.get("owner") or "")
+    repo_label = args.repo or "repo"
+
+    entries: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]] = []
+    if args.local_diff:
+        diff_path = Path(args.local_diff)
+        if not diff_path.is_file():
+            raise rk.ReviewKitError(f"local diff file not found: {diff_path}")
+        diff_text = diff_path.read_text(encoding="utf-8", errors="replace")
+        files = split_unified_diff(diff_text)
+        pr_meta = {
+            "owner": default_owner,
+            "repo": repo_label,
+            "number": args.pr_number,
+            "id": f"{repo_label}#{args.pr_number}" if args.pr_number else f"{repo_label}#local",
+            "title": args.title or f"Local diff ({diff_path.name})",
+            "body": "",
+            "author": "local",
+            "base": "main",
+            "head": "local",
+            "sha": "",
+            "url": rk.pr_url(default_owner, repo_label, args.pr_number) if args.pr_number else "",
+            "draft": False,
+            "state": "open",
+            "mergeable_state": "unknown",
+            "jira_keys": rk.extract_jira_keys(args.title or diff_path.name, profile=rules),
+        }
+        entries.append((pr_meta, files))
+    elif args.git_range or args.staged:
+        assert local_repo_path is not None
+        entries.append(
+            fetch_local_git_diff_entry(
+                local_repo_path,
+                git_range=args.git_range,
+                staged=args.staged,
+                repo_override=args.repo or None,
+                title=args.title,
+                rules=rules,
+            )
+        )
+    elif args.prs:
+        parsed_refs = [rk.parse_pr_ref(ref, default_owner=default_owner) for ref in args.prs]
+        if len(parsed_refs) == 1:
+            o, r, n = parsed_refs[0]
+            entries.append(fetch_pr_with_files(o, r, n, rules=rules))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(parsed_refs))) as pool:
+                futs = [pool.submit(fetch_pr_with_files, o, r, n, rules=rules) for o, r, n in parsed_refs]
+                for fut in futs:
+                    entries.append(fut.result())
+    else:
+        raise rk.ReviewKitError("provide --prs <url...>, --local-diff <path>, --git-range <rev1..rev2>, or --staged")
+
+    is_offline = bool(args.local_diff or args.git_range or args.staged)
+    result = slice_entries(
+        entries,
+        rules,
+        perspective=args.perspective,
+        reviewer_login="" if is_offline else None,
+    )
+    if args.title:
+        result["title"] = args.title
+
+    prev_rev_path: Optional[Path] = Path(args.since_run).expanduser() if args.since_run else None
+    if prev_rev_path is None and args.auto_since:
+        excl = Path(args.out).resolve().parent if args.out else None
+        prev_rev_path = dt_mod.find_previous_review(
+            result.get("prs") or [],
+            pl.get_state_dir(),
+            exclude_run_dir=excl,
+        )
+    if prev_rev_path is not None:
+        result["delta_context"] = dt_mod.build_delta_context(
+            prev_rev_path,
+            result.get("prs") or [],
+            repo_path=local_repo_path,
+            enable_remote_compare=not is_offline,
+        )
+
+    out_text = (
+        json.dumps(result, ensure_ascii=False, indent=2)
+        if args.pretty
+        else json.dumps(result, ensure_ascii=False, separators=(",", ":"))
+    )
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+        st = result["stats"]
+        print(
+            f"slice written: {out_path} ({st['logic_files']} logic files / {st['real_loc']} real LOC; "
+            f"{st['generated_files']} generated files / {st['generated_loc']} LOC stripped; "
+            f"{len(result['reading_tour'])} reading stops, ~{st['est_review_minutes']} min)"
+        )
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
