@@ -267,3 +267,311 @@ class ProbeContext:
                 "PROVEN" if rec["confidence"] >= 85 else ("LIKELY" if rec["confidence"] >= 65 else "NEEDS_HUMAN_CHECK")
             )
         self.findings.append(rec)
+
+
+def detect_active_stacks(slice_data: Dict[str, Any], profile: Dict[str, Any]) -> Set[str]:
+    """Determine which stack packs should run for this slice and profile."""
+    declared = [str(s).strip().lower() for s in (profile.get("stacks") or ["auto"]) if str(s).strip()]
+    active: Set[str] = {"universal"}
+    sec_cfg = profile.get("security") or {}
+    if sec_cfg.get("enabled", True) is not False:
+        active.add("security")
+    auto_mode = "auto" in declared or not declared
+    for s in declared:
+        if s != "auto":
+            active.add(s)
+
+    if not auto_mode:
+        return active
+
+    logic_files = slice_data.get("logic_files") or slice_data.get("files") or []
+    proto_cfg = (profile.get("stacks_config") or {}).get("proto_grpc") or {}
+    has_proto_module = bool(proto_cfg.get("proto_module"))
+
+    for lf in logic_files:
+        fname = str(lf.get("filename") or "").lower()
+        lid = str(lf.get("layer_id") or "")
+        if fname.endswith(".go"):
+            active.add("go")
+        if fname.endswith((".ts", ".tsx", ".js", ".jsx")):
+            active.add("ts_react")
+        if fname.endswith(".py"):
+            active.add("python")
+        if fname.endswith(".sql") or lid in ("L0", "L4"):
+            active.add("sql")
+        if fname.endswith(".proto") or (fname.endswith("go.mod") and has_proto_module):
+            active.add("proto_grpc")
+        if fname.endswith((".graphql", ".graphqls", ".gql")):
+            active.add("graphql")
+        if (
+            lid == "L2"
+            or Path(fname).name.startswith("dockerfile")
+            or fname.endswith((".tf", ".tfvars"))
+            or ".github/workflows/" in fname
+            or any(seg in fname for seg in ("/helm/", "/k8s/", "/kubernetes/", "/charts/", "docker-compose"))
+            or fname.startswith(("helm/", "k8s/", "kubernetes/", "charts/", "deploy/charts/"))
+        ):
+            active.add("infra")
+        if fname.endswith((".ts", ".tsx", ".js", ".jsx")):
+            patch = str(lf.get("patch") or lf.get("patch_preview") or "")
+            if not patch and lf.get("hunks"):
+                patch = "\n".join(a.get("text", "") for h in lf["hunks"] for a in h.get("added", []))
+            if re.search(r"\b(use[A-Za-z0-9_]*Mutation|use[A-Za-z0-9_]*Query|reexecute[A-Za-z0-9_]*|refetch)\s*\(", patch):
+                active.add("graphql")
+    return active
+
+
+IMPORT_LINE_PATTERNS = (
+    re.compile(r"""\b(?:import|export)\s+[^;\n]*?\bfrom\s+['"]([^'"]+)['"]"""),
+    re.compile(r"""\b(?:import|require)\s*\(\s*['"]([^'"]+)['"]\s*\)"""),
+    re.compile(r"""^\s*import\s+['"]([^'"]+)['"]"""),
+    re.compile(r"""^\s*(?:[A-Za-z0-9_.]+\s+)?["](?!https?://)([^"\s]+/[^"\s]+)["]\s*(?://.*)?$"""),
+    re.compile(r"""^\s*from\s+([A-Za-z0-9_.]+)\s+import\b"""),
+    re.compile(r"""^\s*import\s+([A-Za-z0-9_.]+)\b"""),
+)
+
+
+def extract_import_targets(line: str) -> List[str]:
+    """Extract imported module/package paths from a JS/TS, Go, or Python source line."""
+    found: List[str] = []
+    for rx in IMPORT_LINE_PATTERNS:
+        for m in rx.finditer(line):
+            val = str(m.group(1) or "").strip()
+            if val and val not in found:
+                found.append(val)
+    return found
+
+
+def _import_matches_spec(imp: str, spec: str) -> bool:
+    """Match an imported path against a substring, glob, or `re:<regex>` spec."""
+    s = str(spec or "").strip()
+    if not s:
+        return False
+    if s.startswith("re:"):
+        return bool(re.search(s[3:], imp))
+    if any(ch in s for ch in ("*", "?", "[")):
+        return fnmatch.fnmatch(imp, s)
+    return imp == s or imp.startswith(s + "/") or (f"/{s}/" in imp) or imp.endswith(f"/{s}") or (s in imp)
+
+
+def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
+    """Execute zero-code declarative JSON rules in `profile.custom_rules[]`.
+
+    Supports 4 modes:
+      - `forbid` (default): flag added lines matching `pattern`
+      - `require_in_file`: when added line matches `trigger_pattern`, require `must_contain_pattern`
+        in the file's added hunks (or on disk when local clone exists)
+      - `import_boundary`: enforce `forbidden_imports[]` or `allowed_imports[]` on added imports
+      - `naming`: enforce `filename_regex` on newly added files (or all touched if `include_existing`)
+    """
+    custom_rules = ctx.profile.get("custom_rules") or []
+    if not custom_rules:
+        return
+    for rule in custom_rules:
+        if not isinstance(rule, dict):
+            continue
+        rtrack = str(rule.get("track") or "quality").strip().lower()
+        if rtrack != track:
+            continue
+        mode = str(rule.get("mode") or "forbid").strip().lower()
+        file_glob = str(rule.get("file_glob") or "")
+        file_regex = str(rule.get("file_regex") or "")
+        file_rx = re.compile(file_regex) if file_regex else None
+        repo_filter = [str(r).lower() for r in (rule.get("repos") or [])]
+        allow_layers = set(rule.get("layer_ids") or [])
+        exclude_layers = set(rule.get("exclude_layers") or ["L7", "L8"])
+        skip_comments = bool(rule.get("skip_comments", True))
+        ex_pat = str(rule.get("exclude_pattern") or "")
+        ex_rx = re.compile(ex_pat) if ex_pat else None
+
+        # Precompile mode-specific regexes once per rule instead of per file
+        fn_rx = re.compile(str(rule.get("filename_regex") or "")) if (mode == "naming" and rule.get("filename_regex")) else None
+        trig_rx = re.compile(str(rule.get("trigger_pattern") or "")) if (mode == "require_in_file" and rule.get("trigger_pattern")) else None
+        must_rx = re.compile(str(rule.get("must_contain_pattern") or "")) if (mode == "require_in_file" and rule.get("must_contain_pattern")) else None
+        forbid_rx = re.compile(str(rule.get("pattern") or "")) if (mode == "forbid" and rule.get("pattern")) else None
+        req_abs_pat = str(rule.get("require_absence_in_file") or "")
+        req_absence_rx = re.compile(req_abs_pat) if (mode == "forbid" and req_abs_pat) else None
+        allow_tokens = set(rule.get("allow_capture_tokens") or [])
+        forb_specs = [str(x) for x in (rule.get("forbidden_imports") or []) if str(x).strip()]
+        allow_specs = [str(x) for x in (rule.get("allowed_imports") or []) if str(x).strip()]
+
+        def _emit(fentry: Dict[str, Any], line_no: int, snippet: str, captured: str) -> None:
+            title = str(rule.get("title") or rule.get("id")).replace("{match}", captured)
+            why = str(rule.get("why") or "Violates project custom rule.").replace("{match}", captured)
+            action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
+            draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
+            ctx.add_finding(
+                severity=str(rule.get("severity") or "MEDIUM").upper(),
+                pass_name=str(rule.get("pass_name") or "Project Conventions"),
+                rule_id=str(rule["id"]),
+                category=str(rule.get("category") or "QUALITY").upper(),
+                evidence_tier=str(rule.get("evidence_tier") or "T3"),
+                confidence=int(rule.get("confidence", 90)),
+                repo=str(fentry.get("repo") or ""),
+                filename=str(fentry.get("filename") or ""),
+                line=int(line_no or 1),
+                pr_id=str(fentry.get("pr_id") or ""),
+                title=title,
+                why=why,
+                action=action,
+                snippet=snippet,
+                draft_comment=draft,
+            )
+
+        for fentry in ctx.logic_files:
+            lid = str(fentry.get("layer_id") or "")
+            if allow_layers and lid not in allow_layers:
+                continue
+            if not allow_layers and lid in exclude_layers:
+                continue
+            repo = str(fentry.get("repo") or "")
+            if repo_filter and repo.lower() not in repo_filter:
+                continue
+            fname = str(fentry.get("filename") or "")
+            if file_glob and not match_file_glob(fname, file_glob):
+                continue
+            if file_rx and not file_rx.search(fname):
+                continue
+
+            # Mode 4: naming convention on newly added files (or all if include_existing=True)
+            if mode == "naming":
+                if fn_rx is None:
+                    continue
+                include_existing = bool(rule.get("include_existing", False))
+                status = str(fentry.get("status") or "modified").lower()
+                if not include_existing and status != "added":
+                    continue
+                target_str = fname if bool(rule.get("match_full_path", False)) else Path(fname).name
+                if not fn_rx.search(target_str):
+                    hunks = ctx.get_file_hunks(fentry)
+                    first_ln = int(hunks[0]["added"][0]["line"]) if (hunks and hunks[0].get("added")) else 1
+                    snip = ctx.slice_hunk_snippet(hunks[0], first_ln) if hunks else f"+ {fname}"
+                    _emit(fentry, first_ln, snip, target_str)
+                continue
+
+            hunks = ctx.get_file_hunks(fentry)
+            if not hunks:
+                continue
+
+            # Mode 2: positive house-pattern requirement (`require_in_file`)
+            if mode == "require_in_file":
+                if trig_rx is None or must_rx is None:
+                    continue
+                all_added = "\n".join(str(a.get("text") or "") for h in hunks for a in h.get("added", []))
+                if must_rx.search(all_added):
+                    continue
+                # Check full file on disk if local repo is available (avoids FPs when required pattern is outside hunk)
+                if bool(rule.get("check_disk_file", True)):
+                    rpath = ctx.resolve_repo_path(repo)
+                    if rpath is not None:
+                        fpath = rpath / fname
+                        try:
+                            if fpath.is_file() and fpath.stat().st_size <= 256_000:
+                                if must_rx.search(fpath.read_text(encoding="utf-8", errors="replace")):
+                                    continue
+                        except OSError:
+                            pass
+                matched_req = False
+                for h in hunks:
+                    for a in h.get("added", []):
+                        txt = str(a.get("text") or "")
+                        stripped = txt.strip()
+                        if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                            continue
+                        if ex_rx and ex_rx.search(txt):
+                            continue
+                        m = trig_rx.search(txt)
+                        if m:
+                            cap = str(m.group(1) if m.lastindex else m.group(0))[:80]
+                            _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), cap)
+                            matched_req = True
+                            break
+                    if matched_req:
+                        break
+                continue
+
+            # Mode 3: architectural layering guard (`import_boundary`)
+            if mode == "import_boundary":
+                if not forb_specs and not allow_specs:
+                    continue
+                matched_imp = False
+                for h in hunks:
+                    for a in h.get("added", []):
+                        txt = str(a.get("text") or "")
+                        stripped = txt.strip()
+                        if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                            continue
+                        if ex_rx and ex_rx.search(txt):
+                            continue
+                        for imp in extract_import_targets(txt):
+                            violated = False
+                            if forb_specs and any(_import_matches_spec(imp, sp) for sp in forb_specs):
+                                violated = True
+                            elif allow_specs and not any(_import_matches_spec(imp, sp) for sp in allow_specs):
+                                violated = True
+                            if violated:
+                                _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), imp)
+                                matched_imp = True
+                                break
+                        if matched_imp:
+                            break
+                    if matched_imp:
+                        break
+                continue
+
+            # Mode 1: classic `forbid` regex rule
+            if forbid_rx is None:
+                continue
+            if req_absence_rx:
+                all_added = "\n".join(str(a.get("text") or "") for h in hunks for a in h.get("added", []))
+                if req_absence_rx.search(all_added):
+                    continue
+
+            matched = False
+            for h in hunks:
+                for a in h.get("added", []):
+                    txt = str(a.get("text") or "")
+                    stripped = txt.strip()
+                    if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                        continue
+                    if ex_rx and ex_rx.search(txt):
+                        continue
+                    m = forbid_rx.search(txt)
+                    if not m:
+                        continue
+                    captured = ""
+                    if allow_tokens:
+                        raw_grp = (m.group(1) if m.lastindex else "") or str(rule.get("default_capture") or "")
+                        disallowed = [
+                            tok.strip()
+                            for tok in raw_grp.split(",")
+                            if tok.strip() and tok.strip() not in allow_tokens
+                        ]
+                        if not disallowed:
+                            continue
+                        captured = ", ".join(disallowed)
+                    elif m.lastindex:
+                        captured = str(m.group(1) or "")
+                    _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), captured)
+                    matched = True
+                    break
+                if matched:
+                    break
+
+
+def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> None:
+    """Dynamically load and execute optional Python `custom_probes[]` listed by the active profile."""
+    for idx, probe_path_str in enumerate(ctx.profile.get("custom_probes") or []):
+        pp = Path(str(probe_path_str))
+        if not pp.is_file():
+            continue
+        mod_name = f"rk_project_probe_{idx}_{pp.stem}"
+        spec = importlib.util.spec_from_file_location(mod_name, pp)
+        if not spec or not spec.loader:
+            continue
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        fn_name = "run_project_probes" if track == "impact" else "run_project_quality_probes"
+        fn: Optional[Callable[[ProbeContext], None]] = getattr(mod, fn_name, None)
+        if callable(fn):
+            fn(ctx)
