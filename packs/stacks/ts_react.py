@@ -302,3 +302,54 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             snippet=c0["snippet"],
             draft_comment="Looks like a debug `console.log`/`debugger` was left in — can we remove it?",
         )
+
+
+def run_quality_probes(ctx: ProbeContext) -> None:
+    cfg = ctx.stack_config("ts_react")
+    if not cfg.get("check_hex_colors", True):
+        return
+
+    for fentry in ctx.logic_files:
+        lid = str(fentry.get("layer_id") or "")
+        if lid in ("L7", "L8"):
+            continue
+        fname = str(fentry.get("filename") or "")
+        if not fname.lower().endswith(TS_JS_EXTS):
+            continue
+        if re.search(r"(theme|token|palette|colors)\.(ts|tsx|js|jsx)$", fname, re.IGNORECASE):
+            continue
+        if re.search(r"\.(test|spec)\.(ts|tsx|js|jsx)$", fname):
+            continue
+
+        hex_hits: List[Tuple[int, str, Dict]] = []
+        for h in ctx.get_file_hunks(fentry):
+            for a in h.get("added", []):
+                t = str(a["text"])
+                if t.strip().startswith("//"):
+                    continue
+                m = FE_HEX_COLOR_RE.search(t)
+                if m and (
+                    len(m.group(0)) >= 8
+                    or re.search(r"\b(color|background|bg|border|fill|stroke|sx|style|shadow)\b", t, re.IGNORECASE)
+                ):
+                    hex_hits.append((int(a["line"]), t, h))
+        if hex_hits:
+            ln0, _, h0 = hex_hits[0]
+            ctx.add_finding(
+                rule_id="QUAL-FE-HARDCODED-STYLE",
+                severity="LOW",
+                category="QUALITY",
+                pass_name="Quality & Standards (FE)",
+                evidence_tier="T2",
+                confidence=76,
+                verification_status="LIKELY",
+                repo=str(fentry.get("repo") or ""),
+                filename=fname,
+                line=ln0,
+                pr_id=str(fentry.get("pr_id") or ""),
+                title=f"Hardcode mã màu hex ({len(hex_hits)} vị trí) thay vì dùng design/theme tokens",
+                why="Dùng theme tokens giúp hỗ trợ dark mode và giữ đồng bộ design system.",
+                action="Thay các mã màu `#...` bằng theme token tương ứng.",
+                draft_comment="Prefer theme/design tokens over hardcoded hex colors so themes stay consistent.",
+                snippet=ctx.slice_hunk_snippet(h0, ln0),
+            )
