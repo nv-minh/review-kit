@@ -126,3 +126,139 @@ def run_impact_probes(ctx: ProbeContext) -> None:
                         break
             if found_no_timeout:
                 break
+
+
+def run_quality_probes(ctx: ProbeContext) -> None:
+    for fentry in ctx.logic_files:
+        lid = str(fentry.get("layer_id") or "")
+        if lid in ("L7", "L8"):
+            continue
+        fname = str(fentry.get("filename") or "")
+        if not fname.lower().endswith(".py"):
+            continue
+
+        hunks = ctx.get_file_hunks(fentry)
+        repo = str(fentry.get("repo") or "")
+        pr_id = str(fentry.get("pr_id") or "")
+
+        for h in hunks:
+            for a in h.get("added", []):
+                txt = str(a["text"])
+                if txt.strip().startswith("#"):
+                    continue
+                if PY_BARE_EXCEPT_RE.match(txt):
+                    ctx.add_finding(
+                        rule_id="QUAL-PY-BARE-EXCEPT",
+                        severity="MEDIUM",
+                        category="QUALITY",
+                        pass_name="Quality & Standards (Python)",
+                        evidence_tier="T3",
+                        confidence=90,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=int(a["line"]),
+                        pr_id=pr_id,
+                        title="Bare `except:` catches SystemExit & KeyboardInterrupt",
+                        why="Bare `except:` swallows unexpected system exceptions and hides real bugs.",
+                        action="Catch specific exception types (or at minimum `except Exception:`).",
+                        draft_comment="Avoid bare `except:` here — catch a specific exception type (or `except Exception:`).",
+                        snippet=ctx.slice_hunk_snippet(h, int(a["line"])),
+                    )
+                    break
+
+        for h in hunks:
+            for a in h.get("added", []):
+                txt = str(a["text"])
+                if txt.strip().startswith("#"):
+                    continue
+                if PY_MUTABLE_DEFAULT_RE.match(txt):
+                    ctx.add_finding(
+                        rule_id="QUAL-PY-MUTABLE-DEFAULT",
+                        severity="HIGH",
+                        category="CORRECTNESS",
+                        pass_name="Quality & Standards (Python)",
+                        evidence_tier="T4",
+                        confidence=95,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=int(a["line"]),
+                        pr_id=pr_id,
+                        title="Mutable default argument (`[]`/`{}`/`set()`) in Python function definition",
+                        why="Mutable defaults are evaluated once at import time and shared across every call, causing subtle cross-request state leaks.",
+                        action="Default to `None` and initialize inside the function body.",
+                        draft_comment="Mutable default arguments are shared across calls in Python — let's default to `None` and initialize inside the function.",
+                        snippet=ctx.slice_hunk_snippet(h, int(a["line"])),
+                    )
+                    break
+
+        for h in hunks:
+            for a in h.get("added", []):
+                txt = str(a["text"])
+                if txt.strip().startswith("#"):
+                    continue
+                if PY_DEBUGGER_RE.search(txt):
+                    ctx.add_finding(
+                        rule_id="QUAL-PY-DEBUGGER",
+                        severity="HIGH",
+                        category="QUALITY",
+                        pass_name="Quality & Standards (Python)",
+                        evidence_tier="T4",
+                        confidence=96,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=int(a["line"]),
+                        pr_id=pr_id,
+                        title="Interactive debugger (`breakpoint()` / `pdb`) left in production code",
+                        why="Leftover debugger calls halt production workers or CI runs.",
+                        action="Remove `breakpoint()` / `pdb.set_trace()` before merging.",
+                        draft_comment="Looks like a debug `breakpoint()`/`pdb` call was left in — please remove it before merge.",
+                        snippet=ctx.slice_hunk_snippet(h, int(a["line"])),
+                    )
+                    break
+
+        # PY-SILENT-EXCEPT-PASS: `except ...:` immediately followed by uncommented `pass`
+        found_silent = False
+        for h in hunks:
+            added_list = list(h.get("added", []))
+            for idx_a, a in enumerate(added_list):
+                txt = str(a["text"])
+                m = PY_EXCEPT_HEADER_RE.match(txt)
+                if not m:
+                    continue
+                if PY_BARE_EXCEPT_RE.match(txt):
+                    continue  # already flagged by QUAL-PY-BARE-EXCEPT
+                base_indent = len(m.group(1))
+                for nxt in added_list[idx_a + 1 : idx_a + 3]:
+                    ntxt = str(nxt["text"])
+                    if not ntxt.strip():
+                        continue
+                    nindent = len(ntxt) - len(ntxt.lstrip(" "))
+                    if nindent > base_indent and ntxt.strip() == "pass":
+                        ln = int(a["line"])
+                        ctx.add_finding(
+                            rule_id="PY-SILENT-EXCEPT-PASS",
+                            severity="MEDIUM",
+                            category="CORRECTNESS",
+                            pass_name="Quality & Standards (Python)",
+                            evidence_tier="T3",
+                            confidence=88,
+                            verification_status="PROVEN",
+                            repo=repo,
+                            filename=fname,
+                            line=ln,
+                            pr_id=pr_id,
+                            title="Silent `except ...: pass` swallows exception without logging or rationale",
+                            why="Swallowing exceptions silently hides runtime failures and makes production incidents hard to diagnose.",
+                            action="Log the exception, handle it explicitly, or add an inline comment explaining why ignoring it is safe.",
+                            draft_comment="This `except ...: pass` silently ignores the error — can we log it or add a short comment explaining why it is safe to ignore?",
+                            snippet=ctx.slice_hunk_snippet(h, ln),
+                        )
+                        found_silent = True
+                    break
+                if found_silent:
+                    break
+            if found_silent:
+                break
