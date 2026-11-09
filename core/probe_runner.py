@@ -230,3 +230,267 @@ def _build_generic_architecture_flow(
             ),
         },
     ]
+
+
+def run_probes(
+    slice_data: Dict[str, Any],
+    rules: Dict[str, Any],
+    *,
+    workspace_root: Optional[Path] = None,
+    fm_home: Optional[Path] = None,
+    enable_local_repo_grep: bool = True,
+) -> Dict[str, Any]:
+    """Run all active impact probes (universal + stack packs + declarative + project plugins)."""
+    ws = workspace_root or fm_home
+    ctx = ProbeContext(
+        slice_data=slice_data,
+        profile=rules,
+        workspace_root=ws,
+        enable_local_repo_grep=enable_local_repo_grep,
+        id_prefix="P",
+    )
+
+    active_stacks = detect_active_stacks(slice_data, rules)
+    for sname, mod in STACK_MODULES.items():
+        if sname in active_stacks and hasattr(mod, "run_impact_probes"):
+            mod.run_impact_probes(ctx)
+
+    run_declarative_rules(ctx, track="impact")
+    run_project_probe_plugins(ctx, track="impact")
+    _trace_cross_repo_consumers(ctx)
+
+    # Topology-driven downstream deploy/infra reminders (when PR touches a trigger layer)
+    existing_platform_targets = {
+        str(pc.get("repo") or pc.get("target_repo") or "").lower()
+        for pc in ctx.platform_checks
+        if isinstance(pc, dict)
+    }
+    touched_repo_layers: Dict[str, Set[str]] = defaultdict(set)
+    for lf in ctx.logic_files:
+        lid = str(lf.get("layer_id") or "")
+        rname = str(lf.get("repo") or "")
+        if rname and lid and lid not in ("L7", "L8"):
+            touched_repo_layers[rname].add(lid)
+    for src_repo, lids in touched_repo_layers.items():
+        for lid in sorted(lids):
+            for edge in pl.get_downstream_repos(
+                ctx.profile,
+                src_repo,
+                layer_id=lid,
+                kinds=("deploy_helm", "deploy_terraform", "ci_trigger"),
+            ):
+                down = str(edge.get("from") or "").strip()
+                if not down or down.lower() in existing_platform_targets:
+                    continue
+                existing_platform_targets.add(down.lower())
+                ekind = str(edge.get("kind") or "deploy")
+                ctx.platform_checks.append(
+                    {
+                        "plane": f"deploy/{ekind}",
+                        "repo": down,
+                        "source_repo": src_repo,
+                        "layer_id": lid,
+                        "kind": ekind,
+                        "status": "CHECK_DOWNSTREAM",
+                        "detail": (
+                            f"{src_repo} touched {lid}; verify downstream {ekind} "
+                            f"in {down} ({edge.get('mechanism') or 'topology edge'})."
+                        ),
+                        "evidence": list(edge.get("evidence") or [])[:2],
+                    }
+                )
+
+    ctx.findings.sort(
+        key=lambda x: (
+            rk.SEVERITY_RANK.get(x["severity"], 9),
+            x["repo"],
+            x["file"],
+            int(x.get("line", 0)),
+        )
+    )
+
+    stats = slice_data.get("stats", {})
+    layer_counts = stats.get("layer_file_counts", {})
+    prod_loc = int(stats.get("prod_loc", stats.get("real_loc", 0)))
+    test_loc = int(stats.get("test_loc", 0))
+    non_test_files = max(0, int(stats.get("logic_files", 0)) - int(layer_counts.get("L7", 0)))
+
+    blast_score = min(
+        100,
+        len(ctx.cross_repo_consumers) * 18
+        + layer_counts.get("L1", 0) * 18
+        + layer_counts.get("L0", 0) * 28
+        + min(25, non_test_files * 2),
+    )
+    cross_repo_score = min(
+        100,
+        (stats.get("pr_count", 1) - 1) * 25
+        + len(ctx.platform_checks) * 25
+        + (25 if layer_counts.get("L0", 0) else 0)
+        + (15 if layer_counts.get("L1", 0) else 0),
+    )
+    stub_missing = sum(
+        1 for p in ctx.sql_stub_pairs if p.get("parity_status") == "stub_not_updated"
+    )
+    def _is_data_risk_finding(f: Dict[str, Any]) -> bool:
+        rid = str(f.get("rule_id") or "").upper()
+        cat = str(f.get("category") or "").upper()
+        if rid in ("MINT-L4", "MINT-L5", "REV-LIKE-ESCAPE", "REV-PAGINATION", "REV-SQL-DESTRUCTIVE"):
+            return True
+        if rid.startswith(("REV-SQL-", "REV-PLATFORM-", "PROTO-PIN-")):
+            return True
+        return cat == "SECURITY"
+
+    data_risk_score = min(
+        100,
+        (35 if ctx.requires_variant_matrix else 0)
+        + stub_missing * 25
+        + min(15, len(ctx.sql_stub_pairs) * 5)
+        + sum(
+            25 if f["severity"] in ("BLOCKER", "CRITICAL") else 12
+            for f in ctx.findings
+            if _is_data_risk_finding(f)
+        ),
+    )
+    complexity_score = min(
+        100,
+        int(prod_loc / 22)
+        + sum(18 if f["severity"] in ("BLOCKER", "CRITICAL") else 6 for f in ctx.findings),
+    )
+
+    def _risk_band(score: int) -> str:
+        if score >= 75:
+            return "HIGH_RISK"
+        if score >= 45:
+            return "ELEVATED"
+        if score >= 20:
+            return "MODERATE"
+        return "LOW"
+
+    platform_names = [
+        str(p.get("name"))
+        for p in (rules.get("platform_repos") or [])
+        if isinstance(p, dict) and p.get("name")
+    ]
+    platform_hint = f" ({' / '.join(platform_names[:2])})" if platform_names else ""
+
+    impact_vector = [
+        {
+            "id": "blast_radius",
+            "label": "Blast Radius (Callers & Consumers)",
+            "score": blast_score,
+            "level": _risk_band(blast_score),
+            "detail": f"{len(ctx.cross_repo_consumers)} cross-repo consumer(s); {non_test_files} prod file(s)",
+        },
+        {
+            "id": "cross_repo",
+            "label": "Cross-Repo & Platform Ripple",
+            "score": cross_repo_score,
+            "level": _risk_band(cross_repo_score),
+            "detail": f"{stats.get('pr_count', 1)} PR(s); {len(ctx.platform_checks)} platform check(s){platform_hint}",
+        },
+        {
+            "id": "data_risk",
+            "label": "Data & Business Rule Risk",
+            "score": data_risk_score,
+            "level": _risk_band(data_risk_score),
+            "detail": (
+                f"Variant Matrix REQUIRED ({len(ctx.variant_triggers)} file trigger(s)); {len(ctx.sql_stub_pairs)} SQL/stub pair(s)"
+                if ctx.requires_variant_matrix
+                else f"No data-variant trigger detected; {len(ctx.sql_stub_pairs)} SQL/stub pair(s)"
+            ),
+        },
+        {
+            "id": "cognitive_load",
+            "label": "Production Diff Complexity",
+            "score": complexity_score,
+            "level": _risk_band(complexity_score),
+            "detail": f"{prod_loc} prod LOC (+{test_loc} test, {stats.get('generated_loc', 0)} gen stripped) · ~{stats.get('est_review_minutes', 0)}m",
+        },
+    ]
+
+    flow_builder = ctx.extra_signals.get("architecture_flow_builder")
+    if callable(flow_builder):
+        flow_nodes = flow_builder(slice_data, ctx.findings, ctx.platform_checks)
+    else:
+        flow_nodes = _build_generic_architecture_flow(slice_data, ctx.findings, ctx.platform_checks)
+
+    variant_matrix = list(ctx.extra_signals.get("variant_matrix") or [])
+
+    # Build PR-focused workspace topology slice (touched repos + 1-hop neighbors) for Cockpit SVG
+    raw_edges = [
+        e for e in ((rules.get("topology") or {}).get("edges") or [])
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    ]
+    touched_repos = {
+        str(p.get("repo") or "").strip().lower()
+        for p in (slice_data.get("prs") or [])
+        if isinstance(p, dict) and p.get("repo")
+    }
+    topo_edges_out: List[Dict[str, Any]] = []
+    topo_node_names: Set[str] = set()
+    for e in raw_edges:
+        ef = str(e.get("from") or "").strip()
+        et = str(e.get("to") or "").strip()
+        if not touched_repos or ef.lower() in touched_repos or et.lower() in touched_repos:
+            topo_edges_out.append(
+                {
+                    "from": ef,
+                    "to": et,
+                    "kind": str(e.get("kind") or "other"),
+                    "mechanism": str(e.get("mechanism") or "")[:120],
+                    "trigger_layers": list(e.get("trigger_layers") or []),
+                    "touched": ef.lower() in touched_repos or et.lower() in touched_repos,
+                }
+            )
+            topo_node_names.add(ef)
+            topo_node_names.add(et)
+    repos_by_name = {
+        str(r.get("name") or "").strip(): r
+        for r in (rules.get("repos") or [])
+        if isinstance(r, dict) and r.get("name")
+    }
+    order_map, _ = pl.compute_topological_stack_order(rules.get("repos") or [], raw_edges)
+    topo_nodes_out: List[Dict[str, Any]] = []
+    for nname in sorted(
+        topo_node_names,
+        key=lambda x: (order_map.get(x, 99), x.lower()),
+    ):
+        rmeta = repos_by_name.get(nname) or {}
+        r_sevs = [
+            f["severity"]
+            for f in ctx.findings
+            if str(f.get("repo") or "").strip().lower() == nname.lower()
+        ]
+        topo_nodes_out.append(
+            {
+                "name": nname,
+                "role": str(rmeta.get("role") or "repo"),
+                "stack_order": int(order_map.get(nname, rmeta.get("stack_order") or 99)),
+                "touched": nname.lower() in touched_repos,
+                "severity": rk.severity_max(r_sevs) if r_sevs else "CLEAN",
+            }
+        )
+    workspace_topology = (
+        {"nodes": topo_nodes_out, "edges": topo_edges_out}
+        if topo_edges_out
+        else {}
+    )
+
+    return {
+        "schema": "review-kit.impact-probe.v1",
+        "review_id": slice_data["review_id"],
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "profile_id": str(rules.get("id") or "default"),
+        "active_stacks": sorted(active_stacks),
+        "findings": ctx.findings,
+        "impact_vector": impact_vector,
+        "architecture_flow": flow_nodes,
+        "requires_variant_matrix": ctx.requires_variant_matrix,
+        "variant_triggers": ctx.variant_triggers,
+        "variant_matrix": variant_matrix,
+        "sql_stub_pairs": ctx.sql_stub_pairs,
+        "platform_checks": ctx.platform_checks,
+        "cross_repo_consumers": ctx.cross_repo_consumers,
+        "workspace_topology": workspace_topology,
+    }
