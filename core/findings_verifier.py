@@ -709,3 +709,184 @@ def build_baseline_ticket_brief(
         "reviewer_questions": reviewer_questions,
         "context_lineage": lineage,
     }
+
+
+def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Overlay LLM-authored `review-kit.brief.v1` onto deterministic baseline while preserving verified lineage."""
+    if not isinstance(llm_brief, dict):
+        return baseline
+    merged = dict(baseline)
+    for top_k in ("ticket_key", "ticket_title", "ticket_url", "one_liner"):
+        if llm_brief.get(top_k):
+            merged[top_k] = llm_brief[top_k]
+    if llm_brief.get("epic"):
+        merged["epic"] = llm_brief["epic"]
+    if llm_brief.get("screens"):
+        merged["screens"] = list(dict.fromkeys(list(merged.get("screens") or []) + list(llm_brief["screens"])))
+
+    if isinstance(llm_brief.get("biz_summary"), dict):
+        bz = dict(baseline.get("biz_summary") or {})
+        base_fgs = list(bz.get("ui_figma_highlights") or [])
+        for k, v in llm_brief["biz_summary"].items():
+            if v:
+                bz[k] = v
+        # Merge Figma highlights per (node, url) so LLM enrichment NEVER drops verified local screenshot_path
+        llm_fgs = llm_brief["biz_summary"].get("ui_figma_highlights")
+        if llm_fgs and base_fgs:
+            base_by_node = {
+                (str(x.get("node") or "").replace("-", ":"), str(x.get("url") or "")): x
+                for x in base_fgs if isinstance(x, dict)
+            }
+            base_by_node_only = {
+                str(x.get("node") or "").replace("-", ":"): x
+                for x in base_fgs if isinstance(x, dict) and x.get("node")
+            }
+            merged_fgs: List[Dict[str, Any]] = []
+            for fg in llm_fgs:
+                if not isinstance(fg, dict):
+                    continue
+                n_norm = str(fg.get("node") or "").replace("-", ":")
+                b_match = base_by_node.get((n_norm, str(fg.get("url") or ""))) or base_by_node_only.get(n_norm)
+                if b_match:
+                    item = dict(b_match)
+                    for fk, fv in fg.items():
+                        if fv not in (None, "", []):
+                            item[fk] = fv
+                    merged_fgs.append(item)
+                else:
+                    merged_fgs.append(fg)
+            bz["ui_figma_highlights"] = merged_fgs
+        elif not llm_fgs and base_fgs:
+            bz["ui_figma_highlights"] = base_fgs
+        merged["biz_summary"] = bz
+
+    if isinstance(llm_brief.get("tech_summary"), dict):
+        ts = dict(baseline.get("tech_summary") or {})
+        for k, v in llm_brief["tech_summary"].items():
+            if k == "author_intent_vs_diff" and isinstance(v, dict):
+                aid = dict(ts.get("author_intent_vs_diff") or {})
+                for ak, av in v.items():
+                    if av:
+                        aid[ak] = av
+                ts["author_intent_vs_diff"] = aid
+            elif v:
+                ts[k] = v
+        merged["tech_summary"] = ts
+
+    if llm_brief.get("reviewer_questions"):
+        merged["reviewer_questions"] = list(llm_brief["reviewer_questions"])
+    # Always keep deterministic context_lineage as ground truth; append any extra verified notes
+    if not merged.get("context_lineage") and llm_brief.get("context_lineage"):
+        merged["context_lineage"] = list(llm_brief["context_lineage"])
+    merged["schema"] = "review-kit.brief.v1"
+    return merged
+
+
+def render_ticket_brief_md(board: Dict[str, Any]) -> str:
+    """Render a standalone readable Markdown onboarding brief (`ticket-brief.md`) for cold reviewers."""
+    tb = board.get("ticket_brief") or {}
+    bz = tb.get("biz_summary") or {}
+    ts = tb.get("tech_summary") or {}
+    aid = ts.get("author_intent_vs_diff") or {}
+    verdict = board.get("verdict") or {}
+    sc = board.get("scorecards") or {}
+    cq = sc.get("code_quality") or {}
+    ba = sc.get("business_accuracy") or {}
+
+    lines = [
+        f"# Ticket Review Brief — {tb.get('ticket_key') or board.get('review_id', '')}",
+        "",
+        f"- **Perspective:** `{tb.get('perspective', 'self').upper()}` · **Author:** `@{tb.get('pr_author', '?')}`"
+        + (f" · **Reviewer:** `@{tb['reviewer']}`" if tb.get("reviewer") else ""),
+        f"- **Verdict:** `{verdict.get('status', '')}` — {verdict.get('headline', '')}",
+        f"- **Scorecard:** Code Quality `{cq.get('grade', 'N/A')} ({cq.get('score', '-')})` · Business Accuracy `{ba.get('grade', 'N/A')}`",
+    ]
+    if tb.get("ticket_url"):
+        lines.append(f"- **Ticket:** [{tb.get('ticket_key')} — {tb.get('ticket_title')}]({tb['ticket_url']})")
+    if tb.get("epic") and tb["epic"].get("key"):
+        ep = tb["epic"]
+        lines.append(f"- **Parent Epic:** {ep.get('key')} — {ep.get('title', '')}" + (f" ({ep['url']})" if ep.get("url") else ""))
+    if tb.get("screens"):
+        lines.append(f"- **Screens:** {', '.join(f'`{s}`' for s in tb['screens'])}")
+
+    lines.extend([
+        "",
+        "## 1. Tóm tắt Nghiệp vụ (Business Brief)",
+        "",
+        f"**Tóm gọn:** {tb.get('one_liner', '')}",
+        "",
+        f"- **Bài toán & Mục tiêu:** {bz.get('problem_and_goal', '')}",
+        f"- **Đối tượng sử dụng (Actor):** {bz.get('user_actor', '')}",
+    ])
+    if bz.get("user_flow"):
+        lines.append("- **Luồng người dùng:**")
+        for step in bz["user_flow"]:
+            lines.append(f"  - {step}")
+    if bz.get("key_business_rules"):
+        lines.append("- **Quy tắc nghiệp vụ trọng yếu:**")
+        for r in bz["key_business_rules"]:
+            if isinstance(r, dict):
+                ref = f" *(nguồn: `{r['source_ref']}`)*" if r.get("source_ref") else ""
+                lines.append(f"  - {r.get('rule', '')}{ref}")
+            else:
+                lines.append(f"  - {r}")
+    if bz.get("in_scope"):
+        lines.append("- **In-scope:** " + " · ".join(bz["in_scope"]))
+    if bz.get("out_of_scope"):
+        lines.append("- **Out-of-scope:** " + " · ".join(bz["out_of_scope"]))
+
+    if bz.get("ui_figma_highlights"):
+        lines.extend(["", "### Figma & UI States"])
+        for fg in bz["ui_figma_highlights"]:
+            st = str(fg.get("status") or "unavailable").upper()
+            lines.append(
+                f"- **[{st}] {fg.get('screen', '')}** (`node {fg.get('node', 'root')}`): "
+                f"{fg.get('labels_checked', 0)} labels, states={fg.get('states_checked') or []} — {fg.get('url', '')}"
+            )
+
+    lines.extend([
+        "",
+        "## 2. Tóm tắt Kỹ thuật (Technical Brief)",
+        "",
+        f"- **Thay đổi chính:** {ts.get('what_changed', '')}",
+    ])
+    if ts.get("data_flow"):
+        flow_str = " → ".join(f"**{d.get('step', '')}** ({d.get('detail', '')})" for d in ts["data_flow"])
+        lines.append(f"- **Data / Execution Flow:** {flow_str}")
+    if ts.get("key_surfaces"):
+        lines.append("- **Bề mặt kỹ thuật chính:**")
+        for ks in ts["key_surfaces"]:
+            lines.append(f"  - **{ks.get('kind', '')}:** {ks.get('detail', '')}")
+    if aid:
+        lines.extend([
+            "",
+            f"### Author Intent vs Diff (`{aid.get('status', 'ALIGNED')}`)",
+            f"- **PR mô tả:** {aid.get('pr_claimed', '')}",
+            f"- **Diff thực tế:** {aid.get('diff_actual', '')}",
+        ])
+        for rc in aid.get("risk_callouts") or []:
+            lines.append(f"- **Risk Callout:** {rc}")
+
+    if tb.get("reviewer_questions"):
+        lines.extend(["", "## 3. Câu hỏi cần xác nhận với Author", ""])
+        for idx, q in enumerate(tb["reviewer_questions"], start=1):
+            lines.append(f"{idx}. **[{q.get('priority', 'MEDIUM')}] {q.get('topic', '')}**")
+            if q.get("question_vi"):
+                lines.append(f"   - *Ngữ cảnh (VI):* {q['question_vi']}")
+            if q.get("draft_en"):
+                lines.append(f"   - *Draft comment (EN):* `{q['draft_en']}`")
+
+    if tb.get("context_lineage"):
+        lines.extend(["", "## 4. Nguồn tài liệu đã điều tra (Context Lineage)", ""])
+        lines.append("| Hop | Loại | Tài liệu | Cách tìm thấy | Trạng thái |")
+        lines.append("|---|---|---|---|---|")
+        for row in tb["context_lineage"]:
+            ref = row.get("ref") or ""
+            title = row.get("title") or ref
+            link_cell = f"[{title}]({ref})" if ref.startswith("http") else title
+            lines.append(
+                f"| Hop {row.get('hop', 1)} | `{row.get('source_type', '')}` | {link_cell} | {row.get('how_found', '')} | `{row.get('status', '')}` |"
+            )
+
+    lines.append("")
+    return "\n".join(lines)
