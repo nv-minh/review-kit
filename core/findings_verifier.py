@@ -890,3 +890,720 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+def verify_and_assemble(
+    *,
+    slice_data: Dict[str, Any],
+    probe_data: Dict[str, Any],
+    rules: Dict[str, Any],
+    quality_data: Optional[Dict[str, Any]] = None,
+    security_data: Optional[Dict[str, Any]] = None,
+    spec_data: Optional[Dict[str, Any]] = None,
+    lens_outputs: Sequence[Dict[str, Any]] = (),
+    judge_data: Optional[Dict[str, Any]] = None,
+    brief_data: Optional[Dict[str, Any]] = None,
+    tier: str = "auto",
+    perspective: str = "auto",
+    dismissed_path: Optional[Path] = None,
+    bot_patterns_path: Optional[Path] = None,
+    metrics_path: Optional[Path] = None,
+    previous_review_path: Optional[Path] = None,
+) -> Dict[str, Any]:
+    """Execute the 5-gate verification firewall and assemble `review-kit.board.v1`."""
+    from core import delta_tracker as dt_mod
+
+    thresholds = rules.get("quality_thresholds", {})
+    drop_conf = int(thresholds.get("confidence_drop_threshold", 50))
+    dismiss_min = int(thresholds.get("dismiss_auto_suppress_min_count", 2))
+    auto_downgrade_noisy = bool(thresholds.get("auto_downgrade_noisy_rules", False))
+    low_cap = int(rules.get("low_cap", 5))
+
+    resolved_tier = (
+        detect_review_tier(slice_data, probe_data, spec_data, rules)
+        if tier == "auto"
+        else tier
+    )
+
+    added_lines_map, suspect_gen, all_gen = _build_slice_file_index(slice_data)
+    lockfile_keys: Set[Tuple[str, str]] = {
+        (str(lk.get("repo") or ""), str(lk.get("filename") or ""))
+        for lk in (slice_data.get("lockfile_security_diffs") or [])
+        if isinstance(lk, dict) and lk.get("filename")
+    }
+    hunks_by_file = _build_hunks_index(slice_data)
+    by_fp, _ = _load_dismissed_counts(dismissed_path)
+    bot_patterns = _load_bot_patterns(bot_patterns_path)
+
+    # Read-only Tricorder rule health metrics (`metrics.json` next to `dismissed.jsonl` or explicit)
+    resolved_metrics_path = metrics_path
+    if resolved_metrics_path is None and dismissed_path is not None:
+        cand_m = dismissed_path.parent / "metrics.json"
+        if cand_m.is_file():
+            resolved_metrics_path = cand_m
+    rule_metrics_by_id: Dict[str, Dict[str, Any]] = {}
+    if resolved_metrics_path is not None and resolved_metrics_path.is_file():
+        try:
+            mdata = json.loads(resolved_metrics_path.read_text(encoding="utf-8"))
+            if isinstance(mdata, dict) and isinstance(mdata.get("by_rule"), dict):
+                rule_metrics_by_id = {
+                    str(k).upper(): v for k, v in mdata["by_rule"].items() if isinstance(v, dict)
+                }
+        except Exception:
+            rule_metrics_by_id = {}
+
+    # Gather all candidate findings
+    raw_candidates: List[Dict[str, Any]] = []
+    for f in probe_data.get("findings", []):
+        raw_candidates.append(dict(f))
+    if quality_data:
+        for f in quality_data.get("findings", []):
+            raw_candidates.append(dict(f))
+    if security_data:
+        for f in security_data.get("findings", []):
+            raw_candidates.append(dict(f))
+    for lo in lens_outputs:
+        for f in lo.get("findings", []):
+            raw_candidates.append(dict(f))
+
+    # Index judge verdicts by finding_id
+    judge_by_id: Dict[str, Dict[str, Any]] = {}
+    if judge_data:
+        for v in judge_data.get("verdicts", []):
+            fid = str(v.get("finding_id", "")).strip()
+            if fid:
+                judge_by_id[fid] = v
+
+    suppressed: List[Dict[str, Any]] = []
+    surviving: List[Dict[str, Any]] = []
+
+    def suppress(f: Dict[str, Any], reason: str, note: str = "") -> None:
+        suppressed.append(
+            {
+                "id": f.get("id", ""),
+                "rule_id": f.get("rule_id", ""),
+                "category": rk.infer_finding_category(f),
+                "severity": f.get("severity", "LOW"),
+                "repo": f.get("repo", ""),
+                "file": f.get("file", ""),
+                "line": int(f.get("line", 1) or 1),
+                "title": f.get("title", ""),
+                "drop_reason": reason,
+                "challenge_note": note or f.get("challenge_note", ""),
+            }
+        )
+
+    for f in raw_candidates:
+        f["category"] = rk.infer_finding_category(f)
+        f.setdefault("rule_id", f.get("id", "RULE"))
+        if f["category"] == "SECURITY":
+            cwe_cat.enrich_security_finding(f)
+        f.setdefault("req_ids", [])
+        f.setdefault("confidence", 85 if f.get("evidence_tier") in ("T4", "T5") else 75)
+        f.setdefault(
+            "verification_status",
+            "PROVEN" if f["confidence"] >= 85 else ("LIKELY" if f["confidence"] >= 65 else "NEEDS_HUMAN_CHECK"),
+        )
+        key = (f.get("repo", ""), f.get("file", ""))
+        rid = str(f.get("rule_id", ""))
+        is_lockfile_sec = key in lockfile_keys and f["category"] == "SECURITY"
+        is_external = (
+            bool(f.get("external_file"))
+            or rid.startswith("REV-PLATFORM")
+            or f.get("pass_name") == "Cross-repo platform impact"
+            or f.get("file") in ("go.mod", "(cross-repo)", "(slice)")
+            or is_lockfile_sec
+        )
+
+        # Gate 2: Generated file / Linter-owned exclusion (allow SECURITY supply-chain/SCA hits on L8 lockfiles)
+        if key in all_gen and key not in suspect_gen and rid != "REV-GENERATED-EDIT" and not is_lockfile_sec:
+            suppress(f, "generated_or_linter", "Target file is L8 generated code without hand-edit markers.")
+            continue
+        if (
+            f["category"] == "QUALITY"
+            and f["severity"] in ("LOW", "MEDIUM")
+            and LINTER_OWNED_RE.search(f"{f.get('title', '')} {f.get('why', '')}")
+            and not rid.startswith("QUAL-")
+        ):
+            suppress(f, "generated_or_linter", "Formatting/lint concern already owned by CI linters.")
+            continue
+
+        # Gate 1: Diff & Line Grounding
+        if not is_external and key not in added_lines_map and key not in suspect_gen:
+            # Check if file exists anywhere in slice (e.g. deleted or renamed)
+            if not any(x.get("filename") == f.get("file") for x in slice_data.get("logic_files", [])):
+                suppress(f, "hallucinated_path", f"Path `{f.get('repo')}/{f.get('file')}` not present in PR diff.")
+                continue
+        elif key in added_lines_map:
+            changed_lines = added_lines_map[key]
+            target_ln = int(f.get("line", 1) or 1)
+            if changed_lines and target_ln not in changed_lines:
+                # Snap within +-3 lines if close
+                nearest = min(changed_lines, key=lambda x: abs(x - target_ln))
+                if abs(nearest - target_ln) <= 3:
+                    f["line"] = nearest
+                elif f["category"] != "BIZ" and f["severity"] not in ("BLOCKER", "CRITICAL"):
+                    # REVIEW.md line rule: untouched adjacent lines capped at LOW
+                    f["severity"] = "LOW"
+                    f["verification_status"] = "NEEDS_HUMAN_CHECK"
+                    f["challenge_note"] = (
+                        (f.get("challenge_note", "") + " ").strip()
+                        + f"Downgraded to LOW: line {target_ln} is outside changed hunks."
+                    ).strip()
+
+        # Gate 3: Historical Dismissal Suppression (Tricorder feedback loop)
+        if not _is_protected_finding(f, rules):
+            fp = rk.compute_finding_fingerprint(f)
+            if by_fp.get(fp, 0) >= dismiss_min:
+                suppress(
+                    f,
+                    "dismissed_pattern",
+                    f"Auto-suppressed: fingerprint dismissed {by_fp[fp]} time(s) in feedback/dismissed.jsonl.",
+                )
+                continue
+            matched_bp = next(
+                (
+                    bp
+                    for bp in bot_patterns
+                    if bp.get("example_signal")
+                    and bp["example_signal"].lower() in f"{f.get('title', '')} {f.get('why', '')}".lower()
+                    and bp.get("repository", "all").lower() in ("all", str(f.get("repo", "")).lower())
+                ),
+                None,
+            )
+            if matched_bp:
+                suppress(
+                    f,
+                    "dismissed_pattern",
+                    f"Matched `{matched_bp['name']}` ({matched_bp['confidence']}) in review-bot-patterns.md.",
+                )
+                continue
+            rm = rule_metrics_by_id.get(str(f.get("rule_id") or "").upper())
+            if rm and rm.get("health_status") in ("noisy", "watch"):
+                f["rule_health"] = {
+                    "status": str(rm["health_status"]),
+                    "dismiss_rate": float(rm.get("dismiss_rate") or 0.0),
+                    "decided": int(rm.get("decided") or 0),
+                }
+                if (
+                    auto_downgrade_noisy
+                    and rm.get("health_status") == "noisy"
+                    and f.get("category") in ("QUALITY", "CORRECTNESS", "TEST")
+                    and f.get("severity") in ("MEDIUM", "HIGH")
+                ):
+                    f["severity"] = "LOW"
+                    f["challenge_note"] = (
+                        (f.get("challenge_note", "") + " ").strip()
+                        + f"Auto-downgraded to LOW: rule marked noisy ({int(f['rule_health']['dismiss_rate'] * 100)}% dismiss across {f['rule_health']['decided']} decision(s))."
+                    ).strip()
+
+        # Gate 4a: Adversarial Judge Verdict
+        jv = judge_by_id.get(str(f.get("id", "")))
+        if jv:
+            decision = str(jv.get("decision", "KEEP")).upper()
+            if "confidence" in jv:
+                f["confidence"] = int(jv["confidence"])
+            if jv.get("challenge_note"):
+                f["challenge_note"] = str(jv["challenge_note"])
+            if jv.get("adjusted_severity") in rk.SEVERITY_ORDER:
+                f["severity"] = jv["adjusted_severity"]
+            if jv.get("adjusted_evidence_tier") in rk.EVIDENCE_TIERS:
+                f["evidence_tier"] = jv["adjusted_evidence_tier"]
+            if decision == "DROP" or jv.get("verification_status") == "DROPPED":
+                suppress(
+                    f,
+                    str(jv.get("drop_reason") or "disproved_by_judge"),
+                    str(jv.get("challenge_note") or "Disproved by adversarial judge."),
+                )
+                continue
+            if int(f["confidence"]) < drop_conf:
+                suppress(
+                    f,
+                    "low_confidence",
+                    f"Confidence {f['confidence']}% below drop threshold ({drop_conf}%).",
+                )
+                continue
+            if jv.get("verification_status") in rk.VERIFICATION_STATUSES:
+                f["verification_status"] = jv["verification_status"]
+        elif int(f.get("confidence", 75)) < drop_conf:
+            suppress(
+                f,
+                "low_confidence",
+                f"Confidence {f['confidence']}% below drop threshold ({drop_conf}%).",
+            )
+            continue
+
+        surviving.append(f)
+
+    # Gate 4b: Root-cause Deduplication (sliding proximity <= 5 lines; collapses cross-scanner same-CWE SECURITY hits; never collapses distinct BIZ findings!)
+    deduped: List[Dict[str, Any]] = []
+    for f in surviving:
+        rule_family = str(f.get("rule_id") or f.get("category") or "GEN").upper()
+        f_repo = str(f.get("repo", ""))
+        f_file = str(f.get("file", ""))
+        f_line = int(f.get("line", 1) or 1)
+        f_reqs = set(f.get("req_ids") or [])
+        f_title = str(f.get("title") or "").strip().lower()
+        f_cwe = str(f.get("cwe") or "")
+
+        match_idx = -1
+        for idx, existing in enumerate(deduped):
+            e_rule = str(existing.get("rule_id") or existing.get("category") or "GEN").upper()
+            e_cwe = str(existing.get("cwe") or "")
+            same_loc = (
+                str(existing.get("repo", "")) == f_repo
+                and str(existing.get("file", "")) == f_file
+                and abs(int(existing.get("line", 1) or 1) - f_line) <= 5
+            )
+            if not same_loc:
+                continue
+            same_sec_cwe = (
+                f.get("category") == "SECURITY"
+                and existing.get("category") == "SECURITY"
+                and bool(f_cwe and e_cwe and f_cwe == e_cwe)
+                and str(f.get("scanner") or "builtin") != str(existing.get("scanner") or "builtin")
+            )
+            if e_rule == rule_family or same_sec_cwe:
+                # Never collapse two distinct BIZ findings that target different requirements/titles
+                if f.get("category") == "BIZ" or existing.get("category") == "BIZ":
+                    e_reqs = set(existing.get("req_ids") or [])
+                    e_title = str(existing.get("title") or "").strip().lower()
+                    if (f_reqs and e_reqs and not (f_reqs & e_reqs)) or (
+                        not (f_reqs & e_reqs) and f_title and e_title and f_title[:36] != e_title[:36]
+                    ):
+                        continue
+                match_idx = idx
+                break
+
+        if match_idx < 0:
+            deduped.append(f)
+            continue
+
+        existing = deduped[match_idx]
+        merged_reqs = list(dict.fromkeys(list(existing.get("req_ids", [])) + list(f.get("req_ids", []))))
+        new_better = (
+            rk.SEVERITY_RANK.get(f["severity"], 9),
+            -rk.EVIDENCE_RANK.get(f["evidence_tier"], 0),
+            -int(f.get("confidence", 0)),
+        ) < (
+            rk.SEVERITY_RANK.get(existing["severity"], 9),
+            -rk.EVIDENCE_RANK.get(existing["evidence_tier"], 0),
+            -int(existing.get("confidence", 0)),
+        )
+        winner = f if new_better else existing
+        loser = existing if new_better else f
+        winner["req_ids"] = merged_reqs
+        if winner.get("category") == "SECURITY":
+            corr = list(
+                dict.fromkeys(
+                    x
+                    for x in [
+                        *(winner.get("corroborated_by") or []),
+                        *(loser.get("corroborated_by") or []),
+                        str(winner.get("scanner") or ""),
+                        str(loser.get("scanner") or ""),
+                    ]
+                    if x
+                )
+            )
+            if len(corr) > 1:
+                winner["corroborated_by"] = corr
+                winner["confidence"] = min(99, max(int(winner.get("confidence") or 85), 95))
+            if not winner.get("exploit_scenario") and loser.get("exploit_scenario"):
+                winner["exploit_scenario"] = loser["exploit_scenario"]
+        deduped[match_idx] = winner
+
+    all_verified = deduped
+    for f in all_verified:
+        _hydrate_finding_snippet(f, hunks_by_file)
+    all_verified.sort(
+        key=lambda x: (
+            rk.SEVERITY_RANK.get(x["severity"], 9),
+            0 if x["category"] == "BIZ" else 1,
+            -int(x.get("confidence", 0)),
+            x["repo"],
+            x["file"],
+            int(x.get("line", 0)),
+        )
+    )
+
+    # Re-assign stable unique IDs if collisions exist across lenses
+    used_ids: Set[str] = set()
+    seq_fix = 1
+    for f in all_verified:
+        fid = str(f.get("id", "")).strip()
+        if not fid or fid in used_ids:
+            while f"F-{seq_fix:02d}" in used_ids:
+                seq_fix += 1
+            fid = f"F-{seq_fix:02d}"
+            f["id"] = fid
+        used_ids.add(fid)
+
+    # Round 2+ Incremental Delta Reconciliation (if previous review board supplied or referenced in slice)
+    delta_ctx = slice_data.get("delta_context") if isinstance(slice_data.get("delta_context"), dict) else None
+    resolved_prev_path = previous_review_path
+    if resolved_prev_path is None and delta_ctx and delta_ctx.get("prev_review_path"):
+        cand_prev = Path(str(delta_ctx["prev_review_path"]))
+        if cand_prev.is_file():
+            resolved_prev_path = cand_prev
+
+    resolved_findings: List[Dict[str, Any]] = []
+    delta_summary: Optional[Dict[str, Any]] = None
+    if resolved_prev_path is not None and resolved_prev_path.is_file():
+        try:
+            prev_board = json.loads(resolved_prev_path.read_text(encoding="utf-8"))
+            if isinstance(prev_board, dict):
+                all_verified, resolved_findings, delta_summary = dt_mod.reconcile_findings_delta(
+                    all_verified,
+                    prev_board,
+                    delta_context=delta_ctx,
+                )
+        except Exception:
+            pass
+
+    # Enforce LOW cap
+    kept_findings: List[Dict[str, Any]] = []
+    low_seen = 0
+    low_omitted = 0
+    for f in all_verified:
+        if f["severity"] == "LOW":
+            if low_seen < low_cap:
+                kept_findings.append(f)
+                low_seen += 1
+            else:
+                low_omitted += 1
+        else:
+            kept_findings.append(f)
+
+    # Merge domain artifacts from specialist lenses
+    spec_coverage: List[Dict[str, Any]] = []
+    business_truth_table: List[Dict[str, Any]] = []
+    field_mapping_checks: List[Dict[str, Any]] = []
+    variant_matrix = list(probe_data.get("variant_matrix", []))
+    tour_patches: Dict[str, Dict[str, Any]] = {}
+    blast_radius = {
+        "cross_repo_consumers": list(probe_data.get("cross_repo_consumers", [])),
+        "platform_checks": list(probe_data.get("platform_checks", [])),
+        "sql_stub_pairs": list(probe_data.get("sql_stub_pairs", [])),
+        "codebase_memory_traces": [],
+        "safety_facts": [],
+        "workspace_topology": dict(probe_data.get("workspace_topology") or {}),
+    }
+    lens_must_check: List[str] = []
+
+    for lo in lens_outputs:
+        spec_coverage.extend(lo.get("spec_coverage", []))
+        business_truth_table.extend(lo.get("business_truth_table", []))
+        field_mapping_checks.extend(lo.get("field_mapping_checks", []))
+        if lo.get("variant_matrix"):
+            variant_matrix = list(lo["variant_matrix"])
+        for tp in lo.get("reading_tour_patches", []):
+            if isinstance(tp, dict) and tp.get("id"):
+                tour_patches[tp["id"]] = tp
+        brp = lo.get("blast_radius_patches", {})
+        if isinstance(brp, dict):
+            for bk in ("codebase_memory_traces", "safety_facts"):
+                if brp.get(bk):
+                    blast_radius[bk].extend(brp[bk])
+        for mc in lo.get("human_must_check", []):
+            if mc not in lens_must_check:
+                lens_must_check.append(mc)
+
+    # Support reading_tour_patches & human_must_check emitted directly by rk-brief (saves 1 subagent pass)
+    if isinstance(brief_data, dict):
+        for tp in brief_data.get("reading_tour_patches") or []:
+            if isinstance(tp, dict) and tp.get("id") and tp["id"] not in tour_patches:
+                tour_patches[tp["id"]] = tp
+        for mc in brief_data.get("human_must_check") or []:
+            if mc and mc not in lens_must_check:
+                lens_must_check.append(mc)
+
+    brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
+    is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
+
+    # Seed spec_coverage from spec-contract if spec exists but no biz lens populated rows yet
+    if spec_data and not spec_coverage:
+        for req in spec_data.get("requirements", []):
+            spec_coverage.append(
+                {
+                    "req_id": req["id"],
+                    "category": req.get("category", "functional"),
+                    "requirement": f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"],
+                    "source_ref": req.get("source_ref", ""),
+                    "status": "UNVERIFIABLE",
+                    "code_evidence": "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động",
+                    "test_evidence": "—",
+                    "finding_ids": [],
+                    "note": f"Priority: {req.get('priority', 'MUST')}",
+                }
+            )
+    if spec_data and not field_mapping_checks:
+        for fm in spec_data.get("field_mappings", []):
+            field_mapping_checks.append(
+                {
+                    "screen_item": fm.get("screen_item", ""),
+                    "db_target": fm.get("db_path") or f"{fm.get('db_table', '')}.{fm.get('db_column', '')}".strip("."),
+                    "required_spec": "MUST" if fm.get("required") is True else ("OPTIONAL" if fm.get("required") is False else "—"),
+                    "code_mapping": "Pending rk-biz",
+                    "status": "UNVERIFIABLE",
+                    "note": fm.get("note", ""),
+                }
+            )
+
+    # Gate 5: Compute Dual Scorecards & Verdict
+    scorecards = compute_scorecards(
+        all_verified,
+        spec_data,
+        spec_coverage,
+        business_truth_table,
+        field_mapping_checks,
+    )
+
+    counts = {s: 0 for s in rk.SEVERITY_ORDER}
+    cat_counts = {c: 0 for c in rk.FINDING_CATEGORIES}
+    for f in all_verified:
+        counts[f["severity"]] = counts.get(f["severity"], 0) + 1
+        cat_counts[f["category"]] = cat_counts.get(f["category"], 0) + 1
+
+    prod_loc = int(slice_data.get("stats", {}).get("prod_loc", slice_data.get("stats", {}).get("real_loc", 0)))
+    highest = rk.severity_max([f["severity"] for f in all_verified]) if all_verified else "CLEAN"
+    biz_card = scorecards["business_accuracy"]
+    has_biz_blocker = (
+        biz_card.get("missing_reqs", 0) > 0
+        or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in all_verified)
+    )
+
+    if counts["BLOCKER"] > 0:
+        v_status = "DO_NOT_MERGE"
+        v_headline = (
+            f"Do not merge — {counts['BLOCKER']} BLOCKER finding(s) must be resolved"
+            if is_en
+            else f"Chặn merge — {counts['BLOCKER']} BLOCKER cần xử lý dứt điểm"
+        )
+    elif counts["CRITICAL"] > 0 or has_biz_blocker:
+        v_status = "NEEDS_CHANGES"
+        if is_en:
+            v_headline = (
+                f"Changes requested — {counts['CRITICAL']} CRITICAL"
+                + (f", {biz_card['missing_reqs']} missing REQ(s)" if biz_card.get("missing_reqs") else "")
+                + (f", {biz_card['drift_reqs']} drifted REQ(s)" if biz_card.get("drift_reqs") else "")
+            )
+        else:
+            v_headline = (
+                f"Cần sửa — {counts['CRITICAL']} CRITICAL"
+                + (f", {biz_card['missing_reqs']} REQ thiếu" if biz_card.get("missing_reqs") else "")
+                + (f", {biz_card['drift_reqs']} REQ lệch nghiệp vụ" if biz_card.get("drift_reqs") else "")
+            )
+    elif counts["HIGH"] >= 2:
+        v_status = "NEEDS_CHANGES"
+        v_headline = (
+            f"Changes requested — {counts['HIGH']} HIGH findings require resolution before merge"
+            if is_en
+            else f"Cần sửa — {counts['HIGH']} HIGH finding cần xác nhận trước khi merge"
+        )
+    elif counts["HIGH"] > 0 or counts["MEDIUM"] > 0:
+        v_status = "APPROVE_WITH_NOTES"
+        v_headline = (
+            f"No blockers/criticals — {counts['HIGH']} HIGH, {counts['MEDIUM']} MEDIUM note(s) to review"
+            if is_en
+            else f"Không có Blocker/Critical — còn {counts['HIGH']} HIGH, {counts['MEDIUM']} MEDIUM cần lưu ý"
+        )
+    elif prod_loc >= 300 and not lens_outputs:
+        v_status = "APPROVE_WITH_NOTES"
+        v_headline = (
+            f"Clean static baseline — walk the Reading Tour or run AI lenses for {prod_loc:,} prod LOC"
+            if is_en
+            else f"Sạch probe tĩnh — cần đọc Reading Tour / chạy full lens cho {prod_loc:,} prod LOC"
+        )
+    else:
+        v_status = "LOOKS_GOOD"
+        v_headline = (
+            "Clean on code quality & business checks — ready to approve"
+            if is_en
+            else "Sạch kiểm tra chất lượng & nghiệp vụ — sẵn sàng duyệt"
+        )
+
+    # Assemble Reading Tour with finding links & lens patches
+    findings_by_file: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for f in kept_findings:
+        findings_by_file[(f["repo"], f["file"])].append(f)
+
+    reading_tour: List[Dict[str, Any]] = []
+    for stop in slice_data.get("reading_tour", []):
+        sc = dict(stop)
+        patch = tour_patches.get(sc.get("id", ""))
+        if patch:
+            if patch.get("title"):
+                sc["title"] = patch["title"]
+            if patch.get("focus_checks"):
+                sc["focus_checks"] = list(patch["focus_checks"])
+        stop_findings: List[Dict[str, Any]] = []
+        for sf in sc.get("files", []):
+            stop_findings.extend(findings_by_file.get((sf["repo"], sf["filename"]), []))
+        sc["finding_ids"] = [x["id"] for x in stop_findings]
+        sc["highest_severity"] = (
+            rk.severity_max([x["severity"] for x in stop_findings]) if stop_findings else "CLEAN"
+        )
+        checks = list(sc.get("focus_checks", []))
+        for x in stop_findings[:3]:
+            note = f"[{x['severity']} · {x['category']}] {x['title']} ({x['file'].split('/')[-1]}:{x['line']})"
+            if note not in checks:
+                checks.append(note)
+        if not checks:
+            checks.append(sc.get("why_read", "Review logic correctness and edge cases."))
+        sc["focus_checks"] = checks
+        reading_tour.append(sc)
+
+    human_must_check = list(lens_must_check)
+    for f in [x for x in kept_findings if x["severity"] in ("BLOCKER", "CRITICAL", "HIGH")][:3]:
+        item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
+        if item not in human_must_check:
+            human_must_check.append(item)
+    if biz_card["status"] == "NO_SPEC" and len(human_must_check) < 4:
+        human_must_check.append(
+            "No business spec linked: attach a GitHub Issue / Confluence / Jira / .xlsx / Figma doc to enable `rk-biz` verification."
+            if is_en
+            else "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
+        )
+    if not human_must_check:
+        human_must_check.append(
+            "Walk the Guided Reading Tour starting from Stop 1 (Contracts / Core Logic)."
+            if is_en
+            else "Đọc lần lượt theo Reading Tour từ Chặng 1 (Contract / Core Logic)."
+        )
+
+    mode = (
+        "verified-ai-review"
+        if (lens_outputs and judge_data)
+        else ("full-ai-review" if lens_outputs else "deterministic-baseline")
+    )
+
+    spec_sources = list((spec_data or {}).get("sources", []))
+    for u in (spec_data or {}).get("unavailable_sources", []):
+        spec_sources.append(
+            {
+                "type": u.get("type", "link"),
+                "title": u.get("ref", "")[:80],
+                "ref": u.get("ref", ""),
+                "status": "unavailable",
+                "note": u.get("reason", ""),
+            }
+        )
+
+    resolved_perspective = (
+        perspective
+        if perspective in rk.REVIEW_PERSPECTIVES
+        else str(slice_data.get("review_perspective") or "self")
+    )
+    if resolved_perspective not in rk.REVIEW_PERSPECTIVES:
+        resolved_perspective = "self"
+
+    baseline_brief = build_baseline_ticket_brief(
+        slice_data=slice_data,
+        probe_data=probe_data,
+        spec_data=spec_data,
+        findings=kept_findings,
+        perspective=resolved_perspective,
+        rules=rules,
+    )
+    ticket_brief = merge_ticket_brief(baseline_brief, brief_data)
+
+    sec_surface = cp.compute_security_surface(slice_data, probe_data, security_data)
+    cwe_counts: Dict[str, int] = defaultdict(int)
+    owasp_counts: Dict[str, int] = defaultdict(int)
+    scanner_counts: Dict[str, int] = defaultdict(int)
+    sca_vulns_count = 0
+    for f in all_verified:
+        if f.get("category") == "SECURITY":
+            if f.get("cwe"):
+                cwe_counts[str(f["cwe"])] += 1
+            if f.get("owasp"):
+                owasp_counts[str(f["owasp"])] += 1
+            scanner_counts[str(f.get("scanner") or "builtin")] += 1
+            if str(f.get("rule_id") or "").upper() == "SEC-DEP-VULN":
+                sca_vulns_count += 1
+    ai_sec_ran = any(
+        isinstance(lo, dict) and str(lo.get("lens") or "").lower() in ("sec", "security", "rk-sec")
+        for lo in lens_outputs
+    )
+    security_posture: Dict[str, Any] = {
+        "surface_score": int(sec_surface.get("score") or 0),
+        "triggers": list(sec_surface.get("triggers") or []),
+        "scanners": list((security_data or {}).get("scanner_status") or [{"scanner": "builtin-diff-sec", "kind": "builtin", "status": "ran"}]),
+        "total_security_findings": int(cat_counts.get("SECURITY", 0)),
+        "cwe_counts": dict(sorted(cwe_counts.items())),
+        "owasp_counts": dict(sorted(owasp_counts.items())),
+        "scanner_counts": dict(sorted(scanner_counts.items())),
+        "sca_vulns_count": sca_vulns_count,
+        "sarif_out_of_diff_filtered": int((security_data or {}).get("sarif_out_of_diff_filtered") or 0),
+        "ai_sec_lens_ran": ai_sec_ran,
+        "exploit_judge_ran": bool(judge_data),
+    }
+
+    board = {
+        "schema": "review-kit.board.v1",
+        "profile_id": str(rules.get("id") or "default"),
+        "project_brand": brand,
+        "review_id": slice_data["review_id"],
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": slice_data["title"],
+        "mode": mode,
+        "review_tier": resolved_tier,
+        "review_perspective": resolved_perspective,
+        "ticket_brief": ticket_brief,
+        "verdict": {
+            "status": v_status,
+            "highest_severity": highest,
+            "headline": v_headline,
+            "human_must_check": human_must_check[:5],
+        },
+        "scorecards": scorecards,
+        "security_posture": security_posture,
+        "prs": [
+            {
+                "id": p["id"],
+                "repo": p["repo"],
+                "number": p["number"],
+                "url": p.get("url", ""),
+                "title": p.get("title", ""),
+                "author": p.get("author", ""),
+                "base": p.get("base", ""),
+                "head": p.get("head", ""),
+                "sha": p.get("sha", ""),
+                "jira_keys": p.get("jira_keys", []),
+                "real_loc": p.get("real_loc", 0),
+                "generated_loc": p.get("generated_loc", 0),
+                "noise_pct": p.get("noise_pct", 0.0),
+            }
+            for p in slice_data.get("prs", [])
+        ],
+        "summary": {
+            **slice_data.get("stats", {}),
+            "severity_counts": counts,
+            "category_counts": cat_counts,
+            "low_omitted_count": low_omitted,
+            "suppressed_count": len(suppressed),
+            "total_findings": len(all_verified),
+        },
+        "impact_vector": probe_data.get("impact_vector", []),
+        "architecture_flow": probe_data.get("architecture_flow", []),
+        "reading_tour": reading_tour,
+        "generated_files": slice_data.get("generated_files", []),
+        "findings": kept_findings,
+        "suppressed_findings": suppressed,
+        "low_omitted_count": low_omitted,
+        "blast_radius": blast_radius,
+        "variant_matrix": variant_matrix,
+        "spec_sources": spec_sources,
+        "spec_coverage": spec_coverage,
+        "business_truth_table": business_truth_table,
+        "field_mapping_checks": field_mapping_checks,
+    }
+    if delta_summary is not None:
+        board["delta_summary"] = delta_summary
+        board["resolved_findings"] = resolved_findings
+
+    errs = rk.validate_review_payload(board, low_cap=low_cap)
+    if errs:
+        raise rk.ReviewKitError("verified review board failed validation:\n- " + "\n- ".join(errs))
+    return board
