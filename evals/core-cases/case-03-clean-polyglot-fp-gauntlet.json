@@ -1,0 +1,51 @@
+{
+  "id": "case-03-clean-polyglot-fp-gauntlet",
+  "description": "Clean polyglot Python + Go + TS + SQL + Infra PR produces zero false positives across all v3.3 rules under default zero-config profile.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "platform-monorepo",
+        "number": 105,
+        "id": "platform-monorepo#105",
+        "title": "feat: add safe search, workers, UI, and infra configs",
+        "author": "carol",
+        "base": "main",
+        "head": "feat/safe-helpers"
+      },
+      "diff": "diff --git a/services/worker/safe_loader.py b/services/worker/safe_loader.py\nnew file mode 100644\n--- /dev/null\n+++ b/services/worker/safe_loader.py\n@@ -0,0 +1,18 @@\n+import requests\n+import subprocess\n+import yaml\n+\n+SAMPLE_AWS_KEY = \"AKIAEXAMPLE000000000\"\n+\n+def load_config(raw: str, overrides: list | None = None) -> dict:\n+    # Parse configuration safely without arbitrary object instantiation\n+    items = overrides if overrides is not None else []\n+    try:\n+        data = yaml.safe_load(raw) or {}\n+    except yaml.YAMLError:\n+        return {}\n+    resp = requests.get(\"https://api.example.com/health\", timeout=10)\n+    _ = resp.status_code\n+    subprocess.run([\"echo\", str(len(items))], check=True)\n+    return data\n+\ndiff --git a/services/api/handler.go b/services/api/handler.go\nnew file mode 100644\n--- /dev/null\n+++ b/services/api/handler.go\n@@ -0,0 +1,28 @@\n+package api\n+\n+import (\n+\t\"context\"\n+\t\"database/sql\"\n+\t\"net/http\"\n+)\n+\n+// FormatSummary returns a human-readable summary.\n+func FormatSummary(name string) string {\n+\t// Keep formatting like standard JSON braces\n+\ttmpl := \"{name: \" + name + \"}\"\n+\treturn tmpl\n+}\n+\n+// FetchStatus safely propagates ctx, closes HTTP body, and checks rows.Err.\n+func FetchStatus(ctx context.Context, db *sql.DB) error {\n+\tresp, err := http.Get(\"https://api.example.com/ok\")\n+\tif err != nil {\n+\t\treturn err\n+\t}\n+\tdefer resp.Body.Close()\n+\trows, err := db.QueryContext(ctx, \"SELECT id FROM jobs\")\n+\tif err != nil {\n+\t\treturn err\n+\t}\n+\tdefer rows.Close()\n+\tfor rows.Next() {\n+\t\tvar id string\n+\t\t_ = rows.Scan(&id)\n+\t}\n+\treturn rows.Err()\n+}\n+\ndiff --git a/frontend/components/SafeLink.tsx b/frontend/components/SafeLink.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/frontend/components/SafeLink.tsx\n@@ -0,0 +1,14 @@\n+import { useEffect } from 'react';\n+\n+export function SafeLink({ query }: { query: (s: unknown) => void }) {\n+  useEffect(() => {\n+    const onResize = () => {};\n+    window.addEventListener('resize', onResize);\n+    return () => window.removeEventListener('resize', onResize);\n+  }, []);\n+  const id = '1';\n+  query(sql`SELECT id FROM orders WHERE id = ${id}`);\n+  return (\n+    <a href=\"https://docs.example.com\" target=\"_blank\" rel=\"noopener noreferrer\">Docs</a>\n+  );\n+}\n+\ndiff --git a/db/queries/orders.sql b/db/queries/orders.sql\nnew file mode 100644\n--- /dev/null\n+++ b/db/queries/orders.sql\n@@ -0,0 +1,6 @@\n+SELECT id, total\n+FROM orders\n+WHERE customer_name ILIKE $1 ESCAPE '\\\\'\n+ORDER BY created_at DESC, id DESC\n+LIMIT $2 OFFSET $3;\n+DELETE FROM archived_orders WHERE created_at < NOW() - INTERVAL '90 days';\n+\ndiff --git a/Dockerfile b/Dockerfile\nnew file mode 100644\n--- /dev/null\n+++ b/Dockerfile\n@@ -0,0 +1,5 @@\n+FROM python:3.12-slim\n+WORKDIR /app\n+COPY . .\n+USER 10001\n+CMD [\"python\", \"app.py\"]\n+\ndiff --git a/deploy/k8s/deployment.yaml b/deploy/k8s/deployment.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/deploy/k8s/deployment.yaml\n@@ -0,0 +1,6 @@\n+spec:\n+  containers:\n+    - name: api\n+      securityContext:\n+        runAsNonRoot: true\n+        privileged: false\n+\ndiff --git a/terraform/security_group.tf b/terraform/security_group.tf\nnew file mode 100644\n--- /dev/null\n+++ b/terraform/security_group.tf\n@@ -0,0 +1,7 @@\n+resource \"aws_security_group_rule\" \"ssh_internal\" {\n+  type        = \"ingress\"\n+  from_port   = 22\n+  to_port     = 22\n+  protocol    = \"tcp\"\n+  cidr_blocks = [\"10.0.0.0/16\"]\n+}\n+\ndiff --git a/.github/workflows/pr-safe.yml b/.github/workflows/pr-safe.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/pr-safe.yml\n@@ -0,0 +1,8 @@\n+jobs:\n+  check:\n+    steps:\n+      - name: Echo PR title safely\n+        env:\n+          PR_TITLE: ${{ github.event.pull_request.title }}\n+        run: |\n+          echo \"$PR_TITLE\"\n+\ndiff --git a/tests/test_loader.py b/tests/test_loader.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_loader.py\n@@ -0,0 +1,5 @@\n+import pytest\n+\n+@pytest.mark.skip(reason=\"blocked on #109\")\n+def test_future_behavior():\n+    assert True\n"
+    }
+  ],
+  "expected_rules": [],
+  "forbidden_rules": [
+    "PY-UNSAFE-EXEC",
+    "PY-TEST-SKIP",
+    "PY-REQUESTS-NO-TIMEOUT",
+    "PY-SILENT-EXCEPT-PASS",
+    "QUAL-PY-BARE-EXCEPT",
+    "QUAL-PY-MUTABLE-DEFAULT",
+    "QUAL-PY-DEBUGGER",
+    "QUAL-SLOP-COMMENT",
+    "SEC-HARDCODED-SECRET",
+    "REV-LIKE-ESCAPE",
+    "REV-PAGINATION",
+    "REV-SQL-INJECTION",
+    "REV-SQL-UNSAFE-WRITE",
+    "QUAL-GO-FUNLEN",
+    "QUAL-GO-DOC",
+    "GO-DEFER-IN-LOOP",
+    "GO-HTTP-BODY-LEAK",
+    "GO-SQL-ROWS-ERR",
+    "GO-CONTEXT-TODO",
+    "FE-TARGET-BLANK",
+    "FE-EMPTY-CATCH",
+    "FE-HOOK-CLEANUP",
+    "INFRA-DOCKER-ROOT",
+    "INFRA-DOCKER-LATEST",
+    "INFRA-K8S-PRIVILEGED",
+    "INFRA-TF-PUBLIC-CIDR",
+    "INFRA-GHA-INJECTION"
+  ],
+  "expect_verdict": "LOOKS_GOOD"
+}
