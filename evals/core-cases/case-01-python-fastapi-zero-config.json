@@ -1,0 +1,37 @@
+{
+  "id": "case-01-python-fastapi-zero-config",
+  "description": "Zero-config Python FastAPI + SQL migration PR catches eval/shell=True, mutable default, bare except, debugger, Python AI-slop comment, skipped pytest, and destructive SQL migration.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "billing-api",
+        "number": 42,
+        "id": "billing-api#42",
+        "title": "feat: add invoice export endpoint (#18)",
+        "author": "alice",
+        "base": "main",
+        "head": "feat/invoice-export",
+        "body": "Fixes #18"
+      },
+      "diff": "diff --git a/migrations/004_drop_legacy_col.sql b/migrations/004_drop_legacy_col.sql\nnew file mode 100644\n--- /dev/null\n+++ b/migrations/004_drop_legacy_col.sql\n@@ -0,0 +1,2 @@\n+ALTER TABLE invoices DROP COLUMN legacy_tax_code;\n+\ndiff --git a/app/services/exporter.py b/app/services/exporter.py\nnew file mode 100644\n--- /dev/null\n+++ b/app/services/exporter.py\n@@ -0,0 +1,14 @@\n+import subprocess\n+\n+# As an AI, I have updated this helper for you!\n+def build_export(rows=[]):\n+    breakpoint()\n+    try:\n+        val = eval(rows[0])\n+        subprocess.run(f\"cat {val}\", shell=True)\n+        return val\n+    except:\n+        return None\n+\ndiff --git a/tests/test_exporter.py b/tests/test_exporter.py\nnew file mode 100644\n--- /dev/null\n+++ b/tests/test_exporter.py\n@@ -0,0 +1,5 @@\n+import pytest\n+\n+@pytest.mark.skip\n+def test_invoice_export():\n+    assert True\n"
+    }
+  ],
+  "expected_rules": [
+    "REV-SQL-DESTRUCTIVE",
+    "PY-UNSAFE-EXEC",
+    "PY-TEST-SKIP",
+    "QUAL-PY-MUTABLE-DEFAULT",
+    "QUAL-PY-BARE-EXCEPT",
+    "QUAL-PY-DEBUGGER",
+    "QUAL-SLOP-COMMENT"
+  ],
+  "forbidden_rules": [
+    "MINT-L3",
+    "MINT-L4",
+    "MINT-L5",
+    "QUAL-FE-MMDS-BARREL"
+  ],
+  "expect_verdict": "DO_NOT_MERGE"
+}
