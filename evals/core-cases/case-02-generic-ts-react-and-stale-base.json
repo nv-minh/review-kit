@@ -1,0 +1,35 @@
+{
+  "id": "case-02-generic-ts-react-and-stale-base",
+  "description": "Zero-config React/TS PR catches RK-STALE-BASE, FE-UNSAFE-HTML, FE-TEST-SKIP, FE-TYPE-ESCAPE, FE-CONSOLE-DEBUG without firing Mint-only rules.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "web-dashboard",
+        "number": 99,
+        "id": "web-dashboard#99",
+        "title": "feat: render invoice preview banner",
+        "author": "bob",
+        "base": "main",
+        "head": "feat/preview-banner",
+        "mergeable_state": "dirty"
+      },
+      "diff": "diff --git a/src/components/Banner.tsx b/src/components/Banner.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/src/components/Banner.tsx\n@@ -0,0 +1,8 @@\n+export function Banner({ html }: { html: any }) {\n+  const raw = html as any;\n+  console.log('banner', raw);\n+  return <div dangerouslySetInnerHTML={{ __html: raw }} />;\n+}\n+\ndiff --git a/src/components/Banner.test.tsx b/src/components/Banner.test.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/src/components/Banner.test.tsx\n@@ -0,0 +1,4 @@\n+it.skip('renders banner', () => {\n+  expect(true).toBe(true);\n+});\n"
+    }
+  ],
+  "expected_rules": [
+    "RK-STALE-BASE",
+    "FE-UNSAFE-HTML",
+    "FE-TEST-SKIP",
+    "FE-TYPE-ESCAPE",
+    "FE-CONSOLE-DEBUG"
+  ],
+  "forbidden_rules": [
+    "MINT-STALE-BASE",
+    "QUAL-FE-NEXT-NAV",
+    "QUAL-FE-MMDS-BARREL",
+    "QUAL-FE-USER-ERRORS"
+  ],
+  "expect_verdict": "DO_NOT_MERGE"
+}
