@@ -162,3 +162,102 @@ def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, A
         "extra_checks_ok": extra_checks_ok,
         "extra_errors": extra_errors,
     }
+
+
+def run_eval_suite(cases_dir: Path, rules: Dict[str, Any]) -> Dict[str, Any]:
+    case_files = sorted(cases_dir.glob("*.json"))
+    if not case_files:
+        raise rk.ReviewKitError(f"no golden eval case JSON files found in {cases_dir}")
+    results = [evaluate_case(p, rules) for p in case_files]
+    tot_tp = sum(r["tp"] for r in results)
+    tot_fp = sum(r["fp"] for r in results)
+    tot_fn = sum(r["fn"] for r in results)
+    precision = (tot_tp / (tot_tp + tot_fp)) if (tot_tp + tot_fp) > 0 else 1.0
+    recall = (tot_tp / (tot_tp + tot_fn)) if (tot_tp + tot_fn) > 0 else 1.0
+    f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
+    f2 = (5 * precision * recall / (4 * precision + recall)) if (4 * precision + recall) > 0 else 0.0
+    fpr = (tot_fp / (tot_tp + tot_fp)) if (tot_tp + tot_fp) > 0 else 0.0
+    all_extra_ok = all(r["extra_checks_ok"] for r in results)
+
+    return {
+        "schema": "review-kit.eval-report.v1",
+        "cases_dir": str(cases_dir),
+        "profile": rules.get("id", "default"),
+        "case_count": len(results),
+        "totals": {"tp": tot_tp, "fp": tot_fp, "fn": tot_fn},
+        "metrics": {
+            "precision": round(precision, 4),
+            "recall": round(recall, 4),
+            "f1": round(f1, 4),
+            "f2": round(f2, 4),
+            "fpr": round(fpr, 4),
+        },
+        "all_extra_checks_ok": all_extra_ok,
+        "cases": results,
+    }
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(description="Run Review Kit golden regression eval suite.")
+    ap.add_argument(
+        "--cases",
+        default=str(rk.KIT_ROOT / "evals" / "core-cases"),
+        help="Directory containing golden case JSON files",
+    )
+    ap.add_argument("--profile", help="Profile name or path to profile.json (default: default)")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--strict", action="store_true", help="Exit non-zero if Precision < 0.90, Recall < 0.90, or extra checks fail")
+    ap.add_argument("--min-precision", type=float, default=0.90)
+    ap.add_argument("--min-recall", type=float, default=0.90)
+    ap.add_argument("--out", help="Optional JSON report path")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or "default",
+    )
+    report = run_eval_suite(Path(args.cases), rules)
+    m = report["metrics"]
+    t = report["totals"]
+
+    print(f"Review Kit Golden Eval ({report['case_count']} cases, profile={report['profile']})")
+    print("-" * 76)
+    for r in report["cases"]:
+        status = "PASS" if (r["fp"] == 0 and r["fn"] == 0 and r["extra_checks_ok"]) else "FAIL"
+        print(
+            f"[{status}] {r['id']} | TP={r['tp']} FP={r['fp']} FN={r['fn']} "
+            f"| Verdict={r['verdict']} CQ={r['code_quality_grade']} BIZ={r['business_accuracy_grade']}"
+        )
+        if r["missing"]:
+            print(f"       missing expected rules: {r['missing']}")
+        if r["false_positives"]:
+            print(f"       unexpected/forbidden rules: {r['false_positives']}")
+        for err in r["extra_errors"]:
+            print(f"       extra check failed: {err}")
+    print("-" * 76)
+    print(
+        f"TOTAL: TP={t['tp']} FP={t['fp']} FN={t['fn']} | "
+        f"Precision={m['precision']*100:.1f}% Recall={m['recall']*100:.1f}% "
+        f"F1={m['f1']*100:.1f}% F2={m['f2']*100:.1f}% FPR={m['fpr']*100:.1f}%"
+    )
+
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    if args.strict:
+        if m["precision"] < args.min_precision or m["recall"] < args.min_recall or not report["all_extra_checks_ok"]:
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
