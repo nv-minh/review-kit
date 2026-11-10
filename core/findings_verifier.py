@@ -1607,3 +1607,151 @@ def verify_and_assemble(
     if errs:
         raise rk.ReviewKitError("verified review board failed validation:\n- " + "\n- ".join(errs))
     return board
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Run the 5-gate Verification Firewall and assemble a Dual-Scorecard review-kit.board.v1 JSON."
+    )
+    ap.add_argument("--slice", required=True, help="Path to review-kit.slice.v1 JSON")
+    ap.add_argument("--probe", required=True, help="Path to rk probe output JSON")
+    ap.add_argument("--quality", help="Optional path to rk quality output JSON")
+    ap.add_argument("--security", help="Optional path to rk security output JSON")
+    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON")
+    ap.add_argument("--lens", action="append", default=[], help="Path to specialist review-kit.lens.v1 JSON (repeatable)")
+    ap.add_argument("--judge", help="Optional path to review-kit.judge.v1 JSON")
+    ap.add_argument("--brief", help="Optional path to review-kit.brief.v1 JSON from rk-brief")
+    ap.add_argument("--brief-md", help="Optional destination path for standalone Markdown ticket-brief.md")
+    ap.add_argument("--since-run", help="Optional prior review.json path for Round 2+ delta reconciliation")
+    ap.add_argument("--tier", choices=["auto", "quick", "standard", "deep"], default="auto")
+    ap.add_argument("--perspective", choices=["auto", "peer", "self"], default="auto")
+    ap.add_argument("--dismissed", help="Path to dismissed.jsonl (default: profile state dir)")
+    ap.add_argument("--metrics", help="Path to feedback/metrics.json (default: next to dismissed.jsonl)")
+    ap.add_argument("--bot-patterns", help="Path to review-bot-patterns.md (optional)")
+    ap.add_argument(
+        "--fail-on",
+        choices=["none", "blocker", "critical", "high", "medium", "low"],
+        default="none",
+        help="Optional CI exit gate: exit 1 if any verified finding meets or exceeds this severity",
+    )
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--workspace", help="Optional local workspace root")
+    ap.add_argument("--no-audit-log", action="store_true", help="Skip appending to monthly audit ledger")
+    ap.add_argument("--out", help="Destination review board JSON (defaults to stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    from core import exporters
+
+    args = parse_args(argv)
+
+    def load_json_opt(p: Optional[str], label: str) -> Optional[Dict[str, Any]]:
+        if not p:
+            return None
+        path = Path(p)
+        if not path.is_file():
+            raise rk.ReviewKitError(f"{label} JSON not found: {path}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    slice_data = load_json_opt(args.slice, "slice")
+    probe_data = load_json_opt(args.probe, "probe")
+    quality_data = load_json_opt(args.quality, "quality")
+    security_data = load_json_opt(args.security, "security")
+    spec_data = load_json_opt(args.spec, "spec")
+    judge_data = load_json_opt(args.judge, "judge")
+    brief_data = load_json_opt(args.brief, "brief")
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or (slice_data or {}).get("profile_id"),
+        pr_refs=(slice_data or {}).get("prs") or (),
+    )
+    if judge_data:
+        jerrs = rk.validate_judge_verdicts(judge_data)
+        if jerrs:
+            raise rk.ReviewKitError("invalid judge verdicts: " + "; ".join(jerrs))
+    if brief_data:
+        berrs = rk.validate_ticket_brief(brief_data)
+        if berrs:
+            raise rk.ReviewKitError("invalid ticket brief: " + "; ".join(berrs))
+
+    lenses: List[Dict[str, Any]] = []
+    for lp in args.lens:
+        ld = load_json_opt(lp, "lens")
+        assert ld is not None
+        lerrs = rk.validate_lens_output(ld)
+        if lerrs:
+            raise rk.ReviewKitError(f"invalid lens output ({lp}): " + "; ".join(lerrs))
+        lenses.append(ld)
+
+    dismissed_path = (
+        Path(args.dismissed)
+        if args.dismissed
+        else (rk.get_profile_state_dir(rules) / "dismissed.jsonl")
+    )
+    metrics_path = Path(args.metrics) if args.metrics else None
+    prev_rev_path = Path(args.since_run).expanduser() if args.since_run else None
+    bot_rel = str((rules.get("ssot") or {}).get("bot_patterns") or "").strip()
+    ws = Path(args.workspace) if args.workspace else None
+    bot_path = (
+        Path(args.bot_patterns)
+        if args.bot_patterns
+        else (rk.resolve_workspace_path(bot_rel, rules, workspace_root=ws) if bot_rel else None)
+    )
+
+    assert slice_data is not None and probe_data is not None
+    board = verify_and_assemble(
+        slice_data=slice_data,
+        probe_data=probe_data,
+        rules=rules,
+        quality_data=quality_data,
+        security_data=security_data,
+        spec_data=spec_data,
+        lens_outputs=lenses,
+        judge_data=judge_data,
+        brief_data=brief_data,
+        tier=args.tier,
+        perspective=args.perspective,
+        dismissed_path=dismissed_path,
+        bot_patterns_path=bot_path,
+        metrics_path=metrics_path,
+        previous_review_path=prev_rev_path,
+    )
+    if args.brief_md:
+        bm_path = Path(args.brief_md)
+        bm_path.parent.mkdir(parents=True, exist_ok=True)
+        bm_path.write_text(render_ticket_brief_md(board), encoding="utf-8")
+    out_text = json.dumps(board, ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+    else:
+        print(out_text)
+
+    if not args.no_audit_log:
+        from core import audit_logger as al
+
+        al.record_verify_event(
+            board,
+            lenses_used=[str(lo.get("lens") or "") for lo in lenses if isinstance(lo, dict)],
+            judge_used=bool(judge_data),
+        )
+
+    if args.fail_on != "none":
+        failed, cnt = exporters.check_fail_on_gate(board, args.fail_on)
+        if failed:
+            sys.stderr.write(
+                f"CI gate FAILED: {cnt} finding(s) at or above severity {args.fail_on.upper()}\n"
+            )
+            return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
