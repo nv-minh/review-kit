@@ -1,0 +1,40 @@
+{
+  "id": "case-04-go-errors-sql-like",
+  "description": "Zero-config Go + SQL PR catches cross-layer fmt.Errorf(%w), direct err == comparison, unescaped SQL LIKE wildcard, and OFFSET pagination without ORDER BY.",
+  "profile": "default",
+  "profile_overrides": {
+    "stacks_config": {
+      "go": {
+        "check_err_wrap": true
+      }
+    }
+  },
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "orders-api",
+        "number": 71,
+        "id": "orders-api#71",
+        "title": "feat: add order search endpoint",
+        "author": "bob",
+        "base": "main",
+        "head": "feat/order-search",
+        "body": "Adds search query and handler."
+      },
+      "diff": "diff --git a/internal/repo/orders.go b/internal/repo/orders.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/repo/orders.go\n@@ -0,0 +1,16 @@\n+package repo\n+\n+import (\n+\t\"database/sql\"\n+\t\"fmt\"\n+)\n+\n+// SearchOrders queries matching orders.\n+func SearchOrders(db *sql.DB, keyword string, limit, offset int) error {\n+\tquery := \"SELECT id, name FROM orders WHERE name LIKE '%' || $1 || '%' LIMIT $2 OFFSET $3\"\n+\t_, err := db.Query(query, keyword, limit, offset)\n+\tif err == sql.ErrNoRows {\n+\t\treturn fmt.Errorf(\"orders failed: %w\", err)\n+\t}\n+\treturn nil\n+}\n"
+    }
+  ],
+  "expected_rules": [
+    "REV-ERR-WRAP",
+    "QUAL-GO-ERR-EQ",
+    "REV-LIKE-ESCAPE",
+    "REV-PAGINATION"
+  ],
+  "forbidden_rules": [
+    "MINT-L4",
+    "MINT-L5",
+    "PY-UNSAFE-EXEC"
+  ],
+  "expect_verdict": "NEEDS_CHANGES"
+}
