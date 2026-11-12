@@ -1416,3 +1416,382 @@ def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
             )
             count += 1
     acc.add_source("figma", f"Figma Metadata ({screen})", str(path), status="parsed", note=f"{count} XML node(s)")
+
+
+def ingest_investigation_data(
+    acc: SpecAccumulator,
+    inv_data: Dict[str, Any],
+    *,
+    rules: Optional[Dict[str, Any]] = None,
+) -> None:
+    """Ingest all cached GitHub/Jira/Confluence/Figma artifacts and lineage from `review-kit.investigation.v1`."""
+    limits = (rules or {}).get("discovery_limits", {})
+    primary_doc_cap = int(limits.get("max_reqs_per_primary_doc", 45))
+    bg_doc_cap = int(limits.get("max_reqs_per_background_doc", 15))
+    signals = inv_data.get("pr_signals") or {}
+    for k in signals.get("jira_keys", []):
+        acc.add_jira_keys(k)
+
+    acc.jira_context = dict(inv_data.get("jira_context") or {})
+    acc.github_issues = list(inv_data.get("github_issues") or [])
+    acc.figma_targets = list(inv_data.get("figma_targets") or [])
+    acc.google_drive_links = list(inv_data.get("google_drive_links") or [])
+    acc.mcp_handoff_queries = list(inv_data.get("mcp_handoff_queries") or [])
+
+    # 0. Native GitHub Issues (non-Jira projects)
+    for gi in acc.github_issues:
+        if not isinstance(gi, dict):
+            continue
+        gkey = str(gi.get("key") or f"#{gi.get('number', '')}")
+        gtitle = str(gi.get("title") or gkey)
+        gurl = str(gi.get("url") or gkey)
+        acc.discovery_lineage.append(
+            {
+                "hop": 1,
+                "source_type": "github_issue",
+                "title": f"{gkey}: {gtitle}".strip(": "),
+                "ref": gurl,
+                "how_found": "Linked GitHub Issue",
+                "status": "parsed",
+                "relevance": 100,
+            }
+        )
+        parts = [f"# {gkey}: {gtitle}", "", str(gi.get("body") or "")]
+        c_lines = [
+            f"- [{c.get('author', 'comment')}] {str(c.get('body') or '').strip()}"
+            for c in (gi.get("comments") or [])
+            if isinstance(c, dict) and str(c.get("body") or "").strip()
+        ]
+        if c_lines:
+            parts.extend(["", "## Issue Comments", *c_lines])
+        acc._active_doc_cap = primary_doc_cap
+        try:
+            parse_markdown_text(
+                acc,
+                "\n".join(parts),
+                src_type="github_issue",
+                title=f"GitHub Issue {gkey}: {gtitle[:60]}",
+                ref=gurl,
+                source_prefix=f"gh:{gkey}",
+            )
+        finally:
+            acc._active_doc_cap = None
+
+    # Pre-register all fetched Confluence page IDs & Jira keys so cross-links between fetched pages NEVER re-add to unavailable_sources
+    for bucket in ("primary_issues", "parent_epics", "linked_issues"):
+        for iss in (acc.jira_context.get(bucket) or []):
+            if isinstance(iss, dict) and iss.get("key") and iss.get("cached_path"):
+                acc.clear_unavailable_ref(str(iss["key"]))
+    for cp_obj in inv_data.get("confluence_pages") or []:
+        if isinstance(cp_obj, dict) and cp_obj.get("fetched") and cp_obj.get("page_id"):
+            acc.clear_unavailable_ref(str(cp_obj["page_id"]))
+
+    seen_cached: Set[str] = set()
+    # 1. Jira primary / epic / linked cached JSONs
+    for bucket, hop_label in (
+        ("primary_issues", "Jira ticket (PR)"),
+        ("parent_epics", "Parent Epic"),
+        ("linked_issues", "Linked sibling ticket"),
+    ):
+        for iss in (acc.jira_context.get(bucket) or []):
+            if not isinstance(iss, dict):
+                continue
+            acc.discovery_lineage.append(
+                {
+                    "hop": 1,
+                    "source_type": "jira",
+                    "title": f"{iss.get('key', '')}: {iss.get('summary', '')}".strip(": "),
+                    "ref": str(iss.get("url") or iss.get("key") or ""),
+                    "how_found": hop_label,
+                    "status": "parsed" if iss.get("cached_path") else "discovered",
+                    "relevance": 100 if bucket == "primary_issues" else 85,
+                }
+            )
+            cp = str(iss.get("cached_path") or "")
+            if cp and cp not in seen_cached and Path(cp).is_file():
+                seen_cached.add(cp)
+                acc._active_doc_cap = primary_doc_cap if bucket == "primary_issues" else bg_doc_cap
+                try:
+                    parse_json_file(acc, Path(cp))
+                finally:
+                    acc._active_doc_cap = None
+
+    # 2. Confluence pages (sorted highest relevance first so primary PRDs get full cap before umbrella background docs)
+    sorted_cf = sorted(
+        [c for c in (inv_data.get("confluence_pages") or []) if isinstance(c, dict)],
+        key=lambda x: (-int(x.get("relevance_score") or 0), int(x.get("hop") or 2)),
+    )
+    for cp_obj in sorted_cf:
+        pid = str(cp_obj.get("page_id") or "")
+        cached = str(cp_obj.get("cached_path") or "")
+        rel_score = int(cp_obj.get("relevance_score") or 50)
+        fetched = bool(cp_obj.get("fetched")) and bool(cached) and Path(cached).is_file()
+        acc.discovery_lineage.append(
+            {
+                "hop": int(cp_obj.get("hop") or 2),
+                "source_type": "confluence",
+                "title": str(cp_obj.get("title") or f"Confluence {pid}"),
+                "ref": str(cp_obj.get("url") or f"confluence:{pid}"),
+                "how_found": str(cp_obj.get("how_found") or "Confluence search"),
+                "status": "parsed" if fetched else "discovered",
+                "relevance": rel_score,
+            }
+        )
+        if fetched and cached not in seen_cached:
+            seen_cached.add(cached)
+            acc._active_doc_cap = primary_doc_cap if rel_score >= 80 else bg_doc_cap
+            try:
+                parse_json_file(acc, Path(cached))
+            finally:
+                acc._active_doc_cap = None
+        elif not fetched and pid and rel_score >= 45:
+            acc.add_unavailable(
+                "confluence",
+                str(cp_obj.get("url") or f"confluence:{pid}"),
+                f"Discovered ({cp_obj.get('how_found', '')}) — not yet fetched; run twg or Atlassian MCP",
+            )
+
+    # 3. Figma targets
+    for ft in acc.figma_targets:
+        if not isinstance(ft, dict):
+            continue
+        ip = str(ft.get("items_json_path") or "")
+        parsed_ok = ft.get("status") == "parsed" and bool(ip) and Path(ip).is_file()
+        acc.discovery_lineage.append(
+            {
+                "hop": int(ft.get("hop") or 4),
+                "source_type": "figma",
+                "title": f"{ft.get('screen_hint') or ft.get('file_name') or ft.get('file_key')} ({ft.get('normalized_node_id') or 'root'})",
+                "ref": str(ft.get("url") or ""),
+                "how_found": f"Embedded in {ft.get('found_in', 'spec')}",
+                "status": "parsed" if parsed_ok else str(ft.get("status") or "unavailable"),
+                "relevance": 95,
+            }
+        )
+        if parsed_ok and ip not in seen_cached:
+            seen_cached.add(ip)
+            parse_json_file(acc, Path(ip))
+        elif not parsed_ok and ft.get("url"):
+            acc.add_unavailable(
+                "figma",
+                str(ft["url"]),
+                str(ft.get("reason") or _mcp_hint_for_url("figma", str(ft["url"]))),
+            )
+
+    # 4. Google Drive / Sheets links
+    for gd in acc.google_drive_links:
+        if not isinstance(gd, dict) or not gd.get("url"):
+            continue
+        acc.discovery_lineage.append(
+            {
+                "hop": 2,
+                "source_type": "google_drive",
+                "title": str(gd.get("title") or "Google Drive / Sheets"),
+                "ref": str(gd["url"]),
+                "how_found": str(gd.get("found_in") or "Spec link"),
+                "status": "discovered",
+                "relevance": 70,
+            }
+        )
+        acc.add_unavailable("google_drive", str(gd["url"]), str(gd.get("note") or _mcp_hint_for_url("google_drive", str(gd["url"]))))
+
+
+def ingest_specs(
+    *,
+    spec_id: str,
+    doc_paths: Sequence[Path],
+    inline_texts: Sequence[str],
+    slice_data: Optional[Dict[str, Any]],
+    rules: Dict[str, Any],
+    discover_external: bool = True,
+    fetch_atlassian: bool = False,
+    investigate: bool = False,
+    investigation_data: Optional[Dict[str, Any]] = None,
+    atlassian_site: str = "",
+    confluence_ids: Sequence[str] = (),
+    jira_keys: Sequence[str] = (),
+    cache_dir: Optional[Path] = None,
+    fm_home: Optional[Path] = None,
+    workspace_root: Optional[Path] = None,
+) -> Dict[str, Any]:
+    limits = (rules or {}).get("discovery_limits", {})
+    acc = SpecAccumulator(
+        spec_id=spec_id,
+        max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
+    )
+    ws = workspace_root or fm_home
+    resolved_site = (
+        atlassian_site
+        or str(((rules.get("trackers") or {}).get("atlassian") or {}).get("site") or "")
+        or str((rules.get("confluence_registry") or {}).get("site") or "")
+    )
+    for k in jira_keys:
+        acc.add_jira_keys(k)
+
+    if slice_data:
+        for pr in slice_data.get("prs", []):
+            acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
+            if pr.get("body"):
+                parse_markdown_text(
+                    acc,
+                    str(pr["body"]),
+                    src_type="pr_body",
+                    title=f"PR {pr.get('id', '')}",
+                    ref=str(pr.get("url", pr.get("id", ""))),
+                    source_prefix=f"pr:{pr.get('id', '')}",
+                )
+
+    for p in doc_paths:
+        if not p.is_file():
+            acc.add_source("file", p.name, str(p), status="unavailable", note="file not found")
+            acc.add_unavailable("file", str(p), "input document path does not exist")
+            continue
+        ext = p.suffix.lower()
+        if ext == ".xlsx":
+            parse_xlsx_file(acc, p)
+        elif ext == ".csv":
+            parse_csv_file(acc, p)
+        elif ext == ".json":
+            parse_json_file(acc, p)
+        elif ext == ".xml":
+            parse_figma_metadata_xml(acc, p)
+        else:
+            text = p.read_text(encoding="utf-8", errors="replace")
+            parse_markdown_text(
+                acc,
+                text,
+                src_type="markdown",
+                title=p.name,
+                ref=str(p),
+                source_prefix=f"md:{p.name}",
+            )
+
+    for idx, txt in enumerate(inline_texts, start=1):
+        if txt.strip():
+            parse_markdown_text(
+                acc,
+                txt,
+                src_type="inline_text",
+                title=f"Inline Spec #{idx}",
+                ref=f"inline:{idx}",
+                source_prefix=f"inline:{idx}",
+            )
+
+    if discover_external:
+        discover_external_sources(acc, rules=rules, workspace_root=ws)
+
+    if investigation_data is not None:
+        ingest_investigation_data(acc, investigation_data, rules=rules)
+    elif investigate:
+        from core import context_investigator as inv_mod
+        inv_payload = inv_mod.investigate_context(
+            slice_data=slice_data,
+            rules=rules,
+            site=resolved_site or None,
+            explicit_jira_keys=jira_keys,
+            explicit_confluence_ids=confluence_ids,
+            cache_dir=cache_dir,
+            workspace_root=ws,
+        )
+        ingest_investigation_data(acc, inv_payload, rules=rules)
+    elif fetch_atlassian and resolved_site:
+        fetch_atlassian_via_cli(
+            acc,
+            site=resolved_site,
+            explicit_page_ids=confluence_ids,
+            explicit_jira_keys=jira_keys,
+            cache_dir=cache_dir,
+        )
+
+    payload = acc.to_payload()
+    errs = rk.validate_spec_contract(payload)
+    if errs:
+        raise rk.ReviewKitError("spec-contract validation failed: " + "; ".join(errs))
+    return payload
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Compile business docs (.xlsx, .csv, .md, GitHub Issues, Jira/Confluence/Figma JSON/XML) into review-kit.spec.v1."
+    )
+    ap.add_argument("--spec-id", help="Identifier for the spec contract (defaults to ticket key or slice id)")
+    ap.add_argument("--slice", help="Optional path to review-kit.slice.v1 JSON")
+    ap.add_argument("--doc", action="append", default=[], help="Path to input spec file (.xlsx, .csv, .md, .txt, .json, .xml); repeatable")
+    ap.add_argument("--text", action="append", default=[], help="Inline business requirement text; repeatable")
+    ap.add_argument("--discover-external", action="store_true", help="Discover matching links from profile external_sources & local_spec_dirs")
+    ap.add_argument("--fetch-atlassian", action="store_true", help="Auto-fetch discovered Jira/Confluence specs via `twg` CLI when installed")
+    ap.add_argument("--investigate", action="store_true", help="Run full 4-hop autonomous discovery via context_investigator")
+    ap.add_argument("--investigation", help="Path to an existing review-kit.investigation.v1 JSON to ingest")
+    ap.add_argument("--site", default="", help="Atlassian site domain override (defaults to profile)")
+    ap.add_argument("--confluence-id", action="append", default=[], help="Explicit Confluence page ID to fetch via `twg`; repeatable")
+    ap.add_argument("--jira-key", action="append", default=[], help="Explicit Jira issue key to fetch via `twg`; repeatable")
+    ap.add_argument("--cache-dir", help="Optional directory to save raw fetched snapshots")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--workspace", help="Optional local workspace root")
+    ap.add_argument("--out", help="Destination JSON file (defaults to stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    slice_data = None
+    if args.slice:
+        sp = Path(args.slice)
+        if not sp.is_file():
+            raise rk.ReviewKitError(f"slice JSON not found: {sp}")
+        slice_data = json.loads(sp.read_text(encoding="utf-8"))
+
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or (slice_data or {}).get("profile_id"),
+        pr_refs=(slice_data or {}).get("prs") or (),
+    )
+
+    inv_data = None
+    if args.investigation:
+        ip = Path(args.investigation)
+        if not ip.is_file():
+            raise rk.ReviewKitError(f"investigation JSON not found: {ip}")
+        inv_data = json.loads(ip.read_text(encoding="utf-8"))
+
+    spec_id = args.spec_id or ""
+    if not spec_id and slice_data:
+        keys = []
+        for pr in slice_data.get("prs", []):
+            keys.extend(rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))
+        spec_id = keys[0] if keys else str(slice_data.get("review_id", "spec"))
+    spec_id = spec_id or "spec-contract"
+
+    payload = ingest_specs(
+        spec_id=spec_id,
+        doc_paths=[Path(d) for d in args.doc],
+        inline_texts=args.text,
+        slice_data=slice_data,
+        rules=rules,
+        discover_external=args.discover_external,
+        fetch_atlassian=args.fetch_atlassian,
+        investigate=args.investigate,
+        investigation_data=inv_data,
+        atlassian_site=args.site,
+        confluence_ids=args.confluence_id,
+        jira_keys=args.jira_key,
+        cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+        workspace_root=Path(args.workspace) if args.workspace else None,
+    )
+    out_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
