@@ -1012,3 +1012,407 @@ def parse_markdown_text(
         i += 1
 
     acc.add_source(src_type, title, ref, status="parsed", note=f"{len(lines)} line(s)")
+
+
+def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        acc.add_unavailable("json", str(path), f"invalid JSON: {exc}")
+        return
+
+    # 1. Existing spec contract JSON
+    if isinstance(data, dict) and rk._schema_matches(data.get("schema"), "spec"):
+        for k in data.get("jira_keys", []):
+            acc.add_jira_keys(k)
+        for req in data.get("requirements", []):
+            acc.add_requirement(
+                title=req.get("title", ""),
+                statement=req.get("statement", ""),
+                category=req.get("category", "functional"),
+                explicit_id=req.get("id"),
+                acceptance_criteria=req.get("acceptance_criteria"),
+                source_ref=req.get("source_ref", f"json:{path.name}"),
+                priority=req.get("priority", "MUST"),
+            )
+        for fm in data.get("field_mappings", []):
+            acc.add_field_mapping(
+                screen_item=fm.get("screen_item", ""),
+                io=fm.get("io", ""),
+                required=fm.get("required"),
+                db_table=fm.get("db_table", ""),
+                db_column=fm.get("db_column", ""),
+                db_path=fm.get("db_path", ""),
+                note=fm.get("note", ""),
+                source_ref=fm.get("source_ref", f"json:{path.name}"),
+            )
+        for us in data.get("ui_states", []):
+            acc.add_ui_state(
+                screen=us.get("screen", ""),
+                label=us.get("label", ""),
+                element_type=us.get("element_type", ""),
+                required=us.get("required"),
+                state_name=us.get("state_name", "default"),
+                expected_behavior=us.get("expected_behavior", ""),
+                figma_node=us.get("figma_node", ""),
+                source_ref=us.get("source_ref", f"json:{path.name}"),
+            )
+        for br in data.get("business_rules", []):
+            acc.add_business_rule(
+                rule_name=br.get("rule_name", ""),
+                condition=br.get("condition", ""),
+                expected_outcome=br.get("expected_outcome", ""),
+                inputs=br.get("inputs"),
+                boundary_cases=br.get("boundary_cases"),
+                source_ref=br.get("source_ref", f"json:{path.name}"),
+            )
+        acc.add_source("spec_json", path.name, str(path), status="parsed", note="merged contract")
+        return
+
+    # 2. figma-items.json (Figma MCP / REST extraction schema)
+    if isinstance(data, dict) and ("screen" in data or "items" in data or "states" in data) and ("figma" in str(data.get("source", "")).lower() or "states" in data):
+        screen = str(data.get("screen", path.stem))
+        if data.get("status") == "unavailable":
+            acc.add_source("figma", f"Figma {screen}", str(path), status="unavailable", note=str(data.get("reason", "unavailable")))
+            acc.add_unavailable("figma", str(data.get("source", path)), str(data.get("reason", "Figma MCP unavailable")), force=True)
+            return
+        for it in data.get("items", []):
+            node = str(it.get("node", ""))
+            label = str(it.get("label", ""))
+            req_flag = it.get("required")
+            acc.add_ui_state(
+                screen=screen,
+                label=label,
+                element_type=str(it.get("type", "")),
+                required=req_flag if isinstance(req_flag, bool) else None,
+                state_name="label",
+                expected_behavior=f"Exact label '{label}'" + (" (required)" if req_flag else ""),
+                figma_node=node,
+                source_ref=f"figma:{screen}:{node or 'root'}",
+            )
+            if req_flag:
+                acc.add_requirement(
+                    title=f"UI item [{screen}]: {label}",
+                    statement=f"Screen {screen} renders required {it.get('type', 'field')} labeled '{label}' (Figma node {node}).",
+                    category="ui_state",
+                    source_ref=f"figma:{screen}:{node or 'root'}",
+                )
+        for st in data.get("states", []):
+            node = str(st.get("node", ""))
+            sname = str(st.get("name", "state"))
+            note = str(st.get("note", ""))
+            acc.add_ui_state(
+                screen=screen,
+                label=sname,
+                element_type="state",
+                state_name=sname,
+                expected_behavior=note,
+                figma_node=node,
+                source_ref=f"figma:{screen}:{node or 'root'}",
+            )
+            acc.add_requirement(
+                title=f"UI state [{screen}] {sname}",
+                statement=f"Screen {screen} handles '{sname}' state: {note}",
+                category="ui_state",
+                source_ref=f"figma:{screen}:{node or 'root'}",
+            )
+        for cm in data.get("comments", []):
+            if not isinstance(cm, dict):
+                continue
+            msg = str(cm.get("message") or "").strip()
+            if not msg:
+                continue
+            c_node = str(cm.get("node") or "root")
+            c_author = str(cm.get("author") or "designer")
+            acc.add_business_rule(
+                rule_name=f"Figma comment [{screen}] ({c_author})",
+                condition=f"Figma node {c_node}",
+                expected_outcome=msg,
+                source_ref=f"figma:{screen}:{c_node}",
+            )
+        if data.get("figma_url"):
+            acc.clear_unavailable_ref(str(data["figma_url"]))
+        if data.get("source"):
+            # Clear by full `figma://<fileKey>/<nodeId>` (not bare fileKey) so other unavailable nodes in the same file stay tracked
+            src_tok = str(data["source"]).strip()
+            if src_tok:
+                acc.clear_unavailable_ref(src_tok)
+        acc.add_source("figma", f"Figma {screen}", str(data.get("figma_url") or path), status="parsed", note=f"{len(data.get('items', []))} items, {len(data.get('states', []))} states")
+        return
+
+    # 2b. Raw Figma MCP get_comments JSON (`{"comments": [...]}`) or get_variable_defs JSON
+    if isinstance(data, dict) and isinstance(data.get("comments"), list) and "figma" in path.name.lower():
+        cnt = 0
+        for c in data["comments"]:
+            if not isinstance(c, dict) or c.get("resolved_at"):
+                continue
+            msg = str(c.get("message") or "").strip()
+            if not msg:
+                continue
+            author = str((c.get("user") or {}).get("handle") or (c.get("user") or {}).get("name") or "designer")
+            c_node = str((c.get("client_meta") or {}).get("node_id") or (c.get("position") or {}).get("nodeId") or "root")
+            acc.add_ui_state(
+                screen=path.stem,
+                label=f"comment:{author}",
+                element_type="comment",
+                state_name="designer_comment",
+                expected_behavior=msg[:280],
+                figma_node=c_node,
+                source_ref=f"figma-comment:{c_node}",
+            )
+            acc.add_business_rule(
+                rule_name=f"Figma comment ({author})",
+                condition=f"Figma node {c_node}",
+                expected_outcome=msg[:280],
+                source_ref=f"figma-comment:{c_node}",
+            )
+            cnt += 1
+        acc.add_source("figma", f"Figma Comments ({path.name})", str(path), status="parsed", note=f"{cnt} unresolved comment(s)")
+        return
+
+    # 2c. investigation JSON passed directly via --doc
+    if isinstance(data, dict) and rk._schema_matches(data.get("schema"), "investigation"):
+        ingest_investigation_data(acc, data)
+        return
+
+    # 3 & 4. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export)
+    if _parse_rest_or_twg_json(acc, data, path):
+        return
+
+    acc.add_source("json", path.name, str(path), status="unavailable", note="unrecognized JSON spec format")
+
+def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> bool:
+    """Ingest a Jira workitem from twg CLI, Atlassian MCP, or Jira REST JSON."""
+    key = str(issue.get("key", "")).strip()
+    if not key:
+        return False
+    acc.add_jira_keys(key)
+    fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else issue
+    summary = str(fields.get("summary", ""))
+    desc = fields.get("description", "")
+    desc_md = adf_to_markdown(desc) if isinstance(desc, (dict, list)) else str(desc or "")
+    comment_lines: List[str] = []
+    raw_comments = issue.get("comments") or (fields.get("comment") or {}).get("comments") or []
+    for c in raw_comments:
+        if not isinstance(c, dict):
+            continue
+        author = (c.get("author") or {}).get("displayName", "comment")
+        cbody = adf_to_markdown(c.get("body")) if isinstance(c.get("body"), (dict, list)) else str(c.get("body") or "")
+        if cbody.strip():
+            comment_lines.append(f"- [{author}] {cbody.strip()}")
+
+    parts = [f"# {key}: {summary}", "", desc_md]
+    if comment_lines:
+        parts.extend(["", "## Jira Comments", *comment_lines])
+    parse_markdown_text(
+        acc,
+        "\n".join(parts),
+        src_type="jira",
+        title=f"Jira {key}: {summary[:60]}",
+        ref=str(issue.get("url") or ref),
+        source_prefix=f"jira:{key}",
+    )
+    acc.clear_unavailable_ref(key)
+    return True
+
+
+def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_name: str) -> bool:
+    """Ingest a Confluence page from twg CLI, Atlassian MCP, or REST JSON."""
+    pid = str(page.get("pageId") or page.get("id") or "").strip()
+    if not pid or ("body" not in page and "markdown" not in page):
+        return False
+    title = str(page.get("title") or fallback_name)
+    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
+    if isinstance(body, dict):
+        if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
+            body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
+        else:
+            body = str(
+                (body.get("storage") or {}).get("value")
+                or body.get("value")
+                or json.dumps(body, ensure_ascii=False)
+            )
+    parse_markdown_text(
+        acc,
+        f"# {title}\n\n{body or ''}",
+        src_type="confluence",
+        title=f"{title} ({pid})",
+        ref=f"confluence:{pid}",
+        source_prefix=f"confluence:{pid}",
+        harvest_jira_keys=False,
+    )
+    acc.clear_unavailable_ref(pid)
+    return True
+
+
+def _ingest_json_data(acc: SpecAccumulator, data: Any, *, name: str, ref: str) -> bool:
+    """Route decoded JSON from twg CLI, Atlassian MCP, Figma MCP, or REST exports."""
+    # Unwrap twg envelope `{"data": ...}`
+    if isinstance(data, dict) and "data" in data and not data.get("schema"):
+        inner = data["data"]
+        if isinstance(inner, list):
+            handled = False
+            for item in inner:
+                if isinstance(item, dict) and _ingest_json_data(acc, item, name=name, ref=ref):
+                    handled = True
+            return handled
+        if isinstance(inner, dict):
+            return _ingest_json_data(acc, inner, name=name, ref=ref)
+
+    if isinstance(data, dict) and ("key" in data and (isinstance(data.get("fields"), dict) or "summary" in data)):
+        return _ingest_jira_obj(acc, data, ref)
+
+    if isinstance(data, dict) and ("pageId" in data or "id" in data) and ("body" in data or "markdown" in data):
+        return _ingest_confluence_obj(acc, data, name)
+
+    return False
+
+
+def fetch_atlassian_via_cli(
+    acc: SpecAccumulator,
+    *,
+    site: str,
+    explicit_page_ids: Sequence[str] = (),
+    explicit_jira_keys: Sequence[str] = (),
+    max_pages: int = 4,
+    cache_dir: Optional[Path] = None,
+) -> None:
+    """Auto-fetch Jira issues and Confluence pages via `twg` CLI when installed & authenticated.
+
+    Falls back gracefully (recording MCP handoff hints in `unavailable_sources[]`) when `twg`
+    is absent or unauthenticated.
+    """
+    twg_bin = rk.resolve_binary("twg")
+    if not twg_bin:
+        return
+
+    # 1. Batch-fetch Jira workitems first (so Confluence links inside Jira descriptions are discovered!)
+    jira_keys: List[str] = []
+    for k in list(explicit_jira_keys) + list(acc.jira_keys):
+        if k and k not in jira_keys:
+            jira_keys.append(k)
+    jira_keys = jira_keys[:5]
+
+    if jira_keys:
+        j_data, j_err = rk.twg_run_json(
+            ["jira", "workitem", "get", *jira_keys, "--site", site, "--comments", "--remote-links", "-o", "json"]
+        )
+        if j_data is not None:
+            if cache_dir:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                (cache_dir / f"twg-jira-{'_'.join(jira_keys)}.json").write_text(
+                    json.dumps(j_data, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            _ingest_json_data(acc, j_data, name="twg-jira", ref=f"https://{site}/browse/{jira_keys[0]}")
+        elif j_err:
+            acc.add_unavailable("jira", f"https://{site}/browse/{jira_keys[0]}", f"twg fetch failed ({j_err}); use Atlassian MCP fallback")
+
+    # 2. Collect Confluence page IDs from explicit flags + discovered unavailable URLs
+    page_ids: List[str] = []
+    for pid in explicit_page_ids:
+        p = str(pid).strip()
+        if p.isdigit() and p not in page_ids:
+            page_ids.append(p)
+    for u in list(acc.unavailable_sources):
+        if u.get("type") == "confluence":
+            m = CONFLUENCE_PAGE_ID_RE.search(str(u.get("ref", "")))
+            if m and m.group(1) not in page_ids:
+                page_ids.append(m.group(1))
+
+    # Fetch up to max_pages (respecting twg's <=3 IDs per call guidance)
+    for pid in page_ids[:max_pages]:
+        c_data, c_err = rk.twg_run_json(
+            ["confluence", "content", "get", pid, "--site", site, "--detail", "full", "--format", "md", "-o", "json"]
+        )
+        if c_data is not None:
+            if cache_dir:
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                (cache_dir / f"twg-confluence-{pid}.json").write_text(
+                    json.dumps(c_data, ensure_ascii=False, indent=2), encoding="utf-8"
+                )
+            _ingest_json_data(acc, c_data, name=f"confluence-{pid}", ref=f"https://{site}/wiki/pages/{pid}")
+        elif c_err:
+            acc.add_unavailable("confluence", f"https://{site}/wiki/pages/{pid}", f"twg fetch failed ({c_err}); use Atlassian MCP fallback")
+
+
+def _parse_rest_or_twg_json(acc: SpecAccumulator, data: Any, path: Path) -> bool:
+    return _ingest_json_data(acc, data, name=path.stem, ref=str(path))
+
+
+def discover_external_sources(
+    acc: SpecAccumulator,
+    *,
+    rules: Dict[str, Any],
+    fm_home: Optional[Path] = None,
+    workspace_root: Optional[Path] = None,
+) -> None:
+    """Inspect profile-declared external-sources index and local spec directories."""
+    ws = workspace_root or fm_home
+    ssot = rules.get("ssot") or {}
+    ext_rel = str(ssot.get("external_sources") or "").strip()
+    if ext_rel and acc.jira_keys:
+        ext_path = rk.resolve_workspace_path(ext_rel, rules, workspace_root=ws)
+        if ext_path.is_file():
+            lines = ext_path.read_text(encoding="utf-8").splitlines()
+            active_key: Optional[str] = None
+            for ln in lines:
+                if ln.startswith("## "):
+                    matched = [k for k in acc.jira_keys if k in ln]
+                    active_key = matched[0] if matched else None
+                    continue
+                if active_key:
+                    for u in URL_RE.findall(ln):
+                        ut = _classify_url(u)
+                        acc.add_unavailable(
+                            ut,
+                            u,
+                            f"[{active_key} in external-sources.md] {_mcp_hint_for_url(ut, u)}",
+                        )
+
+    # Check profile-declared local spec dirs (e.g. RFCs, design/slices)
+    spec_dirs = list(ssot.get("local_spec_dirs") or [])
+    if acc.jira_keys and spec_dirs:
+        for rel_dir in spec_dirs:
+            sdir = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
+            if not sdir.is_dir():
+                continue
+            for md in sorted(sdir.glob("*.md")):
+                content = md.read_text(encoding="utf-8", errors="replace")
+                if any(k in md.name or k in content[:400] for k in acc.jira_keys):
+                    parse_markdown_text(
+                        acc,
+                        content,
+                        src_type="slice_spec",
+                        title=md.name,
+                        ref=str(md),
+                        source_prefix=f"slice:{md.name}",
+                    )
+
+
+def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
+    """Ingest raw Figma MCP `get_metadata` XML dump into ui_states[] (read-only structure)."""
+    try:
+        root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
+    except Exception as exc:
+        acc.add_unavailable("figma", str(path), f"invalid Figma metadata XML: {exc}")
+        return
+    screen = str(root.attrib.get("name") or path.stem)
+    count = 0
+    for node in root.iter():
+        tag = node.tag.lower()
+        name = str(node.attrib.get("name") or "").strip()
+        nid = str(node.attrib.get("id") or "")
+        if not name or count >= 100:
+            continue
+        if tag in ("text", "frame", "component", "instance", "section"):
+            acc.add_ui_state(
+                screen=screen,
+                label=name[:140],
+                element_type=tag,
+                state_name="structure",
+                expected_behavior=f"Figma {tag} `{name}` (node {nid})",
+                figma_node=nid,
+                source_ref=f"figma-xml:{path.name}:{nid or 'root'}",
+            )
+            count += 1
+    acc.add_source("figma", f"Figma Metadata ({screen})", str(path), status="parsed", note=f"{count} XML node(s)")
