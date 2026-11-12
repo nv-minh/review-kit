@@ -247,3 +247,464 @@ def adf_to_markdown(node: Any) -> str:
                 rows_md.append("|" + "|".join(["---"] * len(cells)) + "|")
         return "\n".join(rows_md)
     return "\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
+
+
+class SpecAccumulator:
+    """Builds a deduplicated, sequentially numbered `review-kit.spec.v1`."""
+
+    def __init__(self, spec_id: str, *, max_total_reqs: int = 120) -> None:
+        self.spec_id = spec_id
+        self.max_total_reqs = max_total_reqs
+        self.jira_keys: List[str] = []
+        self.sources: List[Dict[str, Any]] = []
+        self.unavailable_sources: List[Dict[str, Any]] = []
+        self.requirements: List[Dict[str, Any]] = []
+        self.field_mappings: List[Dict[str, Any]] = []
+        self.ui_states: List[Dict[str, Any]] = []
+        self.business_rules: List[Dict[str, Any]] = []
+        self.discovery_lineage: List[Dict[str, Any]] = []
+        self.figma_targets: List[Dict[str, Any]] = []
+        self.jira_context: Dict[str, Any] = {}
+        self.github_issues: List[Dict[str, Any]] = []
+        self.google_drive_links: List[Dict[str, Any]] = []
+        self.mcp_handoff_queries: List[Dict[str, Any]] = []
+        self._req_ids: Set[str] = set()
+        self._rule_ids: Set[str] = set()
+        self._req_sigs: Set[str] = set()
+        self._rule_sigs: Set[str] = set()
+        self._source_digests: Set[str] = set()
+        self._source_keys: Set[Tuple[str, str]] = set()
+        self._unavail_refs: Set[str] = set()
+        self._parsed_tokens: Set[str] = set()
+        self._doc_req_counts: Dict[str, int] = {}
+        self._active_doc_cap: Optional[int] = None
+        self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
+
+    def add_jira_keys(self, *texts: Optional[str]) -> None:
+        for k in rk.extract_jira_keys(*texts):
+            if k not in self.jira_keys:
+                self.jira_keys.append(k)
+
+    def _next_id(self, prefix: str, pool: Optional[Set[str]] = None) -> str:
+        target_pool = pool if pool is not None else self._req_ids
+        while True:
+            self._counters[prefix] = self._counters.get(prefix, 0) + 1
+            cand = f"{prefix}-{self._counters[prefix]:02d}"
+            if cand not in target_pool:
+                target_pool.add(cand)
+                return cand
+
+    def mark_content_seen(self, text: str) -> bool:
+        """Return True if normalized content was already ingested (prevents PR body double-load)."""
+        norm = re.sub(r"\s+", " ", text or "").strip()[:600]
+        if not norm:
+            return False
+        if norm in self._source_digests:
+            return True
+        self._source_digests.add(norm)
+        return False
+
+    def clear_unavailable_ref(self, substr: str) -> None:
+        tok = str(substr or "").strip()
+        if not tok:
+            return
+        self._parsed_tokens.add(tok)
+        self.unavailable_sources = [
+            u for u in self.unavailable_sources if tok not in str(u.get("ref", ""))
+        ]
+        self._unavail_refs = {k for k in self._unavail_refs if tok not in k}
+
+    def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> None:
+        skey = (src_type, ref)
+        if skey in self._source_keys:
+            return
+        self._source_keys.add(skey)
+        self.sources.append(
+            {
+                "type": src_type,
+                "title": _unescape_md_text(title),
+                "ref": ref,
+                "status": status,
+                "note": note,
+            }
+        )
+
+    def add_unavailable(self, src_type: str, ref: str, reason: str, *, force: bool = False) -> None:
+        # Never re-add a source token (Confluence page ID, Jira key, exact Figma URL/node) that was already parsed!
+        if not force and any(tok in ref for tok in self._parsed_tokens):
+            return
+        key = f"{src_type}:{ref}"
+        if key in self._unavail_refs:
+            return
+        self._unavail_refs.add(key)
+        self.unavailable_sources.append(
+            {"type": src_type, "ref": ref, "reason": reason}
+        )
+
+    def add_requirement(
+        self,
+        *,
+        title: str,
+        statement: str,
+        source_ref: str,
+        category: str = "functional",
+        explicit_id: Optional[str] = None,
+        acceptance_criteria: Optional[List[str]] = None,
+        priority: str = "MUST",
+    ) -> str:
+        clean_title = re.sub(r"\s+", " ", _unescape_md_text(title)).strip()[:180]
+        clean_stmt = re.sub(r"\s+", " ", _unescape_md_text(statement)).strip()
+        if not clean_title or not clean_stmt:
+            return ""
+        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs)
+        if not explicit_id:
+            if len(self.requirements) >= self.max_total_reqs:
+                return ""
+            doc_key = source_ref.split("!")[0].split("#")[0]
+            if self._active_doc_cap is not None and self._doc_req_counts.get(doc_key, 0) >= self._active_doc_cap:
+                return ""
+        sig = f"{category}:{clean_title.lower()}:{clean_stmt[:120].lower()}"
+        if sig in self._req_sigs:
+            return ""
+        self._req_sigs.add(sig)
+
+        prefix_map = {
+            "business_rule": "BIZ",
+            "field_mapping": "MAP",
+            "ui_state": "UI",
+            "nfr": "NFR",
+        }
+        prefix = prefix_map.get(category, "REQ")
+        if explicit_id and explicit_id not in self._req_ids:
+            rid = explicit_id
+            self._req_ids.add(rid)
+        else:
+            rid = self._next_id(prefix)
+
+        doc_key = source_ref.split("!")[0].split("#")[0]
+        self._doc_req_counts[doc_key] = self._doc_req_counts.get(doc_key, 0) + 1
+        self.requirements.append(
+            {
+                "id": rid,
+                "category": category,
+                "title": clean_title,
+                "statement": clean_stmt,
+                "acceptance_criteria": acceptance_criteria or [],
+                "source_ref": source_ref,
+                "priority": priority,
+            }
+        )
+        return rid
+
+    def add_field_mapping(
+        self,
+        *,
+        screen_item: str,
+        source_ref: str,
+        io: str = "",
+        required: Optional[bool] = None,
+        db_table: str = "",
+        db_column: str = "",
+        db_path: str = "",
+        note: str = "",
+    ) -> str:
+        clean_item = re.sub(r"\s+", " ", _unescape_md_text(screen_item)).strip()
+        if not clean_item:
+            return ""
+        mid = self._next_id("MAP")
+        if not db_path and db_table and db_column:
+            db_path = f"{db_table}.{db_column}"
+        self.field_mappings.append(
+            {
+                "id": mid,
+                "screen_item": clean_item,
+                "io": _unescape_md_text(io).strip(),
+                "required": required,
+                "db_table": _unescape_md_text(db_table).strip(),
+                "db_column": _unescape_md_text(db_column).strip(),
+                "db_path": _unescape_md_text(db_path).strip(),
+                "note": re.sub(r"\s+", " ", _unescape_md_text(note)).strip(),
+                "source_ref": source_ref,
+            }
+        )
+        return mid
+
+    def add_ui_state(
+        self,
+        *,
+        screen: str,
+        label: str,
+        source_ref: str,
+        element_type: str = "",
+        state_name: str = "default",
+        expected_behavior: str = "",
+        figma_node: str = "",
+        required: Optional[bool] = None,
+    ) -> str:
+        uid = self._next_id("UI")
+        self.ui_states.append(
+            {
+                "id": uid,
+                "screen": screen,
+                "label": label,
+                "element_type": element_type,
+                "required": required,
+                "state_name": state_name,
+                "expected_behavior": expected_behavior,
+                "figma_node": figma_node,
+                "source_ref": source_ref,
+            }
+        )
+        return uid
+
+    def add_business_rule(
+        self,
+        *,
+        rule_name: str,
+        condition: str,
+        expected_outcome: str,
+        source_ref: str,
+        inputs: Optional[List[str]] = None,
+        boundary_cases: Optional[List[str]] = None,
+    ) -> str:
+        rname = re.sub(r"\s+", " ", _unescape_md_text(rule_name)).strip()[:160]
+        cond = re.sub(r"\s+", " ", _unescape_md_text(condition)).strip()
+        exp = re.sub(r"\s+", " ", _unescape_md_text(expected_outcome)).strip()
+        if not rname or not exp:
+            return ""
+        rsig = f"{rname.lower()}:{exp[:120].lower()}"
+        if rsig in self._rule_sigs:
+            return ""
+        self._rule_sigs.add(rsig)
+        bid = self._next_id("RULE", pool=self._rule_ids)
+        self.business_rules.append(
+            {
+                "id": bid,
+                "rule_name": rname,
+                "inputs": inputs or [],
+                "condition": cond,
+                "expected_outcome": exp,
+                "boundary_cases": boundary_cases or [],
+                "source_ref": source_ref,
+            }
+        )
+        return bid
+
+    def to_payload(self) -> Dict[str, Any]:
+        return {
+            "schema": "review-kit.spec.v1",
+            "spec_id": self.spec_id,
+            "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "jira_keys": self.jira_keys,
+            "transports": rk.detect_transports(),
+            "sources": self.sources,
+            "unavailable_sources": self.unavailable_sources,
+            "summary": {
+                "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
+                "sources_unavailable": len(self.unavailable_sources),
+                "requirements_count": len(self.requirements),
+                "field_mappings_count": len(self.field_mappings),
+                "ui_states_count": len(self.ui_states),
+                "business_rules_count": len(self.business_rules),
+            },
+            "requirements": self.requirements,
+            "field_mappings": self.field_mappings,
+            "ui_states": self.ui_states,
+            "business_rules": self.business_rules,
+            "discovery_lineage": self.discovery_lineage,
+            "figma_targets": self.figma_targets,
+            "jira_context": self.jira_context,
+            "github_issues": self.github_issues,
+            "google_drive_links": self.google_drive_links,
+            "mcp_handoff_queries": self.mcp_handoff_queries,
+        }
+
+
+# ---------------------------------------------------------------------------
+# Tabular extraction shared by .xlsx, .csv, and Markdown tables
+# ---------------------------------------------------------------------------
+
+def _ingest_table_rows(
+    acc: SpecAccumulator,
+    headers: List[str],
+    rows: List[Tuple[int, List[str], Optional[str]]],
+    *,
+    source_prefix: str,
+    harvest_jira_keys: bool = True,
+) -> int:
+    """Ingest a structured table into field_mappings, requirements, and business_rules."""
+    role_to_idx: Dict[str, int] = {}
+    for idx, h in enumerate(headers):
+        role = _match_col_role(h)
+        if role and role not in role_to_idx:
+            role_to_idx[role] = idx
+
+    is_mapping_table = (
+        ("item" in role_to_idx or "display" in role_to_idx)
+        and any(k in role_to_idx for k in ("db_table", "db_column", "db_path", "required", "io"))
+    )
+    is_validation_table = (
+        "condition" in role_to_idx and ("error" in role_to_idx or "param" in role_to_idx)
+    )
+    if not is_mapping_table and not is_validation_table and _is_metadata_table(headers, role_to_idx):
+        return 0
+    extracted = 0
+
+    for row_num, cells, cell_comment in rows:
+        def get_col(role: str) -> str:
+            cidx = role_to_idx.get(role)
+            if cidx is None or cidx >= len(cells):
+                return ""
+            return _unescape_md_text(str(cells[cidx] or "")).strip()
+
+        non_empty = [_unescape_md_text(str(c)).strip() for c in cells if str(c or "").strip()]
+        if not non_empty:
+            continue
+        row_text = " | ".join(non_empty)
+        if harvest_jira_keys:
+            acc.add_jira_keys(row_text)
+        source_ref = f"{source_prefix}!R{row_num}"
+
+        note = get_col("note")
+        if cell_comment:
+            note = f"{note} [comment: {cell_comment}]".strip()
+        expected = get_col("expected")
+
+        if is_validation_table:
+            rpc_v = get_col("rpc")
+            param_v = get_col("param") or non_empty[0]
+            cond_v = get_col("condition")
+            err_v = get_col("error") or expected or note
+            if not cond_v or COUNT_ONLY_RE.match(cond_v):
+                continue
+            rname = f"{rpc_v + ' · ' if rpc_v else ''}{param_v}: {cond_v}".strip()
+            acc.add_business_rule(
+                rule_name=rname,
+                condition=f"{param_v} -> {cond_v}",
+                expected_outcome=err_v or "Validation error",
+                inputs=[param_v],
+                source_ref=source_ref,
+            )
+            acc.add_requirement(
+                title=f"Validation [{param_v}]: {cond_v}",
+                statement=f"{rname} => {err_v}",
+                category="business_rule",
+                source_ref=source_ref,
+            )
+            extracted += 1
+        elif is_mapping_table:
+            item_name = get_col("item") or get_col("display")
+            if not item_name or COUNT_ONLY_RE.match(item_name):
+                continue
+            req_bool = _is_truthy_required(get_col("required"))
+            acc.add_field_mapping(
+                screen_item=item_name,
+                io=get_col("io"),
+                required=req_bool,
+                db_table=get_col("db_table"),
+                db_column=get_col("db_column"),
+                db_path=get_col("db_path"),
+                note=(note + (" " + expected if expected else "")).strip(),
+                source_ref=source_ref,
+            )
+            extracted += 1
+            # Promote domain rules embedded in 備考 / validation cells into business_rules (without duplicating into requirements)
+            rule_text = " ".join(x for x in (note, expected) if x).strip()
+            if rule_text and _meaningful_len(rule_text) >= 12 and RULE_SIGNAL_RE.search(rule_text):
+                acc.add_business_rule(
+                    rule_name=f"{item_name} constraint",
+                    condition=f"Field `{item_name}` ({get_col('db_path') or get_col('db_column') or 'screen item'})",
+                    expected_outcome=rule_text,
+                    inputs=[item_name],
+                    source_ref=source_ref,
+                )
+        else:
+            req_title = get_col("req_title") or get_col("item") or non_empty[0]
+            if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not AC_ID_RE.search(row_text)):
+                continue
+            stmt_parts = [p for p in (req_title, expected, note) if p]
+            # If matched columns only yielded the 1st cell, combine remaining cells so 2-col spec tables aren't truncated into 1-word headings!
+            if len(stmt_parts) <= 1 and len(non_empty) >= 2:
+                stmt_parts = non_empty[:4]
+            statement = " — ".join(dict.fromkeys(stmt_parts)) if stmt_parts else row_text
+            m_id = AC_ID_RE.search(row_text)
+            explicit_id = m_id.group(1) if m_id else None
+            # Reject single-word/short table fragments (<18 meaningful chars) unless they carry an explicit AC/REQ ID or rule signal
+            if not explicit_id and _meaningful_len(statement) < 18 and not RULE_SIGNAL_RE.search(statement):
+                continue
+            # Also reject single-cell heading rows (e.g. `**Processing**`) that have no description column
+            if not explicit_id and len(non_empty) < 2 and not RULE_SIGNAL_RE.search(statement):
+                continue
+            cat = "business_rule" if RULE_SIGNAL_RE.search(statement) else "functional"
+            rid = acc.add_requirement(
+                title=req_title,
+                statement=statement,
+                category=cat,
+                explicit_id=explicit_id,
+                source_ref=source_ref,
+            )
+            if rid:
+                extracted += 1
+            if expected and _meaningful_len(expected) >= 14 and RULE_SIGNAL_RE.search(expected):
+                acc.add_business_rule(
+                    rule_name=req_title,
+                    condition=note or req_title,
+                    expected_outcome=expected,
+                    source_ref=source_ref,
+                )
+    return extracted
+
+
+# ---------------------------------------------------------------------------
+# Zero-dependency OOXML (.xlsx) Parser
+# ---------------------------------------------------------------------------
+
+def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> List[str]:
+    if "xl/sharedStrings.xml" not in zf.namelist():
+        return []
+    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
+    out: List[str] = []
+    for si in root.findall(f"{{{XML_MAIN_NS}}}si"):
+        parts = [t.text or "" for t in si.iter(f"{{{XML_MAIN_NS}}}t")]
+        out.append("".join(parts))
+    return out
+
+
+def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], str]:
+    """Load cell comments linked to a worksheet (e.g. xl/comments1.xml)."""
+    base = Path(sheet_path)
+    rels_path = f"{base.parent.as_posix()}/_rels/{base.name}.rels"
+    if rels_path not in zf.namelist():
+        return {}
+    rels_root = ET.fromstring(zf.read(rels_path))
+    comment_target = ""
+    for rel in rels_root.findall(f"{{{XML_PKG_REL_NS}}}Relationship"):
+        rtype = rel.attrib.get("Type", "")
+        if rtype.endswith("/comments"):
+            comment_target = rel.attrib.get("Target", "")
+            break
+    if not comment_target:
+        return {}
+    # Normalize relative target like ../comments1.xml -> xl/comments1.xml
+    resolved = str((Path(sheet_path).parent / comment_target).as_posix())
+    parts: List[str] = []
+    for seg in resolved.split("/"):
+        if seg == "..":
+            if parts:
+                parts.pop()
+        elif seg and seg != ".":
+            parts.append(seg)
+    norm_target = "/".join(parts)
+    if norm_target not in zf.namelist():
+        return {}
+
+    croot = ET.fromstring(zf.read(norm_target))
+    comments: Dict[Tuple[int, int], str] = {}
+    for cnode in croot.iter(f"{{{XML_MAIN_NS}}}comment"):
+        ref = cnode.attrib.get("ref", "")
+        if not ref:
+            continue
+        text = "".join(t.text or "" for t in cnode.iter(f"{{{XML_MAIN_NS}}}t")).strip()
+        if text:
+            comments[_parse_cell_ref(ref)] = text
+    return comments
