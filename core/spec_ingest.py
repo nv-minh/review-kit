@@ -708,3 +708,307 @@ def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int,
         if text:
             comments[_parse_cell_ref(ref)] = text
     return comments
+
+
+def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
+    """Parse all tabs of an OOXML `.xlsx` file with merged-cell expansion."""
+    try:
+        zf = zipfile.ZipFile(path, "r")
+    except Exception as exc:
+        acc.add_source("xlsx", path.name, str(path), status="unavailable", note=f"invalid xlsx: {exc}")
+        acc.add_unavailable("xlsx", str(path), f"failed to open xlsx: {exc}")
+        return
+
+    with zf:
+        if "xl/workbook.xml" not in zf.namelist():
+            acc.add_source("xlsx", path.name, str(path), status="unavailable", note="missing xl/workbook.xml")
+            return
+        shared_strings = _read_xlsx_shared_strings(zf)
+
+        # Map rId -> target path
+        rel_map: Dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in zf.namelist():
+            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rroot.findall(f"{{{XML_PKG_REL_NS}}}Relationship"):
+                rid = rel.attrib.get("Id", "")
+                target = rel.attrib.get("Target", "").lstrip("/")
+                if target and not target.startswith("xl/"):
+                    target = "xl/" + target
+                rel_map[rid] = target
+
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheets_meta: List[Tuple[str, str]] = []
+        for snode in wb_root.iter(f"{{{XML_MAIN_NS}}}sheet"):
+            sname = snode.attrib.get("name", "Sheet")
+            rid = snode.attrib.get(f"{{{XML_REL_NS}}}id", "")
+            spath = rel_map.get(rid, "")
+            if spath and spath in zf.namelist():
+                sheets_meta.append((sname, spath))
+
+        total_rows = 0
+        for sname, spath in sheets_meta:
+            sroot = ET.fromstring(zf.read(spath))
+            comments = _read_xlsx_comments(zf, spath)
+            grid: Dict[Tuple[int, int], str] = {}
+            max_row = 0
+            max_col = 0
+
+            for row_el in sroot.iter(f"{{{XML_MAIN_NS}}}row"):
+                row_idx_attr = row_el.attrib.get("r")
+                fallback_col = 0
+                for c_el in row_el.findall(f"{{{XML_MAIN_NS}}}c"):
+                    ref = c_el.attrib.get("r")
+                    if ref:
+                        r_num, c_num = _parse_cell_ref(ref)
+                    else:
+                        r_num = int(row_idx_attr or (max_row + 1))
+                        c_num = fallback_col
+                    fallback_col = c_num + 1
+
+                    ctype = c_el.attrib.get("t", "")
+                    val = ""
+                    if ctype == "s":
+                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
+                        if v_el is not None and v_el.text and v_el.text.isdigit():
+                            sidx = int(v_el.text)
+                            if 0 <= sidx < len(shared_strings):
+                                val = shared_strings[sidx]
+                    elif ctype == "inlineStr":
+                        val = "".join(t.text or "" for t in c_el.iter(f"{{{XML_MAIN_NS}}}t"))
+                    elif ctype == "b":
+                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
+                        val = "TRUE" if (v_el is not None and v_el.text == "1") else "FALSE"
+                    else:
+                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
+                        if v_el is not None and v_el.text is not None:
+                            val = v_el.text
+                    val = val.strip()
+                    if val:
+                        grid[(r_num, c_num)] = val
+                        max_row = max(max_row, r_num)
+                        max_col = max(max_col, c_num)
+
+            # Expand merged cells so every row inherits the merged header/category
+            for mc in sroot.iter(f"{{{XML_MAIN_NS}}}mergeCell"):
+                mref = mc.attrib.get("ref", "")
+                if ":" not in mref:
+                    continue
+                start_ref, end_ref = mref.split(":", 1)
+                r1, c1 = _parse_cell_ref(start_ref)
+                r2, c2 = _parse_cell_ref(end_ref)
+                anchor_val = grid.get((r1, c1), "")
+                if not anchor_val:
+                    continue
+                for rr in range(r1, r2 + 1):
+                    for cc in range(c1, c2 + 1):
+                        if (rr, cc) not in grid:
+                            grid[(rr, cc)] = anchor_val
+                            max_row = max(max_row, rr)
+                            max_col = max(max_col, cc)
+
+            if max_row == 0:
+                continue
+
+            # Detect header row within first 12 non-empty rows
+            header_row_num = 0
+            best_score = 0
+            candidate_rows = sorted({r for r, _ in grid.keys()})
+            for r_num in candidate_rows[:12]:
+                score = sum(
+                    1
+                    for c_num in range(max_col + 1)
+                    if _match_col_role(grid.get((r_num, c_num), "")) is not None
+                )
+                if score > best_score:
+                    best_score = score
+                    header_row_num = r_num
+
+            if best_score >= 2 and header_row_num > 0:
+                headers = [grid.get((header_row_num, c), "") for c in range(max_col + 1)]
+                data_rows: List[Tuple[int, List[str], Optional[str]]] = []
+                for r_num in candidate_rows:
+                    if r_num <= header_row_num:
+                        continue
+                    row_vals = [grid.get((r_num, c), "") for c in range(max_col + 1)]
+                    row_comments = [
+                        comments[(r_num, c)]
+                        for c in range(max_col + 1)
+                        if (r_num, c) in comments
+                    ]
+                    data_rows.append((r_num, row_vals, "; ".join(row_comments) if row_comments else None))
+                total_rows += len(data_rows)
+                _ingest_table_rows(
+                    acc,
+                    headers,
+                    data_rows,
+                    source_prefix=f"xlsx:{path.name}:{sname}",
+                )
+            else:
+                # Freeform sheet (notes/messages/transitions)
+                for r_num in candidate_rows:
+                    vals = [grid.get((r_num, c), "") for c in range(max_col + 1) if grid.get((r_num, c), "")]
+                    if not vals:
+                        continue
+                    total_rows += 1
+                    line = " — ".join(vals)
+                    for u in URL_RE.findall(line):
+                        ut = _classify_url(u)
+                        acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
+                    if RULE_SIGNAL_RE.search(line) or AC_ID_RE.search(line):
+                        m_id = AC_ID_RE.search(line)
+                        acc.add_requirement(
+                            title=vals[0][:140],
+                            statement=line,
+                            category="business_rule" if RULE_SIGNAL_RE.search(line) else "functional",
+                            explicit_id=m_id.group(1) if m_id else None,
+                            source_ref=f"xlsx:{path.name}:{sname}!R{r_num}",
+                        )
+
+        acc.add_source(
+            "xlsx",
+            path.name,
+            str(path),
+            status="parsed",
+            note=f"{len(sheets_meta)} tab(s), {total_rows} row(s)",
+        )
+
+
+# ---------------------------------------------------------------------------
+# CSV, Markdown, and JSON Adapters
+# ---------------------------------------------------------------------------
+
+def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
+    raw = path.read_bytes()
+    text = None
+    for enc in ("utf-8-sig", "cp932", "shift_jis", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except UnicodeDecodeError:
+            continue
+    if text is None:
+        acc.add_unavailable("csv", str(path), "unable to decode CSV encoding")
+        return
+    reader = list(csv.reader(io.StringIO(text)))
+    if not reader:
+        acc.add_source("csv", path.name, str(path), status="parsed", note="empty CSV")
+        return
+    headers = reader[0]
+    data_rows = [(idx + 2, row, None) for idx, row in enumerate(reader[1:])]
+    _ingest_table_rows(acc, headers, data_rows, source_prefix=f"csv:{path.name}")
+    acc.add_source("csv", path.name, str(path), status="parsed", note=f"{len(data_rows)} row(s)")
+
+
+def parse_markdown_text(
+    acc: SpecAccumulator,
+    text: str,
+    *,
+    src_type: str,
+    title: str,
+    ref: str,
+    source_prefix: str,
+    harvest_jira_keys: bool = True,
+) -> None:
+    if acc.mark_content_seen(text):
+        return
+    lines = text.splitlines()
+    if harvest_jira_keys:
+        acc.add_jira_keys(text)
+
+    # Extract external links so Confluence/Figma/Sheets references are tracked
+    for u in URL_RE.findall(text):
+        u = u.replace("\\_", "_").replace("\\-", "-").replace("\\&", "&")
+        ut = _classify_url(u)
+        if ut in ("confluence", "jira", "figma", "google_sheets", "google_drive"):
+            acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
+
+    cur_heading = ""
+    in_code_fence = False
+    i = 0
+    while i < len(lines):
+        raw_line = lines[i]
+        stripped = raw_line.strip()
+
+        # Track fenced code blocks (` ``` ` / `~~~`) so SQL/Go/JSON/ASCII blocks are never misparsed as specs
+        if stripped.startswith("```") or stripped.startswith("~~~"):
+            in_code_fence = not in_code_fence
+            i += 1
+            continue
+        if in_code_fence:
+            i += 1
+            continue
+
+        # Headings
+        hm = re.match(r"^(#{1,6})\s+(.+)$", stripped)
+        if hm:
+            cur_heading = _unescape_md_text(hm.group(2).strip())
+            i += 1
+            continue
+
+        skip_section = bool(NON_SPEC_HEADING_RE.search(cur_heading))
+
+        # Markdown pipe tables
+        if stripped.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()):
+            headers = [c.strip() for c in stripped.strip("|").split("|")]
+            i += 2
+            t_rows: List[Tuple[int, List[str], Optional[str]]] = []
+            while i < len(lines) and lines[i].strip().startswith("|"):
+                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
+                t_rows.append((i + 1, cells, None))
+                i += 1
+            if not skip_section:
+                _ingest_table_rows(
+                    acc,
+                    headers,
+                    t_rows,
+                    source_prefix=f"{source_prefix}",
+                    harvest_jira_keys=harvest_jira_keys,
+                )
+            continue
+
+        # Checklist items or bullets with AC/REQ IDs or under AC/Requirements headings
+        bm = re.match(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)(.+)$", stripped)
+        if bm and not skip_section:
+            body = _unescape_md_text(bm.group(1).strip())
+            if _meaningful_len(body) < 12 and not AC_ID_RE.search(body):
+                i += 1
+                continue
+            m_id = AC_ID_RE.search(body)
+            in_req_section = bool(
+                re.search(
+                    r"(acceptance|criteria|requirement|spec|logic|behaviour|behavior|validation|business\s+rule|constraint|edge\s+case|要件|仕様|受入|ルール|制約)",
+                    cur_heading,
+                    re.IGNORECASE,
+                )
+            )
+            has_rule_sig = bool(RULE_SIGNAL_RE.search(body))
+            if m_id or in_req_section or has_rule_sig:
+                cat = "business_rule" if (has_rule_sig and not m_id) else "functional"
+                if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", cur_heading + " " + body, re.IGNORECASE):
+                    cat = "nfr"
+                # Avoid double-booking: pure rule bullets outside AC/REQ sections go to business_rules; AC/REQ sections go to requirements
+                if m_id or in_req_section:
+                    acc.add_requirement(
+                        title=body[:120],
+                        statement=(f"[{cur_heading}] {body}" if cur_heading else body),
+                        category=cat,
+                        explicit_id=m_id.group(1) if m_id else None,
+                        source_ref=f"{source_prefix}#L{i + 1}",
+                    )
+                    if has_rule_sig and not m_id and re.search(r"(<=|>=|!=|\d+\s*[-–~]\s*\d+|ex\d{3}|ex###|include_deleted|PERMISSION_DENIED|INVALID_ARGUMENT|必須|禁止|上限|下限)", body):
+                        acc.add_business_rule(
+                            rule_name=(cur_heading or body[:80]),
+                            condition=cur_heading or "Spec constraint",
+                            expected_outcome=body,
+                            source_ref=f"{source_prefix}#L{i + 1}",
+                        )
+                elif has_rule_sig:
+                    acc.add_business_rule(
+                        rule_name=(cur_heading or body[:80]),
+                        condition=cur_heading or "Spec constraint",
+                        expected_outcome=body,
+                        source_ref=f"{source_prefix}#L{i + 1}",
+                    )
+        i += 1
+
+    acc.add_source(src_type, title, ref, status="parsed", note=f"{len(lines)} line(s)")
