@@ -425,3 +425,104 @@ def extract_figma_tree_to_items(
     if screenshot_path:
         out["screenshot"] = screenshot_path
     return out
+
+
+def _default_figma_rest_fetch(
+    endpoint: str,
+    *,
+    token: str,
+    timeout: int = 30,
+) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """Read-only Figma REST API GET helper using Python stdlib urllib (never logs token)."""
+    url = f"https://api.figma.com/v1/{endpoint.lstrip('/')}"
+    req = urllib.request.Request(url, headers={"X-Figma-Token": token, "Accept": "application/json"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return json.loads(raw), None
+    except urllib.error.HTTPError as exc:
+        return None, f"Figma REST HTTP {exc.code}"
+    except Exception as exc:
+        return None, f"Figma REST request failed: {exc}"
+
+
+def _default_download_binary(url: str, dest: Path, timeout: int = 30) -> bool:
+    try:
+        req = urllib.request.Request(url, headers={"Accept": "image/png,*/*"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(resp.read())
+        return dest.is_file() and dest.stat().st_size > 0
+    except Exception:
+        return False
+
+
+def _score_confluence_candidate(
+    *,
+    title: str,
+    excerpt: str,
+    folder_kind: str,
+    hop: int,
+    signals: Dict[str, Any],
+    explicit: bool = False,
+    from_epic: bool = False,
+    from_tree: bool = False,
+) -> int:
+    """Deterministic 0..100 relevance score so noise pages are never fetched."""
+    if explicit:
+        return 100
+    score = 40 if from_epic else 25
+    t_low = (title or "").lower()
+    e_low = (excerpt or "").lower()
+
+    for sid in signals.get("screen_ids", []):
+        if sid.lower() in t_low:
+            score += 55
+            break
+        if sid.lower() in e_low:
+            score += 35
+            break
+
+    for jk in signals.get("jira_keys", []):
+        if jk.lower() in t_low:
+            score += 50
+            break
+        if jk.lower() in e_low:
+            score += 30
+            break
+
+    for op in list(signals.get("rpc_ops", [])) + list(signals.get("graphql_ops", [])):
+        if op.lower() in t_low:
+            score += 45
+            break
+        if op.lower() in e_low:
+            score += 25
+            break
+
+    for svc in signals.get("services", []):
+        if svc.lower() in t_low or svc.replace("-", " ").lower() in t_low:
+            score += 25
+            break
+
+    for lbl in signals.get("ui_labels_ja", []):
+        if lbl in (title or ""):
+            score += 40
+            break
+        if lbl in (excerpt or ""):
+            score += 20
+            break
+
+    for rt in signals.get("routes", []):
+        if rt.lower() in t_low:
+            score += 25
+            break
+
+    if folder_kind in ("fe_prds", "mapping_docs", "api_docs", "screen_testcases"):
+        score += 12
+    elif folder_kind == "db_erds":
+        score += 20
+    if from_tree:
+        # Explicit Confluence child page of an already high-relevance parent
+        score = max(score, 65)
+
+    return max(0, min(100, score))
