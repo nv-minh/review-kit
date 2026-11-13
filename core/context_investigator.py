@@ -1768,3 +1768,24 @@ def investigate_context(
     if errs:
         raise rk.ReviewKitError("context investigation validation failed: " + "; ".join(errs))
     return payload
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Autonomous 4-hop GitHub Issues / Jira / Confluence / Drive / Figma context investigator."
+    )
+    ap.add_argument("--slice", help="Path to review-kit.slice.v1 JSON")
+    ap.add_argument("--site", help="Atlassian site domain (default from profile)")
+    ap.add_argument("--jira-key", action="append", default=[], help="Explicit Jira key to seed investigation; repeatable")
+    ap.add_argument("--confluence-id", action="append", default=[], help="Explicit Confluence page ID; repeatable")
+    ap.add_argument("--figma-url", action="append", default=[], help="Explicit Figma URL; repeatable")
+    ap.add_argument("--cache-dir", help="Directory to cache fetched Issue/Jira/Confluence/Figma snapshots")
+    ap.add_argument("--max-pages", type=int, help="Override max Confluence pages to fetch")
+    ap.add_argument("--no-cache", action="store_true", help="Ignore cached snapshots")
+    ap.add_argument("--offline", action="store_true", help="Never perform network calls (emit MCP handoffs only)")
+    ap.add_argument("--include-figma-vars", action="store_true", help="Include get_variable_defs in Figma MCP handoff plans")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--workspace", help="Optional local workspace root")
+    ap.add_argument("--out", help="Destination JSON file (defaults to stdout)")
+    return ap.parse_args(argv)
