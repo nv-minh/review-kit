@@ -1789,3 +1789,58 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--workspace", help="Optional local workspace root")
     ap.add_argument("--out", help="Destination JSON file (defaults to stdout)")
     return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    slice_data = None
+    if args.slice:
+        sp = Path(args.slice)
+        if not sp.is_file():
+            raise rk.ReviewKitError(f"slice JSON not found: {sp}")
+        slice_data = json.loads(sp.read_text(encoding="utf-8"))
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or (slice_data or {}).get("profile_id"),
+        pr_refs=(slice_data or {}).get("prs") or (),
+    )
+
+    cache_dir = Path(args.cache_dir) if args.cache_dir else (Path(args.out).parent / "specs" if args.out else None)
+    payload = investigate_context(
+        slice_data=slice_data,
+        rules=rules,
+        site=args.site,
+        explicit_jira_keys=args.jira_key,
+        explicit_confluence_ids=args.confluence_id,
+        explicit_figma_urls=args.figma_url,
+        cache_dir=cache_dir,
+        offline=args.offline,
+        use_cache=not args.no_cache,
+        max_pages_override=args.max_pages,
+        include_figma_vars=args.include_figma_vars,
+        workspace_root=Path(args.workspace) if args.workspace else None,
+    )
+    out_text = json.dumps(payload, ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+        st = payload["summary"]
+        print(
+            f"investigation written: {out_path} (GH-Issues={st['github_issues_hydrated']}, "
+            f"Jira={st['jira_hydrated']}, "
+            f"Confluence={st['confluence_fetched']}/{st['confluence_discovered']}, "
+            f"Figma={st['figma_parsed']}/{st['figma_discovered']} [pending_mcp={st['figma_pending_mcp']}], "
+            f"Drive={st['google_drive_discovered']})"
+        )
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
