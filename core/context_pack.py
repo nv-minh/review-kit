@@ -423,3 +423,398 @@ def filter_project_conventions(
         if len(matched) >= max_items:
             break
     return matched
+
+
+def build_llm_pack(
+    *,
+    slice_data: Dict[str, Any],
+    rules: Dict[str, Any],
+    probe_data: Optional[Dict[str, Any]] = None,
+    quality_data: Optional[Dict[str, Any]] = None,
+    security_data: Optional[Dict[str, Any]] = None,
+    spec_data: Optional[Dict[str, Any]] = None,
+    investigation_data: Optional[Dict[str, Any]] = None,
+    max_prod_lines_per_file: int = 140,
+    max_total_diff_lines: int = 1800,
+) -> Dict[str, Any]:
+    """Build a compact, token-budgeted `review-kit.llm-pack.v1` JSON for specialist LLM lenses."""
+    logic_files = list(slice_data.get("logic_files", []))
+    delta_ctx = slice_data.get("delta_context") if isinstance(slice_data.get("delta_context"), dict) else None
+    delta_file_paths: Set[str] = set()
+    delta_file_qual: Set[str] = set()
+    prior_open_files: Set[str] = set()
+    if delta_ctx:
+        for fn in delta_ctx.get("delta_file_paths") or []:
+            delta_file_paths.add(str(fn))
+        for q in delta_ctx.get("delta_files") or []:
+            delta_file_qual.add(str(q))
+        for pf in delta_ctx.get("prior_open_findings") or []:
+            if isinstance(pf, dict) and pf.get("file"):
+                prior_open_files.add(str(pf["file"]))
+
+    def _is_delta_file(lf: Dict[str, Any]) -> bool:
+        if not delta_ctx or not (delta_file_paths or delta_file_qual):
+            return False
+        fn = str(lf.get("filename") or "")
+        rp = str(lf.get("repo") or "")
+        return fn in delta_file_paths or f"{rp}:{fn}" in delta_file_qual
+
+    # On Round 2+ delta reviews, prioritize newly changed files first so unchanged files never starve delta hunks
+    if delta_ctx and (delta_file_paths or delta_file_qual):
+        logic_files.sort(
+            key=lambda lf: (
+                0 if _is_delta_file(lf) else (1 if str(lf.get("filename") or "") in prior_open_files else 2)
+            )
+        )
+
+    prod_diffs: List[Dict[str, Any]] = []
+    test_index: List[Dict[str, Any]] = []
+    touched_layers: Set[str] = set()
+
+    used_diff_lines = 0
+    truncated_files = 0
+    delta_omitted_unchanged = 0
+    for lf in logic_files:
+        lid = str(lf.get("layer_id") or "L6")
+        if lid == "L7":
+            test_index.append(_extract_test_index_entry(lf))
+            continue
+        touched_layers.add(lid)
+
+        # On Round 2+ delta runs, skip raw patch bodies for files unchanged since previous reviewed SHA
+        # (unless the file still carries a prior open finding that lenses should verify).
+        if delta_ctx and (delta_file_paths or delta_file_qual):
+            is_d = _is_delta_file(lf)
+            fn = str(lf.get("filename") or "")
+            if not is_d and fn not in prior_open_files:
+                delta_omitted_unchanged += 1
+                prod_diffs.append(
+                    {
+                        "pr": lf.get("pr_id", ""),
+                        "repo": lf.get("repo", ""),
+                        "layer": lid,
+                        "file": fn,
+                        "status": lf.get("status", "modified"),
+                        "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
+                        "unchanged_since_prev_round": True,
+                        "patch_omitted": f"unchanged since prior review {delta_ctx.get('prev_review_id', '')}",
+                    }
+                )
+                continue
+
+        # Compact fully deleted files (`status == "removed"` and 0 additions) to avoid burning LLM context on `-` walls.
+        # Keep a 24-line preview for high-risk L0/L1/L2 deletions (migrations, contracts, auth/infra); tombstone L3..L6.
+        is_pure_removed = (
+            str(lf.get("status") or "").lower() == "removed"
+            and int(lf.get("additions", 0)) == 0
+        )
+        if is_pure_removed and lid not in ("L0", "L1", "L2"):
+            prod_diffs.append(
+                {
+                    "pr": lf.get("pr_id", ""),
+                    "repo": lf.get("repo", ""),
+                    "layer": lid,
+                    "file": lf.get("filename", ""),
+                    "status": "removed",
+                    "loc": f"+0/-{lf.get('deletions', 0)}",
+                    "patch_omitted": "file fully deleted (inspect slice.json if full removed body is needed)",
+                }
+            )
+            continue
+
+        # Reconstruct unified patch from either compact `patch` or legacy `hunks`
+        raw_patch = str(lf.get("patch") or "")
+        if not raw_patch and lf.get("hunks"):
+            raw_patch = "\n".join(
+                ln for h in lf.get("hunks", []) for ln in h.get("raw_lines", [])
+            )
+        if not raw_patch:
+            raw_patch = str(lf.get("patch_preview") or "")
+
+        lines = raw_patch.splitlines()
+        remaining = max(0, max_total_diff_lines - used_diff_lines)
+        # Always reserve at least 24 lines for L0/L1/L2/L3 even on giant PRs
+        floor_budget = 24 if lid in ("L0", "L1", "L2", "L3") else 0
+        file_cap = 24 if is_pure_removed else max_prod_lines_per_file
+        budget = min(file_cap, max(remaining, floor_budget))
+
+        if budget <= 0:
+            truncated_files += 1
+            prod_diffs.append(
+                {
+                    "pr": lf.get("pr_id", ""),
+                    "repo": lf.get("repo", ""),
+                    "layer": lid,
+                    "file": lf.get("filename", ""),
+                    "status": lf.get("status", "modified"),
+                    "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
+                    "patch_omitted": f"total diff budget ({max_total_diff_lines}L) reached; inspect via slice.json if needed",
+                }
+            )
+            continue
+
+        kept = lines[:budget]
+        omitted = max(0, len(lines) - len(kept))
+        used_diff_lines += len(kept)
+        if omitted:
+            truncated_files += 1
+        patch_out = "\n".join(kept) + (f"\n... (+{omitted}L omitted)" if omitted else "")
+        diff_item: Dict[str, Any] = {
+            "pr": lf.get("pr_id", ""),
+            "repo": lf.get("repo", ""),
+            "layer": lid,
+            "file": lf.get("filename", ""),
+            "status": lf.get("status", "modified"),
+            "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
+            "patch": patch_out,
+        }
+        if delta_ctx and _is_delta_file(lf):
+            diff_item["delta_changed"] = True
+        prod_diffs.append(diff_item)
+
+    compact_prs = [
+        _prune_empty(
+            {
+                "id": p.get("id"),
+                "repo": p.get("repo"),
+                "number": p.get("number"),
+                "url": p.get("url"),
+                "title": p.get("title"),
+                "author": p.get("author"),
+                "base": p.get("base"),
+                "head": p.get("head"),
+                "mergeable_state": p.get("mergeable_state"),
+                "jira_keys": p.get("jira_keys"),
+                "prod_loc": p.get("prod_loc"),
+                "test_loc": p.get("test_loc"),
+                "generated_loc": p.get("generated_loc"),
+                "foreign_commit_count": p.get("foreign_commit_count") or None,
+                "commit_count": p.get("commit_count") or None,
+                "foreign_jira_keys": p.get("foreign_jira_keys") or None,
+                "body": str(p.get("body") or "").strip()[:1200],
+                "comments": [
+                    {"author": c.get("author", ""), "body": str(c.get("body", ""))[:300]}
+                    for c in (p.get("comments") or [])[:5]
+                ],
+            }
+        )
+        for p in slice_data.get("prs", [])
+    ]
+
+    tour_outline = [
+        {
+            "id": st.get("id"),
+            "stop_no": st.get("stop_no"),
+            "layer": st.get("layer_id"),
+            "title": st.get("title"),
+            "loc": st.get("real_loc"),
+            "files": [f.get("filename") for f in st.get("files", [])],
+        }
+        for st in slice_data.get("reading_tour", [])
+    ]
+
+    static_findings = [
+        _prune_empty(
+            {
+                "id": f.get("id"),
+                "rule_id": f.get("rule_id"),
+                "category": f.get("category") or rk.infer_finding_category(f),
+                "severity": f.get("severity"),
+                "cwe": f.get("cwe"),
+                "owasp": f.get("owasp"),
+                "scanner": f.get("scanner"),
+                "tier": f.get("evidence_tier"),
+                "confidence": f.get("confidence"),
+                "repo": f.get("repo"),
+                "file": f.get("file"),
+                "line": f.get("line"),
+                "title": f.get("title"),
+                "why": str(f.get("why") or "")[:240],
+            }
+        )
+        for f in (
+            list((probe_data or {}).get("findings", []))
+            + list((quality_data or {}).get("findings", []))
+            + list((security_data or {}).get("findings", []))
+        )
+    ]
+
+    spec_digest: Optional[Dict[str, Any]] = None
+    if spec_data:
+        spec_digest = _prune_empty(
+            {
+                "spec_id": spec_data.get("spec_id"),
+                "jira_keys": spec_data.get("jira_keys", [])[:8],
+                "jira_context": spec_data.get("jira_context"),
+                "sources": [
+                    {"type": s.get("type"), "title": s.get("title"), "status": s.get("status")}
+                    for s in spec_data.get("sources", [])
+                ],
+                "figma_targets": [
+                    {
+                        "screen": fg.get("screen_hint") or fg.get("file_name"),
+                        "node": fg.get("normalized_node_id") or fg.get("node_id"),
+                        "status": fg.get("status"),
+                        "url": fg.get("url"),
+                        "screenshot_path": fg.get("screenshot_path"),
+                        "reason": fg.get("reason"),
+                    }
+                    for fg in spec_data.get("figma_targets", [])
+                ],
+                "requirements": [
+                    _prune_empty(
+                        {
+                            "id": r.get("id"),
+                            "cat": r.get("category"),
+                            "pri": r.get("priority"),
+                            "title": r.get("title"),
+                            "stmt": r.get("statement") if r.get("statement") != r.get("title") else "",
+                            "src": r.get("source_ref"),
+                        }
+                    )
+                    for r in spec_data.get("requirements", [])[:80]
+                ],
+                "business_rules": [
+                    _prune_empty(
+                        {
+                            "id": b.get("id"),
+                            "name": b.get("rule_name"),
+                            "cond": b.get("condition"),
+                            "expect": b.get("expected_outcome"),
+                            "src": b.get("source_ref"),
+                        }
+                    )
+                    for b in spec_data.get("business_rules", [])[:60]
+                ],
+                "field_mappings": [
+                    _prune_empty(
+                        {
+                            "id": m.get("id"),
+                            "item": m.get("screen_item"),
+                            "io": m.get("io"),
+                            "req": m.get("required"),
+                            "db": m.get("db_path") or f"{m.get('db_table', '')}.{m.get('db_column', '')}".strip("."),
+                            "note": m.get("note"),
+                            "src": m.get("source_ref"),
+                        }
+                    )
+                    for m in spec_data.get("field_mappings", [])[:60]
+                ],
+                "ui_states": [
+                    _prune_empty(
+                        {
+                            "id": u.get("id"),
+                            "screen": u.get("screen"),
+                            "label": u.get("label"),
+                            "state": u.get("state_name"),
+                            "expect": u.get("expected_behavior"),
+                            "node": u.get("figma_node"),
+                        }
+                    )
+                    for u in spec_data.get("ui_states", [])[:40]
+                ],
+                "unavailable_count": len(spec_data.get("unavailable_sources", [])),
+            }
+        )
+
+    lang_info = detect_languages_and_ssot(slice_data, rules=rules)
+    security_surface = compute_security_surface(slice_data, probe_data, security_data)
+    routing = _recommend_routing(
+        slice_data,
+        probe_data,
+        quality_data,
+        spec_data,
+        rules,
+        security_data=security_data,
+        security_surface=security_surface,
+    )
+
+    # Include compact workspace topology slice filtered strictly to PR repos (~100-200 tok)
+    pr_repo_names = {
+        str(p.get("repo") or "").strip().lower()
+        for p in (slice_data.get("prs") or [])
+        if isinstance(p, dict) and p.get("repo")
+    }
+    raw_topo_edges = (rules.get("topology") or {}).get("edges") or []
+    rel_topo_edges = [
+        {
+            "from": str(e.get("from") or ""),
+            "to": str(e.get("to") or ""),
+            "kind": str(e.get("kind") or "other"),
+            "mechanism": str(e.get("mechanism") or "")[:120],
+            "trigger_layers": list(e.get("trigger_layers") or []),
+        }
+        for e in raw_topo_edges
+        if isinstance(e, dict)
+        and (
+            not pr_repo_names
+            or str(e.get("from") or "").strip().lower() in pr_repo_names
+            or str(e.get("to") or "").strip().lower() in pr_repo_names
+        )
+    ][:12]
+
+    project_conventions = filter_project_conventions(
+        rules,
+        touched_languages=lang_info["languages"],
+        touched_repos=sorted(pr_repo_names),
+        touched_layers=sorted(touched_layers),
+        max_items=10,
+    )
+
+    pack_budget: Dict[str, Any] = {
+        "prod_files": len(prod_diffs),
+        "test_files_indexed": len(test_index),
+        "diff_lines_included": used_diff_lines,
+        "files_truncated": truncated_files,
+    }
+    if delta_omitted_unchanged:
+        pack_budget["delta_unchanged_omitted"] = delta_omitted_unchanged
+
+    pack: Dict[str, Any] = {
+        "schema": "review-kit.llm-pack.v1",
+        "profile_id": str(rules.get("id") or "default"),
+        "project_brand": dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK"}),
+        "review_id": slice_data.get("review_id", ""),
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": slice_data.get("title", ""),
+        "review_perspective": slice_data.get("review_perspective", "self"),
+        "reviewer_login": slice_data.get("reviewer_login", ""),
+        "routing": routing,
+        "security_surface": security_surface,
+        "languages": lang_info["languages"],
+        "recommended_ssot_docs": lang_info["recommended_ssot_docs"],
+        "stats": slice_data.get("stats", {}),
+        "signals": _prune_empty(slice_data.get("signals") or {}),
+        "prs": compact_prs,
+        "reading_tour_outline": tour_outline,
+        "static_findings": static_findings,
+        "impact_signals": _prune_empty(
+            {
+                "requires_variant_matrix": bool((probe_data or {}).get("requires_variant_matrix")),
+                "variant_triggers": (probe_data or {}).get("variant_triggers", []),
+                "sql_stub_pairs": (probe_data or {}).get("sql_stub_pairs", []),
+                "platform_checks": (probe_data or {}).get("platform_checks", []),
+                "cross_repo_consumers": (probe_data or {}).get("cross_repo_consumers", []),
+            }
+        ),
+        "spec_digest": spec_digest,
+        "prod_diffs": prod_diffs,
+        "test_index": test_index,
+        "pack_budget": pack_budget,
+    }
+    if project_conventions:
+        pack["project_conventions"] = project_conventions
+    if rel_topo_edges:
+        pack["workspace_topology"] = rel_topo_edges
+    if delta_ctx:
+        pack["delta_context"] = _prune_empty(
+            {
+                "prev_review_id": delta_ctx.get("prev_review_id"),
+                "new_commit_count": delta_ctx.get("new_commit_count"),
+                "delta_files": (delta_ctx.get("delta_files") or [])[:40],
+                "prior_open_findings": (delta_ctx.get("prior_open_findings") or [])[:25],
+            }
+        )
+    if investigation_data and not spec_digest:
+        pack["investigation_summary"] = investigation_data.get("summary", {})
+    return pack
