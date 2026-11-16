@@ -818,3 +818,76 @@ def build_llm_pack(
     if investigation_data and not spec_digest:
         pack["investigation_summary"] = investigation_data.get("summary", {})
     return pack
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Compile a compact, token-budgeted review-kit.llm-pack.v1 JSON for LLM review lenses."
+    )
+    ap.add_argument("--slice", required=True, help="Path to review-kit.slice.v1 JSON")
+    ap.add_argument("--probe", help="Optional path to rk probe output JSON")
+    ap.add_argument("--quality", help="Optional path to rk quality output JSON")
+    ap.add_argument("--security", help="Optional path to rk security output JSON")
+    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON")
+    ap.add_argument("--investigation", help="Optional path to review-kit.investigation.v1 JSON")
+    ap.add_argument("--max-prod-lines", type=int, default=140, help="Max diff lines per prod file (default: 140)")
+    ap.add_argument("--max-total-lines", type=int, default=1800, help="Total prod diff line budget (default: 1800)")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--out", help="Destination JSON file (default: stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+
+    def _load_opt(p: Optional[str], label: str) -> Optional[Dict[str, Any]]:
+        if not p:
+            return None
+        path = Path(p)
+        if not path.is_file():
+            raise rk.ReviewKitError(f"{label} JSON not found: {path}")
+        return json.loads(path.read_text(encoding="utf-8"))
+
+    slice_data = _load_opt(args.slice, "slice")
+    assert slice_data is not None
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or slice_data.get("profile_id"),
+        pr_refs=slice_data.get("prs") or (),
+    )
+    pack = build_llm_pack(
+        slice_data=slice_data,
+        rules=rules,
+        probe_data=_load_opt(args.probe, "probe"),
+        quality_data=_load_opt(args.quality, "quality"),
+        security_data=_load_opt(args.security, "security"),
+        spec_data=_load_opt(args.spec, "spec"),
+        investigation_data=_load_opt(args.investigation, "investigation"),
+        max_prod_lines_per_file=args.max_prod_lines,
+        max_total_diff_lines=args.max_total_lines,
+    )
+    out_text = json.dumps(pack, ensure_ascii=False, separators=(",", ":"))
+    est_tok = round(len(out_text) / 3.8)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+        rt = pack["routing"]
+        pb = pack["pack_budget"]
+        print(
+            f"llm-pack written: {out_path} ({len(out_text):,} B, ~{est_tok:,} tok | "
+            f"tier={rt['tier']}, langs={pack['languages']}, lenses={rt['active_lenses']}, "
+            f"prod_files={pb['prod_files']}, test_indexed={pb['test_files_indexed']})"
+        )
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
