@@ -244,3 +244,182 @@ def detect_languages_and_ssot(
         "languages": sorted(langs),
         "recommended_ssot_docs": ssot_docs,
     }
+
+
+def _recommend_routing(
+    slice_data: Dict[str, Any],
+    probe_data: Optional[Dict[str, Any]],
+    quality_data: Optional[Dict[str, Any]],
+    spec_data: Optional[Dict[str, Any]],
+    rules: Dict[str, Any],
+    security_data: Optional[Dict[str, Any]] = None,
+    security_surface: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Compute adaptive review tier and the exact minimal set of LLM lenses to run."""
+    thresholds = rules.get("quality_thresholds", {})
+    quick_max = int(thresholds.get("quick_tier_max_prod_loc", 150))
+    deep_min = int(thresholds.get("deep_tier_min_prod_loc", 800))
+
+    stats = slice_data.get("stats", {})
+    prod_loc = int(stats.get("prod_loc", stats.get("real_loc", 0)))
+    lc = stats.get("layer_file_counts", {})
+    repos = {p.get("repo", "") for p in slice_data.get("prs", []) if p.get("repo")}
+    pr_count = int(stats.get("pr_count", len(slice_data.get("prs", []))))
+    perspective = str(slice_data.get("review_perspective") or "self")
+
+    p_findings = list((probe_data or {}).get("findings", []))
+    q_findings = list((quality_data or {}).get("findings", []))
+    s_findings = list((security_data or {}).get("findings", []))
+    all_static = p_findings + q_findings + s_findings
+    sec_surf = security_surface if security_surface is not None else compute_security_surface(slice_data, probe_data, security_data)
+
+    has_impact_trigger = bool(
+        lc.get("L0", 0) > 0
+        or lc.get("L1", 0) > 0
+        or lc.get("L2", 0) > 0
+        or len(repos) >= 2
+        or pr_count >= 2
+        or (probe_data or {}).get("requires_variant_matrix")
+        or (probe_data or {}).get("sql_stub_pairs")
+        or (probe_data or {}).get("platform_checks")
+    )
+    has_high_risk = bool(
+        lc.get("L0", 0) > 0
+        or lc.get("L2", 0) > 0
+        or (probe_data or {}).get("requires_variant_matrix")
+        or (probe_data or {}).get("sql_stub_pairs")
+        or any(f.get("severity") in ("BLOCKER", "CRITICAL") for f in (p_findings + s_findings))
+    )
+    has_spec = bool(
+        spec_data
+        and (
+            spec_data.get("requirements")
+            or spec_data.get("field_mappings")
+            or spec_data.get("business_rules")
+            or spec_data.get("ui_states")
+            or [s for s in (spec_data.get("sources") or []) if s.get("status") == "parsed"]
+        )
+    )
+
+    if prod_loc >= deep_min or len(repos) >= 2 or pr_count >= 2 or has_high_risk:
+        tier = "deep"
+    elif prod_loc < quick_max and not has_spec and not p_findings and not s_findings:
+        tier = "quick"
+    else:
+        tier = "standard"
+
+    active_lenses: List[str] = []
+    skipped_lenses: Dict[str, str] = {}
+
+    # 1. Brief (+ absorbed Reading Tour polish & Human Must-Check)
+    if perspective == "peer" or tier in ("standard", "deep") or has_spec:
+        active_lenses.append("rk-brief")
+    else:
+        skipped_lenses["rk-brief"] = "small self PR without external specs"
+    skipped_lenses["rk-map"] = "absorbed into rk-brief during orchestrated runs (standalone still available)"
+
+    # 2. Biz Accuracy (strictly isolated whenever specs exist)
+    if has_spec:
+        active_lenses.append("rk-biz")
+    else:
+        skipped_lenses["rk-biz"] = "NO_SPEC — no parsed business spec docs"
+
+    # 3. Code Audit & Quality
+    if tier == "quick":
+        if perspective == "peer" or q_findings:
+            active_lenses.append("rk-audit")
+        else:
+            skipped_lenses["rk-audit"] = "quick tier clean self PR"
+        skipped_lenses["rk-quality"] = "quick tier covered by deterministic `rk quality`"
+    elif tier == "standard":
+        active_lenses.append("rk-audit+quality")
+        skipped_lenses["rk-quality"] = "combined with language-gated rk-audit on standard tier"
+    else:
+        active_lenses.append("rk-quality")
+        active_lenses.append("rk-audit")
+
+    # 4. Impact (only when cross-repo / L0 / L1 / L2 / variant / SQL-stub triggers fire)
+    if has_impact_trigger:
+        active_lenses.append("rk-impact")
+    else:
+        skipped_lenses["rk-impact"] = "single-repo leaf PR without L0/L1/L2, variant, or SQL-stub triggers"
+
+    # 5. Dedicated Security Lens (`rk-sec`) — strictly security-surface-gated (0 extra tokens on UI/docs/test PRs)
+    sec_enabled = (rules.get("security") or {}).get("enabled", True) is not False
+    if sec_enabled and sec_surf.get("triggers"):
+        active_lenses.append("rk-sec")
+    else:
+        skipped_lenses["rk-sec"] = (
+            "security disabled in profile" if not sec_enabled else "no security surface touched"
+        )
+
+    # 6. Judge (run when candidate findings meet threshold OR any MEDIUM+ SECURITY candidate exists)
+    judge_threshold = "MEDIUM+" if tier == "deep" else "HIGH+ (or MEDIUM+ SECURITY)"
+    static_qualifying = sum(
+        1
+        for f in all_static
+        if (
+            f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH", "MEDIUM")
+            if (tier == "deep" or rk.infer_finding_category(f) == "SECURITY")
+            else f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH")
+        )
+    )
+    return {
+        "tier": tier,
+        "perspective": perspective,
+        "active_lenses": active_lenses,
+        "skipped_lenses": skipped_lenses,
+        "judge_policy": (
+            f"Run rk-judge on {judge_threshold} candidates ONLY if >=1 candidate qualifies "
+            f"(static baseline currently has {static_qualifying} qualifying candidate(s))."
+        ),
+        "stale_base_early_stop": any(f.get("rule_id") in ("RK-STALE-BASE", "MINT-STALE-BASE") for f in p_findings),
+    }
+
+
+def filter_project_conventions(
+    rules: Dict[str, Any],
+    *,
+    touched_languages: Sequence[str],
+    touched_repos: Sequence[str],
+    touched_layers: Sequence[str],
+    max_items: int = 10,
+) -> List[Dict[str, Any]]:
+    """Filter `profile.coding_conventions[]` strictly by touched languages, repos, and layers."""
+    raw_convs = rules.get("coding_conventions") or []
+    if not isinstance(raw_convs, list) or not raw_convs:
+        return []
+    lang_set = {str(x).strip().lower() for x in touched_languages if str(x).strip()}
+    repo_set = {str(x).strip().lower() for x in touched_repos if str(x).strip()}
+    layer_set = {str(x).strip().upper() for x in touched_layers if str(x).strip()}
+
+    matched: List[Dict[str, Any]] = []
+    for conv in raw_convs:
+        if not isinstance(conv, dict) or not conv.get("id") or not conv.get("good_pattern"):
+            continue
+        c_langs = {str(x).strip().lower() for x in (conv.get("languages") or []) if str(x).strip()}
+        c_repos = {str(x).strip().lower() for x in (conv.get("repos") or []) if str(x).strip()}
+        c_layers = {str(x).strip().upper() for x in (conv.get("layers") or []) if str(x).strip()}
+        if c_langs and lang_set and not (c_langs & lang_set):
+            continue
+        if c_langs and not lang_set:
+            continue
+        if c_repos and repo_set and not (c_repos & repo_set):
+            continue
+        if c_layers and layer_set and not (c_layers & layer_set):
+            continue
+        matched.append(
+            _prune_empty(
+                {
+                    "id": str(conv.get("id") or ""),
+                    "title": str(conv.get("title") or "")[:120],
+                    "severity": str(conv.get("severity") or "MEDIUM").upper(),
+                    "good_pattern": str(conv.get("good_pattern") or "")[:260],
+                    "anti_pattern": str(conv.get("anti_pattern") or "")[:200],
+                    "exemplars": [str(e) for e in (conv.get("exemplars") or [])[:2]],
+                }
+            )
+        )
+        if len(matched) >= max_items:
+            break
+    return matched
