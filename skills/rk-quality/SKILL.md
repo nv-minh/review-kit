@@ -1,0 +1,26 @@
+---
+name: rk-quality
+description: "Language-gated Code Quality & Maintainability analyst (design clarity, cohesion, error semantics, idiomatic conventions, test quality)."
+user-invocable: false
+---
+
+# rk-quality
+
+Review **non-mechanical** code quality and design craftsmanship that deterministic linters and `rk quality` cannot judge. On `standard` tier, this lens may be combined with `rk-audit` in one language-gated pass (`llm-pack.routing.active_lenses`).
+
+## Input
+
+1. Read `$RUN/llm-pack.json` (`prod_diffs`, `test_index`, `languages`, `recommended_ssot_docs`, `project_conventions`, `static_findings`, `delta_context`).
+2. Read **ONLY** the docs in `recommended_ssot_docs` matching `languages` (skip irrelevant language standards!).
+3. **Do NOT duplicate** findings already reported in `static_findings` or formatter/linter-owned nitpicks (`gofmt`, `Prettier`, import sorting, whitespace).
+
+## Focus Areas
+
+- **Design & Cohesion:** leaky abstractions, god functions/components, duplicated business rules across files, brittle coupling.
+- **Error Semantics & Observability:** swallowed errors, misleading error messages/codes, missing structured context on failure paths.
+- **Project Golden Patterns (`project_conventions[]`) & SSOT:** compare changed code against the repo's established good house patterns in `llm-pack.project_conventions` and `recommended_ssot_docs`; when flagging a meaningful divergence, use the convention's `CONV-*` `rule_id` and cite its verified `exemplars[]` file path in `why` & `draft_comment`.
+- **Test Quality:** tests asserting mocks instead of real behavior, missing negative/boundary/error-path assertions for changed logic.
+
+## Output (`$RUN/lens-quality.json` — `review-kit.lens.v1`)
+
+Emit valid `review-kit.lens.v1` (`lens: "quality"`) with grounded `findings[]` (`category: "QUALITY"|"TEST"`, `rule_id: "QUAL-..."`, `evidence_tier`, `confidence`, polite 1–2 sentence English `draft_comment`, `comment_kind`).
