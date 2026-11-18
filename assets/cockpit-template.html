@@ -764,3 +764,391 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
   }
 
   var pierrePatchDiffPromise = null;
+  function loadPierreDiffs() {
+    if (!pierrePatchDiffPromise) {
+      pierrePatchDiffPromise = import("https://esm.sh/@pierre/diffs@1.2.10?bundle")
+        .then(function (mod) { return mod.PatchDiff || null; })
+        .catch(function () { return null; });
+    }
+    return pierrePatchDiffPromise;
+  }
+
+  function renderDiffBlock(container, patchText, filename, targetLine) {
+    var box = el("div", "diff-surface");
+    if (!patchText) {
+      var emptyRow = el("div", "diff-row");
+      emptyRow.appendChild(el("span", "diff-ln", ""));
+      emptyRow.appendChild(el("span", "diff-ln", ""));
+      emptyRow.appendChild(el("span", "diff-code", "(No patch preview available)"));
+      box.appendChild(emptyRow);
+      container.appendChild(box);
+      return;
+    }
+    var oldNo = 0, newNo = 0;
+    var hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
+    patchText.split("\n").forEach(function (ln) {
+      var row = el("div", "diff-row");
+      var m = hunkRe.exec(ln);
+      if (m) {
+        oldNo = parseInt(m[1], 10);
+        newNo = parseInt(m[2], 10);
+        row.className += " diff-row--hunk";
+        row.appendChild(el("span", "diff-ln", "…"));
+        row.appendChild(el("span", "diff-ln", "…"));
+        row.appendChild(el("span", "diff-code", ln));
+      } else if (ln.indexOf("+") === 0 && ln.indexOf("+++") !== 0) {
+        row.className += " diff-row--add";
+        if (targetLine && newNo === targetLine) row.className += " diff-row--hit";
+        row.appendChild(el("span", "diff-ln", ""));
+        row.appendChild(el("span", "diff-ln", newNo || ""));
+        row.appendChild(el("span", "diff-code", ln));
+        if (newNo) newNo++;
+      } else if (ln.indexOf("-") === 0 && ln.indexOf("---") !== 0) {
+        row.className += " diff-row--del";
+        row.appendChild(el("span", "diff-ln", oldNo || ""));
+        row.appendChild(el("span", "diff-ln", ""));
+        row.appendChild(el("span", "diff-code", ln));
+        if (oldNo) oldNo++;
+      } else {
+        row.appendChild(el("span", "diff-ln", oldNo || ""));
+        row.appendChild(el("span", "diff-ln", newNo || ""));
+        row.appendChild(el("span", "diff-code", ln));
+        if (oldNo) oldNo++;
+        if (newNo) newNo++;
+      }
+      box.appendChild(row);
+    });
+    container.appendChild(box);
+
+    if (patchText.indexOf("@@") >= 0) {
+      var fname = filename || "change.diff";
+      var fullPatch = patchText.indexOf("--- ") === 0
+        ? patchText
+        : "--- a/" + fname + "\n+++ b/" + fname + "\n" + patchText + "\n";
+      loadPierreDiffs().then(function (PatchDiff) {
+        if (!PatchDiff) return;
+        try {
+          var host = el("div");
+          new PatchDiff({
+            theme: { light: "github-light", dark: "github-dark" },
+            themeType: "dark",
+            diffStyle: "unified",
+            overflow: "wrap"
+          }).render({ containerWrapper: host, patch: fullPatch });
+          if (host.childNodes.length) {
+            box.innerHTML = "";
+            box.appendChild(host);
+          }
+        } catch (err) { /* keep gutter-numbered fallback diff lines */ }
+      });
+    }
+  }
+
+  /* Keep sticky rail & scroll-margin synced to real topbar height (1 PR or N PRs) */
+  function syncTopbarHeight() {
+    var tb = document.querySelector(".topbar");
+    if (tb) document.documentElement.style.setProperty("--topbar-h", tb.offsetHeight + "px");
+  }
+  syncTopbarHeight();
+  window.addEventListener("resize", syncTopbarHeight);
+
+  /* Header */
+  document.getElementById("c-title").textContent = data.title || ((brand.name || "PR") + " Review Cockpit");
+  var prBar = document.getElementById("c-prs-bar");
+  (data.prs || []).forEach(function (p) {
+    var span = el("span");
+    var pUrl = safeHttpUrl(p.url);
+    if (pUrl) {
+      var a = el("a", "", p.id + " (@" + (p.author || "?") + ")");
+      a.href = pUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
+      span.appendChild(a);
+    } else {
+      span.textContent = p.id;
+    }
+    if (p.base && p.head) {
+      span.appendChild(document.createTextNode(" · " + p.base + " ← " + p.head));
+    }
+    prBar.appendChild(span);
+  });
+
+  var prodLoc = summary.prod_loc !== undefined ? summary.prod_loc : (summary.real_loc || 0);
+  var testLoc = summary.test_loc || 0;
+  var genLoc = summary.generated_loc || 0;
+  document.getElementById("c-noise-badge").textContent =
+    prodLoc.toLocaleString() + " prod LOC · " + testLoc.toLocaleString() + " test · " + genLoc.toLocaleString() + " gen";
+
+  var vb = document.getElementById("c-verdict-badge");
+  vb.className = "badge badge--" + (verdict.status || "LOOKS_GOOD");
+  vb.textContent = (verdict.status || "LOOKS_GOOD").replace(/_/g, " ");
+
+  var perspective = data.review_perspective || (data.ticket_brief && data.ticket_brief.perspective) || "self";
+  var pb = document.getElementById("c-perspective-badge");
+  if (perspective === "peer") {
+    pb.hidden = false;
+    pb.className = "badge badge--peer";
+    var authorTxt = (data.ticket_brief && data.ticket_brief.pr_author) || ((data.prs && data.prs[0] && data.prs[0].author) || "teammate");
+    pb.textContent = "PEER PR · @" + authorTxt;
+  } else if (data.review_perspective) {
+    pb.hidden = false;
+    pb.className = "badge badge--muted";
+    pb.textContent = "OWN PR";
+  }
+
+  if (data.review_tier) {
+    var tbBadge = document.getElementById("c-tier-badge");
+    tbBadge.hidden = false;
+    tbBadge.textContent = "TIER: " + String(data.review_tier).toUpperCase();
+  }
+  var suppressed = data.suppressed_findings || [];
+  if (suppressed.length > 0) {
+    var jb = document.getElementById("c-judge-badge");
+    jb.hidden = false;
+    jb.textContent = "JUDGE: " + suppressed.length + " lọc nhiễu";
+  }
+
+  syncTopbarHeight();
+  document.getElementById("c-mode-tag").textContent = data.mode || "full-review";
+  document.getElementById("c-headline").textContent = verdict.headline || "";
+
+  /* Compact Collapsible Ticket Onboarding Brief Banner (Biz + Tech in 1 glance) */
+  (function renderBriefBanner() {
+    var tb = data.ticket_brief;
+    var host = document.getElementById("c-brief-banner-host");
+    if (!tb || !host) return;
+    host.hidden = false;
+    var bz = tb.biz_summary || {};
+    var ts = tb.tech_summary || {};
+    var aid = ts.author_intent_vs_diff || {};
+    var lineage = tb.context_lineage || [];
+
+    var det = document.createElement("details");
+    det.className = "brief-banner";
+    det.open = true;
+
+    var sm = document.createElement("summary");
+    var leftH = el("div");
+    leftH.style.display = "flex"; leftH.style.flexWrap = "wrap"; leftH.style.alignItems = "center"; leftH.style.gap = "7px";
+    leftH.appendChild(el("span", "badge " + (perspective === "peer" ? "badge--peer" : "badge--muted"),
+      perspective === "peer" ? "ONBOARDING BRIEF · PEER PR" : "TICKET BRIEF"));
+    if (tb.ticket_key) {
+      var tUrl = safeHttpUrl(tb.ticket_url);
+      if (tUrl) {
+        var ta = el("a", "src-pill", tb.ticket_key + " ↗");
+        ta.href = tUrl; ta.target = "_blank"; ta.rel = "noopener noreferrer";
+        ta.addEventListener("click", function (e) { e.stopPropagation(); });
+        leftH.appendChild(ta);
+      } else {
+        leftH.appendChild(el("span", "badge badge--muted", tb.ticket_key));
+      }
+    }
+    (tb.screens || []).slice(0, 3).forEach(function (sc) {
+      leftH.appendChild(el("span", "badge badge--cat-BIZ", sc));
+    });
+    var titleEl = el("strong");
+    titleEl.style.fontSize = "0.86rem"; titleEl.style.color = "#241c14";
+    appendFormattedText(titleEl, tb.one_liner || tb.ticket_title || "");
+    leftH.appendChild(titleEl);
+    sm.appendChild(leftH);
+
+    var rightH = el("div");
+    rightH.style.display = "flex"; rightH.style.alignItems = "center"; rightH.style.gap = "6px";
+    if (aid.status) {
+      rightH.appendChild(el("span", "badge badge--intent-" + aid.status, String(aid.status).replace(/_/g, " ")));
+    }
+    var srcCnt = lineage.length;
+    if (srcCnt > 0) {
+      rightH.appendChild(el("span", "badge badge--muted", srcCnt + " nguồn doc"));
+    }
+    var btnFull = el("button", "jump-btn", "Chi tiết Brief & Câu hỏi Author →");
+    btnFull.type = "button";
+    btnFull.addEventListener("click", function (e) {
+      e.preventDefault(); e.stopPropagation();
+      switchTab("brief");
+      var panel = document.getElementById("panel-brief");
+      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    rightH.appendChild(btnFull);
+    sm.appendChild(rightH);
+    det.appendChild(sm);
+
+    var body = el("div", "brief-banner__body");
+    var grid = el("div", "brief-grid");
+
+    // Left box: Business Brief
+    var bBox = el("div", "brief-box");
+    var bHead = el("div", "brief-box__head");
+    bHead.appendChild(el("span", "", "Tóm tắt Nghiệp vụ (Business Brief)"));
+    if (bz.user_actor) {
+      var actSpan = el("span");
+      appendFormattedText(actSpan, "Actor: " + bz.user_actor);
+      bHead.appendChild(actSpan);
+    }
+    bBox.appendChild(bHead);
+    var bGoal = el("div", "brief-oneliner");
+    appendFormattedText(bGoal, bz.problem_and_goal || tb.one_liner || "");
+    bBox.appendChild(bGoal);
+    var flowUl = el("ul", "brief-list");
+    (bz.user_flow || []).slice(0, 3).forEach(function (step) {
+      var li = el("li"); appendFormattedText(li, step); flowUl.appendChild(li);
+    });
+    (bz.key_business_rules || []).slice(0, 2).forEach(function (r) {
+      var li = el("li");
+      var txt = typeof r === "string" ? r : (r.rule || "");
+      var ref = typeof r === "object" && r.source_ref ? " (`" + r.source_ref + "`)" : "";
+      appendFormattedText(li, "Rule: " + txt + ref);
+      flowUl.appendChild(li);
+    });
+    if (flowUl.childNodes.length) bBox.appendChild(flowUl);
+
+    var srcStrip = el("div", "src-pills");
+    lineage.slice(0, 5).forEach(function (it) {
+      var lbl = "[" + String(it.source_type || "doc").toUpperCase() + "] " + String(it.title || "").slice(0, 36);
+      var itUrl = safeHttpUrl(it.ref);
+      if (itUrl) {
+        var a = el("a", "src-pill", lbl + " ↗");
+        a.href = itUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
+        srcStrip.appendChild(a);
+      } else {
+        srcStrip.appendChild(el("span", "src-pill", lbl));
+      }
+    });
+    if (srcStrip.childNodes.length) bBox.appendChild(srcStrip);
+    grid.appendChild(bBox);
+
+    // Right box: Technical Brief
+    var tBox = el("div", "brief-box");
+    var tHead = el("div", "brief-box__head");
+    tHead.appendChild(el("span", "", "Tóm tắt Kỹ thuật (Technical Brief)"));
+    if ((tb.reviewer_questions || []).length) {
+      tHead.appendChild(el("span", "", tb.reviewer_questions.length + " câu hỏi cho Author"));
+    }
+    tBox.appendChild(tHead);
+    var tChg = el("div");
+    tChg.style.fontSize = "0.82rem"; tChg.style.color = "#241c14"; tChg.style.fontWeight = "600";
+    appendFormattedText(tChg, ts.what_changed || "");
+    tBox.appendChild(tChg);
+
+    if ((ts.data_flow || []).length) {
+      var fc = el("div", "flow-chain");
+      ts.data_flow.slice(0, 6).forEach(function (d, idx) {
+        if (idx > 0) fc.appendChild(el("span", "flow-arrow", "→"));
+        var st = el("span", "flow-step", d.step || "");
+        st.title = d.detail || "";
+        fc.appendChild(st);
+      });
+      tBox.appendChild(fc);
+    }
+
+    var tUl = el("ul", "brief-list");
+    (ts.key_surfaces || []).slice(0, 3).forEach(function (ks) {
+      var li = el("li");
+      appendFormattedText(li, (ks.kind ? ks.kind + ": " : "") + (ks.detail || ""));
+      tUl.appendChild(li);
+    });
+    if (aid.diff_actual) {
+      var liA = el("li");
+      appendFormattedText(liA, "Intent vs Diff: " + aid.diff_actual);
+      tUl.appendChild(liA);
+    }
+    if (tUl.childNodes.length) tBox.appendChild(tUl);
+    grid.appendChild(tBox);
+
+    body.appendChild(grid);
+    det.appendChild(body);
+    host.appendChild(det);
+  })();
+
+  /* Dual Scorecard: Code Quality vs Business Accuracy */
+  (function renderDualScorecard() {
+    var sc = data.scorecards;
+    var host = document.getElementById("c-dual-scorecard");
+    if (!sc || (!sc.code_quality && !sc.business_accuracy)) return;
+    host.hidden = false;
+
+    if (sc.code_quality) {
+      var cq = sc.code_quality;
+      var card1 = el("div", "sc-card");
+      var top1 = el("div", "sc-card__top");
+      top1.appendChild(el("span", "sc-card__label", "Code Quality"));
+      var g1 = String(cq.grade || "N/A");
+      var gCls1 = g1 === "N/A" ? "NA" : g1;
+      top1.appendChild(el("span", "sc-grade sc-grade--" + gCls1, g1 + (cq.score !== undefined && cq.score !== null ? " · " + cq.score : "")));
+      card1.appendChild(top1);
+      var sub1 = el("div", "sc-card__sub");
+      appendFormattedText(sub1, cq.summary || "");
+      card1.appendChild(sub1);
+      if (cq.dimensions && cq.dimensions.length) {
+        var dims = el("div", "sc-dims");
+        cq.dimensions.forEach(function (d) {
+          dims.appendChild(el("span", "sc-dim sc-dim--" + (d.status || "PASS"), d.name + ": " + d.score));
+        });
+        if (sc.merge_hygiene && sc.merge_hygiene.count > 0) {
+          var mhCls = sc.merge_hygiene.status === "BLOCKED" ? "FAIL" : "WARN";
+          dims.appendChild(el("span", "sc-dim sc-dim--" + mhCls, "Merge Hygiene: " + sc.merge_hygiene.status + " (" + sc.merge_hygiene.count + ")"));
+        }
+        card1.appendChild(dims);
+      }
+      host.appendChild(card1);
+    }
+
+    if (sc.business_accuracy) {
+      var bz = sc.business_accuracy;
+      var card2 = el("div", "sc-card");
+      var top2 = el("div", "sc-card__top");
+      top2.appendChild(el("span", "sc-card__label", "Business Accuracy (Spec)"));
+      var g2 = String(bz.grade || "N/A");
+      var gCls2 = g2 === "N/A" ? "NA" : g2;
+      var gTxt2 = g2 === "N/A"
+        ? (bz.status === "PENDING_AUDIT" ? "PENDING AUDIT" : "NO SPEC")
+        : (g2 + (bz.score !== undefined && bz.score !== null ? " · " + bz.score : ""));
+      top2.appendChild(el("span", "sc-grade sc-grade--" + gCls2, gTxt2));
+      card2.appendChild(top2);
+      var sub2 = el("div", "sc-card__sub");
+      appendFormattedText(sub2, bz.summary || "");
+      card2.appendChild(sub2);
+      if (bz.status !== "NO_SPEC" && bz.status !== "PENDING_AUDIT") {
+        var bdims = el("div", "sc-dims");
+        bdims.appendChild(el("span", "sc-dim sc-dim--PASS", "Khớp: " + (bz.matched_reqs || 0) + "/" + (bz.total_reqs || 0)));
+        if (bz.drift_reqs) bdims.appendChild(el("span", "sc-dim sc-dim--FAIL", "Lệch: " + bz.drift_reqs));
+        if (bz.missing_reqs) bdims.appendChild(el("span", "sc-dim sc-dim--FAIL", "Thiếu: " + bz.missing_reqs));
+        if (bz.scope_creep_count) bdims.appendChild(el("span", "sc-dim sc-dim--WARN", "Ngoài spec: " + bz.scope_creep_count));
+        card2.appendChild(bdims);
+      }
+      host.appendChild(card2);
+    }
+  })();
+
+  (function renderSecurityPostureStrip() {
+    var sp = data.security_posture;
+    var strip = document.getElementById("c-sec-strip");
+    if (!sp || !strip) return;
+    var hasSecSignal = (sp.total_security_findings || 0) > 0 || (sp.triggers && sp.triggers.length > 0) || (sp.sarif_out_of_diff_filtered || 0) > 0;
+    if (!hasSecSignal) return;
+    strip.hidden = false;
+
+    strip.appendChild(el("span", "sec-strip__lbl", "🛡 Security Layers"));
+    var surfCls = (sp.surface_score || 0) >= 60 ? "FAIL" : ((sp.surface_score || 0) >= 25 ? "WARN" : "PASS");
+    strip.appendChild(el("span", "sc-dim sc-dim--" + surfCls, "Surface " + (sp.surface_score || 0) + "/100"));
+
+    (sp.scanners || []).forEach(function (s) {
+      if (!s || !s.scanner) return;
+      var st = String(s.status || "");
+      if (st.indexOf("ran") === 0) {
+        var extra = (s.findings || 0) > 0 ? " (" + s.findings + ")" : " ✓";
+        strip.appendChild(el("span", "badge badge--scanner", s.scanner + extra));
+      }
+    });
+    if (sp.ai_sec_lens_ran) {
+      strip.appendChild(el("span", "badge badge--scanner", "rk-sec AI ✓"));
+    }
+    if (sp.exploit_judge_ran) {
+      strip.appendChild(el("span", "badge badge--tier-high", "Exploit Judge ✓"));
+    }
+    if ((sp.sarif_out_of_diff_filtered || 0) > 0) {
+      strip.appendChild(el("span", "badge badge--muted", "SARIF diff-filtered -" + sp.sarif_out_of_diff_filtered));
+    }
+    var cwes = sp.cwe_counts || {};
+    Object.keys(cwes).slice(0, 5).forEach(function (ck) {
+      strip.appendChild(el("span", "badge badge--cwe", ck + " ×" + cwes[ck]));
+    });
+  })();
