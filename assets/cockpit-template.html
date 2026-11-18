@@ -380,3 +380,387 @@ a.src-pill:hover { background: var(--sev-low-soft); text-decoration: none; }
   background: var(--paper-000); border: 1px solid var(--paper-200);
   border-radius: 5px; padding: 1px 6px; color: var(--ink-900);
 }
+
+.finding__controls {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  padding-top: 8px; border-top: 1px dashed var(--cream-line);
+}
+.finding__controls select, .finding__controls textarea {
+  font-family: var(--font-sans); font-size: 0.81rem;
+  border: 1.5px solid var(--cream-line); border-radius: 7px; padding: 5px 9px;
+  background: var(--white); color: var(--ink-900);
+}
+.finding__controls textarea { width: 100%; min-height: 52px; resize: vertical; }
+
+.tour-stop { border: 1.5px solid var(--cream-line); border-radius: 11px; margin-bottom: 14px; overflow: hidden; background: var(--white); scroll-margin-top: calc(var(--topbar-h, 88px) + 14px); }
+.tour-stop__head { padding: 10px 13px; background: var(--paper-000); border-bottom: 1px solid var(--cream-line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
+.tour-stop__body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
+details.file-fold { border: 1px solid var(--paper-200); border-radius: 8px; overflow: hidden; scroll-margin-top: calc(var(--topbar-h, 88px) + 14px); }
+details.file-fold summary { padding: 7px 11px; background: var(--paper-000); cursor: pointer; font-family: var(--font-mono); font-size: 0.77rem; font-weight: 700; color: var(--ink-900); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+details.file-fold summary > span:last-child { white-space: nowrap; flex: none; color: var(--ink-500); }
+
+table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
+th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--paper-200); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; color: var(--ink-500); background: var(--paper-000); }
+.mono { font-family: var(--font-mono); font-size: 0.76rem; }
+
+/* Sleek single-row sticky action bar */
+.action-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  background: var(--ink-900); color: var(--paper-000);
+  border-top: 2px solid #e0a52e; padding: 8px 18px;
+}
+.action-bar__inner {
+  max-width: 1400px; margin: 0 auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+.action-bar select {
+  background: #33291f; color: var(--paper-000); border: 1.5px solid #6f5e46;
+  border-radius: 7px; padding: 5px 9px; font-size: 0.78rem; font-weight: 700;
+}
+.btn {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 6px 12px; border-radius: 7px; border: 2px solid var(--ink-900);
+  font-weight: 800; font-size: 0.78rem; cursor: pointer; white-space: nowrap;
+}
+.btn--primary { background: #e0a52e; color: var(--ink-900); }
+.btn--ghost { background: transparent; color: var(--paper-000); border-color: var(--ink-300); }
+.status-msg { font-family: var(--font-mono); font-size: 0.73rem; color: #f0d38c; }
+  /* v3.2 Slate Dark Mode, Search, Focus Ring, Delta Banner, Topology SVG & Shortcut Popover */
+  [data-theme="dark"] {
+    --paper-000: #161b24;
+    --paper-100: #0f141c;
+    --paper-200: #1e2532;
+    --paper-300: #293244;
+    --cream-line: #334055;
+    --white: #18202c;
+    --ink-900: #f1f5f9;
+    --ink-700: #cbd5e1;
+    --ink-500: #94a3b8;
+    --ink-300: #64748b;
+    --sev-blocker-soft: #3a121b;
+    --sev-critical-soft: #3a1916;
+    --sev-high-soft: #3b2210;
+    --sev-medium-soft: #372b11;
+    --sev-low-soft: #152b3b;
+    --sev-clean-soft: #142f22;
+    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.25);
+    --shadow-hard: 3px 3px 0 #020617;
+  }
+  [data-theme="dark"] .topbar { background: rgba(15, 20, 28, 0.94); }
+  [data-theme="dark"] .action-bar { background: rgba(15, 20, 28, 0.97); border-top-color: var(--cream-line); color: #e2e8f0; }
+  [data-theme="dark"] .action-bar .mono { color: #cbd5e1; }
+  [data-theme="dark"] .action-bar .btn--ghost { background: #1e293b; color: #f1f5f9; border-color: #475569; }
+  [data-theme="dark"] .action-bar .btn--ghost:hover { background: #334155; border-color: #94a3b8; }
+  [data-theme="dark"] .tab-btn.is-active, [data-theme="dark"] .pill.is-active {
+    background: #38bdf8; color: #0f172a; border-color: #7dd3fc;
+  }
+  [data-theme="dark"] .tab-btn.is-active .kbd { background: rgba(15, 23, 42, 0.22); color: #0f172a; border-color: rgba(15, 23, 42, 0.35); }
+  [data-theme="dark"] .brand__mark { background: #38bdf8; color: #0f172a; border-color: #7dd3fc; }
+  [data-theme="dark"] .finding__box { background: var(--paper-000); }
+  [data-theme="dark"] .topo-wrap { color: #f1f5f9; background: #0b111a; }
+  [data-theme="dark"] .badge--LOW, [data-theme="dark"] .badge--MODERATE { background: #163246; color: #7dd3fc; border-color: #38bdf8; }
+  [data-theme="dark"] .badge--CLEAN, [data-theme="dark"] .sc-pill--good { color: #dcfce7; }
+  [data-theme="dark"] .badge--tier-high { background: #143627; color: #86efac; border-color: #22c55e; }
+  [data-theme="dark"] .badge--cwe { background: #3b1320; color: #fda4af; border-color: #f43f5e; }
+  [data-theme="dark"] .badge--owasp { background: #3b1f0d; color: #fdba74; border-color: #fb923c; }
+  [data-theme="dark"] .badge--scanner { background: #162e42; color: #7dd3fc; border-color: #38bdf8; }
+  [data-theme="dark"] .exploit-note { background: #29121a; border-color: #7f1d1d; border-left-color: #f43f5e; color: #f8fafc; }
+  [data-theme="dark"] .exploit-note strong { color: #fda4af; }
+  [data-theme="dark"] .judge-note { background: #11241c; border-color: #1e4635; color: #e2e8f0; }
+  [data-theme="dark"] .sec-strip { background: #111827; border-color: #334155; }
+  [data-theme="dark"] .sec-strip__lbl { color: #cbd5e1; }
+  [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea {
+    background: var(--paper-000); color: var(--ink-900); border-color: var(--cream-line);
+  }
+  .icon-btn {
+    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+    font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700;
+    padding: 4px 8px; border-radius: 6px; border: 1.5px solid var(--cream-line);
+    background: var(--white); color: var(--ink-700);
+  }
+  .icon-btn:hover { border-color: var(--ink-900); color: var(--ink-900); }
+  .search-bar {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px;
+  }
+  .search-bar__input {
+    flex: 1 1 260px; padding: 7px 11px; border-radius: 8px;
+    border: 1.5px solid var(--cream-line); background: var(--white); color: var(--ink-900);
+    font-family: var(--font-sans); font-size: 0.84rem;
+  }
+  .search-bar__input:focus { outline: none; border-color: var(--sev-low); box-shadow: 0 0 0 2px rgba(47,102,136,0.2); }
+  .search-bar__hint { font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-500); }
+  .finding.is-focused {
+    outline: 2.5px solid var(--sev-low); outline-offset: 2px;
+    box-shadow: 0 0 0 4px rgba(47, 102, 136, 0.16);
+  }
+  .badge--delta-NEW { background: #b45309; color: #fff; border-color: #78350f; }
+  .badge--delta-STILL_OPEN { background: var(--paper-200); color: var(--ink-700); border-color: var(--cream-line); }
+  .badge--health-noisy { background: var(--sev-medium-soft); color: var(--sev-medium); border-color: var(--sev-medium); }
+  .badge--health-watch { background: var(--paper-200); color: var(--ink-500); border-color: var(--cream-line); }
+  .delta-banner {
+    margin: 0 0 11px; padding: 9px 12px; border-radius: 9px;
+    border: 1.5px solid var(--sev-clean); background: var(--sev-clean-soft);
+    font-size: 0.82rem; color: var(--ink-900);
+  }
+  .delta-banner__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
+  .delta-banner details { margin-top: 7px; }
+  .delta-banner summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.74rem; color: var(--sev-clean); font-weight: 700; }
+  .topo-wrap {
+    margin: 6px 0 14px; padding: 10px; border-radius: 10px;
+    border: 1.5px solid var(--cream-line); background: var(--paper-000); overflow-x: auto;
+  }
+  .topo-wrap svg { display: block; max-width: 100%; height: auto; }
+  .kbd-modal {
+    position: fixed; right: 20px; bottom: 72px; z-index: 60; width: 320px; max-width: calc(100vw - 32px);
+    background: var(--white); color: var(--ink-900); border: 2px solid var(--ink-900);
+    border-radius: 10px; box-shadow: var(--shadow-hard); padding: 12px 14px; font-size: 0.8rem;
+  }
+  .kbd-modal h4 { margin: 0 0 8px; font-size: 0.86rem; display: flex; justify-content: space-between; align-items: center; }
+  .kbd-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed var(--cream-line); }
+  .kbd-row:last-child { border-bottom: 0; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="brand">
+      <div class="brand__mark" id="c-brand-mark">RK</div>
+      <div>
+        <h1 class="brand__title" id="c-title">PR Review Cockpit</h1>
+        <div class="brand__sub" id="c-prs-bar"></div>
+      </div>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
+      <span id="c-perspective-badge" class="badge badge--peer" hidden></span>
+      <span id="c-tier-badge" class="badge badge--muted" hidden></span>
+      <span id="c-judge-badge" class="badge badge--tier-high" hidden></span>
+      <span id="c-noise-badge" class="badge badge--muted"></span>
+      <span id="c-progress-pill" class="badge badge--muted">0 / 0 stops</span>
+      <span id="c-verdict-badge" class="badge"></span>
+      <button type="button" class="icon-btn" id="c-theme-btn" title="Đổi giao diện Sáng / Tối (phím t)">🌙 Dark</button>
+      <button type="button" class="icon-btn" id="c-help-btn" title="Phím tắt (phím ?)">?</button>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section id="c-brief-banner-host" hidden></section>
+
+  <section class="hero-grid">
+    <div class="card card--poster">
+      <div class="card__head">
+        <h2 class="card__title">Tóm tắt &amp; Dual Scorecard (Code Quality · Biz Accuracy)</h2>
+        <span class="mono" id="c-mode-tag"></span>
+      </div>
+      <div class="card__body">
+        <div class="verdict-headline" id="c-headline"></div>
+        <div class="dual-score" id="c-dual-scorecard" hidden></div>
+        <div class="sec-strip" id="c-sec-strip" hidden></div>
+        <ul class="must-check" id="c-must-check"></ul>
+        <div class="vec-list" id="c-impact-vec"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <div class="card__head">
+        <h2 class="card__title">Architecture Impact Heatmap &amp; Cấu trúc Diff</h2>
+        <span class="mono" id="c-flow-sub">DB → Proto → Svc → BFF → FE → Infra</span>
+      </div>
+      <div class="card__body">
+        <div class="flow-box" id="c-flow-svg"></div>
+        <div style="margin-top:9px;display:flex;flex-wrap:wrap;gap:6px" id="c-sev-summary"></div>
+        <div class="comp-box" id="c-comp-box"></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="workspace">
+    <aside class="rail">
+      <div class="card">
+        <div class="card__head">
+          <h2 class="card__title">Đọc từ đâu? (Reading Tour)</h2>
+          <span class="mono" id="c-est-mins"></span>
+        </div>
+        <div style="padding:8px 12px;border-bottom:1px solid var(--paper-200)">
+          <div class="progress-track"><div class="progress-fill" id="c-prog-bar" style="width:0%"></div></div>
+        </div>
+        <div id="c-rail-stops"></div>
+      </div>
+
+      <div class="card" id="c-gen-card">
+        <div class="card__head">
+          <h2 class="card__title">File tự sinh đã ẩn (L8)</h2>
+          <span class="mono" id="c-gen-badge"></span>
+        </div>
+        <div class="card__body" id="c-gen-body"></div>
+      </div>
+    </aside>
+
+    <div class="card">
+      <div class="card__body">
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab-btn is-active" data-tab="findings" role="tab">Findings (<span id="c-tab-fcount">0</span>)<span class="kbd">1</span></button>
+          <button type="button" class="tab-btn" data-tab="brief" role="tab">Tóm tắt Ticket (<span id="c-tab-bcount">0</span>)<span class="kbd">2</span></button>
+          <button type="button" class="tab-btn" data-tab="tour" role="tab">Reading Tour (<span id="c-tab-tcount">0</span>)<span class="kbd">3</span></button>
+          <button type="button" class="tab-btn" data-tab="impact" role="tab">Blast Radius &amp; Variants<span class="kbd">4</span></button>
+          <button type="button" class="tab-btn" data-tab="spec" role="tab">Nghiệp vụ &amp; Spec (<span id="c-tab-scount">0</span>)<span class="kbd">5</span></button>
+        </div>
+
+        <div id="panel-findings">
+          <div id="c-delta-banner" hidden></div>
+          <div class="search-bar">
+            <input type="search" id="c-search-input" class="search-bar__input" placeholder="Tìm finding theo tiêu đề, file, repo hoặc rule ID... (phím /)" aria-label="Tìm finding" />
+            <span class="search-bar__hint" id="c-search-count"></span>
+            <span class="search-bar__hint">j/k di chuyển · c/q/d/f action · t theme · ? phím tắt</span>
+          </div>
+          <div class="sev-pills" id="c-sev-pills"></div>
+          <div class="cat-pills" id="c-cat-pills"></div>
+          <form id="c-decision-form" data-lavish-question="review-kit-decisions">
+            <div id="c-findings-list"></div>
+          </form>
+          <div id="c-suppressed-box"></div>
+        </div>
+
+        <div id="panel-brief" hidden>
+          <div id="c-brief-detail"></div>
+        </div>
+
+        <div id="panel-tour" hidden>
+          <div id="c-tour-list"></div>
+        </div>
+
+        <div id="panel-impact" hidden>
+          <div id="c-impact-detail"></div>
+        </div>
+
+        <div id="panel-spec" hidden>
+          <div id="c-spec-detail"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="action-bar">
+  <div class="action-bar__inner">
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
+      <select id="c-overall-action" aria-label="Quyết định PR">
+        <option value="draft_pending_review">GitHub Pending Draft Review</option>
+        <option value="spawn_fix_crewmate">Spawn Fix Crewmate</option>
+        <option value="approve">Approve PR</option>
+        <option value="hold">Hold / Trao đổi thêm</option>
+      </select>
+      <span id="c-action-summary" class="mono"></span>
+    </div>
+    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px">
+      <span id="c-action-status" class="status-msg" role="status" aria-live="polite"></span>
+      <button type="button" class="btn btn--ghost" id="c-copy-md-btn" title="Copy tóm tắt Review Markdown để dán GitHub/Slack">Copy MD</button>
+      <button type="button" class="btn btn--ghost" id="c-download-btn">JSON</button>
+      <button type="button" class="btn btn--ghost" id="c-copy-btn">Copy</button>
+      <button type="submit" form="c-decision-form" class="btn btn--primary" id="c-queue-btn">Queue Decisions</button>
+    </div>
+  </div>
+</div>
+
+<div id="c-kbd-modal" class="kbd-modal" hidden role="dialog" aria-label="Phím tắt Review Cockpit">
+  <h4><span>Phím tắt bàn phím</span><button type="button" class="icon-btn" id="c-kbd-close">✕</button></h4>
+  <div class="kbd-row"><span>Chuyển tab 1–5</span><code>1..5</code></div>
+  <div class="kbd-row"><span>Tìm kiếm findings</span><code>/</code></div>
+  <div class="kbd-row"><span>Finding tiếp / trước</span><code>j / k</code></div>
+  <div class="kbd-row"><span>Đặt hành động (card đang chọn)</span><code>c · q · d · f</code></div>
+  <div class="kbd-row"><span>Chuyển Sáng / Tối</span><code>t</code></div>
+  <div class="kbd-row"><span>Đóng tìm kiếm / hộp thoại</span><code>Esc</code></div>
+</div>
+
+<script id="rk-data" type="application/json"><!-- REVIEW_KIT_DATA_SLOT --></script>
+<script>
+(function () {
+  var data = JSON.parse(document.getElementById("rk-data").textContent || "{}");
+  var brand = data.project_brand || { name: "PR Review Kit", short: "RK" };
+  var markEl = document.getElementById("c-brand-mark");
+  if (markEl && brand.short) markEl.textContent = String(brand.short).slice(0, 4).toUpperCase();
+  document.title = data.title || ((brand.name || "PR") + " Review Cockpit");
+  var summary = data.summary || {};
+  var verdict = data.verdict || {};
+  var findings = data.findings || [];
+  var tour = data.reading_tour || [];
+  var genFiles = data.generated_files || [];
+  var sevCounts = summary.severity_counts || {};
+  var storageKey = "review-kit-progress::" + (data.review_id || "default");
+
+  var state = {
+    sevFilter: "IMPORTANT_PLUS",
+    catFilter: "ALL",
+    specFilter: "ALL",
+    searchQuery: "",
+    activeFindingIdx: -1,
+    visibleFindingIds: [],
+    tab: "findings",
+    readStops: {},
+    decisions: {}
+  };
+  try {
+    state.readStops = JSON.parse(localStorage.getItem(storageKey) || "{}");
+  } catch (e) { state.readStops = {}; }
+
+  /* Theme toggle (Warm Paper Light default <-> Slate Dark Mode persisted in localStorage) */
+  function applyTheme(mode) {
+    var dark = mode === "dark";
+    if (dark) document.documentElement.setAttribute("data-theme", "dark");
+    else document.documentElement.removeAttribute("data-theme");
+    var tb = document.getElementById("c-theme-btn");
+    if (tb) tb.textContent = dark ? "☀ Light" : "🌙 Dark";
+    try { localStorage.setItem("review-kit-theme", dark ? "dark" : "light"); } catch (e) {}
+  }
+  try {
+    if (localStorage.getItem("review-kit-theme") === "dark") applyTheme("dark");
+  } catch (e) {}
+  var themeBtn = document.getElementById("c-theme-btn");
+  if (themeBtn) {
+    themeBtn.addEventListener("click", function () {
+      applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+    });
+  }
+  var helpBtn = document.getElementById("c-help-btn");
+  var kbdModal = document.getElementById("c-kbd-modal");
+  var kbdClose = document.getElementById("c-kbd-close");
+  if (helpBtn && kbdModal) {
+    helpBtn.addEventListener("click", function () { kbdModal.hidden = !kbdModal.hidden; });
+  }
+  if (kbdClose && kbdModal) {
+    kbdClose.addEventListener("click", function () { kbdModal.hidden = true; });
+  }
+
+  function saveReadStops() {
+    try { localStorage.setItem(storageKey, JSON.stringify(state.readStops)); } catch (e) {}
+  }
+
+  function el(tag, cls, txt) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt !== undefined && txt !== null) n.textContent = String(txt);
+    return n;
+  }
+
+  /* Safe URL & Image Data-URI guards (blocks javascript:/data: XSS from untrusted PR/Confluence inputs) */
+  function safeHttpUrl(raw) {
+    var s = String(raw || "").trim();
+    return /^https?:\/\/[^\s]+$/i.test(s) ? s : "";
+  }
+  function safeImageDataUri(raw) {
+    var s = String(raw || "").trim();
+    return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : "";
+  }
+
+  /* Safe inline `code` renderer (zero innerHTML, zero raw backticks) */
+  function appendFormattedText(parent, text) {
+    var parts = String(text || "").split("`");
+    parts.forEach(function (part, idx) {
+      if (!part) return;
+      if (idx % 2 === 1) parent.appendChild(el("code", "ic", part));
+      else parent.appendChild(document.createTextNode(part));
+    });
+  }
+
+  var pierrePatchDiffPromise = null;
