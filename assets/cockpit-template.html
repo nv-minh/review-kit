@@ -1916,3 +1916,383 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
     var pGoal = el("div", "brief-oneliner");
     appendFormattedText(pGoal, bz.problem_and_goal || tb.one_liner || "");
     bCol.appendChild(pGoal);
+
+    if ((bz.user_flow || []).length) {
+      bCol.appendChild(el("div", "mono", "Luồng nghiệp vụ / User Flow:"));
+      var ufl = el("ul", "brief-list");
+      bz.user_flow.forEach(function (s) { var li = el("li"); appendFormattedText(li, s); ufl.appendChild(li); });
+      bCol.appendChild(ufl);
+    }
+    if ((bz.key_business_rules || []).length) {
+      bCol.appendChild(el("div", "mono", "Quy tắc nghiệp vụ cốt lõi:"));
+      var rul = el("ul", "brief-list");
+      bz.key_business_rules.forEach(function (r) {
+        var li = el("li");
+        var txt = typeof r === "string" ? r : (r.rule || "");
+        var ref = typeof r === "object" && r.source_ref ? " (`" + r.source_ref + "`)" : "";
+        appendFormattedText(li, txt + ref);
+        rul.appendChild(li);
+      });
+      bCol.appendChild(rul);
+    }
+    if ((bz.in_scope || []).length || (bz.out_of_scope || []).length) {
+      var scUl = el("ul", "brief-list");
+      if ((bz.in_scope || []).length) {
+        var liIn = el("li"); appendFormattedText(liIn, "In-scope: " + bz.in_scope.join(" · ")); scUl.appendChild(liIn);
+      }
+      if ((bz.out_of_scope || []).length) {
+        var liOut = el("li"); appendFormattedText(liOut, "Out-of-scope: " + bz.out_of_scope.join(" · ")); scUl.appendChild(liOut);
+      }
+      bCol.appendChild(scUl);
+    }
+    grid.appendChild(bCol);
+
+    var tCol = el("div", "brief-box");
+    var th = el("div", "brief-box__head");
+    th.appendChild(el("span", "", "2. Tóm tắt Kỹ thuật (Technical Brief)"));
+    if (aid.status) th.appendChild(el("span", "badge badge--intent-" + aid.status, String(aid.status).replace(/_/g, " ")));
+    tCol.appendChild(th);
+    var tWhat = el("div", "brief-oneliner");
+    appendFormattedText(tWhat, ts.what_changed || "");
+    tCol.appendChild(tWhat);
+
+    if ((ts.data_flow || []).length) {
+      tCol.appendChild(el("div", "mono", "Luồng dữ liệu & thực thi:"));
+      var dfl = el("ul", "brief-list");
+      ts.data_flow.forEach(function (d) {
+        var li = el("li");
+        appendFormattedText(li, "`" + (d.step || "") + "` — " + (d.detail || ""));
+        dfl.appendChild(li);
+      });
+      tCol.appendChild(dfl);
+    }
+    if ((ts.key_surfaces || []).length) {
+      tCol.appendChild(el("div", "mono", "Bề mặt thay đổi chính:"));
+      var sfl = el("ul", "brief-list");
+      ts.key_surfaces.forEach(function (ks) {
+        var li = el("li");
+        appendFormattedText(li, (ks.kind ? ks.kind + ": " : "") + (ks.detail || ""));
+        sfl.appendChild(li);
+      });
+      tCol.appendChild(sfl);
+    }
+    if (aid.pr_claimed || aid.diff_actual) {
+      var aBox = el("div", "judge-note");
+      aBox.appendChild(el("strong", "", "Author Intent vs Diff"));
+      appendFormattedText(aBox, "PR mô tả: " + (aid.pr_claimed || "—") + " | Thực tế: " + (aid.diff_actual || "—"));
+      tCol.appendChild(aBox);
+    }
+    if ((aid.risk_callouts || []).length) {
+      var rcl = el("ul", "brief-list");
+      aid.risk_callouts.forEach(function (rc) { var li = el("li"); appendFormattedText(li, rc); rcl.appendChild(li); });
+      tCol.appendChild(rcl);
+    }
+    grid.appendChild(tCol);
+    host.appendChild(grid);
+
+    // 3. Figma Design Specs & States
+    var figList = bz.ui_figma_highlights || [];
+    if (figList.length) {
+      var fh = el("h3", "", "3. Thiết kế Figma & Trạng thái UI (" + figList.length + ")");
+      fh.style.margin = "16px 0 6px"; fh.style.fontSize = "0.92rem";
+      host.appendChild(fh);
+      var fgrid = el("div", "figma-grid");
+      figList.forEach(function (fg) {
+        var fc = el("div", "figma-card");
+        var top = el("div", "brief-box__head");
+        top.appendChild(el("span", "", (fg.screen || "Figma") + " · node " + (fg.node || "root")));
+        var st = String(fg.status || "unavailable").toLowerCase();
+        var stCls = st === "parsed" ? "badge--CLEAN" : (st === "pending_mcp" ? "badge--MEDIUM" : "badge--muted");
+        top.appendChild(el("span", "badge " + stCls, st.replace(/_/g, " ").toUpperCase()));
+        fc.appendChild(top);
+        var imgUri = safeImageDataUri(fg.screenshot_data_uri);
+        if (imgUri) {
+          var img = document.createElement("img");
+          img.className = "figma-thumb";
+          img.src = imgUri;
+          img.alt = "Figma frame " + (fg.screen || fg.node || "");
+          fc.appendChild(img);
+        }
+        var meta = el("div", "mono", "Labels: " + (fg.labels_checked || 0) + " · States: " + ((fg.states_checked && fg.states_checked.length) ? fg.states_checked.join(", ") : "—"));
+        fc.appendChild(meta);
+        if (fg.note) {
+          var fn = el("div"); fn.style.fontSize = "0.78rem"; fn.style.color = "#6f5e46";
+          appendFormattedText(fn, fg.note);
+          fc.appendChild(fn);
+        }
+        var fgUrl = safeHttpUrl(fg.url);
+        if (fgUrl) {
+          var fa = el("a", "src-pill", "Mở trực tiếp trên Figma ↗");
+          fa.href = fgUrl; fa.target = "_blank"; fa.rel = "noopener noreferrer";
+          fc.appendChild(fa);
+        }
+        fgrid.appendChild(fc);
+      });
+      host.appendChild(fgrid);
+    }
+
+    // 4. Reviewer Questions for Author
+    var qList = tb.reviewer_questions || [];
+    if (qList.length) {
+      var qh = el("h3", "", "4. Câu hỏi cần xác nhận với Author (" + qList.length + ")");
+      qh.style.margin = "16px 0 7px"; qh.style.fontSize = "0.92rem";
+      host.appendChild(qh);
+      qList.forEach(function (q) {
+        var qc = el("div", "q-card");
+        var qtop = el("div", "brief-box__head");
+        var ql = el("div");
+        ql.style.display = "flex"; ql.style.alignItems = "center"; ql.style.gap = "6px";
+        ql.appendChild(el("span", "badge badge--" + (q.priority || "MEDIUM"), q.priority || "MEDIUM"));
+        ql.appendChild(el("strong", "", q.topic || "Question"));
+        qtop.appendChild(ql);
+        if (q.draft_en) {
+          var cpBtn = el("button", "jump-btn", "Copy EN");
+          cpBtn.type = "button";
+          cpBtn.addEventListener("click", function () {
+            if (navigator.clipboard && navigator.clipboard.writeText) {
+              navigator.clipboard.writeText(q.draft_en).then(function () {
+                cpBtn.textContent = "Đã copy ✓";
+                setTimeout(function () { cpBtn.textContent = "Copy EN"; }, 1500);
+              });
+            }
+          });
+          qtop.appendChild(cpBtn);
+        }
+        qc.appendChild(qtop);
+        if (q.question_vi) {
+          var qvi = el("div"); qvi.style.fontSize = "0.82rem";
+          appendFormattedText(qvi, q.question_vi + (q.source_ref ? " (`" + q.source_ref + "`)" : ""));
+          qc.appendChild(qvi);
+        }
+        if (q.draft_en) {
+          qc.appendChild(el("div", "q-card__en", q.draft_en));
+        }
+        host.appendChild(qc);
+      });
+    }
+
+    // 5. Context Discovery Lineage Table
+    var lin = tb.context_lineage || [];
+    var lh = el("h3", "", "5. Lịch sử điều tra tài liệu (Jira · Confluence · Figma · Drive — " + lin.length + ")");
+    lh.style.margin = "16px 0 7px"; lh.style.fontSize = "0.92rem";
+    host.appendChild(lh);
+    if (!lin.length) {
+      host.appendChild(el("div", "mono", "Chưa có nguồn ngoài nào được điều tra."));
+      return;
+    }
+    var tw = el("div", "tbl-wrap");
+    var tbl = document.createElement("table");
+    tbl.innerHTML = "<thead><tr><th class='col-nowrap'>Hop</th><th class='col-nowrap'>Loại</th><th>Tài liệu</th><th>Cách tìm thấy</th><th class='col-nowrap'>Điểm</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
+    var tbody = document.createElement("tbody");
+    lin.forEach(function (r) {
+      var tr = document.createElement("tr");
+      tr.appendChild(el("td", "mono col-nowrap", "Hop " + (r.hop || 1)));
+      tr.appendChild(el("td", "mono col-nowrap", String(r.source_type || "doc").toUpperCase()));
+      var tdT = el("td");
+      var rUrl = safeHttpUrl(r.ref);
+      if (rUrl) {
+        var a = el("a", "", (r.title || r.ref) + " ↗");
+        a.href = rUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
+        tdT.appendChild(a);
+      } else {
+        appendFormattedText(tdT, r.title || r.ref || "—");
+      }
+      tr.appendChild(tdT);
+      var tdH = el("td"); appendFormattedText(tdH, r.how_found || ""); tr.appendChild(tdH);
+      tr.appendChild(el("td", "mono col-nowrap", (r.relevance !== undefined ? r.relevance : "—")));
+      var st = String(r.status || "discovered").toLowerCase();
+      var sCls = st === "parsed" ? "badge--CLEAN" : (st === "pending_mcp" ? "badge--MEDIUM" : "badge--muted");
+      var tdS = el("td", "col-nowrap"); tdS.appendChild(el("span", "badge " + sCls, st.replace(/_/g, " ").toUpperCase()));
+      tr.appendChild(tdS);
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    tw.appendChild(tbl);
+    host.appendChild(tw);
+  }
+  renderBriefTab();
+
+  /* Tab 2: Reading Tour */
+  function renderTourTab() {
+    var host = document.getElementById("c-tour-list");
+    host.innerHTML = "";
+    tour.forEach(function (stop) {
+      var box = el("section", "tour-stop");
+      box.id = "tour-" + stop.id;
+      var hd = el("div", "tour-stop__head");
+      var left = el("div");
+      left.style.display = "flex"; left.style.flexWrap = "wrap"; left.style.alignItems = "center"; left.style.gap = "7px";
+      left.appendChild(el("span", "badge badge--" + (stop.highest_severity || "CLEAN"), stop.layer_id));
+      left.appendChild(el("strong", "", "Chặng " + stop.stop_no + ": " + stop.title));
+      (stop.finding_ids || []).forEach(function (fid) {
+        var jb = el("button", "jump-btn", "↗ " + fid);
+        jb.type = "button";
+        jb.addEventListener("click", function () { jumpToFinding(fid); });
+        left.appendChild(jb);
+      });
+      hd.appendChild(left);
+      hd.appendChild(el("span", "mono", "~" + stop.est_minutes + "m · +" + stop.additions + "/-" + stop.deletions));
+      box.appendChild(hd);
+
+      var bd = el("div", "tour-stop__body");
+      var ul = el("ul", "must-check");
+      (stop.focus_checks || []).forEach(function (c) {
+        var li = el("li");
+        appendFormattedText(li, c);
+        ul.appendChild(li);
+      });
+      bd.appendChild(ul);
+
+      (stop.files || []).forEach(function (f, idx) {
+        var det = document.createElement("details");
+        det.className = "file-fold";
+        det.dataset.repo = f.repo;
+        det.dataset.file = f.filename;
+        var shouldOpen = (stop.stop_no <= 2 && idx === 0);
+        if (shouldOpen) det.open = true;
+        var sm = el("summary");
+        sm.appendChild(el("span", "", f.repo + " / " + f.filename + " [" + f.status + "]"));
+        sm.appendChild(el("span", "", "+" + f.additions + " / -" + f.deletions));
+        det.appendChild(sm);
+        var inner = el("div");
+        inner.style.padding = "9px";
+        det.appendChild(inner);
+
+        /* Lazy DOM diff rendering: build diff lines only when expanded (cuts initial DOM by >90% on large PRs) */
+        det._ensureRendered = function () {
+          if (det.dataset.rendered === "1") return;
+          det.dataset.rendered = "1";
+          renderDiffBlock(inner, f.patch_preview, f.filename);
+        };
+        if (shouldOpen) {
+          det._ensureRendered();
+        } else {
+          det.addEventListener("toggle", function () {
+            if (det.open) det._ensureRendered();
+          });
+        }
+        bd.appendChild(det);
+      });
+      box.appendChild(bd);
+      host.appendChild(box);
+    });
+  }
+  renderTourTab();
+
+  /* Tab 3: Blast Radius & Variant Matrix */
+  function renderImpactTab() {
+    var host = document.getElementById("c-impact-detail");
+    var br = data.blast_radius || {};
+
+    function shortPath(p) {
+      var parts = String(p || "").split("/");
+      return parts.length > 3 ? "…/" + parts.slice(-3).join("/") : String(p || "");
+    }
+
+    function statusBadge(raw) {
+      var s = String(raw || "").toLowerCase();
+      var map = {
+        risk: ["badge--HIGH", "RISK"],
+        verify: ["badge--LOW", "VERIFY"],
+        pass: ["badge--CLEAN", "PASS"],
+        gap: ["badge--CRITICAL", "GAP"],
+        stub_not_updated: ["badge--CRITICAL", "STUB MISSING"],
+        both_touched_verify_parity: ["badge--MEDIUM", "VERIFY PARITY"],
+        impacted: ["badge--BLOCKER", "IMPACTED"],
+        missing_counterpart: ["badge--HIGH", "MISSING"],
+        unconfirmed: ["badge--muted", "UNCONFIRMED"],
+        checked_additive: ["badge--LOW", "ADDITIVE"],
+        check_downstream: ["badge--HIGH", "CHECK DOWNSTREAM"],
+        found: ["badge--CLEAN", "FOUND"]
+      };
+      var hit = map[s] || ["badge--muted", String(raw || "").replace(/_/g, " ").toUpperCase()];
+      return el("span", "badge " + hit[0], hit[1]);
+    }
+
+    function renderTopologySvg(topo) {
+      if (!topo || !topo.nodes || !topo.nodes.length || !topo.edges || !topo.edges.length) return;
+      var h = el("h3", "", "Workspace Dependency Topology (Touched Repos & 1-Hop Downstream)");
+      h.style.margin = "4px 0 7px"; h.style.fontSize = "0.92rem";
+      host.appendChild(h);
+
+      var wrap = el("div", "topo-wrap");
+      var nodes = topo.nodes;
+      var edges = topo.edges;
+      var colW = 196, nodeW = 152, nodeH = 54, padX = 20, padY = 26;
+      var svgW = Math.max(540, padX * 2 + nodes.length * colW - (colW - nodeW));
+      var svgH = 148 + Math.min(4, edges.length) * 18;
+      var ns = "http://www.w3.org/2000/svg";
+      var svg = document.createElementNS(ns, "svg");
+      svg.setAttribute("viewBox", "0 0 " + svgW + " " + svgH);
+      svg.setAttribute("width", String(svgW));
+      svg.setAttribute("height", String(svgH));
+
+      var defs = document.createElementNS(ns, "defs");
+      var mk = document.createElementNS(ns, "marker");
+      mk.setAttribute("id", "topo-arrow");
+      mk.setAttribute("viewBox", "0 0 10 10");
+      mk.setAttribute("refX", "8"); mk.setAttribute("refY", "5");
+      mk.setAttribute("markerWidth", "6"); mk.setAttribute("markerHeight", "6");
+      mk.setAttribute("orient", "auto-start-reverse");
+      var mp = document.createElementNS(ns, "path");
+      mp.setAttribute("d", "M 0 1 L 10 5 L 0 9 z");
+      mp.setAttribute("fill", "#64748b");
+      mk.appendChild(mp); defs.appendChild(mk); svg.appendChild(defs);
+
+      var pos = {};
+      var sevStroke = { BLOCKER: "#8b1122", CRITICAL: "#c0392b", HIGH: "#d35400", MEDIUM: "#b5791c", LOW: "#2f6688", CLEAN: "#2f6b4f" };
+      nodes.forEach(function (n, idx) {
+        var x = padX + idx * colW;
+        var y = padY;
+        pos[n.name] = { x: x, y: y, cx: x + nodeW / 2, cy: y + nodeH / 2, bottom: y + nodeH };
+      });
+
+      edges.forEach(function (e, eIdx) {
+        var pFrom = pos[e.from];
+        var pTo = pos[e.to];
+        if (!pFrom || !pTo) return;
+        var arcY = padY + nodeH + 22 + (eIdx % 4) * 24;
+        var path = document.createElementNS(ns, "path");
+        var d = "M " + pFrom.cx + " " + pFrom.bottom
+          + " C " + pFrom.cx + " " + arcY + ", " + pTo.cx + " " + arcY + ", " + pTo.cx + " " + pTo.bottom;
+        path.setAttribute("d", d);
+        path.setAttribute("fill", "none");
+        path.setAttribute("stroke", e.touched ? "#2f6688" : "#94a3b8");
+        path.setAttribute("stroke-width", e.touched ? "2" : "1.4");
+        path.setAttribute("marker-end", "url(#topo-arrow)");
+        svg.appendChild(path);
+
+        var lbl = document.createElementNS(ns, "text");
+        lbl.setAttribute("x", String((pFrom.cx + pTo.cx) / 2));
+        lbl.setAttribute("y", String(arcY - 4));
+        lbl.setAttribute("text-anchor", "middle");
+        lbl.setAttribute("font-size", "10");
+        lbl.setAttribute("font-family", "ui-monospace, monospace");
+        lbl.setAttribute("fill", "var(--ink-700)");
+        lbl.textContent = e.kind || "dep";
+        svg.appendChild(lbl);
+      });
+
+      nodes.forEach(function (n) {
+        var p = pos[n.name];
+        var g = document.createElementNS(ns, "g");
+        g.style.cursor = "pointer";
+        g.addEventListener("click", function () {
+          var sInp = document.getElementById("c-search-input");
+          if (sInp) {
+            sInp.value = n.name;
+            state.searchQuery = String(n.name || "").toLowerCase();
+            state.sevFilter = "ALL";
+            renderSevPills();
+            renderFindings();
+            switchTab("findings");
+          }
+        });
+        var rect = document.createElementNS(ns, "rect");
+        rect.setAttribute("x", String(p.x)); rect.setAttribute("y", String(p.y));
+        rect.setAttribute("width", String(nodeW)); rect.setAttribute("height", String(nodeH));
+        rect.setAttribute("rx", "9");
+        rect.setAttribute("fill", n.touched ? "var(--white)" : "var(--paper-200)");
+        rect.setAttribute("stroke", n.touched ? (sevStroke[n.severity] || "#2f6b4f") : "var(--cream-line)");
+        rect.setAttribute("stroke-width", n.touched ? "2.4" : "1.4");
+        g.appendChild(rect);
