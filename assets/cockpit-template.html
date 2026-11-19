@@ -1152,3 +1152,373 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
       strip.appendChild(el("span", "badge badge--cwe", ck + " ×" + cwes[ck]));
     });
   })();
+
+  var mc = document.getElementById("c-must-check");
+  (verdict.human_must_check || []).forEach(function (item) {
+    var li = el("li");
+    appendFormattedText(li, item);
+    mc.appendChild(li);
+  });
+
+  /* 4-Axis Impact Vector (Risk Intensity, distinct from defect Severity) */
+  var riskColor = {
+    HIGH_RISK: "#b8421b", ELEVATED: "#c97218", MODERATE: "#3c7ea6", LOW: "#2f6b4f",
+    BLOCKER: "#b8421b", CRITICAL: "#b8421b", HIGH: "#c97218", MEDIUM: "#3c7ea6"
+  };
+  var riskLabel = {
+    HIGH_RISK: "HIGH RISK", ELEVATED: "ELEVATED", MODERATE: "MODERATE", LOW: "LOW"
+  };
+  var vecWrap = document.getElementById("c-impact-vec");
+  (data.impact_vector || []).forEach(function (v) {
+    var lvl = v.level || "LOW";
+    var clsLvl = riskLabel[lvl] ? lvl : (lvl === "BLOCKER" || lvl === "CRITICAL" ? "HIGH_RISK" : (lvl === "HIGH" ? "ELEVATED" : "MODERATE"));
+    var box = el("div", "vec-item");
+    var top = el("div", "vec-item__top");
+    top.appendChild(el("span", "", v.label));
+    top.appendChild(el("span", "badge badge--risk-" + clsLvl, (riskLabel[clsLvl] || lvl) + " " + v.score));
+    box.appendChild(top);
+    var bar = el("div", "vec-bar");
+    var fill = el("div", "vec-bar__fill");
+    fill.style.width = Math.max(6, Math.min(100, v.score || 0)) + "%";
+    fill.style.background = riskColor[clsLvl] || "#3c7ea6";
+    bar.appendChild(fill);
+    box.appendChild(bar);
+    box.appendChild(el("div", "vec-item__sub", v.detail || ""));
+    vecWrap.appendChild(box);
+  });
+
+  /* Inline SVG Architecture Heatmap with wide boxes + clipPath (zero text overflow) */
+  function renderFlowSvg() {
+    var host = document.getElementById("c-flow-svg");
+    var nodes = data.architecture_flow || [];
+    var ns = "http://www.w3.org/2000/svg";
+    var nw = 114, nh = 68, gap = 12, startX = 8, y = 14;
+    var w = startX * 2 + nodes.length * nw + Math.max(0, nodes.length - 1) * gap;
+    var h = nh + 28;
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "Architecture Impact Heatmap");
+
+    var defs = document.createElementNS(ns, "defs");
+    var colMap = {
+      BLOCKER: "#8b1122", CRITICAL: "#c0392b", HIGH: "#d35400",
+      MEDIUM: "#b5791c", LOW: "#2f6688", CLEAN: "#2f6b4f"
+    };
+
+    nodes.forEach(function (nd, i) {
+      var x = startX + i * (nw + gap);
+      var cp = document.createElementNS(ns, "clipPath");
+      cp.setAttribute("id", "aclip-" + nd.id);
+      var cr = document.createElementNS(ns, "rect");
+      cr.setAttribute("x", x + 6); cr.setAttribute("y", y + 4);
+      cr.setAttribute("width", nw - 12); cr.setAttribute("height", nh - 8);
+      cp.appendChild(cr);
+      defs.appendChild(cp);
+    });
+    svg.appendChild(defs);
+
+    nodes.forEach(function (nd, i) {
+      var x = startX + i * (nw + gap);
+      if (i > 0) {
+        var line = document.createElementNS(ns, "line");
+        line.setAttribute("x1", x - gap + 1); line.setAttribute("y1", y + nh / 2);
+        line.setAttribute("x2", x - 2); line.setAttribute("y2", y + nh / 2);
+        line.setAttribute("stroke", "#9c8a6c"); line.setAttribute("stroke-width", "2");
+        svg.appendChild(line);
+      }
+      var g = document.createElementNS(ns, "g");
+      g.setAttribute("id", "arch-" + nd.id);
+      var stroke = nd.touched ? (colMap[nd.severity] || "#2f6b4f") : "#ddc89c";
+      var fill = nd.touched ? "#fffdf7" : "#f0e3c4";
+
+      var rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("x", x); rect.setAttribute("y", y);
+      rect.setAttribute("width", nw); rect.setAttribute("height", nh);
+      rect.setAttribute("rx", "9"); rect.setAttribute("fill", fill);
+      rect.setAttribute("stroke", stroke);
+      rect.setAttribute("stroke-width", nd.touched ? "2.4" : "1.2");
+      g.appendChild(rect);
+
+      var dot = document.createElementNS(ns, "circle");
+      dot.setAttribute("cx", x + nw - 12); dot.setAttribute("cy", y + 13);
+      dot.setAttribute("r", "4.5");
+      dot.setAttribute("fill", nd.touched ? stroke : "#c7b89a");
+      g.appendChild(dot);
+
+      var tg = document.createElementNS(ns, "g");
+      tg.setAttribute("clip-path", "url(#aclip-" + nd.id + ")");
+
+      var t1 = document.createElementNS(ns, "text");
+      t1.setAttribute("x", x + 9); t1.setAttribute("y", y + 32);
+      t1.setAttribute("font-size", "12"); t1.setAttribute("font-weight", "800");
+      t1.setAttribute("fill", nd.touched ? "#241c14" : "#6f5e46");
+      t1.textContent = nd.label;
+      tg.appendChild(t1);
+
+      var t2 = document.createElementNS(ns, "text");
+      t2.setAttribute("x", x + 9); t2.setAttribute("y", y + 51);
+      t2.setAttribute("font-size", "10"); t2.setAttribute("font-family", "monospace");
+      t2.setAttribute("font-weight", "700");
+      t2.setAttribute("fill", nd.touched ? stroke : "#9c8a6c");
+      t2.textContent = nd.touched ? (nd.severity === "CLEAN" ? "TOUCHED" : nd.severity) : "untouched";
+      tg.appendChild(t2);
+
+      g.appendChild(tg);
+      var tt = document.createElementNS(ns, "title");
+      tt.textContent = nd.label + ": " + (nd.sub || "") + " (" + nd.severity + ")";
+      g.appendChild(tt);
+      svg.appendChild(g);
+    });
+    host.appendChild(svg);
+  }
+  renderFlowSvg();
+
+  /* Severity summary pills — zero counts softly muted so non-zero pops immediately */
+  var ss = document.getElementById("c-sev-summary");
+  ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"].forEach(function (s) {
+    var cnt = sevCounts[s] || 0;
+    ss.appendChild(el("span", "badge " + (cnt > 0 ? ("badge--" + s) : "badge--zero"), s + ": " + cnt));
+  });
+
+  /* Diff Composition Stacked Bar + Layer Breakdown (eliminates hero whitespace!) */
+  var comp = document.getElementById("c-comp-box");
+  var totalLoc = Math.max(1, prodLoc + testLoc + genLoc);
+  var pPct = Math.round((prodLoc / totalLoc) * 100);
+  var tPct = Math.round((testLoc / totalLoc) * 100);
+  var gPct = Math.max(0, 100 - pPct - tPct);
+
+  comp.appendChild(el("div", "mono", "Phân bổ " + (prodLoc + testLoc + genLoc).toLocaleString() + " LOC thay đổi (" + (summary.logic_files || 0) + " logic + " + (summary.generated_files || 0) + " generated)"));
+  var cbar = el("div", "comp-bar");
+  var cb1 = el("div", "comp-bar__prod"); cb1.style.width = pPct + "%";
+  var cb2 = el("div", "comp-bar__test"); cb2.style.width = tPct + "%";
+  var cb3 = el("div", "comp-bar__gen");  cb3.style.width = gPct + "%";
+  cbar.appendChild(cb1); cbar.appendChild(cb2); cbar.appendChild(cb3);
+  comp.appendChild(cbar);
+
+  var leg = el("div", "comp-legend");
+  leg.appendChild(el("span", "", "■ Prod: " + prodLoc.toLocaleString() + " (" + pPct + "%)"));
+  var l2 = el("span", "", "■ Tests/Docs: " + testLoc.toLocaleString() + " (" + tPct + "%)"); l2.style.color = "#2f6688";
+  var l3 = el("span", "", "■ Gen stripped: " + genLoc.toLocaleString() + " (" + gPct + "%)"); l3.style.color = "#6f5e46";
+  leg.appendChild(l2); leg.appendChild(l3);
+  comp.appendChild(leg);
+
+  var lchips = el("div", "layer-chips");
+  var lfc = summary.layer_file_counts || {};
+  var lloc = summary.layer_loc || {};
+  ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"].forEach(function (lid) {
+    if (!lfc[lid]) return;
+    lchips.appendChild(el("span", "layer-chip", lid + ": " + lfc[lid] + "f · " + (lloc[lid] || 0) + " LOC"));
+  });
+  comp.appendChild(lchips);
+
+  /* Left Rail Guided Reading Tour */
+  document.getElementById("c-est-mins").textContent = "~" + (summary.est_review_minutes || 0) + " min";
+  document.getElementById("c-tab-tcount").textContent = tour.length;
+  document.getElementById("c-tab-fcount").textContent = findings.length;
+  document.getElementById("c-tab-scount").textContent = (data.spec_coverage || []).length;
+  var briefLineageCount = (data.ticket_brief && data.ticket_brief.context_lineage) ? data.ticket_brief.context_lineage.length : 0;
+  var bCntEl = document.getElementById("c-tab-bcount");
+  if (bCntEl) bCntEl.textContent = briefLineageCount;
+
+  function updateProgress() {
+    var done = tour.filter(function (s) { return !!state.readStops[s.id]; }).length;
+    var pct = tour.length ? Math.round((done / tour.length) * 100) : 100;
+    document.getElementById("c-prog-bar").style.width = pct + "%";
+    document.getElementById("c-progress-pill").textContent = done + " / " + tour.length + " stops (" + pct + "%)";
+  }
+
+  function renderRail() {
+    var host = document.getElementById("c-rail-stops");
+    host.innerHTML = "";
+    if (!tour.length) {
+      host.appendChild(el("div", "card__body mono", "Không có file logic nào để đọc."));
+      updateProgress();
+      return;
+    }
+    tour.forEach(function (stop) {
+      var row = el("div", "stop-item" + (state.readStops[stop.id] ? " is-done" : ""));
+      var cb = document.createElement("input");
+      cb.type = "checkbox";
+      cb.checked = !!state.readStops[stop.id];
+      cb.setAttribute("aria-label", "Đánh dấu đã đọc " + stop.title);
+      cb.addEventListener("click", function (e) { e.stopPropagation(); });
+      cb.addEventListener("change", function () {
+        state.readStops[stop.id] = cb.checked;
+        saveReadStops();
+        row.classList.toggle("is-done", cb.checked);
+        updateProgress();
+      });
+      row.appendChild(cb);
+
+      var body = el("div");
+      body.appendChild(el("div", "stop-item__title", stop.stop_no + ". [" + stop.layer_id + "] " + stop.title));
+      body.appendChild(el("div", "stop-item__meta", "~" + stop.est_minutes + "m · +" + stop.additions + "/-" + stop.deletions + " · " + (stop.files || []).length + "f"));
+      if (stop.highest_severity && stop.highest_severity !== "CLEAN") {
+        var b = el("span", "badge badge--" + stop.highest_severity, stop.highest_severity);
+        b.style.marginTop = "3px";
+        body.appendChild(b);
+      }
+      row.appendChild(body);
+      row.addEventListener("click", function () {
+        switchTab("tour");
+        var target = document.getElementById("tour-" + stop.id);
+        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+      host.appendChild(row);
+    });
+    updateProgress();
+  }
+  renderRail();
+
+  /* Generated L8 card */
+  document.getElementById("c-gen-badge").textContent = genFiles.length + " file";
+  var gb = document.getElementById("c-gen-body");
+  if (!genFiles.length) {
+    gb.appendChild(el("div", "mono", "Không có file generated nào trong diff."));
+  } else {
+    var suspects = genFiles.filter(function (g) { return g.suspect_hand_edit; });
+    gb.appendChild(el("div", "mono", suspects.length
+      ? "CẢNH BÁO: " + suspects.length + " file tự sinh có dấu hiệu sửa tay!"
+      : "Đã kiểm chứng sạch — 0 dấu hiệu sửa tay (" + genLoc.toLocaleString() + " LOC)."));
+    var det = document.createElement("details");
+    det.style.marginTop = "6px";
+    var sum = el("summary", "mono", "Xem " + genFiles.length + " file tự sinh");
+    sum.style.cursor = "pointer";
+    det.appendChild(sum);
+    var ul = el("ul", "mono");
+    ul.style.paddingLeft = "16px";
+    genFiles.slice(0, 40).forEach(function (g) {
+      ul.appendChild(el("li", "", g.filename + " (+" + g.additions + "/-" + g.deletions + ")" + (g.suspect_hand_edit ? " [SUSPECT]" : "")));
+    });
+    det.appendChild(ul);
+    gb.appendChild(det);
+  }
+
+  /* Tabs + keyboard shortcuts 1-5 */
+  var tabOrder = ["findings", "brief", "tour", "impact", "spec"];
+  function switchTab(tab) {
+    state.tab = tab;
+    Array.prototype.forEach.call(document.querySelectorAll(".tab-btn"), function (b) {
+      b.classList.toggle("is-active", b.dataset.tab === tab);
+    });
+    tabOrder.forEach(function (t) {
+      var pnl = document.getElementById("panel-" + t);
+      if (pnl) pnl.hidden = (t !== tab);
+    });
+  }
+  Array.prototype.forEach.call(document.querySelectorAll(".tab-btn"), function (b) {
+    b.addEventListener("click", function () { switchTab(b.dataset.tab); });
+  });
+  function focusFindingAt(idx) {
+    if (!state.visibleFindingIds.length) return;
+    if (idx < 0) idx = state.visibleFindingIds.length - 1;
+    if (idx >= state.visibleFindingIds.length) idx = 0;
+    state.activeFindingIdx = idx;
+    Array.prototype.forEach.call(document.querySelectorAll(".finding.is-focused"), function (n) {
+      n.classList.remove("is-focused");
+    });
+    var fid = state.visibleFindingIds[idx];
+    var card = document.getElementById("finding-" + fid);
+    if (card) {
+      card.classList.add("is-focused");
+      card.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
+  function setActiveFindingDisposition(disp) {
+    if (state.tab !== "findings" || state.activeFindingIdx < 0 || state.activeFindingIdx >= state.visibleFindingIds.length) return;
+    var fid = state.visibleFindingIds[state.activeFindingIdx];
+    if (!state.decisions[fid]) return;
+    state.decisions[fid].disposition = disp;
+    var sel = document.querySelector('select[name="disp_' + fid + '"]');
+    var ta = document.querySelector('textarea[name="note_' + fid + '"]');
+    if (sel) sel.value = disp;
+    if (ta) ta.hidden = (disp === "none");
+    updateActionSummary();
+    var status = document.getElementById("c-action-status");
+    if (status) status.textContent = fid + " -> " + disp;
+  }
+
+  document.addEventListener("keydown", function (e) {
+    var inField = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT");
+    if (e.key === "Escape") {
+      if (kbdModal && !kbdModal.hidden) { kbdModal.hidden = true; return; }
+      var sInp = document.getElementById("c-search-input");
+      if (inField && e.target === sInp) {
+        if (sInp.value) { sInp.value = ""; state.searchQuery = ""; renderFindings(); }
+        sInp.blur();
+      }
+      return;
+    }
+    if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
+    var idx = ["1", "2", "3", "4", "5"].indexOf(e.key);
+    if (idx >= 0) { switchTab(tabOrder[idx]); return; }
+    if (e.key === "/") {
+      e.preventDefault();
+      switchTab("findings");
+      var inp = document.getElementById("c-search-input");
+      if (inp) { inp.focus(); inp.select(); }
+      return;
+    }
+    if (e.key === "t") {
+      applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
+      return;
+    }
+    if (e.key === "?") {
+      if (kbdModal) kbdModal.hidden = !kbdModal.hidden;
+      return;
+    }
+    if (state.tab === "findings") {
+      if (e.key === "j") { e.preventDefault(); focusFindingAt(state.activeFindingIdx + 1); return; }
+      if (e.key === "k") { e.preventDefault(); focusFindingAt(state.activeFindingIdx <= 0 ? state.visibleFindingIds.length - 1 : state.activeFindingIdx - 1); return; }
+      if (e.key === "c") { setActiveFindingDisposition("comment"); return; }
+      if (e.key === "q") { setActiveFindingDisposition("question"); return; }
+      if (e.key === "d") { setActiveFindingDisposition("dismiss"); return; }
+      if (e.key === "f") { setActiveFindingDisposition("fix"); return; }
+    }
+  });
+
+  function jumpToFileInTour(repo, filename) {
+    switchTab("tour");
+    var folds = document.querySelectorAll("details.file-fold");
+    for (var i = 0; i < folds.length; i++) {
+      if (folds[i].dataset.repo === repo && folds[i].dataset.file === filename) {
+        folds[i].open = true;
+        if (typeof folds[i]._ensureRendered === "function") folds[i]._ensureRendered();
+        folds[i].scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+    }
+  }
+
+  /* Findings & Disposition State */
+  findings.forEach(function (f) {
+    var defDisp = (f.severity === "BLOCKER" || f.severity === "CRITICAL")
+      ? ((perspective === "peer" && f.comment_kind === "question") ? "question" : "comment")
+      : "none";
+    state.decisions[f.id] = {
+      disposition: defDisp,
+      note: f.draft_comment || f.action || ""
+    };
+  });
+
+  if (perspective === "peer") {
+    var oaSel = document.getElementById("c-overall-action");
+    if (oaSel) oaSel.value = "draft_pending_review";
+  }
+
+  function updateActionSummary() {
+    var c = 0, q = 0, fx = 0, dis = 0, fu = 0;
+    Object.keys(state.decisions).forEach(function (k) {
+      var d = state.decisions[k].disposition;
+      if (d === "comment") c++;
+      else if (d === "question") q++;
+      else if (d === "fix") fx++;
+      else if (d === "dismiss") dis++;
+      else if (d === "followup") fu++;
+    });
+    document.getElementById("c-action-summary").textContent =
+      c + " comment · " + q + " question · " + fx + " fix · " + dis + " dismiss · " + fu + " follow-up";
+  }
+
