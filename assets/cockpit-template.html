@@ -2296,3 +2296,387 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
         rect.setAttribute("stroke", n.touched ? (sevStroke[n.severity] || "#2f6b4f") : "var(--cream-line)");
         rect.setAttribute("stroke-width", n.touched ? "2.4" : "1.4");
         g.appendChild(rect);
+
+        var t1 = document.createElementNS(ns, "text");
+        t1.setAttribute("x", String(p.cx)); t1.setAttribute("y", String(p.y + 22));
+        t1.setAttribute("text-anchor", "middle");
+        t1.setAttribute("font-size", "11.5"); t1.setAttribute("font-weight", "700");
+        t1.setAttribute("fill", "var(--ink-900)");
+        t1.textContent = String(n.name || "").slice(0, 20);
+        g.appendChild(t1);
+
+        var t2 = document.createElementNS(ns, "text");
+        t2.setAttribute("x", String(p.cx)); t2.setAttribute("y", String(p.y + 39));
+        t2.setAttribute("text-anchor", "middle");
+        t2.setAttribute("font-size", "9.5"); t2.setAttribute("font-family", "ui-monospace, monospace");
+        t2.setAttribute("fill", n.touched ? (sevStroke[n.severity] || "#2f6b4f") : "var(--ink-500)");
+        t2.textContent = (n.role || "repo") + (n.touched ? " · " + (n.severity || "CLEAN") : " · neighbor");
+        g.appendChild(t2);
+        svg.appendChild(g);
+      });
+
+      wrap.appendChild(svg);
+      host.appendChild(wrap);
+    }
+
+    renderTopologySvg(br.workspace_topology);
+
+    function pathListEl(items) {
+      var wrap = el("div", "path-stack");
+      (items || []).forEach(function (it) {
+        var c = el("span", "path-chip", shortPath(it));
+        c.title = String(it || "");
+        wrap.appendChild(c);
+      });
+      return wrap;
+    }
+
+    function addSection(title, rows, cols) {
+      var h = el("h3", "", title);
+      h.style.margin = "14px 0 7px"; h.style.fontSize = "0.92rem";
+      host.appendChild(h);
+      if (!rows || !rows.length) {
+        host.appendChild(el("div", "mono", "Không phát hiện mục nào."));
+        return;
+      }
+      var tw = el("div", "tbl-wrap");
+      var tbl = document.createElement("table");
+      var thead = document.createElement("thead");
+      var trH = document.createElement("tr");
+      cols.forEach(function (c) {
+        trH.appendChild(el("th", c.nowrap ? "col-nowrap" : "", c.label));
+      });
+      thead.appendChild(trH); tbl.appendChild(thead);
+      var tbody = document.createElement("tbody");
+      rows.forEach(function (r) {
+        var tr = document.createElement("tr");
+        cols.forEach(function (c) {
+          var td = el("td", (c.mono ? "mono " : "") + (c.nowrap ? "col-nowrap" : ""));
+          if (c.render) {
+            td.appendChild(c.render(r));
+          } else {
+            appendFormattedText(td, c.get(r));
+          }
+          tr.appendChild(td);
+        });
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      tw.appendChild(tbl);
+      host.appendChild(tw);
+    }
+
+    addSection("Data Variant Matrix (Data-Changing Rules)", data.variant_matrix || [], [
+      { label: "Variant", get: function (r) { return r.variant; } },
+      { label: "Scope", mono: true, nowrap: true, get: function (r) { return r.scope; } },
+      { label: "Status", nowrap: true, render: function (r) { return statusBadge(r.status); } },
+      { label: "Cần xác minh", get: function (r) { return r.check; } }
+    ]);
+
+    addSection("Cross-Repo Platform & Deploy Couplings", br.platform_checks || [], [
+      { label: "Plane", mono: true, nowrap: true, get: function (r) { return r.plane || r.kind || "topology"; } },
+      { label: "Target Repo", mono: true, nowrap: true, get: function (r) { return r.repo; } },
+      { label: "Status", nowrap: true, render: function (r) { return statusBadge(r.status); } },
+      { label: "Chi tiết", get: function (r) { return r.detail; } }
+    ]);
+
+    addSection("SQL vs In-Memory Stub Parity", br.sql_stub_pairs || [], [
+      { label: "SQL / Repo File", render: function (r) { return pathListEl([r.sql_or_repo_file]); } },
+      { label: "Matching Stubs", render: function (r) { return pathListEl(r.stubs || []); } },
+      { label: "Parity", nowrap: true, render: function (r) { return statusBadge(r.parity_status); } }
+    ]);
+
+    addSection("Cross-Repo Symbol Consumers (In-Slice & Local Main)", br.cross_repo_consumers || [], [
+      { label: "Symbol", mono: true, nowrap: true, get: function (r) { return r.kind + ": " + r.symbol; } },
+      { label: "Consumer", mono: true, nowrap: true, get: function (r) { return r.consumer_repo + " (" + r.hit_count + ")"; } },
+      { label: "Files", render: function (r) { return pathListEl(r.sample_hits || []); } }
+    ]);
+
+    addSection("Codebase-Memory Call Graph Traces", br.codebase_memory_traces || [], [
+      { label: "Symbol", mono: true, nowrap: true, get: function (r) { return r.symbol || ""; } },
+      { label: "Direction / Risk", mono: true, nowrap: true, get: function (r) { return (r.direction || "") + " " + (r.risk || ""); } },
+      { label: "Callers / Callees", render: function (r) { return pathListEl(r.paths || []); } }
+    ]);
+
+    addSection("Proven Safety Facts (Blast-Radius Tier T1–T5)", br.safety_facts || [], [
+      { label: "Fact", get: function (r) { return r.fact || ""; } },
+      { label: "Tier", nowrap: true, render: function (r) { return el("span", "badge badge--tier-high", r.tier || "T1"); } },
+      { label: "Proof / Command", mono: true, get: function (r) { return r.proof || ""; } }
+    ]);
+  }
+  renderImpactTab();
+
+  /* Tab 4: Business Accuracy, Bidirectional RTM, Truth Table & Field Mapping */
+  function renderSpecTab() {
+    var host = document.getElementById("c-spec-detail");
+    host.innerHTML = "";
+    var sources = data.spec_sources || [];
+    var rows = data.spec_coverage || [];
+    var truthRows = data.business_truth_table || [];
+    var mapRows = data.field_mapping_checks || [];
+
+    function specBadge(raw) {
+      var s = String(raw || "").toUpperCase();
+      var m = {
+        MATCH: ["badge--CLEAN", "MATCH"],
+        PASS: ["badge--CLEAN", "MATCH"],
+        COVERED: ["badge--CLEAN", "MATCH"],
+        DRIFT: ["badge--CRITICAL", "DRIFT"],
+        MISSING: ["badge--BLOCKER", "MISSING"],
+        GAP: ["badge--BLOCKER", "MISSING"],
+        PARTIAL: ["badge--HIGH", "PARTIAL"],
+        SCOPE_CREEP: ["badge--MEDIUM", "SCOPE CREEP"],
+        UNTESTED: ["badge--HIGH", "UNTESTED"],
+        UNVERIFIABLE: ["badge--muted", "PENDING"]
+      };
+      var hit = m[s] || ["badge--muted", s || "—"];
+      return el("span", "badge " + hit[0], hit[1]);
+    }
+
+    if (sources.length) {
+      var sh = el("h3", "", "Nguồn tài liệu Spec đầu vào (" + sources.length + ")");
+      sh.style.margin = "0 0 7px"; sh.style.fontSize = "0.9rem";
+      host.appendChild(sh);
+      var strip = el("div", "spec-src-strip");
+      sources.forEach(function (src) {
+        var ok = src.status === "parsed";
+        var chip = el("span", "badge " + (ok ? "badge--tier-high" : "badge--muted"),
+          "[" + String(src.type || "doc").toUpperCase() + "] " + (src.title || src.ref || "") + (ok ? " ✓" : " (UNAVAILABLE)"));
+        chip.title = (src.ref || "") + (src.note ? " — " + src.note : "");
+        strip.appendChild(chip);
+      });
+      host.appendChild(strip);
+    }
+
+    if (!rows.length && !truthRows.length && !mapRows.length) {
+      host.appendChild(el("div", "mono", "Chưa có dữ liệu đối chiếu nghiệp vụ. Hãy chạy `rk spec` + `rk-biz` (đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma / .md) để điền Bidirectional Traceability Matrix."));
+      return;
+    }
+
+    if (rows.length) {
+      var h1 = el("h3", "", "Bidirectional Requirement Traceability Matrix (REQ ↔ Code ↔ Test)");
+      h1.style.margin = "10px 0 7px"; h1.style.fontSize = "0.92rem";
+      host.appendChild(h1);
+
+      var fp = el("div", "sev-pills");
+      ["ALL", "MISSING", "DRIFT", "PARTIAL", "SCOPE_CREEP", "UNTESTED", "MATCH"].forEach(function (st) {
+        var cnt = st === "ALL" ? rows.length : rows.filter(function (r) { return String(r.status || "").toUpperCase() === st; }).length;
+        if (st !== "ALL" && !cnt) return;
+        var pb = el("button", "pill" + (state.specFilter === st ? " is-active" : ""), st.replace("_", " ") + " (" + cnt + ")");
+        pb.type = "button";
+        pb.addEventListener("click", function () { state.specFilter = st; renderSpecTab(); });
+        fp.appendChild(pb);
+      });
+      host.appendChild(fp);
+
+      var visRows = rows.filter(function (r) {
+        return state.specFilter === "ALL" || String(r.status || "").toUpperCase() === state.specFilter;
+      });
+      var tw = el("div", "tbl-wrap");
+      var tbl = document.createElement("table");
+      tbl.innerHTML = "<thead><tr><th class='col-nowrap'>REQ ID</th><th>Yêu cầu &amp; Nguồn</th><th class='col-nowrap'>Trạng thái</th><th>Code &amp; Test Evidence</th><th class='col-nowrap'>Findings</th></tr></thead>";
+      var tbody = document.createElement("tbody");
+      visRows.forEach(function (r) {
+        var tr = document.createElement("tr");
+        var rid = r.req_id || "";
+        if (rid) tr.id = "req-" + rid;
+        tr.appendChild(el("td", "mono col-nowrap", rid || "—"));
+        var tdReq = el("td");
+        appendFormattedText(tdReq, r.requirement || "");
+        if (r.source_ref) {
+          var sref = el("div", "mono", "Nguồn: " + r.source_ref);
+          sref.style.color = "#6f5e46"; sref.style.marginTop = "3px";
+          tdReq.appendChild(sref);
+        }
+        if (r.note) {
+          var snt = el("div");
+          snt.style.fontSize = "0.76rem"; snt.style.color = "#6f5e46"; snt.style.marginTop = "2px";
+          appendFormattedText(snt, r.note);
+          tdReq.appendChild(snt);
+        }
+        tr.appendChild(tdReq);
+        var tdSt = el("td", "col-nowrap");
+        tdSt.appendChild(specBadge(r.status));
+        tr.appendChild(tdSt);
+        var tdEv = el("td", "mono");
+        var codeEv = r.code_evidence || r.evidence || "—";
+        appendFormattedText(tdEv, "Code: " + codeEv);
+        if (r.test_evidence) {
+          var tev = el("div", "mono");
+          tev.style.marginTop = "3px";
+          appendFormattedText(tev, "Test: " + r.test_evidence);
+          tdEv.appendChild(tev);
+        }
+        tr.appendChild(tdEv);
+        var tdF = el("td", "col-nowrap");
+        (r.finding_ids || []).forEach(function (fid) {
+          var jb = el("button", "jump-btn", "↗ " + fid);
+          jb.type = "button";
+          jb.style.marginRight = "4px";
+          jb.addEventListener("click", function () { jumpToFinding(fid); });
+          tdF.appendChild(jb);
+        });
+        if (!(r.finding_ids || []).length) tdF.textContent = "—";
+        tr.appendChild(tdF);
+        tbody.appendChild(tr);
+      });
+      tbl.appendChild(tbody);
+      tw.appendChild(tbl);
+      host.appendChild(tw);
+    }
+
+    if (truthRows.length) {
+      var h2 = el("h3", "", "Business Rule Truth Table (Boundary & Edge Cases)");
+      h2.style.margin = "16px 0 7px"; h2.style.fontSize = "0.92rem";
+      host.appendChild(h2);
+      var tw2 = el("div", "tbl-wrap");
+      var tbl2 = document.createElement("table");
+      tbl2.innerHTML = "<thead><tr><th class='col-nowrap'>Rule</th><th>Case / Điều kiện</th><th>Spec kỳ vọng</th><th>Code thực tế</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
+      var tb2 = document.createElement("tbody");
+      truthRows.forEach(function (r) {
+        var tr = document.createElement("tr");
+        tr.appendChild(el("td", "mono col-nowrap", (r.rule_id || "") + (r.rule_name ? " · " + r.rule_name : "")));
+        var tdC = el("td"); appendFormattedText(tdC, (r.case_label ? r.case_label + ": " : "") + (r.input_condition || "")); tr.appendChild(tdC);
+        var tdE = el("td"); appendFormattedText(tdE, r.spec_expected || ""); tr.appendChild(tdE);
+        var tdA = el("td"); appendFormattedText(tdA, (r.code_actual || "") + (r.evidence ? " (`" + r.evidence + "`)" : "")); tr.appendChild(tdA);
+        var tdS = el("td", "col-nowrap"); tdS.appendChild(specBadge(r.status)); tr.appendChild(tdS);
+        tb2.appendChild(tr);
+      });
+      tbl2.appendChild(tb2);
+      tw2.appendChild(tbl2);
+      host.appendChild(tw2);
+    }
+
+    if (mapRows.length) {
+      var h3 = el("h3", "", "Field-to-DB Mapping Audit (Screen / API ↔ DB)");
+      h3.style.margin = "16px 0 7px"; h3.style.fontSize = "0.92rem";
+      host.appendChild(h3);
+      var tw3 = el("div", "tbl-wrap");
+      var tbl3 = document.createElement("table");
+      tbl3.innerHTML = "<thead><tr><th>Screen / API Item</th><th class='col-nowrap'>DB Target</th><th class='col-nowrap'>Required</th><th>Code Mapping &amp; Ghi chú</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
+      var tb3 = document.createElement("tbody");
+      mapRows.forEach(function (r) {
+        var tr = document.createElement("tr");
+        tr.appendChild(el("td", "", r.screen_item || ""));
+        tr.appendChild(el("td", "mono col-nowrap", r.db_target || "—"));
+        tr.appendChild(el("td", "mono col-nowrap", r.required_spec || "—"));
+        var tdM = el("td"); appendFormattedText(tdM, (r.code_mapping || "") + (r.note ? " — " + r.note : "")); tr.appendChild(tdM);
+        var tdS = el("td", "col-nowrap"); tdS.appendChild(specBadge(r.status)); tr.appendChild(tdS);
+        tb3.appendChild(tr);
+      });
+      tbl3.appendChild(tb3);
+      tw3.appendChild(tbl3);
+      host.appendChild(tw3);
+    }
+  }
+  renderSpecTab();
+
+  /* Build structured decisions payload */
+  function collectDecisionPayload() {
+    var items = [];
+    findings.forEach(function (f) {
+      var d = state.decisions[f.id] || { disposition: "none", note: "" };
+      if (d.disposition === "none") return;
+      items.push({
+        id: f.id,
+        severity: f.severity,
+        repo: f.repo,
+        pr_id: f.pr_id || "",
+        file: f.file,
+        line: f.line || 1,
+        label: f.title,
+        disposition: d.disposition,
+        note: d.note || ""
+      });
+    });
+    return {
+      schema: "review-kit.decisions.v1",
+      review_id: data.review_id,
+      overall_action: document.getElementById("c-overall-action").value,
+      items: items
+    };
+  }
+
+  document.getElementById("c-decision-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var payload = collectDecisionPayload();
+    var status = document.getElementById("c-action-status");
+    if (window.lavish && window.lavish.queuePrompt) {
+      window.lavish.queuePrompt(
+        "Process these review decisions using `rk action` (safe Pending Draft review + handoff artifacts). Account for every submitted finding ID in your completion receipt.",
+        {
+          tag: "tracked-batch",
+          text: "Review " + data.review_id + ": " + payload.overall_action + " (" + payload.items.length + " finding action(s))",
+          element: e.currentTarget,
+          queueKey: "review-kit." + data.review_id,
+          data: payload
+        }
+      );
+      status.textContent = "Đã queue " + payload.items.length + " quyết định — bấm Send to Agent trên Lavish!";
+    } else {
+      status.textContent = "Dùng nút JSON hoặc Copy bên cạnh.";
+    }
+  });
+
+  document.getElementById("c-download-btn").addEventListener("click", function () {
+    var payload = collectDecisionPayload();
+    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+    var a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = (data.review_id || "review-kit") + "-decisions.json";
+    a.click();
+    document.getElementById("c-action-status").textContent = "Đã tải decisions.json";
+  });
+
+  function buildMarkdownSummary() {
+    var lines = [];
+    lines.push("## " + (brand.name || "Review Kit") + " — " + (data.title || data.review_id || "PR Review"));
+    lines.push("");
+    lines.push("- **Verdict:** `" + (verdict.status || "UNKNOWN") + "` — " + (verdict.headline || ""));
+    lines.push("- **Scope:** " + (summary.prod_loc || summary.real_loc || 0) + " prod LOC · " + (summary.logic_files || 0) + " logic file(s) · ~" + (summary.est_review_minutes || 0) + " min");
+    if (data.delta_summary) {
+      var ds = data.delta_summary;
+      lines.push("- **Delta:** " + (ds.resolved_count || 0) + " resolved · " + (ds.still_open_count || 0) + " still open · " + (ds.new_count || 0) + " new");
+    }
+    lines.push("");
+    lines.push("### Verified Findings (" + findings.length + ")");
+    if (!findings.length) {
+      lines.push("_No blocking or quality findings reported._");
+    } else {
+      lines.push("| Sev | Cat | Location | Finding | Action |");
+      lines.push("|---|---|---|---|---|");
+      findings.slice(0, 30).forEach(function (f) {
+        var dtag = f.delta_status ? " `" + f.delta_status + "`" : "";
+        var loc = "`" + (f.repo || "") + "/" + (f.file || "") + ":" + (f.line || 1) + "`";
+        var act = String(f.draft_comment || f.action || "").replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 160);
+        lines.push("| **" + f.severity + "**" + dtag + " | `" + (f.category || "QUALITY") + "` | " + loc + " | " + String(f.title || "").replace(/\|/g, "\\|") + " | " + act + " |");
+      });
+    }
+    return lines.join("\n") + "\n";
+  }
+
+  var copyMdBtn = document.getElementById("c-copy-md-btn");
+  if (copyMdBtn) {
+    copyMdBtn.addEventListener("click", function () {
+      var md = buildMarkdownSummary();
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(md).then(function () {
+          document.getElementById("c-action-status").textContent = "Đã copy Markdown review summary!";
+        });
+      }
+    });
+  }
+
+  document.getElementById("c-copy-btn").addEventListener("click", function () {
+    var payload = collectDecisionPayload();
+    var text = JSON.stringify(payload, null, 2);
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        document.getElementById("c-action-status").textContent = "Đã copy JSON quyết định!";
+      });
+    }
+  });
+})();
+</script>
+</body>
+</html>
