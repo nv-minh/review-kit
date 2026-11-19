@@ -1522,3 +1522,397 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
       c + " comment · " + q + " question · " + fx + " fix · " + dis + " dismiss · " + fu + " follow-up";
   }
 
+  function renderSevPills() {
+    var host = document.getElementById("c-sev-pills");
+    host.innerHTML = "";
+    var opts = [
+      { id: "IMPORTANT_PLUS", label: "Ưu tiên (Blocker..Med)" },
+      { id: "ALL", label: "Tất cả (" + findings.length + ")" },
+      { id: "BLOCKER", label: "BLOCKER (" + (sevCounts.BLOCKER || 0) + ")" },
+      { id: "CRITICAL", label: "CRITICAL (" + (sevCounts.CRITICAL || 0) + ")" },
+      { id: "HIGH", label: "HIGH (" + (sevCounts.HIGH || 0) + ")" },
+      { id: "MEDIUM", label: "MEDIUM (" + (sevCounts.MEDIUM || 0) + ")" },
+      { id: "LOW", label: "LOW (" + (sevCounts.LOW || 0) + ")" }
+    ];
+    opts.forEach(function (o) {
+      var b = el("button", "pill" + (state.sevFilter === o.id ? " is-active" : ""), o.label);
+      b.type = "button";
+      b.addEventListener("click", function () {
+        state.sevFilter = o.id;
+        renderSevPills();
+        renderFindings();
+      });
+      host.appendChild(b);
+    });
+  }
+
+  function tierClass(t) {
+    if (t === "T4" || t === "T5") return "badge--tier-high";
+    if (t === "T2" || t === "T3") return "badge--tier-mid";
+    return "badge--tier-low";
+  }
+
+  function jumpToReq(reqId) {
+    state.specFilter = "ALL";
+    renderSpecTab();
+    switchTab("spec");
+    var row = document.getElementById("req-" + reqId);
+    if (row) {
+      row.scrollIntoView({ behavior: "smooth", block: "center" });
+      row.classList.add("row-flash");
+      setTimeout(function () { row.classList.remove("row-flash"); }, 1400);
+    }
+  }
+
+  function jumpToFinding(fid) {
+    state.sevFilter = "ALL";
+    state.catFilter = "ALL";
+    renderSevPills();
+    renderCatPills();
+    renderFindings();
+    switchTab("findings");
+    var target = document.getElementById("finding-" + fid);
+    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+  }
+
+  function renderCatPills() {
+    var host = document.getElementById("c-cat-pills");
+    host.innerHTML = "";
+    var catCounts = {};
+    findings.forEach(function (f) {
+      var c = f.category || "CORRECTNESS";
+      catCounts[c] = (catCounts[c] || 0) + 1;
+    });
+    var cats = ["ALL", "BIZ", "QUALITY", "IMPACT", "SECURITY", "CORRECTNESS", "TEST"];
+    var labels = {
+      ALL: "Mọi nhóm", BIZ: "Nghiệp vụ (BIZ)", QUALITY: "Code Quality",
+      IMPACT: "Blast/Impact", SECURITY: "Security", CORRECTNESS: "Correctness", TEST: "Tests"
+    };
+    cats.forEach(function (cid) {
+      if (cid !== "ALL" && !catCounts[cid]) return;
+      var cnt = cid === "ALL" ? findings.length : (catCounts[cid] || 0);
+      var b = el("button", "pill" + (state.catFilter === cid ? " is-active" : ""), labels[cid] + " (" + cnt + ")");
+      b.type = "button";
+      b.addEventListener("click", function () {
+        state.catFilter = cid;
+        renderCatPills();
+        renderFindings();
+      });
+      host.appendChild(b);
+    });
+  }
+
+  function renderDeltaBanner() {
+    var host = document.getElementById("c-delta-banner");
+    if (!host) return;
+    var ds = data.delta_summary;
+    var resolved = data.resolved_findings || [];
+    if (!ds) { host.hidden = true; return; }
+    host.hidden = false;
+    host.className = "delta-banner";
+    host.innerHTML = "";
+    var head = el("div", "delta-banner__head");
+    var left = el("span", "", "Round 2+ Delta (so với " + (ds.previous_review_id || "lần trước") + "): "
+      + (ds.resolved_count || 0) + " đã sửa · "
+      + (ds.still_open_count || 0) + " còn mở · "
+      + (ds.new_count || 0) + " phát sinh mới");
+    head.appendChild(left);
+    if (ds.prev_sha || ds.curr_sha) {
+      head.appendChild(el("span", "mono", (ds.prev_sha || "?") + " → " + (ds.curr_sha || "?")
+        + (ds.new_commits ? " (" + ds.new_commits + " commit)" : "")));
+    }
+    host.appendChild(head);
+    if (resolved.length) {
+      var det = document.createElement("details");
+      det.appendChild(el("summary", "", "Đã xử lý kể từ vòng trước (" + resolved.length + " mục — bấm để xem)"));
+      var ul = el("ul", "brief-list");
+      resolved.forEach(function (r) {
+        var li = document.createElement("li");
+        appendFormattedText(li, "[" + (r.severity || "MEDIUM") + "] `" + (r.repo || "") + "/" + (r.file || "") + ":" + (r.line || 1) + "` — " + (r.title || ""));
+        ul.appendChild(li);
+      });
+      det.appendChild(ul);
+      host.appendChild(det);
+    }
+  }
+  renderDeltaBanner();
+
+  var searchInput = document.getElementById("c-search-input");
+  if (searchInput) {
+    searchInput.addEventListener("input", function () {
+      state.searchQuery = String(searchInput.value || "").trim().toLowerCase();
+      state.activeFindingIdx = -1;
+      renderFindings();
+    });
+  }
+
+  function renderFindings() {
+    var host = document.getElementById("c-findings-list");
+    host.innerHTML = "";
+    var q = state.searchQuery || "";
+    var visible = findings.filter(function (f) {
+      var sevOk = state.sevFilter === "ALL"
+        ? true
+        : (state.sevFilter === "IMPORTANT_PLUS" ? f.severity !== "LOW" : f.severity === state.sevFilter);
+      var catOk = state.catFilter === "ALL" ? true : ((f.category || "CORRECTNESS") === state.catFilter);
+      var qOk = !q || (
+        String(f.title || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.file || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.repo || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.rule_id || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.cwe || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.owasp || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.scanner || "").toLowerCase().indexOf(q) >= 0 ||
+        String(f.why || "").toLowerCase().indexOf(q) >= 0
+      );
+      return sevOk && catOk && qOk;
+    });
+    state.visibleFindingIds = visible.map(function (f) { return f.id; });
+    var cntEl = document.getElementById("c-search-count");
+    if (cntEl) cntEl.textContent = visible.length + "/" + findings.length + " hiển thị";
+    if (!visible.length) {
+      host.appendChild(el("div", "card__body mono", "Không có finding nào trong bộ lọc hiện tại."));
+      return;
+    }
+    visible.forEach(function (f) {
+      var card = el("article", "finding finding--" + f.severity);
+      card.id = "finding-" + f.id;
+      var head = el("div", "finding__head");
+      var badges = el("div", "finding__badges");
+      badges.appendChild(el("span", "badge badge--" + f.severity, f.severity));
+      if (f.delta_status) {
+        badges.appendChild(el("span", "badge badge--delta-" + f.delta_status, f.delta_status === "NEW" ? "NEW" : "STILL OPEN"));
+      }
+      if (f.category) {
+        badges.appendChild(el("span", "badge badge--cat-" + f.category, f.category));
+      }
+      badges.appendChild(el("span", "badge badge--muted", f.id));
+      badges.appendChild(el("span", "badge badge--muted", f.pass_name));
+      if (f.cwe) {
+        badges.appendChild(el("span", "badge badge--cwe", f.cwe));
+      }
+      if (f.owasp) {
+        badges.appendChild(el("span", "badge badge--owasp", "OWASP " + f.owasp));
+      }
+      if (f.corroborated_by && f.corroborated_by.length > 1) {
+        badges.appendChild(el("span", "badge badge--scanner", "✓ " + f.corroborated_by.join("+")));
+      } else if (f.scanner && f.scanner !== "builtin") {
+        badges.appendChild(el("span", "badge badge--scanner", f.scanner));
+      }
+      badges.appendChild(el("span", "badge " + tierClass(f.evidence_tier), f.evidence_tier + (f.evidence_tier === "T1" ? " Claimed" : " Evidence")));
+      if (f.confidence !== undefined && f.confidence !== null) {
+        var vs = f.verification_status || (f.confidence >= 85 ? "PROVEN" : (f.confidence >= 65 ? "LIKELY" : "NEEDS_HUMAN_CHECK"));
+        var vsShort = vs === "NEEDS_HUMAN_CHECK" ? "CHECK" : vs;
+        badges.appendChild(el("span", "badge badge--v-" + vs, f.confidence + "% · " + vsShort));
+      }
+      if (f.rule_health && (f.rule_health.status === "noisy" || f.rule_health.status === "watch")) {
+        var pct = Math.round((f.rule_health.dismiss_rate || 0) * 100);
+        var rhBadge = el("span", "badge badge--health-" + f.rule_health.status,
+          (f.rule_health.status === "noisy" ? "⚠ Noisy " : "Watch ") + pct + "%");
+        rhBadge.title = "Rule telemetry: dismissed " + pct + "% across " + (f.rule_health.decided || 0) + " decision(s)";
+        badges.appendChild(rhBadge);
+      }
+      (f.req_ids || []).forEach(function (rid) {
+        var rc = el("button", "req-chip", rid + " ↗");
+        rc.type = "button";
+        rc.addEventListener("click", function () { jumpToReq(rid); });
+        badges.appendChild(rc);
+      });
+      head.appendChild(badges);
+
+      var right = el("div");
+      right.style.display = "flex"; right.style.alignItems = "center"; right.style.gap = "8px";
+      right.appendChild(el("span", "finding__loc", f.repo + " · " + f.file + (f.line ? ":" + f.line : "")));
+      var jmp = el("button", "jump-btn", "Xem trong Tour →");
+      jmp.type = "button";
+      jmp.addEventListener("click", function () { jumpToFileInTour(f.repo, f.file); });
+      right.appendChild(jmp);
+      head.appendChild(right);
+      card.appendChild(head);
+
+      var body = el("div", "finding__body");
+      var h3 = el("h3", "finding__title");
+      appendFormattedText(h3, f.title);
+      body.appendChild(h3);
+
+      var g = el("div", "finding__grid");
+      var b1 = el("div", "finding__box");
+      b1.appendChild(el("strong", "", "Tại sao quan trọng / Impact"));
+      appendFormattedText(b1, f.why);
+      var b2 = el("div", "finding__box");
+      b2.appendChild(el("strong", "", "Đề xuất xử lý"));
+      appendFormattedText(b2, f.action);
+      g.appendChild(b1); g.appendChild(b2);
+      body.appendChild(g);
+
+      if (f.exploit_scenario) {
+        var exn = el("div", "exploit-note");
+        exn.appendChild(el("strong", "", "Exploit Scenario"));
+        appendFormattedText(exn, f.exploit_scenario);
+        body.appendChild(exn);
+      }
+
+      if (f.challenge_note) {
+        var jn = el("div", "judge-note");
+        jn.appendChild(el("strong", "", "Adversarial Judge"));
+        appendFormattedText(jn, f.challenge_note);
+        body.appendChild(jn);
+      }
+
+      if (f.snippet) {
+        renderDiffBlock(body, f.snippet, f.file, f.line);
+      }
+
+      var ctrl = el("div", "finding__controls");
+      var sel = document.createElement("select");
+      sel.name = "disp_" + f.id;
+      var dispOpts = perspective === "peer"
+        ? [
+            ["none", "Bỏ qua / Không hành động"],
+            ["comment", "Draft PR Comment (GitHub Pending)"],
+            ["question", "Hỏi Author (Question Comment · GitHub Pending)"],
+            ["followup", "Đề xuất Follow-up Ticket"],
+            ["dismiss", "Dismiss (False Positive → Lưu Lesson)"],
+            ["fix", "Spawn Fix Crewmate (chỉ dùng cho PR của mình)"]
+          ]
+        : [
+            ["none", "Bỏ qua / Không hành động"],
+            ["comment", "Draft PR Comment (GitHub Pending)"],
+            ["question", "Hỏi Author (Question Comment · GitHub Pending)"],
+            ["fix", "Spawn Fix Crewmate (PR của mình)"],
+            ["dismiss", "Dismiss (False Positive → Lưu Lesson)"],
+            ["followup", "Tách Follow-up Ticket"]
+          ];
+      dispOpts.forEach(function (opt) {
+        var o = document.createElement("option");
+        o.value = opt[0]; o.textContent = opt[1];
+        if (state.decisions[f.id].disposition === opt[0]) o.selected = true;
+        sel.appendChild(o);
+      });
+      var ta = document.createElement("textarea");
+      ta.name = "note_" + f.id;
+      ta.placeholder = "Nội dung comment tiếng Anh ngắn gọn hoặc lý do dismiss...";
+      ta.value = state.decisions[f.id].note || "";
+      ta.hidden = state.decisions[f.id].disposition === "none";
+
+      sel.addEventListener("change", function () {
+        state.decisions[f.id].disposition = sel.value;
+        ta.hidden = sel.value === "none";
+        updateActionSummary();
+      });
+      ta.addEventListener("input", function () {
+        state.decisions[f.id].note = ta.value;
+      });
+
+      ctrl.appendChild(el("span", "mono", "Hành động:"));
+      ctrl.appendChild(sel);
+      ctrl.appendChild(ta);
+      body.appendChild(ctrl);
+
+      card.appendChild(body);
+      host.appendChild(card);
+    });
+    if ((data.low_omitted_count || 0) > 0) {
+      host.appendChild(el("div", "mono", "+ " + data.low_omitted_count + " LOW nit(s) đã được thu gọn để tránh nhiễu."));
+    }
+  }
+
+  function renderSuppressedDrawer() {
+    var box = document.getElementById("c-suppressed-box");
+    box.innerHTML = "";
+    var list = data.suppressed_findings || [];
+    if (!list.length) return;
+    var det = document.createElement("details");
+    det.className = "suppressed-box";
+    det.appendChild(el("summary", "", "Đã lọc nhiễu bởi Adversarial Judge / Grounding Gate (" + list.length + " mục — bấm để kiểm toán)"));
+    var tw = el("div", "tbl-wrap");
+    tw.style.marginTop = "8px";
+    var tbl = document.createElement("table");
+    tbl.innerHTML = "<thead><tr><th class='col-nowrap'>Rule</th><th class='col-nowrap'>Lý do lọc</th><th>Tiêu đề &amp; Vị trí</th><th>Ghi chú Judge</th></tr></thead>";
+    var tbody = document.createElement("tbody");
+    list.forEach(function (s) {
+      var tr = document.createElement("tr");
+      tr.appendChild(el("td", "mono col-nowrap", s.rule_id || s.id || "—"));
+      var tdR = el("td", "col-nowrap");
+      tdR.appendChild(el("span", "badge badge--muted", String(s.drop_reason || "dropped").replace(/_/g, " ")));
+      tr.appendChild(tdR);
+      var tdT = el("td");
+      appendFormattedText(tdT, (s.title || "") + " (`" + (s.file || "") + ":" + (s.line || 1) + "`)");
+      tr.appendChild(tdT);
+      var tdN = el("td");
+      appendFormattedText(tdN, s.challenge_note || "");
+      tr.appendChild(tdN);
+      tbody.appendChild(tr);
+    });
+    tbl.appendChild(tbody);
+    tw.appendChild(tbl);
+    det.appendChild(tw);
+    box.appendChild(det);
+  }
+
+  renderSevPills();
+  renderCatPills();
+  renderFindings();
+  renderSuppressedDrawer();
+  updateActionSummary();
+
+  /* Tab 2: Full Ticket Onboarding Brief (Biz + Tech + Figma + Author Questions + Discovery Lineage) */
+  function renderBriefTab() {
+    var host = document.getElementById("c-brief-detail");
+    if (!host) return;
+    host.innerHTML = "";
+    var tb = data.ticket_brief;
+    if (!tb) {
+      host.appendChild(el("div", "mono", "Chưa có dữ liệu Ticket Brief. Chạy `rk investigate` + `rk-brief` để tổng hợp Biz/Tech và nguồn spec/Figma."));
+      return;
+    }
+    var bz = tb.biz_summary || {};
+    var ts = tb.tech_summary || {};
+    var aid = ts.author_intent_vs_diff || {};
+
+    // Top metadata strip
+    var metaRow = el("div", "src-pills");
+    metaRow.style.marginBottom = "11px";
+    metaRow.appendChild(el("span", "badge " + (perspective === "peer" ? "badge--peer" : "badge--muted"),
+      perspective === "peer" ? "PEER REVIEW · @" + (tb.pr_author || "?") : "OWN PR · @" + (tb.pr_author || "?")));
+    if (tb.ticket_key) {
+      var tUrl2 = safeHttpUrl(tb.ticket_url);
+      if (tUrl2) {
+        var ta = el("a", "src-pill", "Jira: " + tb.ticket_key + " ↗");
+        ta.href = tUrl2; ta.target = "_blank"; ta.rel = "noopener noreferrer";
+        metaRow.appendChild(ta);
+      } else {
+        metaRow.appendChild(el("span", "src-pill", "Jira: " + tb.ticket_key));
+      }
+    }
+    if (tb.epic && tb.epic.key) {
+      var epLbl = "Epic: " + tb.epic.key + (tb.epic.title ? " — " + tb.epic.title : "");
+      var eUrl = safeHttpUrl(tb.epic.url);
+      if (eUrl) {
+        var ea = el("a", "src-pill", epLbl + " ↗");
+        ea.href = eUrl; ea.target = "_blank"; ea.rel = "noopener noreferrer";
+        metaRow.appendChild(ea);
+      } else {
+        metaRow.appendChild(el("span", "src-pill", epLbl));
+      }
+    }
+    (tb.screens || []).forEach(function (sc) {
+      metaRow.appendChild(el("span", "badge badge--cat-BIZ", "Screen: " + sc));
+    });
+    host.appendChild(metaRow);
+
+    // 2-Column Detailed Biz & Tech Brief
+    var grid = el("div", "brief-grid");
+
+    var bCol = el("div", "brief-box");
+    var bh = el("div", "brief-box__head");
+    bh.appendChild(el("span", "", "1. Tóm tắt Nghiệp vụ (Business Brief)"));
+    if (bz.user_actor) {
+      var bhAct = el("span");
+      appendFormattedText(bhAct, bz.user_actor);
+      bh.appendChild(bhAct);
+    }
+    bCol.appendChild(bh);
+    var pGoal = el("div", "brief-oneliner");
+    appendFormattedText(pGoal, bz.problem_and_goal || tb.one_liner || "");
+    bCol.appendChild(pGoal);
