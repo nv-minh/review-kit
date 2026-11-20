@@ -366,3 +366,371 @@ tr.is-dim { opacity: 0.34; }
   }
 
   /* Inline SVG Stack DAG with per-node clipPath and zero text overflow */
+  function renderDag() {
+    var host = document.getElementById("t-dag");
+    host.innerHTML = "";
+    if (!prs.length) {
+      host.appendChild(el("div", "card__hint", "Không có PR nào trong danh sách."));
+      return;
+    }
+    var colOrder = Array.isArray(data.stack_order) && data.stack_order.length ? data.stack_order.slice() : [];
+    var cols = {};
+    prs.forEach(function (p) {
+      if (!cols[p.repo]) cols[p.repo] = [];
+      cols[p.repo].push(p);
+    });
+    var activeCols = colOrder.filter(function (r) { return cols[r] && cols[r].length; });
+    Object.keys(cols).forEach(function (r) { if (activeCols.indexOf(r) < 0) activeCols.push(r); });
+    var hintEl = document.getElementById("t-dag-hint");
+    if (hintEl) {
+      hintEl.textContent = activeCols.length > 1
+        ? ("Đọc từ trái sang phải (" + activeCols.join(" → ") + "). Bấm vào 1 PR để lọc chuỗi liên quan.")
+        : ("PR stack cho repo `" + (activeCols[0] || "repo") + "`. Bấm vào 1 PR để lọc chuỗi liên quan.");
+    }
+    var pinLeg = document.getElementById("t-pin-legend");
+    if (pinLeg) {
+      var hasPinEdge = edges.some(function (ed) { return ed.kind === "proto_pin"; });
+      pinLeg.hidden = !hasPinEdge;
+    }
+
+    var nodeW = 248, nodeH = 66, colGap = 62, rowGap = 18, padX = 28, padY = 40;
+    var maxRows = Math.max.apply(null, activeCols.map(function (r) { return cols[r].length; }));
+    var svgW = Math.max(840, padX * 2 + activeCols.length * nodeW + (activeCols.length - 1) * colGap);
+    var svgH = Math.max(170, padY + maxRows * (nodeH + rowGap) + 20);
+
+    var ns = "http://www.w3.org/2000/svg";
+    var svg = document.createElementNS(ns, "svg");
+    svg.setAttribute("viewBox", "0 0 " + svgW + " " + svgH);
+    svg.setAttribute("role", "img");
+    svg.setAttribute("aria-label", "PR Stack Dependency Graph");
+
+    var defs = document.createElementNS(ns, "defs");
+    defs.innerHTML =
+      '<marker id="arr-stack" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#3f3224"/></marker>' +
+      '<marker id="arr-pin" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 z" fill="#2f6688"/></marker>';
+
+    var pos = {};
+    var sevColor = {
+      BLOCKER: "#8b1122", CRITICAL: "#c0392b", HIGH: "#d35400",
+      MEDIUM: "#b5791c", LOW: "#2f6688", CLEAN: "#2f6b4f"
+    };
+
+    activeCols.forEach(function (repo, ci) {
+      var x = padX + ci * (nodeW + colGap);
+      var lbl = document.createElementNS(ns, "text");
+      lbl.setAttribute("x", x); lbl.setAttribute("y", 22);
+      lbl.setAttribute("fill", "#6f5e46"); lbl.setAttribute("font-size", "12");
+      lbl.setAttribute("font-weight", "800"); lbl.setAttribute("font-family", "monospace");
+      lbl.textContent = repo.toUpperCase() + " (" + cols[repo].length + ")";
+      svg.appendChild(lbl);
+
+      cols[repo].forEach(function (p, ri) {
+        var y = padY + ri * (nodeH + rowGap);
+        var cid = "clip-" + p.id.replace(/[^a-zA-Z0-9_-]/g, "_");
+        pos[p.id] = { x: x, y: y, cx: x + nodeW / 2, cy: y + nodeH / 2, pr: p, clipId: cid };
+        var cp = document.createElementNS(ns, "clipPath");
+        cp.setAttribute("id", cid);
+        var cr = document.createElementNS(ns, "rect");
+        cr.setAttribute("x", x + 10); cr.setAttribute("y", y + 2);
+        cr.setAttribute("width", nodeW - 18); cr.setAttribute("height", nodeH - 4);
+        cp.appendChild(cr);
+        defs.appendChild(cp);
+      });
+    });
+    svg.appendChild(defs);
+
+    /* Stack & proto-pin edges */
+    edges.forEach(function (e) {
+      var a = pos[e.from], b = pos[e.to];
+      if (!a || !b) return;
+      var path = document.createElementNS(ns, "path");
+      var d;
+      if (a.x === b.x) {
+        var sx = a.x + nodeW, sy = a.cy, tx = b.x + nodeW, ty = b.cy;
+        var ctrlX = sx + 30;
+        d = "M" + sx + "," + sy + " C" + ctrlX + "," + sy + " " + ctrlX + "," + ty + " " + tx + "," + ty;
+      } else {
+        var sx2 = a.x, sy2 = a.cy, tx2 = b.x + nodeW, ty2 = b.cy;
+        var mx = (sx2 + tx2) / 2;
+        d = "M" + sx2 + "," + sy2 + " C" + mx + "," + sy2 + " " + mx + "," + ty2 + " " + tx2 + "," + ty2;
+      }
+      path.setAttribute("d", d);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", e.kind === "proto_pin" ? "#2f6688" : "#3f3224");
+      path.setAttribute("stroke-width", "1.9");
+      if (e.kind === "proto_pin") path.setAttribute("stroke-dasharray", "5,4");
+      path.setAttribute("marker-end", e.kind === "proto_pin" ? "url(#arr-pin)" : "url(#arr-stack)");
+      var tt = document.createElementNS(ns, "title");
+      tt.textContent = e.from + " depends on " + e.to + " (" + e.kind + ")";
+      path.appendChild(tt);
+      svg.appendChild(path);
+    });
+
+    /* Draw red conflict arcs ONLY for verified git merge-tree conflicts (avoid overlap spaghetti) */
+    var verConflicts = conflicts.filter(function (c) { return c.mode === "merge-tree"; });
+    verConflicts.forEach(function (c, idx) {
+      var a = pos[c.pr_a], b = pos[c.pr_b];
+      if (!a || !b) return;
+      var path = document.createElementNS(ns, "path");
+      var sx = a.x, sy = a.cy, tx = b.x, ty = b.cy;
+      var offset = 16 + (idx % 3) * 8;
+      var ctrlX = Math.max(4, sx - offset);
+      path.setAttribute("d", "M" + sx + "," + sy + " C" + ctrlX + "," + sy + " " + ctrlX + "," + ty + " " + tx + "," + ty);
+      path.setAttribute("fill", "none");
+      path.setAttribute("stroke", "#c0392b");
+      path.setAttribute("stroke-width", "2");
+      path.setAttribute("stroke-dasharray", "4,3");
+      var tt = document.createElementNS(ns, "title");
+      tt.textContent = "Verified conflict: " + c.pr_a + " × " + c.pr_b + " (" + c.count + " file)";
+      path.appendChild(tt);
+      svg.appendChild(path);
+    });
+
+    /* Nodes */
+    Object.keys(pos).forEach(function (pid) {
+      var pt = pos[pid], p = pt.pr;
+      var g = document.createElementNS(ns, "g");
+      g.setAttribute("class", "dag-node");
+      g.setAttribute("id", "dag-" + pid.replace(/[^a-zA-Z0-9_-]/g, "_"));
+      var stroke = sevColor[p.risk_level] || "#241c14";
+
+      var rect = document.createElementNS(ns, "rect");
+      rect.setAttribute("class", "node-bg");
+      rect.setAttribute("x", pt.x); rect.setAttribute("y", pt.y);
+      rect.setAttribute("width", nodeW); rect.setAttribute("height", nodeH);
+      rect.setAttribute("rx", "9");
+      rect.setAttribute("fill", state.focusId === pid ? "#fff5df" : "#fffdf7");
+      rect.setAttribute("stroke", stroke);
+      rect.setAttribute("stroke-width", state.focusId === pid ? "3.2" : "1.8");
+      g.appendChild(rect);
+
+      var bar = document.createElementNS(ns, "rect");
+      bar.setAttribute("x", pt.x); bar.setAttribute("y", pt.y);
+      bar.setAttribute("width", "7"); bar.setAttribute("height", nodeH);
+      bar.setAttribute("rx", "3"); bar.setAttribute("fill", stroke);
+      g.appendChild(bar);
+
+      var tg = document.createElementNS(ns, "g");
+      tg.setAttribute("clip-path", "url(#" + pt.clipId + ")");
+
+      var t1 = document.createElementNS(ns, "text");
+      t1.setAttribute("x", pt.x + 14); t1.setAttribute("y", pt.y + 20);
+      t1.setAttribute("font-size", "11.5"); t1.setAttribute("font-weight", "800");
+      t1.setAttribute("font-family", "monospace"); t1.setAttribute("fill", "#241c14");
+      t1.textContent = "#" + p.review_rank + " · PR #" + p.number + " [" + p.risk_level + "]";
+      tg.appendChild(t1);
+
+      var t2 = document.createElementNS(ns, "text");
+      t2.setAttribute("x", pt.x + 14); t2.setAttribute("y", pt.y + 38);
+      t2.setAttribute("font-size", "11"); t2.setAttribute("fill", "#3f3224");
+      t2.textContent = clipStr(p.title, 31);
+      tg.appendChild(t2);
+
+      var t3 = document.createElementNS(ns, "text");
+      t3.setAttribute("x", pt.x + 14); t3.setAttribute("y", pt.y + 55);
+      t3.setAttribute("font-size", "10"); t3.setAttribute("font-family", "monospace");
+      t3.setAttribute("fill", "#6f5e46");
+      var ploc = p.prod_loc !== undefined ? p.prod_loc : p.real_loc;
+      var authorShort = clipStr((p.author || "").replace(/^mvn-/, ""), 13);
+      var tail = p.dependents_count ? (" · blocks " + p.dependents_count) : (p.conflict_peers ? (" · ov:" + p.conflict_peers) : "");
+      t3.textContent = ploc + " prod · " + authorShort + tail;
+      tg.appendChild(t3);
+
+      g.appendChild(tg);
+
+      var tt = document.createElementNS(ns, "title");
+      tt.textContent = p.id + ": " + p.title + " (" + p.review_why + ")";
+      g.appendChild(tt);
+
+      g.addEventListener("click", function () {
+        state.focusId = state.focusId === pid ? null : pid;
+        document.getElementById("t-clear-focus").hidden = !state.focusId;
+        renderDag();
+        renderTable();
+      });
+      svg.appendChild(g);
+    });
+
+    host.appendChild(svg);
+  }
+
+  document.getElementById("t-clear-focus").addEventListener("click", function () {
+    state.focusId = null;
+    this.hidden = true;
+    renderDag();
+    renderTable();
+  });
+
+  function relatedIds(rootId) {
+    if (!rootId) return null;
+    var rel = {}; rel[rootId] = true;
+    var changed = true;
+    while (changed) {
+      changed = false;
+      edges.forEach(function (e) {
+        if (rel[e.from] && !rel[e.to]) { rel[e.to] = true; changed = true; }
+        if (rel[e.to] && !rel[e.from]) { rel[e.from] = true; changed = true; }
+      });
+      conflicts.forEach(function (c) {
+        if (rel[c.pr_a] && !rel[c.pr_b]) { rel[c.pr_b] = true; changed = true; }
+        if (rel[c.pr_b] && !rel[c.pr_a]) { rel[c.pr_a] = true; changed = true; }
+      });
+    }
+    return rel;
+  }
+
+  var selectedSet = {};
+  function updateSelectionBar() {
+    var ids = Object.keys(selectedSet).filter(function (k) { return selectedSet[k]; });
+    var lbl = document.getElementById("t-sel-count");
+    var btn = document.getElementById("t-queue-btn");
+    lbl.textContent = ids.length
+      ? "Đã chọn " + ids.length + " PR: " + ids.join(", ")
+      : "Chưa chọn PR nào để Deep-Dive Review";
+    btn.disabled = !ids.length;
+  }
+
+  function renderTable() {
+    var tbody = document.getElementById("t-tbody");
+    tbody.innerHTML = "";
+    var rel = relatedIds(state.focusId);
+
+    prs.forEach(function (p) {
+      if (state.repo !== "ALL" && p.repo !== state.repo) return;
+      if (state.sev !== "ALL" && p.risk_level !== state.sev) return;
+      if (state.q) {
+        var hay = (p.id + " " + p.title + " " + p.author + " " + p.head + " " + (p.jira_keys || []).join(" ")).toLowerCase();
+        if (hay.indexOf(state.q) < 0) return;
+      }
+      var tr = el("tr");
+      if (selectedSet[p.id]) tr.classList.add("is-selected");
+      if (rel && !rel[p.id]) tr.classList.add("is-dim");
+
+      var td0 = el("td");
+      var cb = document.createElement("input");
+      cb.type = "checkbox"; cb.name = "prs"; cb.value = p.id;
+      cb.checked = !!selectedSet[p.id];
+      cb.addEventListener("change", function () {
+        selectedSet[p.id] = cb.checked;
+        tr.classList.toggle("is-selected", cb.checked);
+        updateSelectionBar();
+      });
+      td0.appendChild(cb);
+      tr.appendChild(td0);
+
+      var td1 = el("td");
+      td1.appendChild(el("span", "rank-num", p.review_rank));
+      tr.appendChild(td1);
+
+      var td2 = el("td");
+      td2.appendChild(el("span", "badge badge--" + p.risk_level, p.risk_level));
+      td2.appendChild(el("div", "mono", "~" + p.est_minutes + "m"));
+      tr.appendChild(td2);
+
+      var td3 = el("td");
+      var safePrUrl = /^https?:\/\/[^\s]+$/i.test(String(p.url || "").trim()) ? String(p.url).trim() : "";
+      if (safePrUrl) {
+        var a = el("a", "", p.title);
+        a.href = safePrUrl; a.target = "_blank"; a.rel = "noopener noreferrer"; a.style.fontWeight = "700";
+        td3.appendChild(a);
+      } else {
+        var spT = el("span", "", p.title);
+        spT.style.fontWeight = "700";
+        td3.appendChild(spT);
+      }
+      var metaLine = el("div", "mono");
+      metaLine.textContent = p.repo + " #" + p.number + " · @" + p.author + " · " + p.base + " ← " + p.head;
+      td3.appendChild(metaLine);
+      (p.jira_keys || []).forEach(function (j) { td3.appendChild(el("span", "tag", j)); });
+      if (p.draft) td3.appendChild(el("span", "tag", "DRAFT"));
+      tr.appendChild(td3);
+
+      /* Prod / Test / Gen 3-segment bar */
+      var td4 = el("td");
+      var ploc = p.prod_loc !== undefined ? p.prod_loc : p.real_loc;
+      var tloc = p.test_loc || 0;
+      var gloc = p.generated_loc || 0;
+      var tot = Math.max(1, ploc + tloc + gloc);
+      td4.appendChild(el("div", "mono", ploc.toLocaleString() + " prod"));
+      td4.appendChild(el("div", "mono", tloc.toLocaleString() + " test · " + gloc.toLocaleString() + " gen"));
+      var bar = el("div", "loc-bar");
+      var b1 = el("div", "loc-bar__prod"); b1.style.width = Math.round((ploc / tot) * 100) + "%";
+      var b2 = el("div", "loc-bar__test"); b2.style.width = Math.round((tloc / tot) * 100) + "%";
+      var b3 = el("div", "loc-bar__gen");  b3.style.width = Math.max(0, 100 - Math.round((ploc / tot) * 100) - Math.round((tloc / tot) * 100)) + "%";
+      bar.appendChild(b1); bar.appendChild(b2); bar.appendChild(b3);
+      td4.appendChild(bar);
+      tr.appendChild(td4);
+
+      var td5 = el("td", "mono");
+      td5.appendChild(el("div", "", "CI: " + p.checks_summary));
+      td5.appendChild(el("div", "", "Rev: " + p.human_reviews));
+      td5.appendChild(el("div", "", "Merge: " + p.mergeable_state));
+      tr.appendChild(td5);
+
+      var td6 = el("td");
+      td6.appendChild(el("div", "", p.review_why));
+      if (p.risk_reasons && p.risk_reasons.length > 1) {
+        var ul = el("div", "mono");
+        ul.style.color = "#6f5e46"; ul.style.marginTop = "3px";
+        ul.textContent = "• " + p.risk_reasons.slice(1).join(" · ");
+        td6.appendChild(ul);
+      }
+      tr.appendChild(td6);
+
+      tbody.appendChild(tr);
+    });
+  }
+
+  document.getElementById("t-check-all").addEventListener("change", function (e) {
+    var checked = e.target.checked;
+    Array.prototype.forEach.call(document.querySelectorAll('#t-tbody input[name="prs"]'), function (cb) {
+      cb.checked = checked;
+      selectedSet[cb.value] = checked;
+    });
+    renderTable();
+    updateSelectionBar();
+  });
+
+  document.getElementById("t-form").addEventListener("submit", function (e) {
+    e.preventDefault();
+    var items = prs.filter(function (p) { return selectedSet[p.id]; }).map(function (p) {
+      return { id: p.id, url: p.url, label: p.title, disposition: "deep-review" };
+    });
+    if (!items.length) return;
+    var status = document.getElementById("t-status");
+    if (window.lavish && window.lavish.queuePrompt) {
+      window.lavish.queuePrompt(
+        "Run rk-orchestrator deep-dive review on every selected PR and open the Review Cockpit. Account for every submitted PR ID.",
+        {
+          tag: "tracked-batch",
+          text: "Deep-review " + items.length + " PR(s): " + items.map(function (i) { return i.id; }).join(", "),
+          element: e.currentTarget,
+          queueKey: "review-kit.triage.deep-review",
+          data: { items: items }
+        }
+      );
+      status.textContent = "Đã queue " + items.length + " PR — bấm Send to Agent trên Lavish!";
+    } else {
+      status.textContent = "Dùng nút Copy danh sách bên cạnh.";
+    }
+  });
+
+  document.getElementById("t-copy-btn").addEventListener("click", function () {
+    var items = prs.filter(function (p) { return selectedSet[p.id]; });
+    var text = items.length
+      ? "Deep-review các PR sau theo thứ tự:\n" + items.map(function (p) { return "- " + p.url + " (" + p.risk_level + ")"; }).join("\n")
+      : "Chưa chọn PR nào.";
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () {
+        document.getElementById("t-status").textContent = "Đã copy danh sách PR!";
+      });
+    }
+  });
+
+  renderDag();
+  renderTable();
+  updateSelectionBar();
+})();
+</script>
+</body>
+</html>
