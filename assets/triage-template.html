@@ -1,0 +1,368 @@
+<!doctype html>
+<html lang="vi" data-lavish-annotate="off">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>PR Triage Radar</title>
+<style>
+:root {
+  --paper-000: #fbf4e2;
+  --paper-100: #f6ecd3;
+  --paper-200: #f0e3c4;
+  --paper-300: #e7d6ae;
+  --cream-line: #ddc89c;
+  --white: #fffdf7;
+  --ink-900: #241c14;
+  --ink-700: #3f3224;
+  --ink-500: #6f5e46;
+  --ink-300: #9c8a6c;
+
+  --sev-blocker: #8b1122; --sev-blocker-soft: #fde8ec;
+  --sev-critical: #c0392b; --sev-critical-soft: #fbece9;
+  --sev-high: #d35400; --sev-high-soft: #fef1e6;
+  --sev-medium: #b5791c; --sev-medium-soft: #fcf4dc;
+  --sev-low: #2f6688; --sev-low-soft: #e8f1f5;
+  --sev-clean: #2f6b4f; --sev-clean-soft: #e9f2ec;
+
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --shadow-sm: 0 1px 2px rgba(36, 28, 20, 0.06), 0 4px 10px rgba(36, 28, 20, 0.06);
+  --shadow-hard: 3px 3px 0 var(--ink-900);
+}
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; padding: 0; }
+body {
+  font-family: var(--font-sans);
+  color: var(--ink-700);
+  background: var(--paper-100);
+  line-height: 1.48;
+  -webkit-font-smoothing: antialiased;
+}
+:where(.grid, .flex) > * { min-width: 0; }
+:where(p, h1, h2, h3, td, th, li) { overflow-wrap: anywhere; }
+a { color: var(--sev-low); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+.topbar {
+  position: sticky; top: 0; z-index: 20;
+  background: rgba(246, 236, 211, 0.95);
+  backdrop-filter: blur(8px);
+  border-bottom: 1.5px solid var(--cream-line);
+}
+.topbar__inner {
+  max-width: 1360px; margin: 0 auto; padding: 11px 20px;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+}
+.brand { display: flex; align-items: center; gap: 11px; }
+.brand__mark {
+  width: 34px; height: 34px; border-radius: 9px;
+  background: var(--sev-blocker); color: var(--paper-000);
+  border: 2px solid var(--ink-900); box-shadow: 2px 2px 0 var(--ink-900);
+  display: grid; place-items: center; font-weight: 900; font-family: var(--font-mono); font-size: 0.88rem;
+}
+.brand__title { font-size: 1.12rem; font-weight: 800; color: var(--ink-900); margin: 0; }
+.brand__sub { font-size: 0.76rem; color: var(--ink-500); font-family: var(--font-mono); }
+
+.wrap { max-width: 1360px; margin: 0 auto; padding: 16px 20px 84px; display: flex; flex-direction: column; gap: 16px; }
+
+/* Balanced 6-up KPI bar on desktop, 3-up on medium, 2-up on mobile: zero orphan cards */
+.kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 10px; }
+@media (max-width: 960px) { .kpis { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 560px) { .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.kpi {
+  background: var(--white); border: 1.5px solid var(--cream-line); border-radius: 11px;
+  padding: 11px 13px; box-shadow: var(--shadow-sm);
+}
+.kpi--alert { background: var(--sev-blocker-soft); border-color: var(--sev-blocker); }
+.kpi__num { font-family: var(--font-mono); font-size: 1.35rem; font-weight: 800; color: var(--ink-900); line-height: 1.15; }
+.kpi--alert .kpi__num { color: var(--sev-blocker); }
+.kpi__lbl { font-family: var(--font-mono); font-size: 0.67rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-500); margin-top: 3px; }
+
+.card {
+  background: var(--white); border: 1.5px solid var(--cream-line);
+  border-radius: 13px; box-shadow: var(--shadow-sm); overflow: hidden;
+}
+.card__head {
+  padding: 11px 16px; background: var(--paper-000); border-bottom: 1px solid var(--cream-line);
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+}
+.card__title { margin: 0; font-size: 0.96rem; font-weight: 800; color: var(--ink-900); }
+.card__hint { font-size: 0.8rem; color: var(--ink-500); }
+.card__body { padding: 14px 16px; }
+
+.badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  font-family: var(--font-mono); font-size: 0.68rem; font-weight: 800;
+  padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--ink-900);
+  text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap;
+}
+.badge--BLOCKER  { background: var(--sev-blocker);  color: #fff; }
+.badge--CRITICAL { background: var(--sev-critical); color: #fff; }
+.badge--HIGH     { background: var(--sev-high);     color: #fff; }
+.badge--MEDIUM   { background: var(--sev-medium);   color: #fff; }
+.badge--LOW      { background: var(--sev-low-soft); color: var(--sev-low); border-color: var(--sev-low); }
+.badge--CLEAN    { background: var(--sev-clean-soft); color: var(--sev-clean); border-color: var(--sev-clean); }
+
+.pill {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 5px 11px; border-radius: 999px; border: 1.5px solid var(--cream-line);
+  background: var(--white); color: var(--ink-700); font-size: 0.78rem; font-weight: 700;
+  cursor: pointer; font-family: var(--font-sans);
+}
+.pill.is-active { background: var(--ink-900); color: var(--paper-000); border-color: var(--ink-900); }
+.filters { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.search-input {
+  padding: 6px 11px; border-radius: 8px; border: 1.5px solid var(--cream-line);
+  background: var(--white); font-size: 0.82rem; min-width: 200px; color: var(--ink-900);
+}
+
+.dag-wrap { overflow-x: auto; background: var(--paper-000); border-radius: 10px; border: 1px solid var(--cream-line); padding: 10px; }
+.dag-wrap svg { display: block; width: 100%; height: auto; min-width: 720px; }
+.dag-node { cursor: pointer; }
+.dag-node:hover rect.node-bg { stroke-width: 3; }
+.dag-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 8px; font-family: var(--font-mono); font-size: 0.72rem; color: var(--ink-500); }
+
+.tbl-wrap { overflow-x: auto; }
+table { width: 100%; border-collapse: collapse; font-size: 0.84rem; }
+th, td { text-align: left; padding: 9px 9px; border-bottom: 1px solid var(--paper-200); vertical-align: top; }
+th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-500); background: var(--paper-000); }
+tr.is-selected { background: #fff5df; }
+tr.is-dim { opacity: 0.34; }
+.rank-num {
+  display: inline-grid; place-items: center; width: 26px; height: 26px; border-radius: 7px;
+  background: var(--paper-200); border: 1.5px solid var(--ink-900);
+  font-family: var(--font-mono); font-weight: 800; font-size: 0.78rem; color: var(--ink-900);
+}
+.loc-bar { width: 118px; height: 8px; background: var(--paper-200); border-radius: 99px; overflow: hidden; display: flex; margin-top: 4px; border: 1px solid var(--cream-line); }
+.loc-bar__prod { background: var(--ink-900); height: 100%; }
+.loc-bar__test { background: #3c7ea6; height: 100%; }
+.loc-bar__gen  { background: #d5c6a8; height: 100%; }
+.mono { font-family: var(--font-mono); font-size: 0.76rem; }
+.tag { display: inline-block; background: var(--paper-200); color: var(--ink-700); padding: 1px 6px; border-radius: 5px; font-family: var(--font-mono); font-size: 0.7rem; margin-right: 4px; margin-top: 2px; }
+
+.conflict-row {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px;
+  padding: 8px 11px; border: 1px solid var(--cream-line); background: var(--paper-000);
+  border-left: 4px solid var(--sev-high); border-radius: 8px; margin-bottom: 7px; font-size: 0.82rem;
+}
+.conflict-row--verified { border-left-color: var(--sev-critical); background: var(--sev-critical-soft); }
+
+.action-bar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  background: var(--ink-900); color: var(--paper-000);
+  border-top: 2px solid #e0a52e; padding: 8px 20px;
+}
+.action-bar__inner {
+  max-width: 1360px; margin: 0 auto;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
+}
+.btn {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 7px 14px; border-radius: 7px; border: 2px solid var(--ink-900);
+  font-weight: 800; font-size: 0.8rem; cursor: pointer;
+}
+.btn--primary { background: #e0a52e; color: var(--ink-900); }
+.btn--primary:disabled { opacity: 0.45; cursor: not-allowed; }
+.btn--ghost { background: transparent; color: var(--paper-000); border-color: var(--ink-300); }
+.status-msg { font-family: var(--font-mono); font-size: 0.74rem; color: #f0d38c; }
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div class="topbar__inner">
+    <div class="brand">
+      <div class="brand__mark" id="t-brand-mark">RK</div>
+      <div>
+        <h1 class="brand__title" id="t-title">PR Triage Radar</h1>
+        <div class="brand__sub" id="t-meta">loading...</div>
+      </div>
+    </div>
+    <div class="filters" id="t-repo-pills"></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <section class="kpis" id="t-kpis"></section>
+
+  <section class="card">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title">PR Stack DAG &amp; Dependency Map</h2>
+        <div class="card__hint" id="t-dag-hint">Đọc từ trái sang phải theo thứ tự stack. Bấm vào 1 PR để lọc chuỗi liên quan.</div>
+      </div>
+      <button type="button" class="pill" id="t-clear-focus" hidden>✕ Bỏ lọc node</button>
+    </div>
+    <div class="card__body">
+      <div class="dag-wrap" id="t-dag"></div>
+      <div class="dag-legend">
+        <span>━ Branch stack</span>
+        <span style="color:#2f6688" id="t-pin-legend">┄ Contract / Proto pin</span>
+        <span style="color:#c0392b">┄ Verified merge-tree conflict</span>
+        <span>■ Prod LOC · <span style="color:#3c7ea6">■ Test LOC</span> · <span style="color:#a8997c">■ Generated (stripped)</span></span>
+      </div>
+    </div>
+  </section>
+
+  <section class="card" id="t-conflicts-card" hidden>
+    <div class="card__head">
+      <h2 class="card__title">Xung đột / Trùng file logic giữa các nhánh PR (đã loại file generated L8)</h2>
+      <div class="card__hint" id="t-conflicts-sub"></div>
+    </div>
+    <div class="card__body" id="t-conflicts"></div>
+  </section>
+
+  <section class="card">
+    <div class="card__head">
+      <div>
+        <h2 class="card__title">Thứ tự Review Khuyến nghị (#1 → #N)</h2>
+        <div class="card__hint">Tích chọn các PR muốn chạy Deep-Dive Review trên Lavish Cockpit</div>
+      </div>
+      <div class="filters">
+        <div class="filters" id="t-sev-pills"></div>
+        <input type="search" class="search-input" id="t-search" placeholder="Tìm PR, Jira, branch, author..." />
+      </div>
+    </div>
+    <div class="card__body tbl-wrap">
+      <form id="t-form" data-lavish-question="triage-deep-review">
+        <table>
+          <thead>
+            <tr>
+              <th style="width:32px"><input type="checkbox" id="t-check-all" aria-label="Chọn tất cả" /></th>
+              <th style="width:48px">Thứ tự</th>
+              <th style="width:94px">Mức độ</th>
+              <th>PR / Repo / Nhánh</th>
+              <th style="width:142px">Prod / Test / Gen</th>
+              <th style="width:142px">CI &amp; Reviews</th>
+              <th>Lý do ưu tiên &amp; Impact</th>
+            </tr>
+          </thead>
+          <tbody id="t-tbody"></tbody>
+        </table>
+      </form>
+    </div>
+  </section>
+</main>
+
+<div class="action-bar">
+  <div class="action-bar__inner">
+    <div id="t-sel-count" class="mono">Chưa chọn PR nào để Deep-Dive Review</div>
+    <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">
+      <span id="t-status" class="status-msg" role="status" aria-live="polite"></span>
+      <button type="button" class="btn btn--ghost" id="t-copy-btn">Copy danh sách</button>
+      <button type="submit" form="t-form" class="btn btn--primary" id="t-queue-btn" disabled>Queue Deep-Dive Review</button>
+    </div>
+  </div>
+</div>
+
+<script id="rk-data" type="application/json"><!-- REVIEW_KIT_DATA_SLOT --></script>
+<script>
+(function () {
+  var data = JSON.parse(document.getElementById("rk-data").textContent || "{}");
+  var brand = data.project_brand || { name: "PR Review Kit", short: "RK" };
+  var markEl = document.getElementById("t-brand-mark");
+  if (markEl && brand.short) markEl.textContent = String(brand.short).slice(0, 4).toUpperCase();
+  document.title = data.title || ((brand.name || "PR") + " Triage Radar");
+  var prs = data.prs || [];
+  var edges = data.edges || [];
+  var conflicts = (data.conflicts || []).filter(function (c) { return (c.count || 0) > 0; });
+  var summary = data.summary || {};
+
+  var state = { sev: "ALL", repo: "ALL", q: "", focusId: null };
+
+  document.getElementById("t-title").textContent = data.title || ((brand.name || "PR") + " Triage Radar");
+  document.getElementById("t-meta").textContent =
+    "Generated " + (data.generated_at || "") + " · " + (summary.total_prs || prs.length) + " PR(s)";
+
+  function el(tag, cls, txt) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (txt !== undefined && txt !== null) n.textContent = String(txt);
+    return n;
+  }
+  function clipStr(s, maxLen) {
+    s = String(s || "");
+    return s.length > maxLen ? s.slice(0, maxLen - 1) + "…" : s;
+  }
+
+  /* 6-up KPI strip */
+  var sc = summary.severity_counts || {};
+  var bcCount = (sc.BLOCKER || 0) + (sc.CRITICAL || 0);
+  var prodTotal = summary.total_prod_loc !== undefined ? summary.total_prod_loc : (summary.total_real_loc || 0);
+  var testTotal = summary.total_test_loc || 0;
+  var kpis = [
+    { num: summary.total_prs || prs.length, lbl: "Tổng PR mở" },
+    { num: bcCount, lbl: "Blocker + Crit", alert: bcCount > 0 },
+    { num: summary.conflict_pairs || conflicts.length, lbl: "Cặp trùng logic", alert: conflicts.some(function (c) { return c.mode === "merge-tree"; }) },
+    { num: prodTotal.toLocaleString(), lbl: "Prod Logic LOC" },
+    { num: testTotal.toLocaleString(), lbl: "Test & Docs LOC" },
+    { num: (summary.noise_stripped_pct || 0) + "%", lbl: "Gen đã lọc (" + (summary.total_generated_loc || 0).toLocaleString() + ")" }
+  ];
+  var kpiWrap = document.getElementById("t-kpis");
+  kpis.forEach(function (k) {
+    var box = el("div", "kpi" + (k.alert ? " kpi--alert" : ""));
+    box.appendChild(el("div", "kpi__num", k.num));
+    box.appendChild(el("div", "kpi__lbl", k.lbl));
+    kpiWrap.appendChild(box);
+  });
+
+  /* Repo filter pills */
+  var repos = ["ALL"];
+  prs.forEach(function (p) { if (repos.indexOf(p.repo) < 0) repos.push(p.repo); });
+  var repoWrap = document.getElementById("t-repo-pills");
+  repos.forEach(function (r) {
+    var b = el("button", "pill" + (r === "ALL" ? " is-active" : ""), r === "ALL" ? "Tất cả repo" : r);
+    b.type = "button";
+    b.addEventListener("click", function () {
+      state.repo = r;
+      Array.prototype.forEach.call(repoWrap.children, function (c) { c.classList.remove("is-active"); });
+      b.classList.add("is-active");
+      renderTable();
+    });
+    repoWrap.appendChild(b);
+  });
+
+  /* Severity filter pills */
+  var sevs = ["ALL", "BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW", "CLEAN"];
+  var sevWrap = document.getElementById("t-sev-pills");
+  sevs.forEach(function (s) {
+    var cnt = s === "ALL" ? prs.length : (sc[s] || 0);
+    if (s !== "ALL" && cnt === 0) return;
+    var b = el("button", "pill" + (s === "ALL" ? " is-active" : ""), (s === "ALL" ? "Tất cả" : s) + " (" + cnt + ")");
+    b.type = "button";
+    b.addEventListener("click", function () {
+      state.sev = s;
+      Array.prototype.forEach.call(sevWrap.children, function (c) { c.classList.remove("is-active"); });
+      b.classList.add("is-active");
+      renderTable();
+    });
+    sevWrap.appendChild(b);
+  });
+
+  document.getElementById("t-search").addEventListener("input", function (e) {
+    state.q = (e.target.value || "").trim().toLowerCase();
+    renderTable();
+  });
+
+  /* Conflicts */
+  if (conflicts.length) {
+    document.getElementById("t-conflicts-card").hidden = false;
+    var verifiedCnt = conflicts.filter(function (c) { return c.mode === "merge-tree"; }).length;
+    document.getElementById("t-conflicts-sub").textContent =
+      verifiedCnt ? (verifiedCnt + " conflict đã kiểm chứng bằng git merge-tree") : "Phát hiện trùng file logic (chạy --check-conflicts để đo git merge-tree)";
+    var cw = document.getElementById("t-conflicts");
+    conflicts.slice(0, 12).forEach(function (c) {
+      var isVer = c.mode === "merge-tree";
+      var row = el("div", "conflict-row" + (isVer ? " conflict-row--verified" : ""));
+      row.appendChild(el("span", "badge " + (isVer ? "badge--CRITICAL" : "badge--HIGH"), isVer ? "MERGE CONFLICT" : "LOGIC OVERLAP"));
+      row.appendChild(el("strong", "mono", c.pr_a + " × " + c.pr_b));
+      row.appendChild(el("span", "mono", "(" + c.count + " file)"));
+      row.appendChild(el("span", "mono", (c.files || []).slice(0, 4).join(", ") + ((c.files || []).length > 4 ? " …" : "")));
+      cw.appendChild(row);
+    });
+    if (conflicts.length > 12) {
+      cw.appendChild(el("div", "mono", "+ " + (conflicts.length - 12) + " cặp overlap khác."));
+    }
+  }
+
+  /* Inline SVG Stack DAG with per-node clipPath and zero text overflow */
