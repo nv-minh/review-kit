@@ -613,3 +613,265 @@ def build_stack_graph_and_rank(
         "edges": edges,
         "conflicts": conflicts,
     }
+
+
+def detect_sibling_conflicts(
+    prs: List[Dict[str, Any]],
+    *,
+    use_merge_tree: bool = False,
+    cache_dir: Optional[Path] = None,
+) -> List[Dict[str, Any]]:
+    """Detect conflicts or file overlaps between open PRs in the same repository."""
+    by_repo: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    for pr in prs:
+        by_repo[pr["repo"]].append(pr)
+
+    # Identify direct parent-child links so we don't report a child conflicting with its own parent
+    parent_pairs: Set[Tuple[str, str]] = set()
+    by_repo_head = {(p["repo"], p["head"]): f"{p['repo']}#{p['number']}" for p in prs}
+    for p in prs:
+        pid = f"{p['repo']}#{p['number']}"
+        par = by_repo_head.get((p["repo"], p["base"]))
+        if par:
+            parent_pairs.add((pid, par))
+            parent_pairs.add((par, pid))
+
+    conflicts: List[Dict[str, Any]] = []
+    for repo, group in by_repo.items():
+        if len(group) < 2:
+            continue
+        owner = str(group[0].get("owner") or "")
+        if not owner and group[0].get("url"):
+            try:
+                owner, _, _ = rk.parse_pr_ref(group[0]["url"])
+            except rk.ReviewKitError:
+                pass
+        # Candidate pairs: share at least one non-generated file and aren't direct parent/child
+        candidate_pairs: List[Tuple[Dict[str, Any], Dict[str, Any], List[str]]] = []
+        for i in range(len(group)):
+            for j in range(i + 1, len(group)):
+                a, b = group[i], group[j]
+                id_a = f"{repo}#{a['number']}"
+                id_b = f"{repo}#{b['number']}"
+                if (id_a, id_b) in parent_pairs:
+                    continue
+                files_a = set(a.get("logic_touched_files") or a.get("touched_files", []))
+                files_b = set(b.get("logic_touched_files") or b.get("touched_files", []))
+                overlap = sorted(files_a & files_b)
+                if overlap:
+                    candidate_pairs.append((a, b, overlap))
+
+        if not candidate_pairs:
+            continue
+
+        bare_dir: Optional[Path] = None
+        if use_merge_tree and cache_dir:
+            bare_dir = rk.ensure_bare_cache(cache_dir, owner, repo)
+            url = f"https://github.com/{owner}/{repo}"
+            needed_nums = sorted(
+                {int(p["number"]) for a, b, _ in candidate_pairs for p in (a, b)}
+            )
+            refspecs = [
+                f"+refs/pull/{n}/head:refs/review-kit/{repo}/{n}" for n in needed_nums
+            ]
+            # Fetch in one call per repo
+            rk.git_run(bare_dir, "fetch", "-q", url, *refspecs, check=False, timeout=120)
+
+        for a, b, overlap in candidate_pairs[:25]:
+            id_a = f"{repo}#{a['number']}"
+            id_b = f"{repo}#{b['number']}"
+            if bare_dir is not None:
+                proc = rk.git_run(
+                    bare_dir,
+                    "merge-tree",
+                    "--write-tree",
+                    "--name-only",
+                    f"refs/review-kit/{repo}/{a['number']}",
+                    f"refs/review-kit/{repo}/{b['number']}",
+                    check=False,
+                )
+                lines = [ln.strip() for ln in proc.stdout.splitlines()]
+                # First line is tree OID; conflicted paths appear until blank line
+                conflict_files: List[str] = []
+                for ln in lines[1:]:
+                    if not ln:
+                        break
+                    conflict_files.append(ln)
+                if proc.returncode != 0 and conflict_files:
+                    conflicts.append(
+                        {
+                            "repo": repo,
+                            "pr_a": id_a,
+                            "pr_b": id_b,
+                            "mode": "merge-tree",
+                            "count": len(conflict_files),
+                            "files": conflict_files[:20],
+                        }
+                    )
+                elif overlap:
+                    conflicts.append(
+                        {
+                            "repo": repo,
+                            "pr_a": id_a,
+                            "pr_b": id_b,
+                            "mode": "file-overlap-clean",
+                            "count": 0,
+                            "overlap_count": len(overlap),
+                            "files": overlap[:10],
+                        }
+                    )
+            else:
+                conflicts.append(
+                    {
+                        "repo": repo,
+                        "pr_a": id_a,
+                        "pr_b": id_b,
+                        "mode": "file-overlap",
+                        "count": len(overlap),
+                        "files": overlap[:20],
+                    }
+                )
+    return conflicts
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Build PR Stack DAG & Triage priority queue."
+    )
+    ap.add_argument(
+        "--repos",
+        default="",
+        help="Comma-separated repo names or owner/repo specs to scan (defaults to active profile repos)",
+    )
+    ap.add_argument(
+        "--prs",
+        nargs="*",
+        default=[],
+        help="Explicit PR URLs or owner/repo#num refs (overrides --repos scan)",
+    )
+    ap.add_argument("--author", help="Filter open PRs by GitHub author login")
+    ap.add_argument("--query", help="Filter open PRs by substring in title/branch/label")
+    ap.add_argument("--limit", type=int, default=15, help="Max open PRs per repo (default: 15)")
+    ap.add_argument("--title", default="", help="Optional title override for the triage board")
+    ap.add_argument("--no-files", action="store_true", help="Skip per-PR file list fetch")
+    ap.add_argument("--no-checks", action="store_true", help="Skip per-PR check-runs fetch")
+    ap.add_argument("--check-conflicts", action="store_true", help="Run git merge-tree in isolated bare cache")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--out", help="Write JSON output to path (default: stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile,
+        pr_refs=args.prs or ([r.strip() for r in args.repos.split(",") if "/" in r]),
+    )
+    default_owner = str(rules.get("owner") or "")
+
+    raw_prs: List[Dict[str, Any]] = []
+    if args.prs:
+        parsed_refs = [rk.parse_pr_ref(ref, default_owner=default_owner) for ref in args.prs]
+        if len(parsed_refs) == 1:
+            o, r, n = parsed_refs[0]
+            raw_prs.append(fetch_single_pr_summary(o, r, n))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(parsed_refs))) as pool:
+                futs = [pool.submit(fetch_single_pr_summary, o, r, n) for o, r, n in parsed_refs]
+                for fut in futs:
+                    raw_prs.append(fut.result())
+    else:
+        repo_specs: List[Tuple[str, str]] = []
+        if args.repos.strip():
+            for raw_r in args.repos.split(","):
+                tok = raw_r.strip()
+                if not tok:
+                    continue
+                if "/" in tok:
+                    ro, rr = tok.split("/", 1)
+                    repo_specs.append((ro, rr))
+                else:
+                    if not default_owner:
+                        raise rk.ReviewKitError(f"repo {tok!r} requires owner/repo or profile.owner")
+                    repo_specs.append((default_owner, tok))
+        else:
+            for r in rules.get("repos") or []:
+                if not isinstance(r, dict):
+                    continue
+                if str(r.get("role", "")).lower() == "workflow":
+                    continue
+                gh = str(r.get("github") or "")
+                if "/" in gh:
+                    ro, rr = gh.split("/", 1)
+                    repo_specs.append((ro, rr))
+                elif default_owner and r.get("name"):
+                    repo_specs.append((default_owner, str(r["name"])))
+        if not repo_specs:
+            raise rk.ReviewKitError("provide --prs <url...> or --repos <owner/repo,...> (or configure repos[] in profile)")
+        if len(repo_specs) == 1:
+            ro, rr = repo_specs[0]
+            raw_prs.extend(fetch_open_prs_for_repo(ro, rr, limit=args.limit, author=args.author, query=args.query))
+        else:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(repo_specs))) as pool:
+                futs = [
+                    pool.submit(fetch_open_prs_for_repo, ro, rr, limit=args.limit, author=args.author, query=args.query)
+                    for ro, rr in repo_specs
+                ]
+                for fut in futs:
+                    raw_prs.extend(fut.result())
+
+    enriched: List[Dict[str, Any]] = []
+    if raw_prs:
+        workers = max(1, min(6, len(raw_prs)))
+        with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
+            futs = [
+                pool.submit(
+                    enrich_pr_live_details,
+                    pr,
+                    rules,
+                    with_files=not args.no_files,
+                    with_checks=not args.no_checks,
+                )
+                for pr in raw_prs
+            ]
+            for fut in futs:
+                enriched.append(fut.result())
+
+    conflicts = detect_sibling_conflicts(
+        enriched,
+        use_merge_tree=args.check_conflicts,
+        cache_dir=rk.get_state_dir() / "cache" / "git",
+    )
+
+    board = build_stack_graph_and_rank(enriched, rules, conflicts=conflicts)
+    if args.title:
+        board["title"] = args.title
+
+    errs = rk.validate_triage_payload(board)
+    if errs:
+        sys.stderr.write("triage schema validation failed:\n- " + "\n- ".join(errs) + "\n")
+        return 2
+
+    out_text = json.dumps(board, ensure_ascii=False, indent=2)
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text + "\n", encoding="utf-8")
+        print(
+            f"triage written: {out_path} ({board['summary']['total_prs']} PRs, "
+            f"{board['summary']['total_real_loc']} real LOC / "
+            f"{board['summary']['total_generated_loc']} generated LOC stripped)"
+        )
+    else:
+        print(out_text)
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
