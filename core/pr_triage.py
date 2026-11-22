@@ -248,3 +248,368 @@ def enrich_pr_live_details(
     pr["proto_pins"] = proto_pins
     pr["est_minutes"] = round(max(1.0, min(est_minutes, 90.0)), 1)
     return pr
+
+
+def build_stack_graph_and_rank(
+    prs: List[Dict[str, Any]],
+    rules: Dict[str, Any],
+    conflicts: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """Build cross-repo PR DAG, compute risk levels, and topologically rank review order.
+
+    Pure deterministic function (easy to unit test with offline fixtures).
+    """
+    conflicts = conflicts or []
+    topo_edges = [
+        e for e in ((rules.get("topology") or {}).get("edges") or [])
+        if isinstance(e, dict) and e.get("from") and e.get("to")
+    ]
+    topo_order_map: Dict[str, int] = {}
+    if topo_edges:
+        topo_order_map, _ = pl.compute_topological_stack_order(rules.get("repos") or [], topo_edges)
+    repo_order = {
+        r["name"]: int(r.get("stack_order") or topo_order_map.get(r["name"], 99))
+        for r in rules.get("repos", [])
+        if isinstance(r, dict) and r.get("name")
+    }
+    for rname, ord_val in topo_order_map.items():
+        repo_order.setdefault(rname, ord_val)
+
+    # Index PRs
+    by_id: Dict[str, Dict[str, Any]] = {}
+    by_repo_head: Dict[Tuple[str, str], str] = {}
+    proto_sha_to_id: Dict[str, str] = {}
+
+    proto_repo = str(((rules.get("stacks_config") or {}).get("proto_grpc") or {}).get("proto_repo") or "protobuf")
+    default_owner = str(rules.get("owner") or "")
+    for pr in prs:
+        pid = f"{pr['repo']}#{pr['number']}"
+        pr["id"] = pid
+        pr.setdefault("url", pr.get("html_url") or rk.pr_url(pr.get("owner", default_owner), pr["repo"], int(pr["number"])))
+        pr.setdefault("jira_keys", rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))
+        pr.setdefault("real_loc", int(pr.get("additions", 0)) + int(pr.get("deletions", 0)))
+        pr.setdefault("prod_loc", pr["real_loc"])
+        pr.setdefault("test_loc", 0)
+        pr.setdefault("generated_loc", 0)
+        pr.setdefault("total_loc", pr["real_loc"] + pr["generated_loc"])
+        pr.setdefault(
+            "noise_pct",
+            round((pr["generated_loc"] / pr["total_loc"]) * 100.0, 1)
+            if pr["total_loc"] > 0
+            else 0.0,
+        )
+        pr.setdefault("layer_counts", {})
+        pr.setdefault("checks_summary", "unknown")
+        pr.setdefault("checks_failed", [])
+        pr.setdefault("human_reviews", "none")
+        pr.setdefault("mergeable_state", "unknown")
+        pr.setdefault("proto_pins", {})
+        pr.setdefault("est_minutes", round(max(1.0, pr["real_loc"] / 45.0), 1))
+        by_id[pid] = pr
+        by_repo_head[(pr["repo"], pr["head"])] = pid
+        if pr["repo"] == proto_repo and pr.get("sha"):
+            proto_sha_to_id[pr["sha"][:8]] = pid
+            proto_sha_to_id[pr["sha"][:12]] = pid
+
+    edges: List[Dict[str, Any]] = []
+    depends_on: Dict[str, List[str]] = defaultdict(list)
+    dependents: Dict[str, Set[str]] = defaultdict(set)
+
+    # 1. Same-repo branch stacking edges
+    for pid, pr in by_id.items():
+        parent_id = by_repo_head.get((pr["repo"], pr["base"]))
+        if parent_id and parent_id != pid:
+            edges.append({"from": pid, "to": parent_id, "kind": "branch_stack"})
+            depends_on[pid].append(parent_id)
+            dependents[parent_id].add(pid)
+
+    # 2. Cross-repo protobuf pin edges (consumer repo -> proto contract PR)
+    for pid, pr in by_id.items():
+        if not pr.get("proto_pins"):
+            continue
+        for svc, ver in pr.get("proto_pins", {}).items():
+            m = PSEUDO_SHA_RE.search(ver)
+            if not m:
+                continue
+            pin_sha = m.group(1)
+            target = proto_sha_to_id.get(pin_sha[:12]) or proto_sha_to_id.get(pin_sha[:8])
+            if target and target not in depends_on[pid]:
+                edges.append(
+                    {"from": pid, "to": target, "kind": "proto_pin", "label": svc}
+                )
+                depends_on[pid].append(target)
+                dependents[target].add(pid)
+
+    # 3. Ticket-linked cross-repo topology edges (downstream PR -> upstream PR sharing ticket key)
+    if topo_edges:
+        topo_pair_kind: Dict[Tuple[str, str], str] = {}
+        for te in topo_edges:
+            topo_pair_kind[(str(te["from"]).lower(), str(te["to"]).lower())] = str(te.get("kind") or "topology")
+
+        def _is_reachable(start: str, goal: str) -> bool:
+            seen_r: Set[str] = set()
+            dq = deque([start])
+            while dq:
+                cur = dq.popleft()
+                if cur == goal:
+                    return True
+                if cur in seen_r:
+                    continue
+                seen_r.add(cur)
+                for nxt in depends_on.get(cur, ()):
+                    dq.append(nxt)
+            return False
+
+        all_pids = sorted(by_id.keys())
+        for pid_a in all_pids:
+            pr_a = by_id[pid_a]
+            keys_a = set(pr_a.get("jira_keys") or [])
+            if not keys_a:
+                continue
+            for pid_b in all_pids:
+                if pid_a == pid_b:
+                    continue
+                pr_b = by_id[pid_b]
+                ekind = topo_pair_kind.get((str(pr_a["repo"]).lower(), str(pr_b["repo"]).lower()))
+                if not ekind:
+                    continue
+                shared = sorted(keys_a.intersection(pr_b.get("jira_keys") or []))
+                if not shared:
+                    continue
+                if pid_b not in depends_on[pid_a] and not _is_reachable(pid_b, pid_a):
+                    edges.append(
+                        {"from": pid_a, "to": pid_b, "kind": "topology_dep", "label": f"{ekind} ({shared[0]})"}
+                    )
+                    depends_on[pid_a].append(pid_b)
+                    dependents[pid_b].add(pid_a)
+
+    # Count transitive dependents (blast radius on the PR stack!)
+    def count_transitive_dependents(start: str) -> int:
+        seen: Set[str] = set()
+        q = deque(dependents.get(start, ()))
+        while q:
+            cur = q.popleft()
+            if cur in seen:
+                continue
+            seen.add(cur)
+            for nxt in dependents.get(cur, ()):
+                if nxt not in seen:
+                    q.append(nxt)
+        return len(seen)
+
+    verified_conflict_by_pr: Dict[str, int] = defaultdict(int)
+    overlap_max_files_by_pr: Dict[str, int] = defaultdict(int)
+    conflict_count_by_pr: Dict[str, int] = defaultdict(int)
+    for c in conflicts:
+        cnt = int(c.get("count", 0))
+        if cnt <= 0:
+            continue
+        for peer in (c["pr_a"], c["pr_b"]):
+            conflict_count_by_pr[peer] += 1
+            if c.get("mode") == "merge-tree":
+                verified_conflict_by_pr[peer] += 1
+            else:
+                overlap_max_files_by_pr[peer] = max(overlap_max_files_by_pr[peer], cnt)
+
+    # Risk classification & scoring per PR
+    for pid, pr in by_id.items():
+        dep_cnt = count_transitive_dependents(pid)
+        pr["depends_on"] = sorted(depends_on.get(pid, []))
+        pr["dependents_count"] = dep_cnt
+        pr["conflict_peers"] = conflict_count_by_pr.get(pid, 0)
+
+        reasons: List[str] = []
+        levels: List[str] = []
+        score = 0
+
+        if pr["mergeable_state"] == "dirty":
+            levels.append("BLOCKER")
+            reasons.append("Merge conflict with base branch (dirty)")
+            score += 45
+
+        if verified_conflict_by_pr.get(pid, 0) > 0:
+            levels.append("CRITICAL")
+            reasons.append(f"Verified merge conflict with {verified_conflict_by_pr[pid]} sibling PR(s)")
+            score += 30
+        elif pr["conflict_peers"] > 0:
+            max_ov = overlap_max_files_by_pr.get(pid, 1)
+            if max_ov >= 3:
+                levels.append("HIGH")
+                reasons.append(f"Logic file overlap ({max_ov} files) with {pr['conflict_peers']} sibling PR(s)")
+                score += 18
+            else:
+                levels.append("MEDIUM")
+                reasons.append(f"Shared file overlap ({max_ov} file) with {pr['conflict_peers']} sibling PR(s)")
+                score += 8
+
+        # Non-contract-test CI failures
+        real_failures = [
+            name for name in pr.get("checks_failed", [])
+            if "contract test consumer" not in name.lower()
+        ]
+        ct_failures = [
+            name for name in pr.get("checks_failed", [])
+            if "contract test consumer" in name.lower()
+        ]
+        if real_failures:
+            levels.append("BLOCKER")
+            reasons.append(f"CI failing: {', '.join(real_failures[:2])}")
+            score += 40
+        elif ct_failures:
+            levels.append("HIGH")
+            reasons.append("Contract test consumer failing (check protobuf pin L1)")
+            score += 18
+
+        lc = pr.get("layer_counts", {})
+        if lc.get("L0", 0) > 0:
+            levels.append("CRITICAL")
+            reasons.append(f"Touches DB migrations/schema ({lc['L0']} file)")
+            score += 35
+        if lc.get("L1", 0) > 0 and pr["repo"] == "protobuf":
+            levels.append("HIGH")
+            reasons.append("Modifies shared protobuf contract")
+            score += 22
+        if lc.get("L2", 0) > 0:
+            levels.append("HIGH")
+            reasons.append(f"Touches authz/infra/config ({lc['L2']} file)")
+            score += 20
+
+        # Pseudo-version protobuf pin
+        unreleased_pins = [
+            svc for svc, v in pr.get("proto_pins", {}).items()
+            if PSEUDO_SHA_RE.search(v)
+        ]
+        if unreleased_pins:
+            levels.append("HIGH")
+            reasons.append(f"Unreleased proto pin in {', '.join(unreleased_pins[:2])} (L1)")
+            score += 15
+
+        if dep_cnt > 0:
+            if dep_cnt >= 3:
+                levels.append("CRITICAL")
+            else:
+                levels.append("HIGH")
+            reasons.append(f"Blocks {dep_cnt} downstream PR(s) in stack")
+            score += min(40, dep_cnt * 10)
+
+        prod_loc = int(pr.get("prod_loc", pr["real_loc"]))
+        if prod_loc >= 1200:
+            levels.append("HIGH")
+            reasons.append(f"Large production diff ({prod_loc} prod LOC)")
+            score += 18
+        elif prod_loc >= 400:
+            levels.append("MEDIUM")
+            reasons.append(f"Medium production diff ({prod_loc} prod LOC)")
+            score += 10
+
+        if not levels:
+            levels.append("LOW" if pr["real_loc"] > 0 else "CLEAN")
+            if not reasons:
+                reasons.append("Leaf PR, clean checks, bounded diff")
+
+        pr["risk_level"] = rk.severity_max(levels)
+        pr["risk_score"] = score
+        pr["risk_reasons"] = reasons
+
+    # Topological sort (Kahn's algorithm) so parents/roots ALWAYS rank before children!
+    in_degree: Dict[str, int] = {pid: len(by_id[pid]["depends_on"]) for pid in by_id}
+
+    def priority_key(pid: str) -> Tuple[int, int, int, int, int]:
+        p = by_id[pid]
+        return (
+            repo_order.get(p["repo"], 99),
+            -int(p["dependents_count"]),
+            rk.SEVERITY_RANK.get(p["risk_level"], 9),
+            -int(p["risk_score"]),
+            int(p["number"]),
+        )
+
+    ready = sorted([pid for pid, deg in in_degree.items() if deg == 0], key=priority_key)
+    ordered_ids: List[str] = []
+    while ready:
+        cur = ready.pop(0)
+        ordered_ids.append(cur)
+        for child in sorted(dependents.get(cur, ()), key=priority_key):
+            in_degree[child] -= 1
+            if in_degree[child] == 0:
+                ready.append(child)
+        ready.sort(key=priority_key)
+
+    # Fallback for any cycle (shouldn't happen in git branches, but keep total)
+    remaining = sorted([pid for pid in by_id if pid not in set(ordered_ids)], key=priority_key)
+    ordered_ids.extend(remaining)
+
+    ranked_prs: List[Dict[str, Any]] = []
+    for idx, pid in enumerate(ordered_ids, start=1):
+        p = dict(by_id[pid])
+        p["review_rank"] = idx
+        ploc = int(p.get("prod_loc", p["real_loc"]))
+        tloc = int(p.get("test_loc", 0))
+        loc_note = f"{ploc} prod LOC" + (f" (+{tloc} test)" if tloc else "")
+        if p["dependents_count"] > 0 and not p["depends_on"]:
+            why = f"Stack root blocking {p['dependents_count']} PR(s) · {loc_note}"
+        elif p["depends_on"]:
+            why = f"Review after {', '.join(p['depends_on'])} · {loc_note}"
+        else:
+            why = f"Standalone {p['repo']} PR · {loc_note}"
+        if p["risk_reasons"]:
+            why += f" · {p['risk_reasons'][0]}"
+        p["review_why"] = why
+        # Trim raw touched_files list to keep board payload compact
+        p["file_count"] = len(p.get("touched_files", [])) or int(p.get("changed_files", 0))
+        p.pop("touched_files", None)
+        p.pop("logic_touched_files", None)
+        ranked_prs.append(p)
+
+    # Summary statistics
+    sev_counts = {s: 0 for s in (*rk.SEVERITY_ORDER, "CLEAN")}
+    total_real = 0
+    total_prod = 0
+    total_test = 0
+    total_gen = 0
+    total_mins = 0.0
+    for p in ranked_prs:
+        sev_counts[p["risk_level"]] = sev_counts.get(p["risk_level"], 0) + 1
+        total_real += int(p["real_loc"])
+        total_prod += int(p.get("prod_loc", p["real_loc"]))
+        total_test += int(p.get("test_loc", 0))
+        total_gen += int(p["generated_loc"])
+        total_mins += float(p["est_minutes"])
+
+    grand_loc = total_real + total_gen
+    saved_pct = round((total_gen / grand_loc) * 100.0, 1) if grand_loc > 0 else 0.0
+
+    brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
+    # Dynamic stack column order: profile repos sorted by stack_order + any additional PR repos
+    configured_order = [
+        str(r["name"])
+        for r in sorted(rules.get("repos") or [], key=lambda x: int(x.get("stack_order", 99)))
+        if isinstance(r, dict) and r.get("name")
+    ]
+    present_repos = list(dict.fromkeys(str(p.get("repo") or "") for p in ranked_prs if p.get("repo")))
+    stack_order = [r for r in configured_order if r in present_repos] + [
+        r for r in present_repos if r not in configured_order
+    ]
+
+    return {
+        "schema": "review-kit.triage.v1",
+        "profile_id": str(rules.get("id") or "default"),
+        "project_brand": brand,
+        "stack_order": stack_order,
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "title": f"{brand.get('name', 'PR')} Triage Radar",
+        "summary": {
+            "total_prs": len(ranked_prs),
+            "severity_counts": sev_counts,
+            "conflict_pairs": sum(1 for c in conflicts if c.get("count", 0) > 0),
+            "total_prod_loc": total_prod,
+            "total_test_loc": total_test,
+            "total_real_loc": total_real,
+            "total_generated_loc": total_gen,
+            "noise_stripped_pct": saved_pct,
+            "est_total_minutes": round(total_mins, 1),
+        },
+        "prs": ranked_prs,
+        "edges": edges,
+        "conflicts": conflicts,
+    }
