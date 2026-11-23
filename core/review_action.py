@@ -290,3 +290,250 @@ def build_action_plan(
         "dismiss_items": dismiss_items,
         "receipt": receipt,
     }
+
+
+def render_fix_handoff_md(plan: Dict[str, Any]) -> str:
+    lines = [
+        f"# Revision Fix Handoff — {plan['review_id']}",
+        "",
+        "Selected findings to address in a revision task / worker steer:",
+        "",
+    ]
+    for it in plan["fix_items"]:
+        lines.append(
+            f"- **[{it['severity']}] {it['id']}** — `{it['repo']}` `{it['file']}:{it['line']}`"
+        )
+        lines.append(f"  - Issue: {it['title']}")
+        lines.append(f"  - Action: {it['instruction']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_followups_md(plan: Dict[str, Any]) -> str:
+    lines = [
+        f"# Follow-up Ticket Drafts — {plan['review_id']}",
+        "",
+    ]
+    for it in plan["followup_items"]:
+        lines.append(
+            f"- **[{it['severity']}] {it['id']}** (`{it['repo']}` · `{it['file']}`): {it['title']}"
+        )
+        if it["note"]:
+            lines.append(f"  - Note: {it['note']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_peer_review_summary_md(
+    review_data: Dict[str, Any],
+    plan: Dict[str, Any],
+    *,
+    comment_lang: str = "en",
+) -> str:
+    """Render a constructive, ready-to-review summary of inline peer comments (Pending Draft)."""
+    tb = review_data.get("ticket_brief") or {}
+    verdict = review_data.get("verdict") or {}
+    findings_by_id = {f["id"]: f for f in review_data.get("findings", []) if isinstance(f, dict) and f.get("id")}
+    header_title = (
+        f"# ピアレビュー下書きサマリー — {plan['review_id']}"
+        if comment_lang == "ja"
+        else f"# Peer PR Review Draft Summary — {plan['review_id']}"
+    )
+    lines = [
+        header_title,
+        "",
+        f"- **PR Author:** `@{tb.get('pr_author', 'author')}` · **Verdict:** `{verdict.get('status', '')}`",
+        f"- **Comment Language:** `{comment_lang}` · **Delivery:** GitHub Pending Draft Review (not auto-published)",
+        "",
+    ]
+    blocking_lines: List[str] = []
+    question_lines: List[str] = []
+    suggestion_lines: List[str] = []
+
+    for dr in plan.get("draft_reviews", []):
+        pr_lbl = f"{dr['repo']}#{dr['number']}"
+        for c in dr["payload"].get("comments", []):
+            fid = c.get("_finding_id", "")
+            f = findings_by_id.get(fid, {})
+            sev = str(f.get("severity") or "MEDIUM")
+            kind = c.get("_kind", "comment")
+            entry = f"- **[{sev}] `{pr_lbl}` `{c['path']}:{c['line']}`**: {c['body']}"
+            if kind == "question":
+                question_lines.append(entry)
+            elif sev in ("BLOCKER", "CRITICAL"):
+                blocking_lines.append(entry)
+            else:
+                suggestion_lines.append(entry)
+        for bn in dr.get("_body_notes", []):
+            fid = bn.get("_finding_id", "")
+            f = findings_by_id.get(fid, {})
+            sev = str(f.get("severity") or "MEDIUM")
+            kind = bn.get("_kind", "comment")
+            entry = f"- **[{sev}] `{pr_lbl}` (review body)**: {bn.get('text', '').lstrip('- ')}"
+            if kind == "question":
+                question_lines.append(entry)
+            elif sev in ("BLOCKER", "CRITICAL"):
+                blocking_lines.append(entry)
+            else:
+                suggestion_lines.append(entry)
+
+    if blocking_lines:
+        lines.extend(["## Must-Fix / Blocking", "", *blocking_lines, ""])
+    if question_lines:
+        lines.extend(["## Questions for Author", "", *question_lines, ""])
+    if suggestion_lines:
+        lines.extend(["## Suggestions & Notes", "", *suggestion_lines, ""])
+    if not (blocking_lines or question_lines or suggestion_lines):
+        lines.extend(["No inline review comments staged.", ""])
+    return "\n".join(lines)
+
+
+def submit_draft_pending_review(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Create a GitHub PENDING (DRAFT) review via gh-axi api.
+
+    Guarantees `event` is NOT present so no comment is published publicly
+    until the reviewer manually clicks Submit Review on GitHub.
+    """
+    payload: Dict[str, Any] = {
+        "comments": [
+            {
+                "path": c["path"],
+                "line": c["line"],
+                "side": c.get("side", "RIGHT"),
+                "body": c["body"],
+            }
+            for c in entry["payload"]["comments"]
+        ]
+    }
+    if entry["payload"].get("body"):
+        payload["body"] = entry["payload"]["body"]
+    if entry["payload"].get("commit_id"):
+        payload["commit_id"] = entry["payload"]["commit_id"]
+    if "event" in payload:
+        raise rk.ReviewKitError("safety invariant violated: pending draft review must not set event")
+
+    endpoint = f"/repos/{entry['owner']}/{entry['repo']}/pulls/{entry['number']}/reviews"
+    try:
+        resp = rk.gh_api_json(
+            endpoint,
+            "{id, state, html_url}",
+            method="POST",
+            input_obj=payload,
+        )
+    except rk.ReviewKitError as exc:
+        msg = str(exc)
+        if "422" in msg and "pending review" in msg.lower():
+            raise rk.ReviewKitError(
+                f"GitHub allows only one PENDING review per user on {entry['owner']}/{entry['repo']}#{entry['number']}. "
+                "Submit or delete your existing pending review on GitHub first, then retry `--apply-draft-review` "
+                "(your local draft preview JSON has been preserved)."
+            ) from exc
+        raise
+    return resp if isinstance(resp, dict) else {"raw": resp}
+
+
+def update_rule_metrics(
+    review_data: Dict[str, Any],
+    decisions_data: Dict[str, Any],
+    *,
+    feedback_dir: Path,
+    rules: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Update Google-Tricorder-style Rule Health Telemetry in `feedback/metrics.json`."""
+    thresholds = (rules or {}).get("quality_thresholds", {})
+    noisy_rate = float(thresholds.get("noisy_rule_dismiss_rate", 0.35))
+    min_samples = int(thresholds.get("noisy_rule_min_samples", 3))
+
+    feedback_dir.mkdir(parents=True, exist_ok=True)
+    metrics_path = feedback_dir / "metrics.json"
+    if metrics_path.is_file():
+        try:
+            metrics = json.loads(metrics_path.read_text(encoding="utf-8"))
+        except Exception:
+            metrics = {}
+    else:
+        metrics = {}
+
+    by_rule: Dict[str, Dict[str, Any]] = dict(metrics.get("by_rule", {}))
+    by_category: Dict[str, Dict[str, Any]] = dict(metrics.get("by_category", {}))
+    recorded_reviews: List[str] = list(metrics.get("recorded_reviews", []))
+
+    review_id = str(decisions_data.get("review_id") or review_data.get("review_id") or "").strip()
+    if review_id and review_id in recorded_reviews:
+        return {
+            "metrics_path": str(metrics_path),
+            "noisy_rules": list(metrics.get("noisy_rules", [])),
+            "already_recorded": True,
+        }
+    if review_id:
+        recorded_reviews.append(review_id)
+        recorded_reviews = recorded_reviews[-2000:]
+
+    findings_by_id = {f["id"]: f for f in review_data.get("findings", []) if isinstance(f, dict) and f.get("id")}
+    decisions_by_id = {
+        str(it.get("id", "")).strip(): str(it.get("disposition", "none")).strip()
+        for it in decisions_data.get("items", [])
+        if isinstance(it, dict) and it.get("id")
+    }
+
+    def bump(store: Dict[str, Dict[str, Any]], key: str, field: str) -> None:
+        rec = store.setdefault(key, {"shown": 0, "accepted": 0, "dismissed": 0})
+        rec[field] = int(rec.get(field, 0)) + 1
+
+    for fid, f in findings_by_id.items():
+        rid = str(f.get("rule_id") or f.get("pass_name") or "UNKNOWN")
+        cat = rk.infer_finding_category(f)
+        bump(by_rule, rid, "shown")
+        bump(by_category, cat, "shown")
+        disp = decisions_by_id.get(fid, "none")
+        if disp in ("comment", "question", "fix", "followup"):
+            bump(by_rule, rid, "accepted")
+            bump(by_category, cat, "accepted")
+        elif disp == "dismiss":
+            bump(by_rule, rid, "dismissed")
+            bump(by_category, cat, "dismissed")
+
+    noisy_rules: List[Dict[str, Any]] = []
+    for rid, rec in by_rule.items():
+        decided = int(rec.get("accepted", 0)) + int(rec.get("dismissed", 0))
+        rate = round(int(rec.get("dismissed", 0)) / decided, 3) if decided > 0 else 0.0
+        rec["decided"] = decided
+        rec["dismiss_rate"] = rate
+        if decided >= min_samples and rate >= noisy_rate:
+            rec["health_status"] = "noisy"
+            noisy_rules.append({"rule_id": rid, "dismiss_rate": rate, "decided": decided})
+        elif decided >= 2 and rate >= (noisy_rate * 0.7):
+            rec["health_status"] = "watch"
+        else:
+            rec["health_status"] = "healthy"
+
+    for cat, rec in by_category.items():
+        decided = int(rec.get("accepted", 0)) + int(rec.get("dismissed", 0))
+        rec["decided"] = decided
+        rec["dismiss_rate"] = round(int(rec.get("dismissed", 0)) / decided, 3) if decided > 0 else 0.0
+
+    payload = {
+        "schema": "review-kit.rule-metrics.v1",
+        "updated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "noisy_threshold": {"dismiss_rate": noisy_rate, "min_samples": min_samples},
+        "recorded_reviews": recorded_reviews,
+        "noisy_rules": sorted(noisy_rules, key=lambda x: (-x["dismiss_rate"], x["rule_id"])),
+        "by_rule": dict(sorted(by_rule.items())),
+        "by_category": dict(sorted(by_category.items())),
+    }
+    rk.atomic_write_text(metrics_path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
+    return {"metrics_path": str(metrics_path), "noisy_rules": payload["noisy_rules"]}
+
+
+def load_rule_metrics(feedback_dir: Optional[Path]) -> Dict[str, Any]:
+    """Read-only loader for Tricorder `feedback/metrics.json` (returns empty dict if absent)."""
+    if not feedback_dir:
+        return {}
+    mpath = feedback_dir / "metrics.json"
+    if not mpath.is_file():
+        return {}
+    try:
+        data = json.loads(mpath.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except Exception:
+        return {}
