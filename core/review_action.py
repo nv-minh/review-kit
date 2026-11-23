@@ -537,3 +537,270 @@ def load_rule_metrics(feedback_dir: Optional[Path]) -> Dict[str, Any]:
         return data if isinstance(data, dict) else {}
     except Exception:
         return {}
+
+
+def summarize_rule_health(
+    metrics: Dict[str, Any],
+    profile: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Build a structured Rule Health Dashboard + concrete tuning hints from `metrics.json`."""
+    by_rule = metrics.get("by_rule") if isinstance(metrics.get("by_rule"), dict) else {}
+    by_category = metrics.get("by_category") if isinstance(metrics.get("by_category"), dict) else {}
+    custom_rule_ids = {
+        str(r.get("id") or "").upper()
+        for r in ((profile or {}).get("custom_rules") or [])
+        if isinstance(r, dict) and r.get("id")
+    }
+    rows: List[Dict[str, Any]] = []
+    tuning_hints: List[str] = []
+    noisy_count = 0
+    watch_count = 0
+    for rid, rec in sorted(by_rule.items()):
+        if not isinstance(rec, dict):
+            continue
+        shown = int(rec.get("shown") or 0)
+        acc = int(rec.get("accepted") or 0)
+        dis = int(rec.get("dismissed") or 0)
+        decided = int(rec.get("decided") or (acc + dis))
+        rate = float(rec.get("dismiss_rate") or (round(dis / decided, 3) if decided > 0 else 0.0))
+        precision = round(acc / decided, 3) if decided > 0 else None
+        status = str(rec.get("health_status") or "healthy")
+        if status == "noisy":
+            noisy_count += 1
+            origin = "custom_rule in profile.json" if rid.upper() in custom_rule_ids else "built-in / lens rule"
+            tuning_hints.append(
+                f"{rid} ({int(rate * 100)}% dismiss across {decided} decision(s), {origin}): "
+                "narrow file_glob, add exclude_pattern, or lower severity."
+            )
+        elif status == "watch":
+            watch_count += 1
+        rows.append(
+            {
+                "rule_id": rid,
+                "shown": shown,
+                "accepted": acc,
+                "dismissed": dis,
+                "decided": decided,
+                "dismiss_rate": rate,
+                "precision": precision,
+                "health_status": status,
+                "is_custom_rule": rid.upper() in custom_rule_ids,
+            }
+        )
+    rows.sort(key=lambda r: (0 if r["health_status"] == "noisy" else (1 if r["health_status"] == "watch" else 2), -r["dismiss_rate"], r["rule_id"]))
+    return {
+        "recorded_reviews": len(metrics.get("recorded_reviews") or []),
+        "updated_at": str(metrics.get("updated_at") or ""),
+        "noisy_threshold": metrics.get("noisy_threshold") or {},
+        "noisy_count": noisy_count,
+        "watch_count": watch_count,
+        "total_rules": len(rows),
+        "rules": rows,
+        "by_category": by_category,
+        "tuning_hints": tuning_hints,
+    }
+
+
+def execute_plan(
+    plan: Dict[str, Any],
+    *,
+    out_dir: Path,
+    feedback_dir: Path,
+    apply_draft_review: bool = False,
+    apply_local_outputs: bool = True,
+    review_data: Optional[Dict[str, Any]] = None,
+    decisions_data: Optional[Dict[str, Any]] = None,
+    rules: Optional[Dict[str, Any]] = None,
+    comment_lang: str = "en",
+) -> Dict[str, Any]:
+    """Execute safe local artifacts and (only if explicitly enabled) GitHub Pending Draft Reviews."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    receipt_by_id = {r["id"]: r for r in plan["receipt"]}
+    artifacts: Dict[str, str] = {}
+
+    if apply_local_outputs and plan["fix_items"]:
+        p = out_dir / "fix-handoff.md"
+        p.write_text(render_fix_handoff_md(plan), encoding="utf-8")
+        artifacts["fix_handoff"] = str(p)
+        for it in plan["fix_items"]:
+            if it["id"] in receipt_by_id:
+                receipt_by_id[it["id"]]["outcome"] = "written"
+                receipt_by_id[it["id"]]["detail"] = str(p)
+
+    if apply_local_outputs and plan["followup_items"]:
+        p = out_dir / "followups.md"
+        p.write_text(render_followups_md(plan), encoding="utf-8")
+        artifacts["followups"] = str(p)
+        for it in plan["followup_items"]:
+            if it["id"] in receipt_by_id:
+                receipt_by_id[it["id"]]["outcome"] = "written"
+                receipt_by_id[it["id"]]["detail"] = str(p)
+
+    if apply_local_outputs and plan["dismiss_items"]:
+        feedback_dir.mkdir(parents=True, exist_ok=True)
+        jsonl_path = feedback_dir / "dismissed.jsonl"
+        existing_dismiss_keys: Set[Tuple[str, str]] = set()
+        if jsonl_path.is_file():
+            for raw in jsonl_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                if not raw.strip():
+                    continue
+                try:
+                    old = json.loads(raw)
+                    existing_dismiss_keys.add((str(old.get("review_id", "")), str(old.get("finding_id", ""))))
+                except json.JSONDecodeError:
+                    continue
+        for rec in plan["dismiss_items"]:
+            dkey = (str(rec.get("review_id", "")), str(rec.get("finding_id", "")))
+            if dkey not in existing_dismiss_keys:
+                rk.append_jsonl_safe(jsonl_path, rec)
+                existing_dismiss_keys.add(dkey)
+                outcome_str = "recorded"
+            else:
+                outcome_str = "already-recorded"
+            if rec["finding_id"] in receipt_by_id:
+                receipt_by_id[rec["finding_id"]]["outcome"] = outcome_str
+                receipt_by_id[rec["finding_id"]]["detail"] = str(jsonl_path)
+        artifacts["dismissed_jsonl"] = str(jsonl_path)
+
+    draft_results: List[Dict[str, Any]] = []
+    for entry in plan["draft_reviews"]:
+        pr_label = f"{entry['repo']}#{entry['number']}"
+        fids = [c.get("_finding_id", "") for c in entry["payload"]["comments"]] + [
+            bn.get("_finding_id", "") for bn in entry.get("_body_notes", [])
+        ]
+        if apply_draft_review:
+            res = submit_draft_pending_review(entry)
+            draft_results.append({"pr": pr_label, "status": "pending-draft-created", "response": res})
+            for fid in fids:
+                if fid in receipt_by_id:
+                    receipt_by_id[fid]["outcome"] = "github-pending-draft-created"
+                    receipt_by_id[fid]["detail"] = res.get("html_url") or pr_label
+        else:
+            # Write preview JSON locally for inspection
+            if apply_local_outputs:
+                preview_path = out_dir / f"draft-review-{entry['repo']}-{entry['number']}.json"
+                preview_path.write_text(
+                    json.dumps(entry["payload"], ensure_ascii=False, indent=2) + "\n",
+                    encoding="utf-8",
+                )
+                artifacts[f"draft_preview_{pr_label}"] = str(preview_path)
+            draft_results.append(
+                {
+                    "pr": pr_label,
+                    "status": "dry-run-only",
+                    "comment_count": len(fids),
+                }
+            )
+
+    if (
+        apply_local_outputs
+        and review_data is not None
+        and (review_data.get("review_perspective") == "peer" or plan.get("draft_reviews"))
+    ):
+        ps_path = out_dir / "peer-review-summary.md"
+        ps_path.write_text(
+            render_peer_review_summary_md(review_data, plan, comment_lang=comment_lang),
+            encoding="utf-8",
+        )
+        artifacts["peer_review_summary"] = str(ps_path)
+
+    noisy_rules: List[Dict[str, Any]] = []
+    if apply_local_outputs and review_data is not None and decisions_data is not None:
+        mres = update_rule_metrics(
+            review_data,
+            decisions_data,
+            feedback_dir=feedback_dir,
+            rules=rules,
+        )
+        artifacts["rule_metrics"] = mres["metrics_path"]
+        noisy_rules = mres["noisy_rules"]
+
+    return {
+        "review_id": plan["review_id"],
+        "overall_action": plan["overall_action"],
+        "artifacts": artifacts,
+        "draft_reviews": draft_results,
+        "noisy_rules": noisy_rules,
+        "receipt": list(receipt_by_id.values()),
+    }
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Process Review Cockpit decisions safely (dry-run by default)."
+    )
+    ap.add_argument("--review", required=True, help="Path to review-kit.board.v1 JSON")
+    ap.add_argument("--decisions", required=True, help="Path to review-kit.decisions.v1 JSON")
+    ap.add_argument("--out-dir", help="Directory for handoff artifacts (default: next to --decisions)")
+    ap.add_argument("--dry-run", action="store_true", help="Do not write local files or call GitHub API")
+    ap.add_argument(
+        "--apply-draft-review",
+        action="store_true",
+        help="Submit `comment` / `question` items to GitHub as a PENDING (DRAFT) review (never auto-publishes)",
+    )
+    ap.add_argument("--comment-lang", choices=["en", "ja", "vi"], default="en", help="Language tag for peer-review-summary.md (default: en)")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--feedback-dir", help="Directory for dismissed.jsonl & metrics.json (default: profile state dir)")
+    ap.add_argument("--no-audit-log", action="store_true", help="Skip appending to monthly audit ledger")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    review_path = Path(args.review)
+    dec_path = Path(args.decisions)
+    if not review_path.is_file():
+        raise rk.ReviewKitError(f"review JSON not found: {review_path}")
+    if not dec_path.is_file():
+        raise rk.ReviewKitError(f"decisions JSON not found: {dec_path}")
+
+    review_data = json.loads(review_path.read_text(encoding="utf-8"))
+    dec_data = json.loads(dec_path.read_text(encoding="utf-8"))
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or review_data.get("profile_id"),
+        pr_refs=review_data.get("prs") or (),
+    )
+
+    plan = build_action_plan(
+        review_data,
+        dec_data,
+        default_owner=str(rules.get("owner") or ""),
+    )
+
+    if args.dry_run and args.apply_draft_review:
+        raise rk.ReviewKitError("cannot combine --dry-run and --apply-draft-review")
+
+    out_dir = Path(args.out_dir) if args.out_dir else dec_path.parent
+    feedback_dir = Path(args.feedback_dir) if args.feedback_dir else rk.get_profile_state_dir(rules)
+    result = execute_plan(
+        plan,
+        out_dir=out_dir,
+        feedback_dir=feedback_dir,
+        apply_draft_review=args.apply_draft_review,
+        apply_local_outputs=not args.dry_run,
+        review_data=review_data,
+        decisions_data=dec_data,
+        rules=rules,
+        comment_lang=args.comment_lang,
+    )
+    if not args.dry_run and not args.no_audit_log:
+        from core import audit_logger as al
+
+        al.record_action_event(
+            review_data,
+            dec_data,
+            result,
+            profile_id=str(rules.get("id") or review_data.get("profile_id") or "default"),
+        )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
