@@ -1,0 +1,73 @@
+{
+  "schema": "review-kit.profile.v1",
+  "id": "my-project",
+  "extends": "default",
+  "brand": {
+    "name": "My Project",
+    "short": "MP",
+    "ui_lang": "vi",
+    "comment_lang": "en",
+    "default_actor": "End User"
+  },
+  "workspace_root": "~/Workspace/my-project",
+  "owner": "my-org",
+  "repos": [
+    {
+      "name": "backend",
+      "github": "my-org/backend",
+      "local_path": "backend",
+      "stack_order": 1,
+      "role": "backend",
+      "languages": ["go", "sql"],
+      "default_branch": "main"
+    },
+    {
+      "name": "frontend",
+      "github": "my-org/frontend",
+      "local_path": "frontend",
+      "stack_order": 2,
+      "role": "frontend",
+      "languages": ["ts"],
+      "default_branch": "main"
+    }
+  ],
+  "stacks": ["auto"],
+  "ssot": {
+    "always": ["backend/REVIEW.md"],
+    "by_language": {
+      "go": ["backend/docs/go-standards.md"],
+      "ts": ["frontend/docs/fe-conventions.md"]
+    },
+    "local_spec_dirs": ["backend/docs/rfcs"]
+  },
+  "trackers": {
+    "github_issues": { "enabled": true },
+    "atlassian": {
+      "enabled": false,
+      "site": "",
+      "space_key": "",
+      "folders": {}
+    },
+    "figma": {
+      "enabled": true,
+      "files": {},
+      "client_frameworks": "react,nextjs",
+      "client_languages": "typescript,css"
+    }
+  },
+  "custom_rules": [
+    {
+      "id": "PROJ-NO-DEPRECATED-PKG",
+      "severity": "MEDIUM",
+      "category": "QUALITY",
+      "file_glob": "**/*.{ts,tsx}",
+      "pattern": "from ['\"]legacy-pkg['\"]",
+      "exclude_pattern": "^\\s*import\\s+type\\b",
+      "title": "Import from deprecated legacy-pkg",
+      "why": "Project migrated to modern-pkg.",
+      "action": "Replace with modern-pkg import.",
+      "draft_comment": "Could we import from `modern-pkg` instead of the deprecated `legacy-pkg`?"
+    }
+  ],
+  "custom_probes": []
+}
