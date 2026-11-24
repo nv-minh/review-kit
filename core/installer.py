@@ -162,3 +162,168 @@ def expand_targets(raw_targets: str) -> List[str]:
         else:
             raise ValueError(f"unsupported install target {p!r} (expected cli|claude|antigravity|project|all)")
     return out or ["cli", "claude", "antigravity"]
+
+
+def link_targets(
+    targets: Sequence[str],
+    *,
+    apply: bool = False,
+    cli_dir: Path,
+    claude_dir: Path,
+    ag_plugins_dir: Path,
+    project_dir: Optional[Path] = None,
+    kit_root: Path = KIT_ROOT,
+) -> Tuple[int, List[str]]:
+    all_rows: List[Dict[str, str]] = []
+    for t in targets:
+        all_rows.extend(
+            inspect_target(
+                t,
+                cli_dir=cli_dir,
+                claude_dir=claude_dir,
+                ag_plugins_dir=ag_plugins_dir,
+                project_dir=project_dir,
+                kit_root=kit_root,
+            )
+        )
+    conflicts = [r for r in all_rows if r["state"].startswith(("conflict-", "missing-"))]
+    if conflicts:
+        return 2, [f"REFUSED: {r['item']} -> {r['state']} ({r['dst']})" for r in conflicts]
+
+    actions: List[str] = []
+    for r in all_rows:
+        if r["state"] == "linked":
+            actions.append(f"ok (already linked): {r['item']}")
+            continue
+        dst = Path(r["dst"])
+        src = Path(r["src"])
+        if r["item"] == "antigravity:plugin.json":
+            if apply:
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                dst.write_text(src.read_text(encoding="utf-8"), encoding="utf-8")
+                actions.append(f"wrote: {dst}")
+            else:
+                actions.append(f"[dry-run] would write: {dst}")
+            continue
+        if apply:
+            dst.parent.mkdir(parents=True, exist_ok=True)
+            if dst.is_symlink():
+                dst.unlink()
+            dst.symlink_to(src)
+            actions.append(f"linked: {dst} -> {src}")
+        else:
+            actions.append(f"[dry-run] would link: {dst} -> {src}")
+    return 0, actions
+
+
+def unlink_targets(
+    targets: Sequence[str],
+    *,
+    apply: bool = False,
+    cli_dir: Path,
+    claude_dir: Path,
+    ag_plugins_dir: Path,
+    project_dir: Optional[Path] = None,
+    kit_root: Path = KIT_ROOT,
+) -> Tuple[int, List[str]]:
+    skills_root = kit_root / "skills"
+    actions: List[str] = []
+    for t in targets:
+        rows = inspect_target(
+            t,
+            cli_dir=cli_dir,
+            claude_dir=claude_dir,
+            ag_plugins_dir=ag_plugins_dir,
+            project_dir=project_dir,
+            kit_root=kit_root,
+        )
+        for r in rows:
+            dst = Path(r["dst"])
+            if r["item"] == "antigravity:plugin.json":
+                if r["state"] in ("linked", "outdated-manifest"):
+                    if apply:
+                        dst.unlink()
+                        actions.append(f"removed: {dst}")
+                    else:
+                        actions.append(f"[dry-run] would remove: {dst}")
+                continue
+            owned_root = kit_root if r["item"] == "cli:rk" else skills_root
+            if _is_owned_symlink(dst, owned_root):
+                if apply:
+                    dst.unlink()
+                    actions.append(f"unlinked: {dst}")
+                else:
+                    actions.append(f"[dry-run] would unlink: {dst}")
+            elif dst.exists() or dst.is_symlink():
+                actions.append(f"skipped (not owned by review-kit): {dst}")
+            else:
+                actions.append(f"absent: {r['item']}")
+    return 0, actions
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Manage Review Kit v3 CLI, Claude Code, Antigravity Plugin, and project skill links."
+    )
+    ap.add_argument("action", choices=["status", "link", "unlink"])
+    ap.add_argument(
+        "--target",
+        default="all",
+        help="Comma-separated targets: cli, claude, antigravity, project, or all (default: all)",
+    )
+    ap.add_argument("--cli-dir", default=str(_default_cli_dir()), help="CLI bin directory (default: ~/.local/bin)")
+    ap.add_argument("--claude-dir", default=str(_default_claude_dir()), help="Claude config dir (default: ~/.claude)")
+    ap.add_argument(
+        "--antigravity-plugins-dir",
+        default=str(_default_antigravity_plugins_dir()),
+        help="Antigravity plugins dir (default: ~/.gemini/config/plugins)",
+    )
+    ap.add_argument("--project-dir", help="Target project root when --target includes 'project'")
+    ap.add_argument("--apply", action="store_true", help="Apply filesystem changes (default is dry-run)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    targets = expand_targets(args.target)
+    cli_dir = Path(args.cli_dir).expanduser()
+    claude_dir = Path(args.claude_dir).expanduser()
+    ag_dir = Path(args.antigravity_plugins_dir).expanduser()
+    proj_dir = Path(args.project_dir).expanduser() if args.project_dir else None
+
+    if args.action == "status":
+        for t in targets:
+            for r in inspect_target(
+                t, cli_dir=cli_dir, claude_dir=claude_dir, ag_plugins_dir=ag_dir, project_dir=proj_dir
+            ):
+                print(f"{r['item']:30s} {r['state']:24s} {r['dst']}")
+        return 0
+    if args.action == "link":
+        code, lines = link_targets(
+            targets,
+            apply=args.apply,
+            cli_dir=cli_dir,
+            claude_dir=claude_dir,
+            ag_plugins_dir=ag_dir,
+            project_dir=proj_dir,
+        )
+        for ln in lines:
+            print(ln)
+        return code
+    if args.action == "unlink":
+        code, lines = unlink_targets(
+            targets,
+            apply=args.apply,
+            cli_dir=cli_dir,
+            claude_dir=claude_dir,
+            ag_plugins_dir=ag_dir,
+            project_dir=proj_dir,
+        )
+        for ln in lines:
+            print(ln)
+        return code
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
