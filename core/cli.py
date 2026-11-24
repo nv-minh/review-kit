@@ -314,3 +314,164 @@ def _handle_profile_metrics(rest: Sequence[str]) -> int:
         for hint in summary["tuning_hints"]:
             print(f"    - {hint}")
     return 0
+
+
+def _handle_profile_cmd(argv: Sequence[str]) -> int:
+    if not argv or argv[0] in ("-h", "--help"):
+        print(
+            "Usage:\n"
+            "  rk profile <list|show|validate|metrics> [--profile <name|path>] [--pr <ref>] [--json]\n"
+            "  rk profile verify-draft <draft.json> [--workspace <dir>] [--no-dry-run] [--json]\n"
+            "  rk profile apply-draft <draft.json> [--workspace <dir>] [--out <path>|--personal] "
+            "[--refresh] [--accept-rules id1,id2] [--accept-all-proposed] [--apply]"
+        )
+        return 0
+    action = argv[0]
+    rest = list(argv[1:])
+    if action == "verify-draft":
+        return _handle_profile_verify_draft(rest)
+    if action == "apply-draft":
+        return _handle_profile_apply_draft(rest)
+    if action == "metrics":
+        return _handle_profile_metrics(rest)
+    prof_arg: Optional[str] = None
+    pr_refs: List[str] = []
+    i = 0
+    while i < len(rest):
+        if rest[i] == "--profile" and i + 1 < len(rest):
+            prof_arg = rest[i + 1]
+            i += 2
+        elif rest[i] == "--pr" and i + 1 < len(rest):
+            pr_refs.append(rest[i + 1])
+            i += 2
+        else:
+            i += 1
+
+    if action == "list":
+        rows = pl.list_available_profiles()
+        print(f"Profiles ({len(rows)}):")
+        for r in rows:
+            repos_str = ", ".join(r["repos"][:5]) if r["repos"] else "(zero-config / any repo)"
+            print(f"  {r['id']:18s} [{r['scope']:7s}]  brand={r['brand']}  repos={repos_str}")
+            print(f"    path: {r['path']}")
+        return 0
+
+    prof = rk.load_rules(profile=prof_arg, pr_refs=pr_refs)
+    if action == "show":
+        print(json.dumps(prof, ensure_ascii=False, indent=2))
+        return 0
+    if action == "validate":
+        errs = pl.validate_profile(prof)
+        if errs:
+            for e in errs:
+                sys.stderr.write(f"error: {e}\n")
+            return 1
+        meta = prof.get("_meta") or {}
+        edges_n = len((prof.get("topology") or {}).get("edges") or [])
+        convs_n = len(prof.get("coding_conventions") or [])
+        print(
+            f"OK: profile={prof.get('id')} via={meta.get('resolved_via')} "
+            f"source={meta.get('source_path')} repos={len(prof.get('repos') or [])} "
+            f"topology_edges={edges_n} conventions={convs_n} "
+            f"custom_rules={len(prof.get('custom_rules') or [])} "
+            f"custom_probes={len(prof.get('custom_probes') or [])}"
+        )
+        return 0
+
+    sys.stderr.write(
+        f"error: unknown profile subcommand {action!r} "
+        "(expected list|show|validate|metrics|verify-draft|apply-draft)\n"
+    )
+    return 2
+
+
+def _handle_doctor_cmd(argv: Sequence[str]) -> int:
+    from core import audit_logger as al
+    from core import audit_report as ar
+    from core import review_action as ra
+    from core import security_scanner as sec_mod
+
+    prof_arg: Optional[str] = None
+    for i, tok in enumerate(argv):
+        if tok == "--profile" and i + 1 < len(argv):
+            prof_arg = argv[i + 1]
+    prof = rk.load_rules(profile=prof_arg)
+    transports = rk.detect_transports(profile=prof)
+    meta = prof.get("_meta") or {}
+    fdir = rk.get_profile_state_dir(prof)
+    rh = ra.summarize_rule_health(ra.load_rule_metrics(fdir), profile=prof)
+    adir = al.get_audit_dir()
+    audit_months = ar.list_audit_months(adir)
+    report = {
+        "kit_root": str(rk.KIT_ROOT),
+        "state_dir": str(pl.get_state_dir()),
+        "user_profiles_dir": str(pl.get_user_profiles_dir()),
+        "active_profile": {
+            "id": prof.get("id"),
+            "brand": (prof.get("brand") or {}).get("name"),
+            "resolved_via": meta.get("resolved_via"),
+            "source_path": meta.get("source_path"),
+            "workspace_root": str(pl.get_workspace_root(prof) or ""),
+            "topology_edges": len((prof.get("topology") or {}).get("edges") or []),
+            "coding_conventions": len(prof.get("coding_conventions") or []),
+        },
+        "rule_health": {
+            "recorded_reviews": rh["recorded_reviews"],
+            "noisy_rules": rh["noisy_count"],
+            "watch_rules": rh["watch_count"],
+        },
+        "audit_ledger": {
+            "enabled": al.is_audit_enabled(),
+            "dir": str(adir),
+            "months_recorded": len(audit_months),
+            "latest_month": audit_months[-1][0] if audit_months else "",
+        },
+        "profiles": [r["id"] for r in pl.list_available_profiles()],
+        "transports": {
+            k: {"active": v.get("active"), "kind": v.get("kind")}
+            for k, v in transports.items()
+        },
+        "security_scanners": sec_mod.detect_security_scanners(),
+    }
+    print(json.dumps(report, ensure_ascii=False, indent=2))
+    return 0
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = list(sys.argv[1:] if argv is None else argv)
+    if not args or args[0] in ("-h", "--help", "help"):
+        _print_help()
+        return 0
+    cmd = args[0]
+    rest = args[1:]
+    if cmd == "--version":
+        from core import __version__
+        print(f"review-kit {__version__}")
+        return 0
+    if cmd == "profile":
+        try:
+            return _handle_profile_cmd(rest)
+        except rk.ReviewKitError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 1
+    if cmd == "doctor":
+        try:
+            return _handle_doctor_cmd(rest)
+        except rk.ReviewKitError as exc:
+            sys.stderr.write(f"error: {exc}\n")
+            return 1
+    if cmd not in SUBCOMMANDS:
+        sys.stderr.write(f"error: unknown command {cmd!r}. Run `rk --help` for usage.\n")
+        return 2
+
+    mod_name = SUBCOMMANDS[cmd][0]
+    mod = importlib.import_module(mod_name)
+    try:
+        return int(mod.main(rest) or 0)
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
