@@ -146,3 +146,102 @@ def generate_profile_for_path(
     if stacks_cfg:
         profile["stacks_config"] = stacks_cfg
     return profile
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Auto-detect local repo(s), cross-repo topology, and generate a Review Kit profile."
+    )
+    ap.add_argument("path", nargs="?", default=".", help="Path to git repo or multi-repo workspace (default: cwd)")
+    ap.add_argument("--id", help="Profile ID (defaults to repo or folder name)")
+    ap.add_argument("--brand", help="Display brand name for Cockpit UI")
+    ap.add_argument("--ui-lang", choices=["vi", "en"], default="vi", help="UI language (default: vi)")
+    ap.add_argument("--comment-lang", choices=["en", "vi", "ja"], default="en", help="Draft PR comment language (default: en)")
+    ap.add_argument("--atlassian-site", default="", help="Optional Atlassian site domain (e.g. company.atlassian.net)")
+    ap.add_argument(
+        "--personal",
+        action="store_true",
+        help="Write to ~/.config/review-kit/profiles/<id>/profile.json instead of <repo>/.review-kit/profile.json",
+    )
+    ap.add_argument(
+        "--scan-pack",
+        action="store_true",
+        help="Emit compact zero-token `review-kit.onboard-pack.v1` JSON for AI onboarding (`rk-onboard`)",
+    )
+    ap.add_argument(
+        "--refresh",
+        action="store_true",
+        help="Non-destructively refresh repos/topology/ssot in an existing profile while keeping trackers & rules",
+    )
+    ap.add_argument("--out", help="Explicit output path for profile.json (or onboard-pack.json with --scan-pack)")
+    ap.add_argument("--force", action="store_true", help="Overwrite existing profile.json")
+    ap.add_argument("--dry-run", action="store_true", help="Print generated JSON without writing")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    target = Path(args.path).expanduser().resolve()
+
+    if args.scan_pack:
+        pack = ob.build_onboard_pack(target)
+        out_text = json.dumps(pack, ensure_ascii=False, indent=2) + "\n"
+        est_tok = round(len(out_text) / 3.8)
+        if args.out and not args.dry_run:
+            dest = Path(args.out).expanduser()
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_text(out_text, encoding="utf-8")
+            print(
+                f"onboard-pack written: {dest} ({len(out_text):,} B, ~{est_tok:,} tok | "
+                f"repos={pack['repo_count']}, candidate_edges={len(pack['deterministic_candidate_edges'])})"
+            )
+        else:
+            print(out_text)
+        return 0
+
+    profile = generate_profile_for_path(
+        target,
+        profile_id=args.id,
+        brand_name=args.brand,
+        ui_lang=args.ui_lang,
+        comment_lang=args.comment_lang,
+        atlassian_site=args.atlassian_site,
+    )
+
+    if args.out:
+        dest = Path(args.out).expanduser()
+    elif args.personal:
+        dest = pl.get_user_profiles_dir() / profile["id"] / "profile.json"
+    else:
+        dest = target / ".review-kit" / "profile.json"
+
+    if args.refresh and dest.is_file():
+        existing = json.loads(dest.read_text(encoding="utf-8"))
+        profile = ob.apply_profile_draft(profile, existing=existing, refresh=True)
+
+    out_text = json.dumps(profile, ensure_ascii=False, indent=2) + "\n"
+    if args.dry_run:
+        print(out_text)
+        return 0
+
+    if dest.exists() and not (args.force or args.refresh):
+        raise rk.ReviewKitError(
+            f"profile already exists at {dest} (pass --refresh to merge safely or --force to overwrite)"
+        )
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(out_text, encoding="utf-8")
+    edges_n = len((profile.get("topology") or {}).get("edges") or [])
+    print(
+        f"profile {'refreshed' if args.refresh else 'created'}: {dest} "
+        f"(id={profile['id']}, repos={len(profile['repos'])}, topology_edges={edges_n}, "
+        f"owner={profile['owner'] or 'auto'}, ssot={len(profile['ssot']['always'])})"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
