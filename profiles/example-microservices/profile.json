@@ -1,0 +1,268 @@
+{
+  "schema": "review-kit.profile.v1",
+  "id": "example-microservices",
+  "extends": "default",
+  "brand": {
+    "name": "Acme Cloud Platform",
+    "short": "ACME",
+    "ui_lang": "en",
+    "comment_lang": "en",
+    "default_actor": "Platform User / Operator"
+  },
+  "workspace_root": "",
+  "owner": "acme-cloud",
+  "stacks": ["auto"],
+  "stacks_config": {
+    "go": {
+      "max_func_lines": 70,
+      "high_func_lines": 120,
+      "max_nesting": 4,
+      "check_err_wrap": true
+    },
+    "ts_react": {
+      "check_storage": true,
+      "check_hex_colors": true
+    },
+    "proto_grpc": {
+      "proto_module": "github.com/acme-cloud/acme-proto",
+      "proto_repo": "acme-proto"
+    },
+    "graphql": {
+      "client": "urql",
+      "check_user_errors": true,
+      "check_refetch_policy": true
+    }
+  },
+  "consumer_map": {
+    "rpc": ["acme-backend"],
+    "graphql": ["acme-web", "acme-backend"],
+    "table": ["acme-backend", "acme-infra", "acme-analytics"]
+  },
+  "topology": {
+    "discovered_at": "2026-12-16T00:00:00Z",
+    "discovery_mode": "ai-onboard",
+    "edges": [
+      {
+        "from": "acme-backend",
+        "to": "acme-proto",
+        "kind": "proto_module",
+        "mechanism": "Go microservices & BFF pin github.com/acme-cloud/acme-proto in go.mod",
+        "evidence": ["acme-backend/bff/go.mod"],
+        "trigger_layers": ["L1"],
+        "confidence": "proven"
+      },
+      {
+        "from": "acme-web",
+        "to": "acme-backend",
+        "kind": "graphql_client",
+        "mechanism": "Web app consumes BFF GraphQL schema via typed client hooks",
+        "evidence": ["acme-web/package.json", "acme-backend/bff/graphql/schema.graphqls"],
+        "trigger_layers": ["L1", "L5"],
+        "confidence": "proven"
+      },
+      {
+        "from": "acme-infra",
+        "to": "acme-backend",
+        "kind": "deploy_terraform",
+        "mechanism": "Terraform & Helm charts provision DBs, secrets, and service env vars",
+        "evidence": ["acme-infra/environments/prod/main.tf"],
+        "trigger_layers": ["L0", "L2"],
+        "confidence": "proven"
+      },
+      {
+        "from": "acme-analytics",
+        "to": "acme-backend",
+        "kind": "shared_db",
+        "mechanism": "dbt gold views query backend PostgreSQL tables",
+        "evidence": ["acme-analytics/dbt/models/gold/orders.sql"],
+        "trigger_layers": ["L0"],
+        "confidence": "proven"
+      }
+    ]
+  },
+  "ssot": {
+    "always": ["docs/REVIEW.md"],
+    "by_language": {
+      "go": ["docs/go-standards.md"],
+      "sql": ["docs/sql-guidelines.md"],
+      "ts": ["docs/frontend-conventions.md"],
+      "proto": ["docs/api-contracts.md"],
+      "infra": ["docs/infra-topology.md"]
+    },
+    "bot_patterns": "",
+    "external_sources": "",
+    "local_spec_dirs": ["docs/specs"]
+  },
+  "trackers": {
+    "github_issues": { "enabled": true },
+    "atlassian": {
+      "enabled": false,
+      "site": "",
+      "space_key": "",
+      "folders": {},
+      "common_pages": {},
+      "service_erds": {}
+    },
+    "figma": {
+      "enabled": true,
+      "files": {},
+      "client_frameworks": "react,nextjs",
+      "client_languages": "typescript,css"
+    }
+  },
+  "signals": {
+    "ticket_key_pattern": "\\b([A-Z]{2,10}-\\d+)\\b",
+    "screen_id_patterns": [
+      "\\b(SCR[-_]?\\d+(?:[-_]\\d+)*|UI[-_]\\d+(?:[-_]\\d+)*)\\b"
+    ]
+  },
+  "repos": [
+    {
+      "name": "acme-proto",
+      "github": "acme-cloud/acme-proto",
+      "local_path": "acme-proto",
+      "stack_order": 1,
+      "role": "contract",
+      "default_branch": "main"
+    },
+    {
+      "name": "acme-backend",
+      "github": "acme-cloud/acme-backend",
+      "local_path": "acme-backend",
+      "stack_order": 2,
+      "role": "be-bff",
+      "default_branch": "main"
+    },
+    {
+      "name": "acme-web",
+      "github": "acme-cloud/acme-web",
+      "local_path": "acme-web",
+      "stack_order": 3,
+      "role": "fe",
+      "default_branch": "main"
+    },
+    {
+      "name": "acme-infra",
+      "github": "acme-cloud/acme-infra",
+      "local_path": "acme-infra",
+      "stack_order": 4,
+      "role": "infra",
+      "default_branch": "main"
+    }
+  ],
+  "platform_repos": [
+    {
+      "name": "acme-analytics",
+      "local_path": "acme-analytics",
+      "plane": "data",
+      "rule_id": "REV-PLATFORM-ANALYTICS",
+      "watch_dirs": ["dbt/models/gold"],
+      "trigger_layers": ["L0"],
+      "note": "Column drops/renames can break downstream analytics dbt models."
+    },
+    {
+      "name": "acme-infra",
+      "local_path": "acme-infra",
+      "plane": "infra",
+      "rule_id": "REV-PLATFORM-INFRA",
+      "watch_dirs": ["environments/prod"],
+      "trigger_layers": ["L2"],
+      "note": "New secrets or service env vars must be provisioned in acme-infra before rollout."
+    }
+  ],
+  "custom_rules": [
+    {
+      "id": "ACME-FE-I18N-NAV",
+      "mode": "forbid",
+      "track": "quality",
+      "severity": "HIGH",
+      "category": "QUALITY",
+      "pass_name": "Quality & Standards (Acme FE)",
+      "evidence_tier": "T3",
+      "confidence": 94,
+      "repos": ["acme-web"],
+      "file_glob": "**/*.{ts,tsx,js,jsx}",
+      "pattern": "import\\s+\\{([^}]+)\\}\\s+from\\s+['\"]next/(?:link|navigation)['\"]|import\\s+Link\\s+from\\s+['\"]next/link['\"]",
+      "default_capture": "Link",
+      "allow_capture_tokens": ["redirect", "useSearchParams", "notFound"],
+      "title": "Import `{match}` from `next/*` instead of `@/i18n/navigation`",
+      "why": "Importing directly from `next/link` or `next/navigation` bypasses `[locale]/` prefix handling.",
+      "action": "Import from `@/i18n/navigation` instead (except server `redirect()` / `useSearchParams`).",
+      "draft_comment": "Import navigation helpers from `@/i18n/navigation` instead of `next/*` so locale routing stays intact."
+    },
+    {
+      "id": "ACME-FE-DS-BARREL",
+      "mode": "forbid",
+      "track": "quality",
+      "severity": "MEDIUM",
+      "category": "QUALITY",
+      "pass_name": "Quality & Standards (Acme FE)",
+      "evidence_tier": "T3",
+      "confidence": 93,
+      "repos": ["acme-web"],
+      "file_glob": "**/*.{ts,tsx,js,jsx}",
+      "pattern": "from\\s+['\"]@acme/design-system['\"]",
+      "exclude_pattern": "^\\s*import\\s+type\\b|^\\s*import\\s+\\{\\s*(?:type\\s+[A-Za-z0-9_$]+(?:\\s+as\\s+[A-Za-z0-9_$]+)?\\s*,?\\s*)+\\}\\s+from\\b",
+      "title": "Barrel import from `@acme/design-system`",
+      "why": "Per-component subpath imports (`@acme/design-system/Button`) keep bundle sizes lean.",
+      "action": "Switch to per-component subpath imports.",
+      "draft_comment": "Please use per-component imports (e.g. `@acme/design-system/Button`) instead of the root barrel export."
+    },
+    {
+      "id": "ACME-GO-LAYER-BOUNDARY",
+      "mode": "import_boundary",
+      "track": "quality",
+      "severity": "HIGH",
+      "category": "QUALITY",
+      "pass_name": "Architecture Boundaries (Acme Go)",
+      "evidence_tier": "T4",
+      "confidence": 95,
+      "repos": ["acme-backend"],
+      "file_glob": "**/presentation/**/*.go",
+      "forbidden_imports": ["infrastructure/database", "internal/repo"],
+      "title": "Presentation handler imports persistence package `{match}` directly",
+      "why": "Handlers must delegate through application services instead of coupling directly to database repositories.",
+      "action": "Route this call through an application/usecase service method.",
+      "draft_comment": "Presentation handlers should call the application service layer instead of importing `{match}` directly."
+    }
+  ],
+  "coding_conventions": [
+    {
+      "id": "CONV-ACME-GO-BFF-LAYERS",
+      "title": "Thin presentation handler -> application service boundary",
+      "languages": ["go"],
+      "repos": ["acme-backend"],
+      "layers": ["L3", "L5"],
+      "good_pattern": "Keep `presentation/` handlers thin (decode request, verify authz, call `application/` service); keep business logic and DTO mapping inside application/domain layers.",
+      "anti_pattern": "Embedding multi-step orchestration or direct SQL repository queries inside HTTP/GraphQL handlers.",
+      "exemplars": [],
+      "source": "architecture-doc",
+      "severity": "MEDIUM"
+    },
+    {
+      "id": "CONV-ACME-GO-TABLE-TESTS",
+      "title": "Table-driven Go tests with `t.Run` subtests",
+      "languages": ["go"],
+      "repos": ["acme-backend"],
+      "layers": ["L3", "L4", "L5"],
+      "good_pattern": "Write table-driven tests (`tests := []struct{...}`) with `t.Run(tc.name, ...)` covering happy, boundary, and error paths.",
+      "anti_pattern": "Duplicated test functions covering only happy paths.",
+      "exemplars": [],
+      "source": "architecture-doc",
+      "severity": "LOW"
+    },
+    {
+      "id": "CONV-ACME-FE-CONTAINER-SPLIT",
+      "title": "Thin Next.js route wrappers + feature container hooks",
+      "languages": ["ts"],
+      "repos": ["acme-web"],
+      "layers": ["L6"],
+      "good_pattern": "Keep `src/app/[locale]/**/page.tsx` thin and co-locate state/GraphQL hooks inside `src/containers/<feature>/hooks/`.",
+      "anti_pattern": "Putting complex `useState`/`useMutation` logic directly inside `page.tsx`.",
+      "exemplars": [],
+      "source": "architecture-doc",
+      "severity": "MEDIUM"
+    }
+  ],
+  "custom_probes": ["probes.py"]
+}
