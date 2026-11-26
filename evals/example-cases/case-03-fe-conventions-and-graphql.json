@@ -1,0 +1,20 @@
+{
+  "id": "example-03-fe-conventions-and-graphql",
+  "description": "Acme Web PR catches custom i18n nav + design-system barrel rules, GraphQL userErrors + refetch policy, and AI slop comment.",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-web",
+        "number": 310,
+        "id": "acme-web#310",
+        "title": "ACME-410 Billing panel",
+        "sha": "5555666677778888"
+      },
+      "diff": "diff --git a/src/containers/billing/BillingPanel.tsx b/src/containers/billing/BillingPanel.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/src/containers/billing/BillingPanel.tsx\n@@ -0,0 +1,22 @@\n+import Link from 'next/link';\n+import { Button } from '@acme/design-system';\n+\n+// As an AI, I have updated this component for you\n+export function BillingPanel({ refetch }: { refetch: () => void }) {\n+  const [, executePay] = usePayInvoiceMutation();\n+  const handlePay = async () => {\n+    const res = await executePay({ id: '1' });\n+    if (res.error) {\n+      toast.error('failed');\n+      return;\n+    }\n+    refetch();\n+  };\n+  return (\n+    <div>\n+      <Link href=\"/invoices\">Back</Link>\n+      <Button onClick={handlePay}>Pay</Button>\n+    </div>\n+  );\n+}\n"
+    }
+  ],
+  "expected_rules": ["ACME-FE-I18N-NAV", "ACME-FE-DS-BARREL", "QUAL-FE-USER-ERRORS", "QUAL-FE-REFETCH-POLICY", "QUAL-SLOP-COMMENT"],
+  "forbidden_rules": ["FE-UNSAFE-HTML"],
+  "expect_verdict": "NEEDS_CHANGES"
+}
