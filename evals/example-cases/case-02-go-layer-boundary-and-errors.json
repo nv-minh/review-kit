@@ -1,0 +1,20 @@
+{
+  "id": "example-02-go-layer-boundary-and-errors",
+  "description": "Acme Go presentation handler violates import_boundary (`infrastructure/database`) and uses raw `err ==` + `fmt.Errorf(%w)`.",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-backend",
+        "number": 205,
+        "id": "acme-backend#205",
+        "title": "ACME-405 Add invoice handler",
+        "sha": "1111222233334444"
+      },
+      "diff": "diff --git a/bff/src/presentation/invoice_handler.go b/bff/src/presentation/invoice_handler.go\nnew file mode 100644\n--- /dev/null\n+++ b/bff/src/presentation/invoice_handler.go\n@@ -0,0 +1,19 @@\n+package presentation\n+\n+import (\n+\t\"database/sql\"\n+\t\"fmt\"\n+\t\"github.com/acme-cloud/acme-backend/infrastructure/database\"\n+)\n+\n+// GetInvoice fetches an invoice.\n+func GetInvoice(id string) error {\n+\t_, err := database.QueryRow(id)\n+\tif err == sql.ErrNoRows {\n+\t\treturn fmt.Errorf(\"not found: %w\", err)\n+\t}\n+\treturn err\n+}\n"
+    }
+  ],
+  "expected_rules": ["ACME-GO-LAYER-BOUNDARY", "QUAL-GO-ERR-EQ", "REV-ERR-WRAP"],
+  "forbidden_rules": ["ACME-TENANT-AUTHZ"],
+  "expect_verdict": "NEEDS_CHANGES"
+}
