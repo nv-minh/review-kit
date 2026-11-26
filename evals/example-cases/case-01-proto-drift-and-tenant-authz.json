@@ -1,0 +1,31 @@
+{
+  "id": "example-01-proto-drift-and-tenant-authz",
+  "description": "Multi-repo PR with unreleased/stale protobuf pin and missing tenant authz guard in Go handler.",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-proto",
+        "number": 101,
+        "id": "acme-proto#101",
+        "title": "ACME-401 Add ListOrders RPC",
+        "sha": "aaaa1111bbbb2222"
+      },
+      "diff": "diff --git a/orders/v1/orders.proto b/orders/v1/orders.proto\n--- a/orders/v1/orders.proto\n+++ b/orders/v1/orders.proto\n@@ -1,3 +1,6 @@\n service OrderService {\n+  rpc ListOrders(ListOrdersRequest) returns (ListOrdersResponse);\n }\n"
+    },
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-backend",
+        "number": 202,
+        "id": "acme-backend#202",
+        "title": "ACME-401 Implement ListOrders handler",
+        "sha": "cccc3333dddd4444"
+      },
+      "diff": "diff --git a/bff/go.mod b/bff/go.mod\n--- a/bff/go.mod\n+++ b/bff/go.mod\n@@ -3,3 +3,4 @@\n require (\n+\tgithub.com/acme-cloud/acme-proto v0.0.0-20261215000000-999988887777\n )\ndiff --git a/services/orders/handler/list.go b/services/orders/handler/list.go\nnew file mode 100644\n--- /dev/null\n+++ b/services/orders/handler/list.go\n@@ -0,0 +1,11 @@\n+package handler\n+\n+import \"context\"\n+\n+// ListOrders handles listing orders for a tenant.\n+func (h *Handler) ListOrders(ctx context.Context, tenantID string) error {\n+\tif tenantID == \"\" {\n+\t\treturn nil\n+\t}\n+\treturn h.svc.List(ctx, tenantID)\n+}\n"
+    }
+  ],
+  "expected_rules": ["PROTO-PIN-UNRELEASED", "PROTO-PIN-DRIFT", "ACME-TENANT-AUTHZ"],
+  "forbidden_rules": ["RK-STALE-BASE"],
+  "expect_verdict": "NEEDS_CHANGES"
+}
