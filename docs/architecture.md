@@ -1,0 +1,70 @@
+# Architecture Deep Dive
+
+Review Kit v3 separates **portable review infrastructure** from **language/framework conventions** and **project-specific domain rules**, so teams maintain one engine and reuse it across any number of repositories without forking.
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-overview-dark.png">
+    <img src="diagrams/architecture-overview-light.png" alt="Review Kit v3 Architecture Overview" width="880">
+  </picture>
+</p>
+
+## 1. Three-Layer Separation
+
+| Layer | Location | Owned By | Examples |
+|---|---|---|---|
+| **Core Engine** | `core/` | Review Kit (shared) | Diff slicing (`L0`–`L8`), 4-hop discovery, spec compiler, `llm-pack`, 5-gate firewall, Dual Scorecards, Lazy-DOM Cockpit, Pending Draft actions |
+| **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `sql`, `go`, `ts_react`, `proto_grpc`, `graphql`, `python` · `github_issues`, `atlassian_twg`, `figma_mcp`, `local_docs` |
+| **Project Profile** | `<repo>/.review-kit/` or `~/.config/review-kit/profiles/<id>/` | Project / Team | Repo list & `stack_order`, SSOT doc pointers, Confluence/Figma registries, declarative `custom_rules[]`, structural `probes.py` |
+
+## 2. Four-Stage Review Pipeline
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="diagrams/review-pipeline-dark.png">
+    <img src="diagrams/review-pipeline-light.png" alt="4-Stage Token-Engineered Review Pipeline" width="880">
+  </picture>
+</p>
+
+### Stage 0 — Zero-Token Deterministic Preparation (`0` LLM tokens)
+1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Strips `L8` generated artifacts before falling back to full diff download, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
+2. **`rk investigate` (`core/context_investigator.py`):** Runs bounded multi-hop discovery:
+   - **Hop 1a:** Hydrates linked GitHub Issues (`#123`, `Fixes #123`, issue URLs) via `packs/trackers/github_issues.py`.
+   - **Hop 1b:** Hydrates Jira ticket + Parent Epic + linked sibling tickets when Atlassian is enabled or linked.
+   - **Hop 2–3:** Concurrent Confluence CQL / Rovo search and child tree expansion with relevance scoring and link chasing.
+   - **Hop 4:** Multi-transport Figma discovery (budgeted MCP call plans reserving `get_design_context` for top-2 primary nodes, REST API fallback, or local `figma-items-*.json`).
+3. **`rk spec` (`core/spec_ingest.py`):** Normalizes Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira, Confluence, and Figma artifacts into `review-kit.spec.v1` with noise filtering, fenced-code safety, and relevance-tiered requirement caps.
+4. **`rk probe` & `rk quality` (`core/probe_runner.py`):** Auto-activates matching Stack Packs, evaluates profile declarative JSON rules, executes optional `probes.py` structural hooks, runs batched cross-repo `git -C ... grep` consumer tracing, and builds the 4-axis Impact Vector.
+5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with prioritized `L0–L6` prod diffs, `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
+
+### Stage 1 & 2 — Adaptive Clean-Context Lenses
+Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
+- **`quick` tier** (`prod_loc < 150`, single repo, no `L0`/`L2`/spec/probe triggers): minimal `rk-brief` (peer) + light `rk-audit`.
+- **`standard` tier** (`150 <= prod_loc < 800` or spec present): parallel `rk-brief` *(absorbs tour polish)*, isolated `rk-biz` *(skipped on `NO_SPEC`)*, combined language-gated `rk-audit+quality`, conditional `rk-impact`.
+- **`deep` tier** (`prod_loc >= 800`, multi-repo/PR, or `L0`/`L2`/critical probe hits): full separation across all 5 lenses.
+
+### Stage 3 — Adversarial Verification Firewall & Dual Scorecards
+1. **`rk-judge`:** Runs in a fresh, isolated context on qualifying `HIGH+` (standard) or `MEDIUM+` (deep) candidates, issuing `KEEP`, `DROP`, or `DOWNGRADE` verdicts backed by exact code/spec proof.
+2. **`rk verify` (`core/findings_verifier.py`):** Enforces 5 deterministic gates:
+   - **Gate 1 — Diff & Line Grounding:** Drops hallucinated file paths; downgrades lines outside the diff.
+   - **Gate 2 — Generated & Linter Exclusion:** Suppresses `L8` and formatter-owned nitpicks (`gofmt`, `Prettier`, etc.).
+   - **Gate 3 — Historical Dismissal Suppression:** Auto-suppresses repeated dismissed fingerprints while strictly protecting `BLOCKER`, `SECURITY`, `BIZ`, and profile-protected rule prefixes.
+   - **Gate 4 — Judge Integration & Root-Cause Deduplication:** Merges Judge verdicts and deduplicates overlapping findings within a 5-line sliding window while preserving distinct `BIZ` requirements.
+   - **Gate 5 — Dual Scorecards & Verdict:** Independently grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)**, plus baseline-or-merged `ticket_brief`.
+
+### Stage 4 — Interactive Cockpit & Safe Draft Actions
+1. **`rk render` (`core/render_board.py`):** Fail-closed schema validation, magic-byte & path-root verified Figma thumbnail inlining, XSS URL/data-URI guards, and Lazy `<details>` diff DOM rendering.
+2. **`rk action` (`core/review_action.py`):** Processes reviewer decisions (`comment`, `question`, `fix`, `followup`, `dismiss`) into local handoff artifacts, idempotent Tricorder rule health metrics (`metrics.json`), and **strictly Pending/Draft** GitHub PR reviews (never sets `event`, with an HTTP 422 guard routing out-of-diff comments to the review top-level body).
+
+## 3. Token Economy & Performance
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="diagrams/token-economy-dark.png">
+    <img src="diagrams/token-economy-light.png" alt="Token Economy and Lazy DOM Compression" width="880">
+  </picture>
+</p>
+
+## 4. Data Contracts
+
+All JSON schemas are versioned under `review-kit.*.v1` with backward-compatible aliases for `mint-*.v1`. See [schemas/contracts.md](../schemas/contracts.md).
