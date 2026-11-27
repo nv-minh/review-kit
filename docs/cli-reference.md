@@ -1,0 +1,42 @@
+# CLI Reference (`rk`)
+
+All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk` or `python3 bin/rk`).
+
+## Command Matrix
+
+| Command | Purpose | Key Flags |
+|---|---|---|
+| `rk doctor` | Inspect Python runtime, state/profile paths, active profile, rule health telemetry, security scanners & transports | `--profile <name\|path>` |
+| `rk profile list\|show\|validate\|metrics\|verify-draft\|apply-draft` | Inspect/validate profiles, view Tricorder rule health metrics, or verify & safely apply/refresh AI onboarding drafts | `--profile`, `--pr`, `--workspace`, `--no-dry-run`, `--json`, `--out`, `--personal`, `--refresh`, `--accept-rules`, `--apply` |
+| `rk init [path]` | Auto-scan a local git repo or multi-repo workspace to generate/refresh `profile.json` or emit `onboard-pack.json` (with `style_signals` + exemplars) | `--scan-pack`, `--refresh`, `--personal`, `--id`, `--brand`, `--ui-lang`, `--comment-lang`, `--atlassian-site`, `--dry-run`, `--force`, `--out` |
+| `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
+| `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--check-conflicts`, `--profile`, `--out` |
+| `rk slice` | Slice PR(s), read-only local git range/staged diff, or unified diff into `L0`–`L8`, Guided Reading Tour, and optional Round 2+ Delta context | `--prs <url...>`, `--local-diff <file>`, `--git-range <rev1..rev2>`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--perspective`, `--profile`, `--out` |
+| `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
+| `rk spec` | Compile Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira/Confluence/Figma into `review-kit.spec.v1` | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
+| `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
+| `rk quality <slice.json>` | Run zero-token code quality, 4-mode declarative rules & cross-language AI-slop probes | `--profile`, `--workspace`, `--out` |
+| `rk security` | Run diff-scoped OSV.dev SCA, optional external scanners (`semgrep`/`gitleaks`/`trivy`/`osv-scanner`/`gosec`/`bandit`/`zizmor`), and universal SARIF 2.1.0 ingestion | `--slice`, `--sarif <file>`, `--scanners`, `--sca`, `--offline`, `--include-unchanged-sarif`, `--timeout`, `--profile`, `--out` |
+| `rk pack` | Compile compact, token-budgeted `review-kit.llm-pack.v1` JSON (Delta-prioritized + `security_surface` + filtered `project_conventions[]`) | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--investigation`, `--max-prod-lines`, `--max-total-lines`, `--profile`, `--out` |
+| `rk verify` | Execute the 5-gate Verification Firewall, cross-scanner CWE dedup, Tricorder rule-health tagging, Round 2+ Delta reconciliation & Dual-Scorecard assembly | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--brief`, `--brief-md`, `--since-run`, `--metrics`, `--fail-on`, `--lens`, `--judge`, `--tier`, `--out` |
+| `rk render <board.json>` | Validate board JSON and render interactive HTML Cockpit/Triage, Markdown, or SARIF 2.1.0 | `--format html\|markdown\|sarif`, `--out <path>`, `--open`, `--reopen`, `--fail-on`, `--profile` |
+| `rk export <board.json>` | Export a verified review board to GitHub-Flavored Markdown or SARIF 2.1.0 with optional CI exit-code gate | `--format markdown\|sarif`, `--prefix-repo`, `--out <path>`, `--fail-on none\|blocker\|critical\|high\|medium\|low` |
+| `rk action` | Convert submitted `review-kit.decisions.v1` into handoff docs, rule metrics & safe GitHub Pending Draft reviews | `--review`, `--decisions`, `--out-dir`, `--dry-run`, `--apply-draft-review`, `--comment-lang`, `--no-audit-log`, `--profile` |
+| `rk audit summary\|export\|note\|status` | Audit monthly review volume, token efficiency, rule precision/noise, firewall health, missed-bug notes & action plan | `--month YYYY-MM`, `--last <N>`, `--all`, `--profile`, `--format text\|markdown\|json\|html`, `--out`, `--open`, `--redact-titles`, `--kind`, `--text` |
+| `rk eval` | Run golden regression eval suite with Precision / Recall / F1 / F2 / FPR scoring | `--profile`, `--cases <dir>`, `--strict`, `--min-precision`, `--min-recall`, `--out` |
+| `rk clean` | Prune old run directories under `$REVIEW_KIT_STATE_DIR/runs` (dry-run by default) | `--runs-dir`, `--keep N`, `--protect <name>`, `--apply` |
+| `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
+
+## Environment Variables
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `REVIEW_KIT_PROFILE` | *(unset)* | Override default profile name or path |
+| `REVIEW_KIT_STATE_DIR` | `~/.local/state/review-kit` | Runs, boards, bare git cache, and per-profile `dismissed.jsonl` / `metrics.json` |
+| `REVIEW_KIT_PROFILES_DIR` | `~/.config/review-kit/profiles` | Personal project profiles directory |
+| `REVIEW_KIT_BOARD_DIR` | `$REVIEW_KIT_STATE_DIR/boards` | Default HTML output directory for `rk render` |
+| `REVIEW_KIT_WORKSPACE` | *(profile `workspace_root`)* | Override local workspace root for read-only repo greps & SSOT docs |
+| `REVIEW_KIT_GH_TRANSPORT` | `auto` | Force `axi` (`gh-axi`) or `cli` (`gh`) for GitHub API calls |
+| `REVIEW_KIT_AUDIT_LOG` | `1` | Set to `0`/`false`/`off` to disable local append-only monthly audit logging |
+| `REVIEW_KIT_AUDIT_DIR` | `$REVIEW_KIT_STATE_DIR/audit` | Override directory storing `events-YYYY-MM.jsonl` monthly ledgers |
+| `FIGMA_ACCESS_TOKEN` | *(unset)* | Optional headless REST API fallback when Figma MCP is unavailable |
