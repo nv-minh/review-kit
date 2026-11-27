@@ -1,0 +1,82 @@
+{
+  "id": "example-05-biz-spec-and-judge-firewall",
+  "description": "End-to-end BIZ spec accuracy + Judge firewall (DROP hallucinated FP, KEEP verified BIZ drift, compute Dual Scorecards).",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-backend",
+        "number": 212,
+        "id": "acme-backend#212",
+        "title": "ACME-412 Export invoices CSV",
+        "sha": "7777888899990000"
+      },
+      "diff": "diff --git a/services/billing/domain/export.go b/services/billing/domain/export.go\nnew file mode 100644\n--- /dev/null\n+++ b/services/billing/domain/export.go\n@@ -0,0 +1,11 @@\n+package domain\n+\n+// MaxExportRows caps CSV export rows.\n+const MaxExportRows = 500\n+\n+// ValidateExportLimit enforces row cap.\n+func ValidateExportLimit(n int) bool {\n+\treturn n > 0 && n <= MaxExportRows\n+}\n"
+    }
+  ],
+  "spec_markdown": "# ACME-412 Export Spec\n\n## Requirements\n- MUST allow exporting up to 1000 rows per CSV request.\n",
+  "lens_outputs": [
+    {
+      "schema": "review-kit.lens.v1",
+      "lens": "rk-biz",
+      "findings": [
+        {
+          "id": "BIZ-01",
+          "rule_id": "BIZ-SPEC-DRIFT",
+          "category": "BIZ",
+          "severity": "CRITICAL",
+          "pass_name": "Business Accuracy",
+          "evidence_tier": "T4",
+          "confidence": 96,
+          "verification_status": "PROVEN",
+          "repo": "acme-backend",
+          "file": "services/billing/domain/export.go",
+          "line": 4,
+          "req_ids": ["REQ-001"],
+          "title": "MaxExportRows is 500 instead of spec-required 1000",
+          "why": "REQ-001 requires allowing up to 1000 rows, but constant is set to 500.",
+          "action": "Update MaxExportRows to 1000.",
+          "draft_comment": "Per REQ-001, should `MaxExportRows` be `1000` instead of `500`?"
+        },
+        {
+          "id": "FP-01",
+          "rule_id": "LLM-FALSE-ALARM",
+          "category": "QUALITY",
+          "severity": "HIGH",
+          "pass_name": "Audit",
+          "evidence_tier": "T2",
+          "confidence": 72,
+          "repo": "acme-backend",
+          "file": "services/billing/domain/export.go",
+          "line": 7,
+          "title": "Hallucinated overflow",
+          "why": "Disproved by judge",
+          "action": "None"
+        }
+      ],
+      "spec_coverage": [
+        {
+          "req_id": "REQ-001",
+          "category": "business_rule",
+          "requirement": "Max export limit is 1000 rows",
+          "source_ref": "spec.md",
+          "status": "DRIFT",
+          "code_evidence": "export.go:4 sets 500",
+          "test_evidence": "—",
+          "finding_ids": ["BIZ-01"]
+        }
+      ]
+    }
+  ],
+  "judge_data": {
+    "schema": "review-kit.judge.v1",
+    "verdicts": [
+      {"finding_id": "BIZ-01", "decision": "KEEP", "confidence": 96, "verification_status": "PROVEN", "challenge_note": "Confirmed against REQ-001."},
+      {"finding_id": "FP-01", "decision": "DROP", "confidence": 20, "verification_status": "DROPPED", "drop_reason": "disproved_by_judge", "challenge_note": "No overflow possible."}
+    ]
+  },
+  "expected_rules": ["BIZ-SPEC-DRIFT"],
+  "forbidden_rules": ["LLM-FALSE-ALARM"],
+  "expect_verdict": "NEEDS_CHANGES",
+  "expect_min_suppressed": 1
+}
