@@ -1,0 +1,40 @@
+{
+  "id": "example-04-clean-fp-gauntlet",
+  "description": "Clean multi-repo PR obeying Acme Go/FE/GraphQL conventions must emit zero findings.",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-backend",
+        "number": 209,
+        "id": "acme-backend#209",
+        "title": "ACME-409 Clean handler",
+        "sha": "9999000011112222"
+      },
+      "diff": "diff --git a/bff/src/presentation/order_handler.go b/bff/src/presentation/order_handler.go\nnew file mode 100644\n--- /dev/null\n+++ b/bff/src/presentation/order_handler.go\n@@ -0,0 +1,20 @@\n+package presentation\n+\n+import (\n+\t\"context\"\n+\t\"errors\"\n+\t\"github.com/acme-cloud/acme-backend/bff/src/application\"\n+)\n+\n+// GetOrder validates tenant access and delegates to application layer.\n+func (h *Handler) GetOrder(ctx context.Context, tenantID string, orderID string) error {\n+\tif err := h.authz.VerifyTenantAccess(ctx, tenantID); err != nil {\n+\t\treturn err\n+\t}\n+\tif err := h.app.GetOrder(ctx, orderID); err != nil {\n+\t\tif errors.Is(err, application.ErrNotFound) {\n+\t\t\treturn application.ErrNotFound\n+\t\t}\n+\t\treturn err\n+\t}\n+\treturn nil\n+}\n"
+    },
+    {
+      "meta": {
+        "owner": "acme-cloud",
+        "repo": "acme-web",
+        "number": 315,
+        "id": "acme-web#315",
+        "title": "ACME-409 Clean FE component",
+        "sha": "3333444455556666"
+      },
+      "diff": "diff --git a/src/containers/orders/OrderView.tsx b/src/containers/orders/OrderView.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/src/containers/orders/OrderView.tsx\n@@ -0,0 +1,19 @@\n+import type { ButtonProps } from '@acme/design-system';\n+import { Link } from '@/i18n/navigation';\n+import { Button } from '@acme/design-system/Button';\n+\n+export function OrderView({ reexecute }: { reexecute: (opts: { requestPolicy: string }) => void }) {\n+  const [, executeCancel] = useCancelOrderMutation();\n+  const onCancel = async () => {\n+    const res = await executeCancel({ id: '1' });\n+    if (res.error || res.data?.cancelOrder?.userErrors?.length) {\n+      toast.error('failed');\n+      return;\n+    }\n+    reexecute({ requestPolicy: 'network-only' });\n+  };\n+  const props: Partial<ButtonProps> = { onClick: onCancel };\n+  return <><Link href=\"/orders\">Orders</Link><Button {...props}>Cancel</Button></>;\n+}\n"
+    }
+  ],
+  "expected_rules": [],
+  "forbidden_rules": [
+    "ACME-TENANT-AUTHZ",
+    "ACME-GO-LAYER-BOUNDARY",
+    "ACME-FE-I18N-NAV",
+    "ACME-FE-DS-BARREL",
+    "QUAL-GO-ERR-EQ",
+    "QUAL-FE-USER-ERRORS",
+    "QUAL-FE-REFETCH-POLICY",
+    "QUAL-SLOP-COMMENT"
+  ],
+  "expect_verdict": "LOOKS_GOOD"
+}
