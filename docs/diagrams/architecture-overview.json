@@ -1,0 +1,128 @@
+{
+  "title": "Review Kit v3 — Portable Multi-Project Architecture",
+  "strategy": "architecture",
+  "caption": "One zero-dependency core engine serves every repository without forking: PRs auto-match a 5-level profile cascade, run one-shot rk prepare with 4-mode rules & golden conventions, and share 12 skills across CLI, Claude Code, Antigravity, and Codex.",
+  "style": "polished",
+  "palette": "ocean",
+  "colorMode": "cloud",
+  "surface": "gradient",
+  "elevation": 1,
+  "canvasBg": "dot-grid",
+  "target": "wide",
+  "header": {
+    "title": "Review Kit v3.2 — Engine + Stack Packs + Golden Patterns",
+    "subtitle": "Zero-fork reuse across any repo · Cross-repo topology & house conventions · 12 multi-harness skills (rk-*)",
+    "badge": "v3.2 · Portable",
+    "color": "cyan"
+  },
+  "footer": {
+    "text": "Python 3.9+ stdlib only · Strictly read-only (git -C) · Pending/Draft reviews · Markdown & SARIF 2.1.0",
+    "right": "review-kit v3.2"
+  },
+  "elements": [
+    { "t": "badge", "id": "b1", "x": 16, "y": 14, "n": 1, "color": "cyan" },
+    { "t": "text", "x": 52, "y": 16, "text": "Surfaces & Harnesses", "size": 16, "color": "ink" },
+    {
+      "t": "node", "id": "cli", "preset": "cli", "variant": "card",
+      "x": 16, "y": 54, "w": 248,
+      "text": "rk CLI", "sub": "~/.local/bin/rk",
+      "statusDot": "healthy", "tech": ["Zero Deps", "Py 3.9+"]
+    },
+    {
+      "t": "node", "id": "claude", "preset": "claude", "variant": "card",
+      "x": 16, "y": 196, "w": 248,
+      "text": "Claude Code", "sub": "~/.claude/skills/rk-*",
+      "statusDot": "healthy", "tech": ["12 Skills", "rk-onboard"]
+    },
+    {
+      "t": "node", "id": "agy", "preset": "gemini", "variant": "card",
+      "x": 16, "y": 338, "w": 248,
+      "text": "Antigravity Plugin", "sub": "~/.gemini/.../review-kit",
+      "statusDot": "healthy", "tech": ["plugin.json", "MCP"]
+    },
+    {
+      "t": "node", "id": "codex", "preset": "git", "variant": "card",
+      "x": 16, "y": 480, "w": 248,
+      "text": "Codex / Project", "sub": "<repo>/.agents/skills/",
+      "tech": ["install.py"]
+    },
+
+    { "t": "badge", "id": "b2", "x": 360, "y": 14, "n": 2, "color": "indigo" },
+    { "t": "text", "x": 396, "y": 16, "text": "Portable Core Engine (review-kit)", "size": 16, "color": "ink" },
+    {
+      "t": "node", "id": "resolver", "preset": "filter", "variant": "card",
+      "x": 360, "y": 54, "w": 446,
+      "text": "5-Level Profile Auto-Resolver",
+      "sub": "1.--profile -> 2.$ENV -> 3..review-kit/ -> 4.PR match -> 5.default",
+      "color": "indigo", "fill": "indigo",
+      "ribbon": "AUTO-MATCH", "statusDot": "healthy"
+    },
+    {
+      "t": "node", "id": "engine", "preset": "ai-agent", "variant": "card",
+      "x": 360, "y": 204, "w": 446,
+      "text": "Core Review Engine (core/)",
+      "sub": "Prepare · Delta · Onboard · Probes · llm-pack · Firewall · Export",
+      "color": "cyan", "fill": "cyan", "glow": "cyan",
+      "ribbon": "STDLIB ONLY", "statusDot": "healthy",
+      "metrics": [["Core Modules", "21"], ["Token Cut", "-96.5%"], ["Eval F1", "100%"]],
+      "tech": ["4 Rule Modes", "Golden Patterns"]
+    },
+    {
+      "t": "node", "id": "stacks", "preset": "pipeline", "variant": "card",
+      "x": 360, "y": 462, "w": 215,
+      "text": "Stack Packs (7)",
+      "sub": "Auto by file ext + JSON rules",
+      "color": "emerald", "fill": "emerald",
+      "tech": ["Go", "TS/React", "SQL", "Python", "Proto", "GQL"]
+    },
+    {
+      "t": "node", "id": "trackers", "preset": "mcp-server", "variant": "card",
+      "x": 591, "y": 462, "w": 215,
+      "text": "Tracker Adapters (4)",
+      "sub": "MCP · AXI · CLI fallback",
+      "color": "orange", "fill": "orange",
+      "tech": ["GH Issues", "Atlassian", "Figma", "Local"]
+    },
+
+    { "t": "badge", "id": "b3", "x": 904, "y": 14, "n": 3, "color": "emerald" },
+    { "t": "text", "x": 940, "y": 16, "text": "Profiles & Outputs", "size": 16, "color": "ink" },
+    {
+      "t": "node", "id": "p_default", "preset": "github", "variant": "card",
+      "x": 904, "y": 54, "w": 274,
+      "text": "Zero-Config Default",
+      "sub": "Any GitHub PR URL works",
+      "color": "emerald", "fill": "emerald", "ribbon": "0 MIN"
+    },
+    {
+      "t": "node", "id": "p_repo", "preset": "git", "variant": "card",
+      "x": 904, "y": 158, "w": 274,
+      "text": "In-Repo Team Profile",
+      "sub": ".review-kit/profile.json",
+      "color": "l4", "fill": "l4", "tech": ["rk-onboard", "topology"]
+    },
+    {
+      "t": "node", "id": "p_personal", "preset": "postgres", "variant": "card",
+      "x": 904, "y": 298, "w": 274,
+      "text": "Personal Profiles",
+      "sub": "~/.config/review-kit/profiles/*",
+      "color": "gold", "fill": "gold", "tech": ["extends", "probes.py"]
+    },
+    {
+      "t": "node", "id": "cockpit", "preset": "browser", "variant": "card",
+      "x": 904, "y": 472, "w": 274,
+      "text": "Cockpit, MD & SARIF",
+      "sub": "Topology SVG · Dark · Delta",
+      "color": "cyan", "fill": "cyan", "statusDot": "healthy",
+      "tech": ["Lavish", "SARIF 2.1", "CI Gate"]
+    },
+
+    {"t": "fanin", "from": ["cli", "claude", "agy", "codex"], "to": "engine", "dir": "right", "busStyle": "metro", "edgeKind": "sync", "color": "cyan"},
+
+    {"t": "arrow", "from": "resolver", "to": "engine", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "indigo", "text": "Active Profile"},
+    {"t": "arrow", "from": "stacks", "to": "engine", "fromSide": "top", "toSide": "bottom", "edgeKind": "async", "color": "emerald", "text": "Probes"},
+    {"t": "arrow", "from": "trackers", "to": "engine", "fromSide": "top", "toSide": "bottom", "edgeKind": "async", "color": "orange", "text": "Specs & UI"},
+
+    {"t": "fanin", "from": ["p_default", "p_repo", "p_personal"], "to": "resolver", "dir": "left", "busStyle": "metro", "shift": 10, "edgeKind": "async", "color": "indigo"},
+    {"t": "arrow", "from": "engine", "to": "cockpit", "fromSide": "right", "fromAt": 0.90, "toSide": "left", "route": "spline", "edgeKind": "mtls", "color": "cyan", "labelAt": 0.56, "text": "Board"}
+  ]
+}
