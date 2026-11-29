@@ -1,0 +1,125 @@
+{
+  "title": "Review Kit v3 — 4-Stage Token-Engineered Review & Verification Pipeline",
+  "strategy": "process-flow",
+  "caption": "Every PR runs zero-token Stage 0 slicing, 4-hop spec discovery, and llm-pack compilation before adaptive clean-context lenses, an adversarial Judge + 5-gate firewall, and Pending-Draft-only human actions.",
+  "style": "polished",
+  "palette": "ocean",
+  "colorMode": "cloud",
+  "surface": "gradient",
+  "elevation": 1,
+  "canvasBg": "dot-grid",
+  "target": "wide",
+  "header": {
+    "title": "4-Stage Token-Engineered Review & Adversarial Verification Pipeline",
+    "subtitle": "Deterministic-first Stage 0 (0 LLM tokens) -> Isolated Specialist Lenses -> Judge + 5-Gate Firewall -> Safe Pending Draft",
+    "badge": "4 Stages · Clean Context",
+    "color": "cyan"
+  },
+  "footer": {
+    "text": "GitHub reviews NEVER set `event` (Pending/Draft only) · HTTP 422 guard routes non-diff comments to review body",
+    "right": "Tricorder Feedback Loop"
+  },
+  "elements": [
+    { "t": "badge", "id": "s1", "x": 16, "y": 14, "n": 1, "color": "emerald" },
+    { "t": "text", "x": 52, "y": 16, "text": "Stage 0 · Deterministic (0 tok)", "size": 15, "color": "ink" },
+    {
+      "t": "node", "id": "slice", "preset": "filter", "variant": "card",
+      "x": 16, "y": 50, "w": 236,
+      "text": "rk prepare (1-Shot)", "sub": "PR · --git-range · Delta R2+",
+      "color": "emerald", "fill": "emerald", "ribbon": "PARALLEL"
+    },
+    {
+      "t": "node", "id": "spec", "preset": "mcp-server", "variant": "card",
+      "x": 16, "y": 176, "w": 236,
+      "text": "investigate + spec", "sub": "GH · Jira · Confluence · Figma",
+      "color": "emerald", "fill": "emerald"
+    },
+    {
+      "t": "node", "id": "probe", "preset": "pipeline", "variant": "card",
+      "x": 16, "y": 302, "w": 236,
+      "text": "probe + quality", "sub": "7 Stacks · 4 Rule Modes",
+      "color": "emerald", "fill": "emerald"
+    },
+    {
+      "t": "node", "id": "pack", "preset": "llm-core", "variant": "card",
+      "x": 16, "y": 428, "w": 236,
+      "text": "llm-pack.json", "sub": "Delta-1st · Conventions · L7",
+      "color": "cyan", "fill": "cyan", "glow": "cyan", "ribbon": "-96% TOK"
+    },
+
+    { "t": "badge", "id": "s2", "x": 328, "y": 14, "n": 2, "color": "cyan" },
+    { "t": "text", "x": 364, "y": 16, "text": "Stage 1-2 · Adaptive Lenses", "size": 15, "color": "ink" },
+    {
+      "t": "node", "id": "brief", "preset": "ai-agent", "variant": "card",
+      "x": 328, "y": 50, "w": 230,
+      "text": "rk-brief", "sub": "Biz/Tech Brief + Reading Tour",
+      "color": "cyan", "fill": "cyan"
+    },
+    {
+      "t": "node", "id": "biz", "preset": "ai-agent", "variant": "card",
+      "x": 328, "y": 176, "w": 230,
+      "text": "rk-biz (Isolated)", "sub": "Bidirectional RTM · Truth Table",
+      "color": "l6", "fill": "l6", "ribbon": "CLEAN CTX"
+    },
+    {
+      "t": "node", "id": "audit", "preset": "ai-agent", "variant": "card",
+      "x": 328, "y": 302, "w": 230,
+      "text": "rk-audit + rk-quality", "sub": "Security · Bugs · Design Craft",
+      "color": "cyan", "fill": "cyan"
+    },
+    {
+      "t": "node", "id": "impact", "preset": "ai-agent", "variant": "card",
+      "x": 328, "y": 428, "w": 230,
+      "text": "rk-impact", "sub": "L0/L1/L2 & Cross-Repo Callers",
+      "color": "indigo", "fill": "indigo", "subColor": "ink"
+    },
+
+    { "t": "badge", "id": "s3", "x": 646, "y": 14, "n": 3, "color": "gold" },
+    { "t": "text", "x": 682, "y": 16, "text": "Stage 3 · Verification Firewall", "size": 15, "color": "ink" },
+    {
+      "t": "node", "id": "judge", "preset": "eval-judge", "variant": "card",
+      "x": 646, "y": 112, "w": 234,
+      "text": "rk-judge (Adversarial)", "sub": "KEEP · DROP · DOWNGRADE",
+      "color": "gold", "fill": "gold", "glow": "gold", "ribbon": "FRESH CTX"
+    },
+    {
+      "t": "node", "id": "firewall", "preset": "guardrail", "variant": "card",
+      "x": 646, "y": 282, "w": 234,
+      "text": "rk verify (5-Gate + Delta)",
+      "sub": "Line · L8 · Metrics · R2 Delta",
+      "color": "err", "statusDot": "healthy",
+      "metrics": [["CQ", "A-F"], ["BIZ", "A-F / N/A"]]
+    },
+
+    { "t": "badge", "id": "s4", "x": 956, "y": 14, "n": 4, "color": "l4" },
+    { "t": "text", "x": 992, "y": 16, "text": "Stage 4 · Cockpit & Actions", "size": 15, "color": "ink" },
+    {
+      "t": "node", "id": "render", "preset": "browser", "variant": "card",
+      "x": 956, "y": 112, "w": 240,
+      "text": "rk render / export",
+      "sub": "Cockpit · Dark · MD · SARIF",
+      "color": "l4", "fill": "l4", "statusDot": "healthy"
+    },
+    {
+      "t": "node", "id": "action", "preset": "github", "variant": "card",
+      "x": 956, "y": 298, "w": 240,
+      "text": "rk action (Safe Draft)",
+      "sub": "Pending Draft · Handoff",
+      "color": "emerald", "fill": "emerald", "ribbon": "NO EVENT"
+    },
+
+    {"t": "arrow", "from": "slice", "to": "spec", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald"},
+    {"t": "arrow", "from": "spec", "to": "probe", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald"},
+    {"t": "arrow", "from": "probe", "to": "pack", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "cyan"},
+
+    {"t": "fanout", "from": "pack", "to": ["brief", "biz", "audit", "impact"], "dir": "right", "busStyle": "metro", "shift": 8, "edgeKind": "sync", "color": "cyan", "text": "Pack", "labelDy": -2},
+
+    {"t": "fanin", "from": ["brief", "biz", "audit"], "to": "judge", "dir": "right", "busStyle": "metro", "shift": -14, "edgeKind": "sync", "color": "gold", "text": "HIGH+", "labelDy": -14},
+    {"t": "arrow", "from": "impact", "to": "firewall", "fromSide": "right", "toSide": "left", "toAt": 0.72, "route": "spline", "edgeKind": "sync", "color": "err"},
+
+    {"t": "arrow", "from": "judge", "to": "firewall", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "gold", "text": "Verdicts"},
+    {"t": "arrow", "from": "firewall", "to": "render", "fromSide": "right", "toSide": "left", "route": "spline", "edgeKind": "mtls", "color": "l4", "text": "review.json"},
+    {"t": "arrow", "from": "render", "to": "action", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald", "text": "Decisions"},
+    {"t": "arrow", "from": "action", "to": "firewall", "fromSide": "bottom", "toSide": "bottom", "route": "u-bottom", "edgeKind": "async", "color": "muted", "text": "dismissed.jsonl + metrics.json"}
+  ]
+}
