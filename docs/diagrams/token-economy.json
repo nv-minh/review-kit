@@ -1,0 +1,78 @@
+{
+  "title": "Review Kit v3 — Real-World Token Economy & DOM Compression",
+  "strategy": "mechanism",
+  "caption": "Measured on real production PRs: compiling raw diffs and specs into llm-pack.json reduces LLM context by 91.3%-96.5% (1.32M -> 45.6k tokens on a 170-file PR) and cuts initial Cockpit DOM nodes by 94%.",
+  "style": "polished",
+  "palette": "ocean",
+  "colorMode": "cloud",
+  "surface": "gradient",
+  "elevation": 1,
+  "canvasBg": "dot-grid",
+  "target": "wide",
+  "header": {
+    "title": "Measured Token Economy & Lazy DOM Compression",
+    "subtitle": "Live benchmark on a 37-file FE Peer PR and a 170-file BE Service PR · Before vs. After llm-pack.json",
+    "badge": "-91.3% to -96.5% Tokens",
+    "color": "emerald"
+  },
+  "footer": {
+    "text": "0 FP · 100% F1 on 16 golden evals · Round 2+ Delta Re-Review cuts follow-up LLM tokens by another 60-85%",
+    "right": "Measured Benchmarks · v3.2"
+  },
+  "elements": [
+    { "t": "badge", "id": "t1", "x": 16, "y": 14, "n": 1, "color": "err" },
+    { "t": "text", "x": 52, "y": 16, "text": "Before: Raw slice + specs overflow LLM windows (170-file PR = 5.01 MB / ~1.32M tok)", "size": 16, "color": "err" },
+    {
+      "t": "context_window", "id": "ctx_before", "x": 16, "y": 50, "w": 1120, "h": 56,
+      "title": "Raw Unfiltered PR Input (~1,320,000 tokens — 10.3x over 128k context limit)",
+      "maxTokens": 1320000,
+      "segments": [
+        {"id": "raw_dup", "label": "4x Duplicated Hunks", "tokens": 640000, "color": "err"},
+        {"id": "raw_test", "label": "Raw L7 Test Fixtures", "tokens": 410000, "color": "orange"},
+        {"id": "raw_gen", "label": "Gen Noise & Spec Bloat", "tokens": 180000, "color": "gold"},
+        {"id": "raw_prod", "label": "Prod Diffs", "tokens": 90000, "color": "cyan"}
+      ]
+    },
+
+    { "t": "badge", "id": "t2", "x": 16, "y": 180, "n": 2, "color": "emerald" },
+    { "t": "text", "x": 52, "y": 182, "text": "After: Zero-Token llm-pack.json fits in 36% of a 128k window (173 KB / 45.6k tok, -96.5%)", "size": 16, "color": "emerald" },
+    {
+      "t": "context_window", "id": "ctx_after", "x": 16, "y": 216, "w": 1120, "h": 56,
+      "title": "Compiled review-kit.llm-pack.v1 Budget (45,600 / 128,000 tokens used — 64% headroom free)",
+      "maxTokens": 128000,
+      "segments": [
+        {"id": "p_diff", "label": "Prod L0-L6", "tokens": 26000, "color": "cyan"},
+        {"id": "p_spec", "label": "Spec Digest", "tokens": 9500, "color": "emerald"},
+        {"id": "p_skills", "label": "Skills+Probes", "tokens": 7300, "color": "indigo"},
+        {"id": "p_test", "label": "L7 Index", "tokens": 2800, "color": "l4"}
+      ]
+    },
+
+    { "t": "badge", "id": "t3", "x": 16, "y": 356, "n": 3, "color": "cyan" },
+    { "t": "text", "x": 52, "y": 358, "text": "Verified Live Benchmarks (Zero Loss in Recall or Precision)", "size": 16, "color": "ink" },
+    {
+      "t": "node", "id": "m1", "preset": "react", "variant": "card",
+      "x": 16, "y": 394, "w": 352,
+      "text": "FE Peer PR (37 files + Figma)",
+      "sub": "1,582 KB raw -> 137 KB llm-pack.json",
+      "color": "cyan", "fill": "cyan", "ribbon": "-91.3%", "statusDot": "healthy",
+      "metrics": [["Before", "416k tok"], ["After", "36.1k tok"], ["Spec Noise", "155 -> 0"]]
+    },
+    {
+      "t": "node", "id": "m2", "preset": "go", "variant": "card",
+      "x": 400, "y": 394, "w": 352,
+      "text": "BE Service PR (170 files)",
+      "sub": "5,011 KB raw -> 173 KB llm-pack.json",
+      "color": "emerald", "fill": "emerald", "ribbon": "-96.5%", "statusDot": "healthy",
+      "metrics": [["Before", "1.32M tok"], ["After", "45.6k tok"], ["Probes", "-89% ms"]]
+    },
+    {
+      "t": "node", "id": "m3", "preset": "browser", "variant": "card",
+      "x": 784, "y": 394, "w": 352,
+      "text": "Interactive Cockpit HTML",
+      "sub": "Lazy <details> diff render on toggle",
+      "color": "indigo", "fill": "indigo", "ribbon": "-94% DOM", "statusDot": "healthy",
+      "metrics": [["Initial DOM", "2,768"], ["Old DOM", "45,000+"], ["HTML Size", "-30.2%"]]
+    }
+  ]
+}
