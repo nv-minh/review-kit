@@ -3,6 +3,20 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.0.0] - 2026-12-16
+
+### Added
+- **Standalone Project-Agnostic Core Engine:** Extracted into a dedicated repository with zero coupling to any single organization, workspace layout, or issue tracker.
+- **Unified CLI (`rk`) & PEP 621 Packaging (`pyproject.toml`):** Single entry point (`rk slice | investigate | spec | probe | quality | pack | verify | render | action | triage | eval | clean | init | profile | doctor`).
+- **5-Level Profile Auto-Resolution (`core/profile_loader.py`):** Supports `--profile`, `$REVIEW_KIT_PROFILE`, in-repo `<git-root>/.review-kit/profile.json`, automatic `owner/repo` matching across `~/.config/review-kit/profiles/`, and a **Zero-Config Default Profile** for any GitHub repository.
+- **Pluggable Stack Packs (`packs/stacks/`):** Separated deterministic probes into 7 reusable packs (`universal`, `sql`, `go`, `ts_react`, `proto_grpc`, `graphql`, plus new **`python`** pack) and extended cross-language AI-slop / TODO comment checks across `//`, `/*`, `#`, and `--`.
+- **Declarative JSON Rules & Python `probes.py` Hooks:** Projects can declare zero-code regex rules in `profile.json` or attach structural plugins without modifying core code.
+- **Native GitHub Issues Tracker (`packs/trackers/github_issues.py`):** Extracts `#123` / `Fixes #123` / issue URLs and hydrates titles, bodies, and comments into Spec Contracts & Ticket Briefs without requiring Jira or Confluence.
+- **Project Onboarding Wizard (`rk init`):** Scans local single-repo or multi-repo workspaces read-only to generate a valid `profile.json` in under 30 seconds.
+- **Multi-Harness Installer (`install.py`):** Installs `rk` CLI (`~/.local/bin/rk`), 11 neutral `rk-*` skills for Claude Code (`~/.claude/skills/`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and project `.agents/skills/` for Codex.
+- **Brand-Agnostic Interactive HTML Boards:** Cockpit & Triage templates dynamically render `project_brand`, `stack_order` DAG columns, and conditional legends.
+- **Reference Mint Profile (`profiles/mint/`):** Preserves 100% parity (8/8 strict golden evals) alongside new Core Zero-Config golden evals (3/3 strict).
+
 ## [2.3.0] - 2026-12-16
 
 ### Added
