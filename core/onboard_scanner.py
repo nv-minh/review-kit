@@ -288,3 +288,298 @@ def _parse_python_manifest(path: Path, rel_file: str) -> Dict[str, Any]:
                     if tok not in deps:
                         deps.append(tok)
     return {"file": rel_file, "deps": deps[:25], "git_refs": git_refs[:10]}
+
+
+def _scan_single_repo(
+    repo_dir: Path,
+    workspace_root: Path,
+    *,
+    max_files: int = 800,
+    max_tree_entries: int = 40,
+) -> Dict[str, Any]:
+    owner, rname = _git_remote_owner_repo(repo_dir)
+    default_branch = _git_default_branch(repo_dir)
+    try:
+        rel_repo = str(repo_dir.resolve().relative_to(workspace_root.resolve()))
+    except ValueError:
+        rel_repo = str(repo_dir.resolve())
+    if not rel_repo:
+        rel_repo = "."
+
+    def _ws_rel(p: Path) -> str:
+        rel_in = str(p.relative_to(repo_dir)).replace("\\", "/")
+        return rel_in if rel_repo == "." else f"{rel_repo}/{rel_in}"
+
+    langs: Set[str] = set()
+    has_fe_fw = False
+    has_next = False
+    has_gql = False
+    has_proto = False
+    has_tf = False
+    has_helm = False
+
+    tree_depth2: List[str] = []
+    go_mods: List[Dict[str, Any]] = []
+    pkg_jsons: List[Dict[str, Any]] = []
+    py_manifests: List[Dict[str, Any]] = []
+    codegen_snippets: List[Dict[str, Any]] = []
+    doc_files: List[str] = []
+    linter_configs: List[str] = []
+    workflow_files: List[str] = []
+    infra_files: List[str] = []
+    infra_text_samples: List[Tuple[str, str]] = []
+    proto_sample_files: List[str] = []
+    graphql_schema_files: List[str] = []
+    makefile_targets: List[str] = []
+    service_dirs: List[str] = []
+
+    # Collect shallow depth-2 tree first (deterministic, never truncated by deep directories)
+    try:
+        for child in sorted(repo_dir.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+            if child.name in SKIP_DIRS:
+                continue
+            if child.name.startswith(".") and child.name not in (".github", ".review-kit"):
+                continue
+            if len(tree_depth2) < max_tree_entries:
+                tree_depth2.append(child.name + ("/" if child.is_dir() else ""))
+            if child.is_dir():
+                if any(
+                    (child / marker).is_file()
+                    for marker in ("go.mod", "package.json", "pyproject.toml", "Chart.yaml", "Dockerfile")
+                ):
+                    service_dirs.append(child.name)
+                try:
+                    for sub in sorted(child.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower()))[:8]:
+                        if sub.name in SKIP_DIRS or (sub.name.startswith(".") and sub.name != ".github"):
+                            continue
+                        if len(tree_depth2) < max_tree_entries:
+                            tree_depth2.append(f"{child.name}/{sub.name}" + ("/" if sub.is_dir() else ""))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    # Breadth-first directory walk so monorepo top-level/depth-2 manifests (e.g. apps/*/package.json,
+    # services/*/go.mod) are ALWAYS discovered before deep leaf files consume `max_files`.
+    from collections import deque as _deque
+
+    scanned = 0
+    dir_q: _deque[Tuple[Path, int]] = _deque([(repo_dir, 0)])
+    while dir_q and scanned < max_files:
+        dp, depth = dir_q.popleft()
+        try:
+            entries = sorted(dp.iterdir(), key=lambda p: (p.is_dir(), p.name.lower()))
+        except OSError:
+            continue
+        for p in entries:
+            fn = p.name
+            if p.is_dir():
+                if fn not in SKIP_DIRS and (not fn.startswith(".") or fn in (".github", ".review-kit")):
+                    if depth < 5:
+                        dir_q.append((p, depth + 1))
+                continue
+            if scanned >= max_files:
+                break
+            scanned += 1
+            low = fn.lower()
+            suf = p.suffix.lower()
+            rel_in = str(p.relative_to(repo_dir)).replace("\\", "/")
+            ws_rel = _ws_rel(p)
+
+            if low == "go.mod":
+                langs.add("go")
+                if len(go_mods) < 12 and depth <= 3:
+                    go_mods.append(_parse_go_mod(p, ws_rel))
+            elif suf == ".go":
+                langs.add("go")
+            elif low == "package.json":
+                langs.add("ts")
+                if len(pkg_jsons) < 10 and depth <= 2:
+                    pj = _parse_package_json(p, ws_rel)
+                    pkg_jsons.append(pj)
+                    kdeps = {k.lower() for k in (pj.get("key_deps") or {})}
+                    if any(k in kdeps for k in ("react", "next", "vue", "svelte")):
+                        has_fe_fw = True
+                    if "next" in kdeps:
+                        has_next = True
+                    if any("graphql" in k or "urql" in k or "apollo" in k for k in kdeps):
+                        has_gql = True
+            elif suf in (".ts", ".tsx", ".js", ".jsx"):
+                langs.add("ts")
+                if suf in (".tsx", ".jsx"):
+                    has_fe_fw = True
+            elif low in ("pyproject.toml", "requirements.txt", "setup.py"):
+                langs.add("python")
+                if len(py_manifests) < 5 and depth <= 2:
+                    py_manifests.append(_parse_python_manifest(p, ws_rel))
+            elif suf == ".py":
+                langs.add("python")
+            elif suf == ".sql":
+                langs.add("sql")
+            elif suf == ".proto" or low in ("buf.yaml", "buf.gen.yaml"):
+                langs.add("proto")
+                has_proto = True
+                if len(proto_sample_files) < 10:
+                    proto_sample_files.append(ws_rel)
+            elif suf in (".graphql", ".graphqls", ".gql"):
+                langs.add("graphql")
+                has_gql = True
+                if len(graphql_schema_files) < 10:
+                    graphql_schema_files.append(ws_rel)
+            elif suf in (".tf", ".tfvars"):
+                langs.add("infra")
+                has_tf = True
+                if len(infra_files) < 18:
+                    infra_files.append(ws_rel)
+                if len(infra_text_samples) < 18:
+                    infra_text_samples.append((ws_rel, _safe_read_text(p, 16_000)))
+            elif low == "chart.yaml" or (low.startswith("values") and suf in (".yaml", ".yml")):
+                langs.add("infra")
+                has_helm = True
+                if len(infra_files) < 18:
+                    infra_files.append(ws_rel)
+                if len(infra_text_samples) < 18:
+                    infra_text_samples.append((ws_rel, _safe_read_text(p, 16_000)))
+
+            if CODEGEN_RE.match(fn) and len(codegen_snippets) < 6 and depth <= 3:
+                lines = _safe_read_text(p, 6_000).splitlines()[:24]
+                codegen_snippets.append({"file": ws_rel, "head": "\n".join(lines)})
+
+            if low == "makefile" and depth == 0 and not makefile_targets:
+                for ln in _safe_read_text(p, 16_000).splitlines():
+                    mt = MAKEFILE_TARGET_RE.match(ln)
+                    if mt and not mt.group(1).startswith(".") and mt.group(1) not in makefile_targets:
+                        makefile_targets.append(mt.group(1))
+                        if len(makefile_targets) >= 24:
+                            break
+
+            if low in LINTER_CONFIG_NAMES and depth <= 2 and len(linter_configs) < 15:
+                linter_configs.append(ws_rel)
+                if low.startswith("next.config"):
+                    has_fe_fw = True
+                    has_next = True
+
+            if rel_in.startswith(".github/workflows/") and suf in (".yml", ".yaml") and len(workflow_files) < 12:
+                workflow_files.append(ws_rel)
+
+            if (
+                fn in ("REVIEW.md", "AGENTS.md", "CLAUDE.md", "CONTRIBUTING.md", "README.md")
+                and depth <= 2
+                and len(doc_files) < 20
+            ):
+                doc_files.append(ws_rel)
+            elif suf == ".md" and ("docs/" in rel_in or "doc/" in rel_in) and depth <= 3 and len(doc_files) < 20:
+                doc_files.append(ws_rel)
+
+    # Role heuristic (refined later by topological sort on real edges)
+    rlow = rname.lower()
+    if has_proto and ("proto" in rlow or any("buf.yaml" in p.lower() for p in proto_sample_files) or not (langs - {"proto", "go"})):
+        role = "contract"
+    elif (has_tf or has_helm) and (
+        any(tok in rlow for tok in ("infra", "terraform", "k8s", "helm", "deploy", "ops"))
+        or (not has_fe_fw and "go" not in langs)
+    ):
+        role = "infra"
+    elif has_fe_fw and "go" not in langs and "python" not in langs:
+        role = "frontend"
+    elif ("go" in langs or "python" in langs) and not has_fe_fw:
+        role = "backend"
+    else:
+        role = "fullstack"
+
+    doc_list = sorted(dict.fromkeys(doc_files))
+    linter_list = sorted(dict.fromkeys(linter_configs))
+    style_signals = _extract_style_signals(repo_dir, rel_repo, linter_list, langs)
+
+    return {
+        "name": rname,
+        "github": f"{owner}/{rname}" if owner else rname,
+        "owner": owner,
+        "local_path": rel_repo,
+        "default_branch": default_branch,
+        "languages": sorted(langs),
+        "role_guess": role,
+        "has_next": has_next,
+        "has_graphql": has_gql,
+        "has_proto": has_proto,
+        "has_helm": has_helm,
+        "has_terraform": has_tf,
+        "service_dirs": service_dirs[:15],
+        "tree_depth2": tree_depth2,
+        "manifests": {
+            "go_mods": go_mods,
+            "package_jsons": pkg_jsons,
+            "python_manifests": py_manifests,
+            "codegen_snippets": codegen_snippets,
+            "proto_samples": proto_sample_files,
+            "graphql_schemas": graphql_schema_files,
+            "infra_files": infra_files,
+            "workflows": workflow_files,
+            "makefile_targets": makefile_targets,
+        },
+        "doc_files": doc_list,
+        "linter_configs": linter_list,
+        "style_signals": style_signals,
+        "_infra_text_samples": infra_text_samples,
+    }
+
+
+def _extract_linter_rule_signals(repo_dir: Path, rel_repo: str, linter_configs: Sequence[str]) -> List[Dict[str, Any]]:
+    """Extract high-signal architectural/quality rules from linter & compiler configs (0 LLM tokens)."""
+    signals: List[Dict[str, Any]] = []
+    for ws_rel in linter_configs[:8]:
+        rel_in = ws_rel[len(rel_repo) + 1 :] if (rel_repo != "." and ws_rel.startswith(rel_repo + "/")) else ws_rel
+        p = repo_dir / rel_in
+        if not p.is_file():
+            continue
+        low = p.name.lower()
+        txt = _safe_read_text(p, max_bytes=32_000)
+        if not txt:
+            continue
+        found_items: List[str] = []
+
+        if "golangci" in low:
+            for key in ("depguard", "forbidigo", "funlen", "cyclop", "gocognit", "errorlint", "wrapcheck", "exhaustive", "gosec", "revive", "noctx"):
+                if re.search(rf"\b{key}\b", txt):
+                    found_items.append(key)
+            # Capture explicit forbidigo / depguard deny snippets
+            for m in re.finditer(r"\b(?:pkg|pattern):\s*['\"]?([^\s'\"#]+)", txt):
+                tok = m.group(1).strip()
+                if tok and not tok.endswith(":") and len(tok) <= 80 and f"deny:{tok}" not in found_items:
+                    found_items.append(f"deny:{tok}")
+                    if len(found_items) >= 14:
+                        break
+        elif "eslint" in low or "biome" in low:
+            for key in (
+                "no-restricted-imports",
+                "no-restricted-syntax",
+                "import/no-cycle",
+                "boundaries/element-types",
+                "@typescript-eslint/no-explicit-any",
+                "no-console",
+                "react-hooks/exhaustive-deps",
+            ):
+                if key in txt:
+                    found_items.append(key)
+            for m in re.finditer(r"['\"](@[a-z0-9_-]+/[a-z0-9_./*-]+|next/navigation|next/router)['\"]", txt):
+                tok = f"ref:{m.group(1)}"
+                if tok not in found_items and len(found_items) < 14:
+                    found_items.append(tok)
+        elif low == "tsconfig.json":
+            if re.search(r'"strict"\s*:\s*true', txt):
+                found_items.append("strict:true")
+            if re.search(r'"noUncheckedIndexedAccess"\s*:\s*true', txt):
+                found_items.append("noUncheckedIndexedAccess:true")
+            for m in re.finditer(r'"(@[^"]+|~[^"]+)":\s*\[', txt):
+                tok = f"alias:{m.group(1)}"
+                if tok not in found_items and len(found_items) < 10:
+                    found_items.append(tok)
+        elif low in ("ruff.toml", ".ruff.toml", "pyproject.toml"):
+            for m in re.finditer(r'(?:select|extend-select)\s*=\s*\[([^\]]{1,200})\]', txt):
+                ruff_sel = re.sub(r"\s+", " ", m.group(1)).strip()[:100]
+                found_items.append(f"ruff-select:{ruff_sel}")
+                break
+
+        if found_items:
+            signals.append({"file": ws_rel, "highlights": found_items[:14]})
+    return signals
