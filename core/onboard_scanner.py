@@ -947,3 +947,261 @@ def _detect_deterministic_edges(
                 )
 
     return edges, derived_stacks_cfg
+
+
+def build_onboard_pack(
+    target_path: Path,
+    *,
+    max_files_per_repo: int = 800,
+    max_tree_entries: int = 40,
+) -> Dict[str, Any]:
+    """Build a compact zero-token `review-kit.onboard-pack.v1` JSON for AI onboarding."""
+    root = target_path.expanduser().resolve()
+    repo_dirs = discover_repo_dirs(root)
+    scans = [
+        _scan_single_repo(rdir, root, max_files=max_files_per_repo, max_tree_entries=max_tree_entries)
+        for rdir in repo_dirs
+    ]
+    candidate_edges, derived_stacks_cfg = _detect_deterministic_edges(scans)
+
+    # Compute initial topological stack_order across detected repos
+    repo_stubs = [
+        {"name": s["name"], "role": s["role_guess"], "stack_order": 99}
+        for s in scans
+    ]
+    topo_order, cycle_repos = pl.compute_topological_stack_order(repo_stubs, candidate_edges)
+
+    owners: List[str] = []
+    clean_repos: List[Dict[str, Any]] = []
+    for s in scans:
+        if s.get("owner") and s["owner"] not in owners:
+            owners.append(s["owner"])
+        item = {k: v for k, v in s.items() if not k.startswith("_")}
+        item["suggested_stack_order"] = topo_order.get(str(s["name"]), 99)
+        clean_repos.append(item)
+    clean_repos.sort(key=lambda x: (int(x.get("suggested_stack_order", 99)), str(x.get("name", ""))))
+
+    return {
+        "schema": "review-kit.onboard-pack.v1",
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "workspace_root": str(root),
+        "primary_owner": owners[0] if owners else "",
+        "repo_count": len(clean_repos),
+        "detected_repos": clean_repos,
+        "deterministic_candidate_edges": candidate_edges,
+        "suggested_stack_order": topo_order,
+        "cycle_repos": cycle_repos,
+        "suggested_stacks_config": derived_stacks_cfg,
+    }
+
+
+def _list_repo_files_read_only(repo_path: Path, max_files: int = 50_000) -> List[str]:
+    """List repo files read-only via `git -C ... ls-files` (falls back to bounded walk)."""
+    if (repo_path / ".git").exists():
+        proc = rk.run_cmd(
+            ["git", "-C", str(repo_path.resolve()), "ls-files"],
+            check=False,
+            timeout=15,
+        )
+        if proc.returncode == 0:
+            files = [ln.strip() for ln in proc.stdout.splitlines() if ln.strip()]
+            return files[:max_files]
+    out: List[str] = []
+    for dirpath, dirnames, filenames in os.walk(repo_path):
+        dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+        dp = Path(dirpath)
+        for fn in sorted(filenames):
+            out.append(str((dp / fn).relative_to(repo_path)).replace("\\", "/"))
+            if len(out) >= max_files:
+                return out
+    return out
+
+
+def _dry_run_single_rule(
+    rule: Dict[str, Any],
+    *,
+    profile_merged: Dict[str, Any],
+    workspace_root: Optional[Path],
+    section: str,
+    max_files_per_rule: int = 250,
+) -> Dict[str, Any]:
+    from packs.stacks import _import_matches_spec, extract_import_targets
+
+    rid = str(rule.get("id") or "UNNAMED")
+    mode = str(rule.get("mode") or "forbid").strip().lower()
+    res: Dict[str, Any] = {
+        "id": rid,
+        "mode": mode,
+        "section": section,
+        "severity": str(rule.get("severity") or "MEDIUM").upper(),
+        "track": str(rule.get("track") or "quality").lower(),
+        "files_scanned": 0,
+        "hit_files": 0,
+        "total_hits": 0,
+        "status": "CLEAN",
+        "samples": [],
+    }
+    try:
+        rx = re.compile(str(rule["pattern"])) if rule.get("pattern") else None
+        trig_rx = re.compile(str(rule["trigger_pattern"])) if rule.get("trigger_pattern") else None
+        must_rx = re.compile(str(rule["must_contain_pattern"])) if rule.get("must_contain_pattern") else None
+        fn_rx = re.compile(str(rule["filename_regex"])) if rule.get("filename_regex") else None
+        ex_rx = re.compile(str(rule["exclude_pattern"])) if rule.get("exclude_pattern") else None
+        file_rx = re.compile(str(rule["file_regex"])) if rule.get("file_regex") else None
+        req_abs_rx = re.compile(str(rule["require_absence_in_file"])) if rule.get("require_absence_in_file") else None
+    except re.error as exc:
+        res["status"] = "INVALID_REGEX"
+        res["error"] = str(exc)
+        return res
+
+    file_glob = str(rule.get("file_glob") or "")
+    repo_filter = [str(r).lower() for r in (rule.get("repos") or [])]
+    allow_layers = set(rule.get("layer_ids") or [])
+    exclude_layers = set(rule.get("exclude_layers") or ["L7", "L8"])
+    allow_tokens = set(rule.get("allow_capture_tokens") or [])
+    skip_comments = bool(rule.get("skip_comments", True))
+    forb_specs = [str(x) for x in (rule.get("forbidden_imports") or []) if str(x).strip()]
+    allow_specs = [str(x) for x in (rule.get("allowed_imports") or []) if str(x).strip()]
+
+    repos_cfg = [r for r in (profile_merged.get("repos") or []) if isinstance(r, dict)]
+    if not repos_cfg and workspace_root and workspace_root.is_dir():
+        repos_cfg = [{"name": workspace_root.name, "local_path": "."}]
+
+    scanned = 0
+    for rc in repos_cfg:
+        rname = str(rc.get("name") or "")
+        if repo_filter and rname.lower() not in repo_filter:
+            continue
+        rpath = pl.resolve_repo_local_path(profile_merged, rname, workspace_root=workspace_root)
+        if rpath is None and workspace_root and str(rc.get("local_path") or "") == ".":
+            rpath = workspace_root
+        if rpath is None or not rpath.is_dir():
+            continue
+
+        for rel_f in _list_repo_files_read_only(rpath):
+            if scanned >= max_files_per_rule:
+                break
+            if file_glob and not match_file_glob(rel_f, file_glob):
+                continue
+            if file_rx and not file_rx.search(rel_f):
+                continue
+            layer = rk.classify_file_layer(rel_f, profile_merged, repo=rname)
+            lid = str(layer.get("id") or "")
+            if allow_layers and lid not in allow_layers:
+                continue
+            if not allow_layers and lid in exclude_layers:
+                continue
+
+            if mode == "naming":
+                if fn_rx is None:
+                    continue
+                scanned += 1
+                target_str = rel_f if bool(rule.get("match_full_path", False)) else Path(rel_f).name
+                if not fn_rx.search(target_str):
+                    res["total_hits"] += 1
+                    res["hit_files"] += 1
+                    if len(res["samples"]) < 4:
+                        res["samples"].append(f"{rname}:{rel_f}: filename {target_str!r} != /{rule['filename_regex']}/")
+                continue
+
+            fpath = rpath / rel_f
+            try:
+                if not fpath.is_file() or fpath.stat().st_size > 256_000:
+                    continue
+            except OSError:
+                continue
+
+            txt = _safe_read_text(fpath, max_bytes=256_000)
+            if not txt:
+                continue
+            scanned += 1
+
+            if mode == "require_in_file":
+                if trig_rx is None or must_rx is None:
+                    continue
+                if must_rx.search(txt):
+                    continue
+                for lno, line in enumerate(txt.splitlines(), start=1):
+                    stripped = line.strip()
+                    if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                        continue
+                    if ex_rx and ex_rx.search(line):
+                        continue
+                    if trig_rx.search(line):
+                        res["total_hits"] += 1
+                        res["hit_files"] += 1
+                        if len(res["samples"]) < 4:
+                            res["samples"].append(f"{rname}:{rel_f}:{lno}: missing required pattern ({stripped[:70]})")
+                        break
+                continue
+
+            if mode == "import_boundary":
+                file_hit = False
+                for lno, line in enumerate(txt.splitlines(), start=1):
+                    stripped = line.strip()
+                    if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                        continue
+                    if ex_rx and ex_rx.search(line):
+                        continue
+                    for imp in extract_import_targets(line):
+                        violated = False
+                        if forb_specs and any(_import_matches_spec(imp, sp) for sp in forb_specs):
+                            violated = True
+                        elif allow_specs and not any(_import_matches_spec(imp, sp) for sp in allow_specs):
+                            violated = True
+                        if violated:
+                            res["total_hits"] += 1
+                            if not file_hit:
+                                file_hit = True
+                                res["hit_files"] += 1
+                                if len(res["samples"]) < 4:
+                                    res["samples"].append(f"{rname}:{rel_f}:{lno}: import {imp!r}")
+                continue
+
+            # Classic `forbid` mode
+            if rx is None:
+                continue
+            if req_abs_rx and req_abs_rx.search(txt):
+                continue
+
+            file_hit = False
+            for lno, line in enumerate(txt.splitlines(), start=1):
+                stripped = line.strip()
+                if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                    continue
+                if ex_rx and ex_rx.search(line):
+                    continue
+                m = rx.search(line)
+                if not m:
+                    continue
+                if allow_tokens:
+                    raw_grp = (m.group(1) if m.lastindex else "") or str(rule.get("default_capture") or "")
+                    disallowed = [
+                        tok.strip() for tok in raw_grp.split(",") if tok.strip() and tok.strip() not in allow_tokens
+                    ]
+                    if not disallowed:
+                        continue
+                res["total_hits"] += 1
+                if not file_hit:
+                    file_hit = True
+                    res["hit_files"] += 1
+                    if len(res["samples"]) < 4:
+                        res["samples"].append(f"{rname}:{rel_f}:{lno}: {stripped[:90]}")
+            if scanned >= max_files_per_rule:
+                break
+
+    res["files_scanned"] = scanned
+    if res["hit_files"] > 15:
+        res["status"] = "NOISY_WARNING"
+    elif res["hit_files"] > 0:
+        res["status"] = "REVIEW"
+    else:
+        res["status"] = "CLEAN"
+    return res
+
+
+def _strip_line_suffix(path_str: str) -> str:
+    """Strip optional `:12` or `:12-20` line suffix from an evidence file path."""
+    s = str(path_str or "").strip()
+    m = re.match(r"^(.+?):(\d+)(?:-\d+)?$", s)
+    return m.group(1) if m else s
