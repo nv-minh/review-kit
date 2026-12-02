@@ -1205,3 +1205,338 @@ def _strip_line_suffix(path_str: str) -> str:
     s = str(path_str or "").strip()
     m = re.match(r"^(.+?):(\d+)(?:-\d+)?$", s)
     return m.group(1) if m else s
+
+
+def verify_profile_draft(
+    draft: Dict[str, Any],
+    *,
+    workspace_root: Optional[Path] = None,
+    dry_run_rules: bool = True,
+    max_dry_run_files: int = 250,
+) -> Dict[str, Any]:
+    """Run the 4-gate deterministic verification firewall on an AI-generated profile draft."""
+    errors: List[str] = []
+    warnings: List[str] = []
+    suggestions: List[str] = []
+
+    if not isinstance(draft, dict):
+        return {
+            "ok": False,
+            "errors": ["draft must be a JSON object"],
+            "warnings": [],
+            "suggestions": [],
+            "topology_order": {},
+            "rule_dry_run": [],
+        }
+
+    # Expand `extends: "default"` in-memory for accurate validation
+    default_prof = pl.resolve_profile("default")
+    extends = str(draft.get("extends") or "").strip()
+    if extends == "default":
+        merged = pl._deep_merge(default_prof, {k: v for k, v in draft.items() if k != "extends"})
+    elif extends:
+        try:
+            parent = pl.resolve_profile(extends)
+            merged = pl._deep_merge(parent, {k: v for k, v in draft.items() if k != "extends"})
+        except Exception as exc:
+            errors.append(f"extends={extends!r} could not be resolved: {exc}")
+            merged = copy.deepcopy(draft)
+    else:
+        merged = copy.deepcopy(draft)
+
+    ws = workspace_root.expanduser().resolve() if workspace_root else pl.get_workspace_root(merged)
+    if ws is not None and not ws.is_dir():
+        errors.append(f"workspace_root does not exist: {ws}")
+        ws = None
+
+    # Gate 1: Core schema + regex + ReDoS validation for `custom_rules`, `proposed_rules`, and `coding_conventions`
+    errors.extend(pl.validate_profile(merged))
+    for sec in ("custom_rules", "proposed_rules"):
+        for idx, cr in enumerate(draft.get(sec) or []):
+            if not isinstance(cr, dict):
+                if sec == "proposed_rules":
+                    errors.append(f"{sec}[{idx}] must be an object")
+                continue
+            if sec == "proposed_rules":
+                errors.extend(pl.validate_custom_rule(cr, label=f"proposed_rules[{idx}]"))
+            sev = str(cr.get("severity") or "").upper()
+            if sev and sev not in VALID_SEVERITIES:
+                errors.append(f"{sec}[{idx}].severity={sev!r} not in {list(rk.SEVERITY_ORDER)}")
+            trk = str(cr.get("track") or "quality").lower()
+            if trk not in ("quality", "impact"):
+                errors.append(f"{sec}[{idx}].track={trk!r} must be 'quality' or 'impact'")
+
+    # Gate 2: Grounding of repos, SSOT docs, coding_conventions exemplars, and topology edge evidence on disk
+    repos_cfg = [r for r in (merged.get("repos") or []) if isinstance(r, dict)]
+    known_repo_names = {str(r.get("name") or "").strip() for r in repos_cfg if r.get("name")}
+    if ws is not None:
+        for rc in repos_cfg:
+            rname = str(rc.get("name") or "")
+            lpath = str(rc.get("local_path") or "")
+            if lpath:
+                cand = pl.resolve_workspace_path(lpath, merged, workspace_root=ws)
+                if not cand.is_dir():
+                    errors.append(f"repos[{rname}].local_path not found on disk: {lpath} (resolved: {cand})")
+
+        ssot = merged.get("ssot") or {}
+        if isinstance(ssot, dict):
+            doc_checks: List[Tuple[str, str]] = []
+            for d in ssot.get("always") or []:
+                doc_checks.append(("ssot.always", str(d)))
+            for lang, dlist in (ssot.get("by_language") or {}).items():
+                if isinstance(dlist, list):
+                    for d in dlist:
+                        doc_checks.append((f"ssot.by_language.{lang}", str(d)))
+            for label, drel in doc_checks:
+                cand = pl.resolve_workspace_path(drel, merged, workspace_root=ws)
+                if not cand.is_file():
+                    errors.append(f"{label} file not found on disk: {drel}")
+
+        # Verify coding_conventions[].exemplars[] exist on disk (no hallucinated exemplar files)
+        for cidx, conv in enumerate(merged.get("coding_conventions") or []):
+            if not isinstance(conv, dict):
+                continue
+            cid = str(conv.get("id") or f"#{cidx}")
+            for ex in conv.get("exemplars") or []:
+                clean_ex = _strip_line_suffix(str(ex))
+                cand = pl.resolve_workspace_path(clean_ex, merged, workspace_root=ws)
+                if not cand.is_file():
+                    # Also try resolving relative to any declared repo local_path
+                    found_in_repo = False
+                    for rname in conv.get("repos") or known_repo_names:
+                        rpath = pl.resolve_repo_local_path(merged, str(rname), workspace_root=ws)
+                        if rpath is not None and (rpath / clean_ex).is_file():
+                            found_in_repo = True
+                            break
+                    if not found_in_repo:
+                        errors.append(
+                            f"coding_conventions[{cid}] exemplar not found on disk: {ex}"
+                        )
+
+    # Gate 3: Topology grounding & DAG topological ordering
+    topo = merged.get("topology") if isinstance(merged.get("topology"), dict) else {}
+    edges = [e for e in (topo.get("edges") or []) if isinstance(e, dict)]
+    for idx, e in enumerate(edges):
+        efrom = str(e.get("from") or "").strip()
+        eto = str(e.get("to") or "").strip()
+        if known_repo_names:
+            if efrom and efrom not in known_repo_names:
+                warnings.append(f"topology.edges[{idx}].from={efrom!r} is not listed in repos[]")
+            if eto and eto not in known_repo_names:
+                warnings.append(f"topology.edges[{idx}].to={eto!r} is not listed in repos[]")
+        evs = e.get("evidence") or []
+        if not evs:
+            warnings.append(f"topology.edges[{idx}] ({efrom}->{eto}) missing 'evidence' file citation")
+        elif ws is not None:
+            for ev in evs:
+                clean_ev = _strip_line_suffix(str(ev))
+                cand = pl.resolve_workspace_path(clean_ev, merged, workspace_root=ws)
+                if not cand.exists():
+                    errors.append(
+                        f"topology.edges[{idx}] ({efrom}->{eto}) evidence not found on disk: {ev}"
+                    )
+
+    topo_order, cycle_repos = pl.compute_topological_stack_order(repos_cfg, edges)
+    if cycle_repos:
+        warnings.append(f"topology.edges contains dependency cycle involving: {', '.join(cycle_repos)}")
+
+    # Suggest `stacks_config.proto_grpc` if a proto_module edge exists without proto_module configured
+    proto_cfg = (merged.get("stacks_config") or {}).get("proto_grpc") or {}
+    if any(str(e.get("kind")) == "proto_module" for e in edges) and not proto_cfg.get("proto_module"):
+        suggestions.append(
+            "Detected 'proto_module' topology edge; populate stacks_config.proto_grpc.proto_module & proto_repo."
+        )
+
+    # Gate 4: Codebase dry-run of declarative rules (all 4 modes)
+    dry_run_results: List[Dict[str, Any]] = []
+    if dry_run_rules:
+        for sec in ("custom_rules", "proposed_rules"):
+            for cr in draft.get(sec) or []:
+                if not isinstance(cr, dict):
+                    continue
+                if not any(cr.get(k) for k in ("pattern", "trigger_pattern", "forbidden_imports", "allowed_imports", "filename_regex")):
+                    continue
+                res = _dry_run_single_rule(
+                    cr,
+                    profile_merged=merged,
+                    workspace_root=ws,
+                    section=sec,
+                    max_files_per_rule=max_dry_run_files,
+                )
+                dry_run_results.append(res)
+                if res["status"] == "NOISY_WARNING":
+                    warnings.append(
+                        f"{sec} rule {res['id']!r} matched {res['hit_files']} files ({res['total_hits']} hits) "
+                        "in dry-run — tighten pattern/glob before activating."
+                    )
+
+    return {
+        "ok": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "suggestions": suggestions,
+        "topology_order": topo_order,
+        "cycle_repos": cycle_repos,
+        "rule_dry_run": dry_run_results,
+        "stats": {
+            "repos": len(repos_cfg),
+            "topology_edges": len(edges),
+            "custom_rules": len(draft.get("custom_rules") or []),
+            "proposed_rules": len(draft.get("proposed_rules") or []),
+            "coding_conventions": len(draft.get("coding_conventions") or []),
+        },
+    }
+
+
+def _derive_consumer_map_from_topology(edges: Sequence[Dict[str, Any]]) -> Dict[str, List[str]]:
+    cmap: Dict[str, List[str]] = {}
+    for e in edges:
+        if not isinstance(e, dict):
+            continue
+        efrom = str(e.get("from") or "").strip()
+        ekind = str(e.get("kind") or "").strip().lower()
+        if not efrom:
+            continue
+        if ekind == "proto_module":
+            cmap.setdefault("rpc", [])
+            if efrom not in cmap["rpc"]:
+                cmap["rpc"].append(efrom)
+        elif ekind == "graphql_client":
+            cmap.setdefault("graphql", [])
+            if efrom not in cmap["graphql"]:
+                cmap["graphql"].append(efrom)
+        elif ekind in ("shared_db", "deploy_helm", "deploy_terraform"):
+            cmap.setdefault("table", [])
+            if efrom not in cmap["table"]:
+                cmap["table"].append(efrom)
+    return cmap
+
+
+def apply_profile_draft(
+    draft: Dict[str, Any],
+    *,
+    existing: Optional[Dict[str, Any]] = None,
+    refresh: bool = False,
+    accept_rule_ids: Optional[Sequence[str]] = None,
+    accept_all_proposed: bool = False,
+) -> Dict[str, Any]:
+    """Assemble final clean `review-kit.profile.v1` JSON from a verified draft.
+
+    When `refresh=True` and `existing` is supplied, preserves user-curated `brand`,
+    `trackers`, `custom_probes`, `protected_suppression`, `rule_aliases`, `signals`,
+    and already-approved `custom_rules`, while updating `repos`, `topology`,
+    `stacks_config`, `consumer_map`, and union-merging `ssot`.
+    """
+    clean = copy.deepcopy(draft)
+    proposed = list(clean.pop("proposed_rules", None) or [])
+    clean.pop("questions", None)
+    clean.pop("_notes", None)
+    clean.pop("_meta", None)
+
+    clean.setdefault("schema", "review-kit.profile.v1")
+    clean.setdefault("extends", "default")
+
+    # Promote accepted proposed rules into custom_rules
+    accepted_set = {str(x).strip() for x in (accept_rule_ids or ()) if str(x).strip()}
+    active_rules: List[Dict[str, Any]] = [copy.deepcopy(r) for r in (clean.get("custom_rules") or []) if isinstance(r, dict)]
+    active_ids = {str(r.get("id") or "") for r in active_rules}
+    for pr in proposed:
+        if not isinstance(pr, dict) or not pr.get("id"):
+            continue
+        pid = str(pr["id"])
+        if accept_all_proposed or pid in accepted_set:
+            if pid in active_ids:
+                active_rules = [x for x in active_rules if str(x.get("id")) != pid]
+            rule_copy = {k: v for k, v in pr.items() if k not in ("status", "rationale")}
+            active_rules.append(rule_copy)
+            active_ids.add(pid)
+    clean["custom_rules"] = active_rules
+
+    # Normalize stack_order from topology.edges if present
+    topo = clean.get("topology") if isinstance(clean.get("topology"), dict) else {}
+    edges = [e for e in (topo.get("edges") or []) if isinstance(e, dict)]
+    if edges and isinstance(clean.get("repos"), list) and clean["repos"]:
+        topo_order, _ = pl.compute_topological_stack_order(clean["repos"], edges)
+        for r in clean["repos"]:
+            if isinstance(r, dict) and r.get("name") in topo_order:
+                r["stack_order"] = topo_order[str(r["name"])]
+        clean["repos"].sort(key=lambda x: (int(x.get("stack_order", 99)), str(x.get("name", ""))))
+        if not clean.get("consumer_map"):
+            derived_cm = _derive_consumer_map_from_topology(edges)
+            if derived_cm:
+                clean["consumer_map"] = derived_cm
+
+    if not (refresh and isinstance(existing, dict)):
+        return clean
+
+    # Non-destructive --refresh merge
+    out = copy.deepcopy(existing)
+    out.pop("_meta", None)
+    for k in ("schema", "extends", "id", "workspace_root", "owner"):
+        if clean.get(k) and not out.get(k):
+            out[k] = copy.deepcopy(clean[k])
+    if clean.get("workspace_root"):
+        out["workspace_root"] = clean["workspace_root"]
+    if clean.get("owner") and not out.get("owner"):
+        out["owner"] = clean["owner"]
+
+    # Update discovered structural sections
+    if clean.get("repos"):
+        out["repos"] = copy.deepcopy(clean["repos"])
+    if clean.get("topology"):
+        out["topology"] = copy.deepcopy(clean["topology"])
+    if clean.get("consumer_map"):
+        merged_cm = copy.deepcopy(out.get("consumer_map") or {})
+        for k, vals in clean["consumer_map"].items():
+            cur_list = list(merged_cm.get(k) or [])
+            for v in vals:
+                if v not in cur_list:
+                    cur_list.append(v)
+            merged_cm[k] = cur_list
+        out["consumer_map"] = merged_cm
+    if clean.get("stacks_config"):
+        out["stacks_config"] = pl._deep_merge(
+            copy.deepcopy(out.get("stacks_config") or {}),
+            clean["stacks_config"],
+        )
+
+    # Union-merge SSOT so user-curated docs are never dropped
+    if isinstance(clean.get("ssot"), dict):
+        cur_ssot = copy.deepcopy(out.get("ssot") or {"always": [], "by_language": {}, "local_spec_dirs": []})
+        always = list(cur_ssot.get("always") or [])
+        for d in clean["ssot"].get("always") or []:
+            if d not in always:
+                always.append(d)
+        cur_ssot["always"] = always
+        by_lang = copy.deepcopy(cur_ssot.get("by_language") or {})
+        for lang, dlist in (clean["ssot"].get("by_language") or {}).items():
+            cur_l = list(by_lang.get(lang) or [])
+            for d in dlist or []:
+                if d not in cur_l:
+                    cur_l.append(d)
+            by_lang[lang] = cur_l
+        cur_ssot["by_language"] = by_lang
+        out["ssot"] = cur_ssot
+
+    # Preserve existing approved custom_rules; append newly accepted ones
+    cur_rules = [copy.deepcopy(r) for r in (out.get("custom_rules") or []) if isinstance(r, dict)]
+    cur_ids = {str(r.get("id") or "") for r in cur_rules}
+    for r in active_rules:
+        rid = str(r.get("id") or "")
+        if rid and rid not in cur_ids:
+            cur_rules.append(copy.deepcopy(r))
+            cur_ids.add(rid)
+    out["custom_rules"] = cur_rules
+
+    # Preserve existing coding_conventions; union-merge newly discovered ones by id
+    if isinstance(clean.get("coding_conventions"), list):
+        cur_convs = [copy.deepcopy(c) for c in (out.get("coding_conventions") or []) if isinstance(c, dict)]
+        cur_cids = {str(c.get("id") or "") for c in cur_convs}
+        for c in clean["coding_conventions"]:
+            if isinstance(c, dict):
+                cid = str(c.get("id") or "")
+                if cid and cid not in cur_cids:
+                    cur_convs.append(copy.deepcopy(c))
+                    cur_cids.add(cid)
+        out["coding_conventions"] = cur_convs
+    return out
