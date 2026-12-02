@@ -1,0 +1,73 @@
+{
+  "id": "case-05-declarative-positive-rules",
+  "description": "Exercises all 4 declarative custom_rules modes (forbid, require_in_file, import_boundary, naming) while verifying compliant files emit zero false positives.",
+  "profile": "default",
+  "profile_overrides": {
+    "custom_rules": [
+      {
+        "id": "HOUSE-NO-RAW-PRINT",
+        "mode": "forbid",
+        "track": "quality",
+        "severity": "MEDIUM",
+        "category": "QUALITY",
+        "file_glob": "internal/**/*.go",
+        "pattern": "\\bfmt\\.Println\\s*\\(",
+        "title": "Use structured logger instead of fmt.Println"
+      },
+      {
+        "id": "HOUSE-HANDLER-AUTHZ",
+        "mode": "require_in_file",
+        "track": "impact",
+        "severity": "HIGH",
+        "category": "SECURITY",
+        "file_glob": "internal/handler/*.go",
+        "trigger_pattern": "func\\s+\\([^)]+\\)\\s+(Create|Update|Delete)[A-Za-z0-9_]+\\s*\\(",
+        "must_contain_pattern": "authz\\.Check\\(",
+        "title": "Mutating handler missing authz.Check() guard"
+      },
+      {
+        "id": "HOUSE-HANDLER-NO-REPO-IMPORT",
+        "mode": "import_boundary",
+        "track": "quality",
+        "severity": "HIGH",
+        "category": "QUALITY",
+        "file_glob": "internal/handler/*.go",
+        "forbidden_imports": ["internal/repository"],
+        "title": "Handler must call usecase, never import {match} directly"
+      },
+      {
+        "id": "HOUSE-HOOK-NAMING",
+        "mode": "naming",
+        "track": "quality",
+        "severity": "LOW",
+        "category": "QUALITY",
+        "file_glob": "src/hooks/*.ts",
+        "filename_regex": "^use[A-Z][A-Za-z0-9]*\\.ts$",
+        "title": "Hook file {match} must follow useXxx.ts naming"
+      }
+    ]
+  },
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "store-app",
+        "number": 88,
+        "id": "store-app#88",
+        "title": "feat: add order handler and hooks",
+        "author": "carol",
+        "base": "main",
+        "head": "feat/order-handler"
+      },
+      "diff": "diff --git a/internal/handler/bad_order.go b/internal/handler/bad_order.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/handler/bad_order.go\n@@ -0,0 +1,12 @@\n+package handler\n+\n+import (\n+\t\"fmt\"\n+\t\"github.com/acme/store/internal/repository\"\n+)\n+\n+// DeleteOrder removes an order.\n+func (h *OrderHandler) DeleteOrder() {\n+\tfmt.Println(\"deleting\")\n+\t_ = repository.Delete()\n+}\n+\ndiff --git a/internal/handler/good_order.go b/internal/handler/good_order.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/handler/good_order.go\n@@ -0,0 +1,9 @@\n+package handler\n+\n+import \"github.com/acme/store/internal/usecase\"\n+\n+// CreateOrder creates an order after authorization.\n+func (h *OrderHandler) CreateOrder() {\n+\tauthz.Check(\"order:create\")\n+\t_ = usecase.Create()\n+}\n+\ndiff --git a/src/hooks/orderHelper.ts b/src/hooks/orderHelper.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/hooks/orderHelper.ts\n@@ -0,0 +1,3 @@\n+export function loadOrder() {\n+  return 1;\n+}\n+\ndiff --git a/src/hooks/useOrderQuery.ts b/src/hooks/useOrderQuery.ts\nnew file mode 100644\n--- /dev/null\n+++ b/src/hooks/useOrderQuery.ts\n@@ -0,0 +1,3 @@\n+export function useOrderQuery() {\n+  return 1;\n+}\n"
+    }
+  ],
+  "expected_rules": [
+    "HOUSE-NO-RAW-PRINT",
+    "HOUSE-HANDLER-AUTHZ",
+    "HOUSE-HANDLER-NO-REPO-IMPORT",
+    "HOUSE-HOOK-NAMING"
+  ],
+  "forbidden_rules": [],
+  "expect_verdict": "NEEDS_CHANGES"
+}
