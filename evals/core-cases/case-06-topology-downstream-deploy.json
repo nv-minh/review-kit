@@ -1,0 +1,42 @@
+{
+  "id": "case-06-topology-downstream-deploy",
+  "description": "Verifies topology.edges[] deploy_helm coupling emits platform_checks with populated plane field and CHECK_DOWNSTREAM status when backend L2 config changes.",
+  "profile": "default",
+  "profile_overrides": {
+    "repos": [
+      {"name": "orders-api", "role": "backend", "stack_order": 1},
+      {"name": "orders-infra", "role": "infra", "stack_order": 2}
+    ],
+    "topology": {
+      "edges": [
+        {
+          "from": "orders-infra",
+          "to": "orders-api",
+          "kind": "deploy_helm",
+          "mechanism": "Helm chart deploys orders-api",
+          "evidence": ["charts/orders-api/values.yaml"],
+          "trigger_layers": ["L0", "L2"]
+        }
+      ]
+    }
+  },
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "orders-api",
+        "number": 91,
+        "id": "orders-api#91",
+        "title": "chore: add auth middleware env flag",
+        "author": "dave",
+        "base": "main",
+        "head": "chore/auth-flag"
+      },
+      "diff": "diff --git a/auth/middleware.go b/auth/middleware.go\nnew file mode 100644\n--- /dev/null\n+++ b/auth/middleware.go\n@@ -0,0 +1,6 @@\n+package auth\n+\n+// CheckToken validates bearer token headers.\n+func CheckToken(tok string) bool {\n+\treturn len(tok) > 10\n+}\n"
+    }
+  ],
+  "expected_rules": [],
+  "forbidden_rules": ["REV-SQL-DESTRUCTIVE"],
+  "expect_platform_check_planes": ["deploy/deploy_helm"],
+  "expect_verdict": "LOOKS_GOOD"
+}
