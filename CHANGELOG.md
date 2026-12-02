@@ -3,6 +3,18 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.1.0] - 2026-12-16
+
+### Added
+- **AI-Assisted Onboarding Skill (`skills/rk-onboard/SKILL.md`):** 12th multi-harness skill guiding Claude Code, Antigravity, or Codex to scan a repo or multi-repo workspace, map cross-repo calls/dependencies with file evidence, extract project conventions into `proposed_rules[]`, and apply a verified `profile.json`.
+- **Zero-Token Workspace Onboard Pack (`core/onboard_scanner.py` + `rk init --scan-pack`):** Breadth-first read-only scanner emitting `review-kit.onboard-pack.v1` with depth-2 folder trees, direct manifest excerpts (`go.mod`, `package.json`, `pyproject.toml`, `buf.yaml`, `codegen.*`, `Makefile`, Helm/Terraform/workflows), SSOT/linter inventories, and deterministic cross-repo `candidate_edges[]`.
+- **4-Gate Profile Draft Firewall (`rk profile verify-draft` & `rk profile apply-draft`):** Validates schema & regexes, verifies every repo/SSOT/evidence path exists on disk (blocks hallucinated paths), runs Kahn's topological sort on `topology.edges[]`, executes a bounded codebase dry-run on proposed rules (reporting `CLEAN` / `REVIEW` / `NOISY_WARNING` hit counts & samples), and supports non-destructive `--refresh` merges preserving user-curated `brand`, `trackers`, `custom_probes`, and existing rules.
+- **Live `topology.edges[]` Wiring Across Engine:**
+  - `core/probe_runner.py` uses `topology.edges[]` to target downstream consumers in cross-repo caller greps and emits downstream deploy/infra `platform_checks[]` when `trigger_layers` are touched.
+  - `core/pr_triage.py` uses `topology.edges[]` for topological `stack_order` and ticket-linked cross-repo `topology_dep` DAG edges.
+  - `core/context_pack.py` & `skills/rk-impact/SKILL.md` include a compact PR-filtered `workspace_topology` slice in `llm-pack.json`.
+- **Installer Manifest Auto-Refresh (`install.py`):** Automatically detects and updates outdated Antigravity `plugin.json` manifests on `link --apply`.
+
 ## [3.0.0] - 2026-12-16
 
 ### Added

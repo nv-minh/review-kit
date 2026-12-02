@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "review-kit"
-version = "3.0.0"
+version = "3.1.0"
 description = "Portable multi-project Code Review, Layered Hybrid Security, Peer-PR Onboarding, Business-Accuracy Verification & Monthly Audit Ecosystem"
 readme = "README.md"
 license = { file = "LICENSE" }
