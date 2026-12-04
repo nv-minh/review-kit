@@ -1,0 +1,51 @@
+{
+  "id": "case-08-golden-conventions-pack-filter",
+  "description": "Verifies coding_conventions[] filters strictly by touched language and layer when injected into llm-pack.json -> project_conventions[] (zero irrelevant convention leakage).",
+  "profile": "default",
+  "profile_overrides": {
+    "coding_conventions": [
+      {
+        "id": "CONV-GO-LAYER",
+        "title": "Thin handler -> usecase -> repo",
+        "languages": ["go"],
+        "layers": ["L3", "L5"],
+        "good_pattern": "Handlers delegate business logic to usecase interfaces.",
+        "exemplars": ["internal/handler/sample.go"]
+      },
+      {
+        "id": "CONV-TS-HOOKS",
+        "title": "Co-locate query hooks under feature hooks/",
+        "languages": ["ts"],
+        "layers": ["L6"],
+        "good_pattern": "Keep GraphQL/fetch hooks in features/<name>/hooks/.",
+        "exemplars": ["src/features/orders/hooks/useOrders.ts"]
+      },
+      {
+        "id": "CONV-PY-TYPING",
+        "title": "Use Pydantic models for API IO",
+        "languages": ["python"],
+        "layers": ["L3", "L5"],
+        "good_pattern": "Validate request/response payloads with Pydantic v2 BaseModel."
+      }
+    ]
+  },
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "orders-api",
+        "number": 95,
+        "id": "orders-api#95",
+        "title": "feat: add order creation usecase",
+        "author": "eve",
+        "base": "main",
+        "head": "feat/order-uc"
+      },
+      "diff": "diff --git a/internal/usecase/create_order.go b/internal/usecase/create_order.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/usecase/create_order.go\n@@ -0,0 +1,6 @@\n+package usecase\n+\n+// CreateOrder validates and persists a new order.\n+func CreateOrder(id string) string {\n+\treturn id\n+}\n"
+    }
+  ],
+  "expected_rules": [],
+  "forbidden_rules": [],
+  "expect_pack_conventions": ["CONV-GO-LAYER"],
+  "expect_verdict": "LOOKS_GOOD"
+}
