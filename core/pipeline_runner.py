@@ -414,3 +414,116 @@ def run_prepare_pipeline(
         if ci_board is not None:
             al.record_verify_event(ci_board, audit_dir=audit_dir)
     return receipt, exit_code
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Run full Stage 0 pipeline concurrently in one process (slice + parallel investigate/probe/quality + spec + llm-pack)."
+    )
+    ap.add_argument("--prs", "--pr", dest="prs", nargs="*", default=[], help="GitHub PR URLs or owner/repo#num refs")
+    ap.add_argument("--local-diff", help="Offline unified diff file")
+    ap.add_argument("--git-range", help="Read-only local git diff range (e.g. main..HEAD)")
+    ap.add_argument("--staged", action="store_true", help="Read-only local staged diff (`git diff --cached`)")
+    ap.add_argument("--repo-path", help="Local git repo path for --git-range / --staged (default: cwd)")
+    ap.add_argument("--repo", default="", help="Repo name override for offline/local diffs")
+    ap.add_argument("--title", help="Optional override review title")
+    ap.add_argument("--pr-number", type=int, default=0, help="Optional PR number for --local-diff")
+    ap.add_argument("--perspective", choices=["auto", "peer", "self"], default="auto")
+    ap.add_argument("--out-dir", "--out", dest="out_dir", required=True, help="Run artifact directory (e.g. $REVIEW_KIT_STATE_DIR/runs/<id>)")
+    ap.add_argument("--since-run", help="Prior review.json path for Round 2+ incremental delta mode")
+    ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
+    ap.add_argument("--doc", action="append", default=[], help="Optional local spec document(s) (.md/.xlsx/.csv/.json)")
+    ap.add_argument("--no-investigate", action="store_true", help="Skip external ticket/doc/Figma discovery")
+    ap.add_argument("--offline", action="store_true", help="Avoid network calls in investigator")
+    ap.add_argument("--no-local-grep", action="store_true", help="Disable local clone cross-repo grep")
+    ap.add_argument("--sarif", action="append", default=[], help="External SARIF 2.1.0 report to ingest & diff-scope (repeatable)")
+    ap.add_argument("--scanners", default="", help="External security scanners: auto|builtin|none|semgrep,gitleaks,trivy,...")
+    ap.add_argument("--sca", default="", choices=["", "auto", "osv-api", "off", "none"], help="Diff-scoped dependency SCA mode")
+    ap.add_argument("--no-security", action="store_true", help="Skip Stage 0 Layer 2 security/SCA scan")
+    ap.add_argument("--ci", action="store_true", help="Zero-token CI mode: also verify board and export Markdown/SARIF")
+    ap.add_argument("--ci-format", choices=["markdown", "sarif"], default="markdown", help="Export format in --ci mode")
+    ap.add_argument(
+        "--fail-on",
+        choices=["none", "blocker", "critical", "high", "medium", "low"],
+        default="none",
+        help="Exit 1 in --ci mode if findings meet or exceed this severity",
+    )
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--workspace", help="Optional local workspace root")
+    ap.add_argument("--no-audit-log", action="store_true", help="Skip appending to monthly audit ledger")
+    ap.add_argument("--json", action="store_true", help="Print full JSON receipt")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    receipt, code = run_prepare_pipeline(
+        out_dir=Path(args.out_dir),
+        prs=args.prs,
+        local_diff=Path(args.local_diff) if args.local_diff else None,
+        git_range=args.git_range,
+        staged=args.staged,
+        repo_path=Path(args.repo_path) if args.repo_path else None,
+        repo_name=args.repo,
+        title=args.title,
+        pr_number=args.pr_number,
+        perspective=args.perspective,
+        profile=args.profile,
+        rules_path=Path(args.rules) if args.rules else None,
+        workspace_root=Path(args.workspace) if args.workspace else None,
+        since_run=Path(args.since_run) if args.since_run else None,
+        auto_since=args.auto_since,
+        no_investigate=args.no_investigate,
+        offline=args.offline,
+        docs=[Path(d) for d in args.doc],
+        enable_local_grep=not args.no_local_grep,
+        sarif_paths=[Path(s) for s in args.sarif],
+        scanners=args.scanners,
+        sca=args.sca,
+        no_security=args.no_security,
+        ci_mode=args.ci,
+        ci_format=args.ci_format,
+        fail_on=args.fail_on,
+        audit_log=not args.no_audit_log,
+    )
+    if args.json:
+        print(json.dumps(receipt, ensure_ascii=False, indent=2))
+    else:
+        rt = receipt["routing"]
+        tm = receipt["timings_ms"]
+        mcp = receipt["pending_mcp_handoffs"]
+        ss = receipt.get("security_surface") or {}
+        print(
+            f"prepare OK ({tm['total']}ms | profile={receipt['profile_id']} tier={rt['tier']} "
+            f"langs={receipt['languages']} lenses={rt['active_lenses']})\n"
+            f"  llm-pack: {receipt['artifacts']['llm_pack']} (~{receipt['llm_pack_est_tokens']:,} tok, "
+            f"static_findings={receipt['static_findings_count']}, conventions={receipt['project_conventions_count']}, "
+            f"delta={receipt['delta_active']})\n"
+            f"  security: score={ss.get('score', 0)} triggers={ss.get('triggers', [])} "
+            f"scanners={ss.get('scanners_ran', [])} static_sec={ss.get('static_security_findings', 0)}\n"
+            f"  timings: slice={tm['slice']}ms parallel(inv={tm['investigate']}ms,probe={tm['probe']}ms,qual={tm['quality']}ms,sec={tm.get('security', 0)}ms)={tm['parallel_stage']}ms "
+            f"spec={tm['spec']}ms pack={tm['pack']}ms"
+        )
+        if mcp["figma_mcp_calls"] or mcp["atlassian_mcp_calls"]:
+            print(
+                f"  pending MCP handoffs: figma={mcp['figma_mcp_calls']}, atlassian={mcp['atlassian_mcp_calls']} "
+                f"(see {receipt['artifacts'].get('investigation', '')})"
+            )
+        if rt.get("stale_base_early_stop"):
+            print("  [EARLY-STOP] STALE_BASE detected — rebase before deep review!")
+        if receipt.get("ci"):
+            c = receipt["ci"]
+            print(
+                f"  CI gate: verdict={c['verdict']} findings={c['findings']} "
+                f"fail_on={c['fail_on']} status={'FAIL' if c['gate_failed'] else 'PASS'}"
+            )
+    return code
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
