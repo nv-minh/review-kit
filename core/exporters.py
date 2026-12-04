@@ -167,3 +167,185 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
 
     lines.append("")
     return "\n".join(lines)
+
+
+def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -> Dict[str, Any]:
+    """Convert a validated `review-kit.board.v1` JSON into standard SARIF 2.1.0.
+
+    For single-repo boards, emits repo-relative `artifactLocation.uri` (`src/app.py`)
+    so GitHub Code Scanning maps annotations cleanly onto PR diff lines.
+    Automatically prefixes `{repo}/` for multi-repo boards (or when `prefix_repo=True`).
+    """
+    findings = [f for f in (board.get("findings") or []) if isinstance(f, dict)]
+    prs = [p for p in (board.get("prs") or []) if isinstance(p, dict)]
+    distinct_repos = {
+        str(x.get("repo") or "").strip()
+        for x in (*prs, *findings)
+        if str(x.get("repo") or "").strip()
+    }
+    should_prefix = (len(distinct_repos) > 1) if prefix_repo is None else bool(prefix_repo)
+    rules_map: Dict[str, Dict[str, Any]] = {}
+    results: List[Dict[str, Any]] = []
+
+    for f in findings:
+        rid = str(f.get("rule_id") or f.get("id") or "RK-FINDING").strip()
+        sev = str(f.get("severity") or "MEDIUM").upper()
+        level = _SEV_TO_SARIF_LEVEL.get(sev, "warning")
+        cat = str(f.get("category") or rk.infer_finding_category(f))
+
+        if rid not in rules_map:
+            tags = [cat.lower(), sev.lower(), "review-kit"]
+            rprops: Dict[str, Any] = {"category": cat, "tags": tags}
+            cwe = cwe_cat.normalize_cwe(f.get("cwe"))
+            if cat == "SECURITY":
+                if "security" not in tags:
+                    tags.append("security")
+                rprops["security-severity"] = cwe_cat.security_severity_score(f)
+            if cwe:
+                ctag = cwe_cat.cwe_to_sarif_tag(cwe)
+                if ctag and ctag not in tags:
+                    tags.append(ctag)
+                if cwe not in tags:
+                    tags.append(cwe)
+            if f.get("owasp"):
+                otag = f"OWASP-{f['owasp']}"
+                if otag not in tags:
+                    tags.append(otag)
+            rules_map[rid] = {
+                "id": rid,
+                "name": rid,
+                "shortDescription": {"text": str(f.get("title") or rid)[:140]},
+                "fullDescription": {"text": str(f.get("why") or f.get("title") or rid)},
+                "defaultConfiguration": {"level": level},
+                "properties": rprops,
+            }
+
+        repo = str(f.get("repo") or "").strip()
+        fname = str(f.get("file") or "").strip()
+        if should_prefix and repo and fname and not fname.startswith("("):
+            uri = f"{repo}/{fname}"
+        else:
+            uri = fname or "(slice)"
+        line_no = max(1, int(f.get("line") or 1))
+        msg_parts = [str(f.get("title") or "")]
+        if f.get("why"):
+            msg_parts.append(str(f["why"]))
+        if f.get("action"):
+            msg_parts.append(f"Action: {f['action']}")
+
+        res: Dict[str, Any] = {
+            "ruleId": rid,
+            "level": level,
+            "message": {"text": " — ".join(p for p in msg_parts if p)},
+            "locations": [
+                {
+                    "physicalLocation": {
+                        "artifactLocation": {"uri": uri},
+                        "region": {"startLine": line_no},
+                    }
+                }
+            ],
+            "partialFingerprints": {
+                "primaryLocationLineHash": rk.compute_finding_fingerprint(f),
+            },
+            "properties": {
+                "finding_id": str(f.get("id") or ""),
+                "severity": sev,
+                "category": cat,
+                "confidence": int(f.get("confidence") or 0),
+                "evidence_tier": str(f.get("evidence_tier") or "T1"),
+                "verification_status": str(f.get("verification_status") or "UNVERIFIED"),
+            },
+        }
+        if f.get("delta_status"):
+            res["properties"]["delta_status"] = f["delta_status"]
+        if f.get("cwe"):
+            res["properties"]["cwe"] = str(f["cwe"])
+        if f.get("owasp"):
+            res["properties"]["owasp"] = str(f["owasp"])
+        if f.get("scanner"):
+            res["properties"]["scanner"] = str(f["scanner"])
+        if f.get("exploit_scenario"):
+            res["properties"]["exploit_scenario"] = str(f["exploit_scenario"])
+        results.append(res)
+
+    return {
+        "$schema": SARIF_SCHEMA,
+        "version": "2.1.0",
+        "runs": [
+            {
+                "tool": {
+                    "driver": {
+                        "name": "Review Kit",
+                        "version": RK_VERSION,
+                        "informationUri": "https://github.com/nv-minh/review-kit",
+                        "rules": list(rules_map.values()),
+                    }
+                },
+                "automationDetails": {
+                    "id": str(board.get("review_id") or "review-kit"),
+                },
+                "results": results,
+            }
+        ],
+    }
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Export a validated Review Kit board to Markdown or SARIF 2.1.0 with optional CI fail-on gate."
+    )
+    ap.add_argument("json_path", help="Path to review-kit.board.v1 JSON")
+    ap.add_argument("--format", choices=["markdown", "sarif"], default="markdown", help="Export format (default: markdown)")
+    ap.add_argument("--prefix-repo", action="store_true", help="Always prefix SARIF artifact URIs with `{repo}/` even for single-repo boards")
+    ap.add_argument("--out", help="Destination output file (default: stdout)")
+    ap.add_argument(
+        "--fail-on",
+        choices=["none", "blocker", "critical", "high", "medium", "low"],
+        default="none",
+        help="Exit 1 if any finding meets or exceeds this severity (default: none)",
+    )
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    jpath = Path(args.json_path)
+    if not jpath.is_file():
+        raise rk.ReviewKitError(f"board JSON not found: {jpath}")
+    board = json.loads(jpath.read_text(encoding="utf-8"))
+    if not isinstance(board, dict) or not rk._schema_matches(board.get("schema"), "board"):
+        raise rk.ReviewKitError(f"expected review-kit.board.v1 JSON, got schema={board.get('schema')!r}")
+
+    if args.format == "sarif":
+        out_text = json.dumps(
+            export_sarif(board, prefix_repo=True if args.prefix_repo else None),
+            ensure_ascii=False,
+            indent=2,
+        ) + "\n"
+    else:
+        out_text = export_markdown(board)
+
+    if args.out:
+        out_path = Path(args.out)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(out_text, encoding="utf-8")
+        print(f"exported ({args.format}): {out_path}")
+    else:
+        print(out_text, end="" if out_text.endswith("\n") else "\n")
+
+    failed, count = check_fail_on_gate(board, args.fail_on)
+    if failed:
+        sys.stderr.write(
+            f"CI gate FAILED: {count} finding(s) at or above severity {args.fail_on.upper()}\n"
+        )
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
