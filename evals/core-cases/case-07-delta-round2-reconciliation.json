@@ -1,0 +1,62 @@
+{
+  "id": "case-07-delta-round2-reconciliation",
+  "description": "Round 2 incremental reconciliation marks fixed Round-1 finding RESOLVED, persisting finding STILL_OPEN, and newly introduced finding NEW.",
+  "profile": "default",
+  "previous_board": {
+    "schema": "review-kit.board.v1",
+    "review_id": "billing-api-42-r1",
+    "generated_at": "2026-12-15T10:00:00Z",
+    "prs": [{"id": "billing-api#42", "repo": "billing-api", "number": 42, "sha": "aaa111"}],
+    "findings": [
+      {
+        "id": "F-01",
+        "rule_id": "QUAL-PY-DEBUGGER",
+        "severity": "HIGH",
+        "category": "QUALITY",
+        "repo": "billing-api",
+        "file": "app/service.py",
+        "line": 4,
+        "title": "Debugger statement left in production code"
+      },
+      {
+        "id": "F-02",
+        "rule_id": "QUAL-PY-BARE-EXCEPT",
+        "severity": "MEDIUM",
+        "category": "QUALITY",
+        "repo": "billing-api",
+        "file": "app/service.py",
+        "line": 7,
+        "title": "Bare except swallows SystemExit/KeyboardInterrupt"
+      }
+    ]
+  },
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "billing-api",
+        "number": 42,
+        "id": "billing-api#42",
+        "sha": "bbb222",
+        "title": "fix: remove debugger and add helper",
+        "author": "alice",
+        "base": "main",
+        "head": "feat/billing"
+      },
+      "diff": "diff --git a/app/service.py b/app/service.py\nnew file mode 100644\n--- /dev/null\n+++ b/app/service.py\n@@ -0,0 +1,11 @@\n+def compute(items=[]):\n+    try:\n+        return len(items)\n+    except:\n+        return 0\n"
+    }
+  ],
+  "expected_rules": [
+    "QUAL-PY-MUTABLE-DEFAULT",
+    "QUAL-PY-BARE-EXCEPT"
+  ],
+  "forbidden_rules": [
+    "QUAL-PY-DEBUGGER"
+  ],
+  "expect_delta": {
+    "resolved_count": 1,
+    "still_open_count": 1,
+    "new_count": 1
+  },
+  "expect_verdict": "APPROVE_WITH_NOTES"
+}
