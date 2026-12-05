@@ -3,6 +3,26 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.2.0] - 2026-12-16
+
+### Added
+- **One-Shot Concurrent Stage 0 Pipeline (`core/pipeline_runner.py` / `rk prepare`):** Replaces 6 sequential CLI subprocess calls with a single in-process run (`slice` → parallel `investigate`+`probe`+`quality` → `spec` → `llm-pack`, plus optional zero-token `--ci --fail-on`), parallelizing cross-repo consumer greps in `probe_runner.py`.
+- **Incremental Round 2+ Delta Re-Review (`core/delta_tracker.py` + `--since-run` / `--auto-since`):** Compares `prev_sha..curr_sha`, classifies findings into `NEW`, `STILL_OPEN`, and `RESOLVED` (with `+-15` line-shift tolerance), and prioritizes delta files in `llm-pack.json` while omitting unchanged Round-1 file patches (`-60–85%` follow-up LLM tokens).
+- **Read-Only Local Git Pre-PR Slicing (`rk slice --git-range <rev1..rev2>` / `--staged`):** Enables 1-command local branch or staged diff self-review strictly via `git -C <abs-path>`.
+- **Project Golden Patterns & Positive Rule Modes (`coding_conventions[]` + 4-mode `custom_rules[]`):**
+  - Expanded `run_declarative_rules` with `require_in_file`, `import_boundary`, and `naming` modes alongside `forbid`, all guarded by a deterministic ReDoS check (`check_regex_safety`).
+  - Added zero-token `style_signals` mining in `onboard_scanner.py` (linter rules, observed naming/test/logging idioms, and real `exemplar_candidates[]`), Gate 2 disk grounding for `coding_conventions[].exemplars[]`, and language/layer-filtered `project_conventions[]` injection (~120–250 tokens) into `llm-pack.json` + `rk-quality`/`rk-audit`/`rk-judge`.
+  - Seeded 5 verified Mint `coding_conventions[]` in `profiles/mint/profile.json`.
+- **CI & Reporting Exporters (`core/exporters.py` / `rk export` + `rk render --format`):** Standard **SARIF 2.1.0**, GitHub-Flavored **Markdown** summaries, and deterministic `--fail-on` CI exit gates.
+- **Tricorder Rule-Health Feedback Loop (`rk profile metrics`):** Reads `feedback/metrics.json` to display per-rule precision/dismiss rates with tuning suggestions, surfaces `rule_health` badges on noisy non-protected rules in `rk verify` / Cockpit, and supports opt-in `auto_downgrade_noisy_rules` while keeping `BLOCKER`/`SECURITY`/`BIZ` strictly protected.
+- **Review Cockpit UX Upgrade (`assets/cockpit-template.html`):** Interactive Workspace Topology SVG in Impact tab, real-time `/` finding search, `j`/`k`/`c`/`q`/`d`/`f`/`?` keyboard navigation, Warm Paper Light ↔ Slate Dark theme toggle (`t` hotkey + `localStorage`), Round 2+ Delta badges & Resolved drawer, and one-click Copy Markdown summary.
+- **Expanded Core Golden Eval Suite:** Grew `evals/core-cases/` from 3 → **8 strict cases** (`100% F1`, `FP=0, FN=0`) alongside 8 Mint parity cases (`16/16` total).
+
+### Fixed
+- Fixed v3.1 `platform_checks` schema mismatch (`plane` field + `CHECK_DOWNSTREAM` badge styling in Cockpit) and generalized `data_risk_score` beyond Mint rule IDs in `core/probe_runner.py`.
+- Added `repo/` to default `L4` persistence layer patterns so Go `internal/repo/` directories automatically activate SQL pagination & LIKE-escape checks.
+- Cleaned remaining legacy Mint docstrings & Cockpit labels (`REVIEW.md §8`, `Lesson L4`) while preserving 100% `mint-*.v1` schema alias compatibility.
+
 ## [3.1.0] - 2026-12-16
 
 ### Added
