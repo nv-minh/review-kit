@@ -125,3 +125,95 @@ rk profile validate --profile acme
 
 ---
 
+## 4-Stage Review Pipeline
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="4-Stage Token-Engineered Review & Adversarial Verification Pipeline" width="920">
+  </picture>
+</p>
+
+> *Diagram source: [review-pipeline.excalidraw](docs/diagrams/review-pipeline.excalidraw) · [SVG](docs/diagrams/review-pipeline.svg)*
+
+1. **Stage 0 — Zero-Token Deterministic Engine (`0` LLM tokens):**
+   - `rk slice` strips `L8` generated noise, classifies every file into semantic risk layers (`L0`–`L8`), builds a prioritized Guided Reading Tour, and extracts PR/issue/Figma signals.
+   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma, compiling normalized requirements into `review-kit.spec.v1`.
+   - `rk probe` + `rk quality` run auto-activated Stack Packs, declarative JSON rules, and cross-repo caller checks (`git -C ... grep`).
+   - `rk pack` compiles everything into one single-source, token-budgeted `llm-pack.json` with adaptive routing tier (`quick` / `standard` / `deep`).
+2. **Stage 1–2 — Adaptive Clean-Context Specialist Lenses:**
+   - Every lens reads **only** `llm-pack.json` + language-matched SSOT docs.
+   - `rk-biz` runs in a strictly isolated clean context (never sees author-intent bias or code-quality noise) to produce a Bidirectional RTM & Business Truth Table.
+3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
+   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
+   - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
+4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
+   - `rk render` produces a self-contained interactive HTML Cockpit (or Triage Radar) with Lazy DOM diff rendering.
+   - `rk action` converts reviewer decisions into local handoffs, idempotent Tricorder rule metrics (`metrics.json`), dismissal memory (`dismissed.jsonl`), and **strictly Pending/Draft GitHub reviews**.
+
+---
+
+## Measured Token Economy
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
+    <img src="docs/diagrams/token-economy-light.png" alt="Measured Token Economy & Lazy DOM Compression" width="920">
+  </picture>
+</p>
+
+> *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
+
+| Live Benchmark | Before (`raw slice + specs`) | After (`llm-pack.json` + Lazy DOM) | Improvement |
+|---|---:|---:|---:|
+| **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% tokens** |
+| **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |
+| **Spec Requirement Noise** | 155 spurious hits | 0 spurious hits | **-100% noise** |
+| **Cross-Repo Probe Runtime** | Sequential per-symbol greps | Batched `git -C` grep | **-89% latency** |
+| **Cockpit Initial DOM Nodes** | 45,000+ eager DOM nodes | 2,768 lazy DOM nodes | **-94% DOM · -30.2% HTML** |
+| **Golden Regression Suites** | Core (11 cases) + Example (5 cases) | `TP=51, FP=0, FN=0` | **100% Precision · 100% Recall** |
+
+---
+
+## Built-in Stack Packs & Tracker Adapters
+
+### Stack Packs (`packs/stacks/`)
+
+Activated automatically based on touched file extensions (or pinned via `profile.stacks`; individual rules can be disabled via `disabled_rules[]`):
+
+| Pack | File Types | Deterministic Checks Included |
+|---|---|---|
+| `universal` | All languages | Stale base branch, hardcoded secrets/PEM keys (`SEC-HARDCODED-SECRET`), AI-slop & unticketed TODOs, `L8` generated hand-edits |
+| `sql` | `.sql`, migrations, `L4` | Destructive DDL, SQL string-concat injection (`REV-SQL-INJECTION`), `UPDATE`/`DELETE` without `WHERE`, unescaped `LIKE`/`ILIKE`, pagination stability |
+| `go` | `.go` | `defer` in loop, HTTP body leak, missing `rows.Err()`, `context.Background()` in ctx funcs, `err ==` vs `errors.Is`, `funlen`/nesting, doc comments, error wrapping |
+| `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` without `noopener`, empty `catch`, `useEffect` missing cleanup, `as any` escapes, console leaks, hex colors |
+| `python` | `.py` | `eval`/`exec`/`pickle`/`yaml.load`/`shell=True`, `requests` without `timeout=`, bare/silent `except`, mutable defaults, debuggers, skipped tests |
+| `infra` | `Dockerfile`, `.tf`, K8s/Helm, `.github/workflows` | `USER root` & `:latest` images, K8s `privileged: true`/`runAsUser: 0`, Terraform `0.0.0.0/0` admin/DB ports, GitHub Actions `${{ github.event.* }}` shell injection |
+| `proto_grpc` | `.proto`, `go.mod` | Unreleased protobuf pseudo-version pins, cross-service proto pin drift, RPC consumer tracing |
+| `graphql` | `.graphql`, `.gql`, FE hooks | Missing mutation error handling, `userErrors` checks, stale cache refetch policy |
+
+### Tracker & Spec Adapters (`packs/trackers/` & `core/`)
+
+| Adapter | Transport Cascade | Purpose |
+|---|---|---|
+| **GitHub Issues** | `gh-axi` → `gh` CLI | Default zero-config issue & linked PR hydration (`#123`, `Fixes #123`, URLs) |
+| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Parent Epic, sibling stories, CQL & recursive Confluence page/whiteboard discovery |
+| **Figma** | `figma_figma` MCP → REST API → local cache | Budgeted screen metadata, screenshots, and `get_design_context` (capped at top-2 primary nodes) |
+| **Local Docs** | Direct filesystem read | `.md`, `.xlsx`, `.csv`, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, local RFC folders |
+
+---
+
+## 5-Level Profile Auto-Resolution
+
+Every `rk` command resolves the active profile deterministically without hardcoding repository paths in the core engine:
+
+1. `--profile <name|path>` *(explicit CLI override)*
+2. `$REVIEW_KIT_PROFILE` *(environment variable)*
+3. Nearest `<git-root>/.review-kit/profile.json` *(in-repo team profile)*
+4. Automatic PR `owner/repo` match across `~/.config/review-kit/profiles/` and built-in `profiles/`
+5. Built-in Zero-Config Default (`profiles/default/profile.json`)
+
+Project-specific rules can be declared in **pure JSON** (`custom_rules[]`) with zero Python, or extended via structural hooks (`probes.py`). See [docs/profiles.md](docs/profiles.md).
+
+---
+
