@@ -191,3 +191,250 @@ def record_prepare_event(
         ts=ts,
         stage_key=str(source_mode),
     )
+
+
+def record_verify_event(
+    board: Dict[str, Any],
+    *,
+    lenses_used: Sequence[str] = (),
+    judge_used: bool = False,
+    audit_dir: Optional[Path] = None,
+    ts: Optional[str] = None,
+) -> Optional[Path]:
+    sc = board.get("scorecards") or {}
+    cq = sc.get("code_quality") or {}
+    biz = sc.get("business_accuracy") or {}
+    summ = board.get("summary") or {}
+    verdict = board.get("verdict") or {}
+    prs = [p for p in (board.get("prs") or []) if isinstance(p, dict)]
+    repos = sorted({str(p.get("repo") or "") for p in prs if p.get("repo")})
+    pr_ids = [str(p.get("id") or "") for p in prs if p.get("id")]
+
+    findings_compact: List[Dict[str, Any]] = []
+    for f in board.get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        findings_compact.append(
+            {
+                "rule_id": str(f.get("rule_id") or f.get("pass_name") or "UNKNOWN"),
+                "severity": str(f.get("severity") or "MEDIUM"),
+                "category": str(f.get("category") or rk.infer_finding_category(f)),
+                "repo": str(f.get("repo") or ""),
+                "file": str(f.get("file") or ""),
+                "source": str(f.get("source") or "unknown"),
+                "cwe": str(f.get("cwe") or ""),
+                "owasp": str(f.get("owasp") or ""),
+                "scanner": str(f.get("scanner") or ""),
+                "confidence": int(f.get("confidence") or 0),
+                "evidence_tier": str(f.get("evidence_tier") or "T1"),
+                "delta_status": str(f.get("delta_status") or ""),
+            }
+        )
+
+    suppressed_compact: List[Dict[str, Any]] = []
+    for s in board.get("suppressed_findings") or []:
+        if not isinstance(s, dict):
+            continue
+        suppressed_compact.append(
+            {
+                "rule_id": str(s.get("rule_id") or "UNKNOWN"),
+                "category": str(s.get("category") or "QUALITY"),
+                "drop_reason": str(s.get("drop_reason") or "unknown"),
+            }
+        )
+
+    delta_s = board.get("delta_summary") if isinstance(board.get("delta_summary"), dict) else None
+    spec_sources = [x for x in (board.get("spec_sources") or []) if isinstance(x, dict)]
+    unavail_specs = sum(1 for x in spec_sources if x.get("status") == "unavailable")
+    payload: Dict[str, Any] = {
+        "title": redact_sensitive_text(board.get("title") or "", max_len=140),
+        "prs": pr_ids[:10],
+        "repos": repos,
+        "mode": str(board.get("mode") or "deterministic-baseline"),
+        "tier": str(board.get("review_tier") or "standard"),
+        "perspective": str(board.get("review_perspective") or "self"),
+        "verdict_status": str(verdict.get("status") or "UNKNOWN"),
+        "highest_severity": str(verdict.get("highest_severity") or "CLEAN"),
+        "code_quality_score": cq.get("score"),
+        "code_quality_grade": str(cq.get("grade") or ""),
+        "biz_accuracy_score": biz.get("score"),
+        "biz_accuracy_status": str(biz.get("status") or "NO_SPEC"),
+        "prod_loc": int(summ.get("prod_loc", summ.get("real_loc", 0)) or 0),
+        "generated_loc": int(summ.get("generated_loc", 0) or 0),
+        "noise_stripped_pct": float(summ.get("noise_stripped_pct", 0.0) or 0.0),
+        "est_review_minutes": float(summ.get("est_review_minutes", 0.0) or 0.0),
+        "severity_counts": dict(summ.get("severity_counts") or {}),
+        "category_counts": dict(summ.get("category_counts") or {}),
+        "total_findings": int(summ.get("total_findings", len(findings_compact)) or 0),
+        "suppressed_count": len(suppressed_compact),
+        "findings": findings_compact[:120],
+        "suppressed": suppressed_compact[:120],
+        "lenses_used": sorted({str(x) for x in lenses_used if str(x)}),
+        "judge_used": bool(judge_used or board.get("mode") == "verified-ai-review"),
+        "spec_sources_loaded": len(spec_sources) - unavail_specs,
+        "spec_sources_unavailable": unavail_specs,
+        "delta_active": bool(delta_s),
+        "security_posture": {
+            "total_security_findings": int((board.get("security_posture") or {}).get("total_security_findings") or 0),
+            "cwe_counts": dict((board.get("security_posture") or {}).get("cwe_counts") or {}),
+            "owasp_counts": dict((board.get("security_posture") or {}).get("owasp_counts") or {}),
+            "scanner_counts": dict((board.get("security_posture") or {}).get("scanner_counts") or {}),
+            "sca_vulns_count": int((board.get("security_posture") or {}).get("sca_vulns_count") or 0),
+            "sarif_out_of_diff_filtered": int((board.get("security_posture") or {}).get("sarif_out_of_diff_filtered") or 0),
+            "ai_sec_lens_ran": bool((board.get("security_posture") or {}).get("ai_sec_lens_ran")),
+        },
+        "delta_summary": {
+            "resolved_count": int((delta_s or {}).get("resolved_count") or 0),
+            "still_open_count": int((delta_s or {}).get("still_open_count") or 0),
+            "new_count": int((delta_s or {}).get("new_count") or 0),
+            "prior_total": int((delta_s or {}).get("prior_total") or 0),
+        }
+        if delta_s
+        else None,
+    }
+    return record_audit_event(
+        "review_verified",
+        profile_id=str(board.get("profile_id") or "default"),
+        review_id=str(board.get("review_id") or ""),
+        payload=payload,
+        audit_dir=audit_dir,
+        ts=ts,
+        stage_key=str(board.get("mode") or "verify"),
+    )
+
+
+def record_action_event(
+    review_data: Dict[str, Any],
+    decisions_data: Dict[str, Any],
+    action_result: Dict[str, Any],
+    *,
+    profile_id: str = "",
+    audit_dir: Optional[Path] = None,
+    ts: Optional[str] = None,
+) -> Optional[Path]:
+    findings_by_id = {
+        str(f.get("id") or ""): f
+        for f in (review_data.get("findings") or [])
+        if isinstance(f, dict) and f.get("id")
+    }
+    disp_counts: Dict[str, int] = {
+        "comment": 0,
+        "question": 0,
+        "fix": 0,
+        "followup": 0,
+        "dismiss": 0,
+        "ignored": 0,
+    }
+    rule_outcomes: List[Dict[str, Any]] = []
+    for item in decisions_data.get("items") or []:
+        if not isinstance(item, dict) or not item.get("id"):
+            continue
+        fid = str(item.get("id") or "").strip()
+        disp = str(item.get("disposition") or "none").strip()
+        f = findings_by_id.get(fid) or {}
+        if disp in disp_counts:
+            disp_counts[disp] += 1
+        else:
+            disp_counts["ignored"] += 1
+        rec: Dict[str, Any] = {
+            "rule_id": str(f.get("rule_id") or f.get("pass_name") or "UNKNOWN"),
+            "category": str(f.get("category") or rk.infer_finding_category(f)),
+            "severity": str(f.get("severity") or item.get("severity") or "MEDIUM"),
+            "repo": str(f.get("repo") or item.get("repo") or ""),
+            "disposition": disp,
+        }
+        if disp == "dismiss":
+            rec["dismiss_reason"] = redact_sensitive_text(item.get("note") or "", max_len=160)
+        rule_outcomes.append(rec)
+
+    draft_submitted = any(
+        d.get("status") == "pending-draft-created"
+        for d in (action_result.get("draft_reviews") or [])
+        if isinstance(d, dict)
+    )
+    payload: Dict[str, Any] = {
+        "overall_action": str(decisions_data.get("overall_action") or "hold"),
+        "draft_review_submitted": draft_submitted,
+        "counts_by_disposition": disp_counts,
+        "rule_outcomes": rule_outcomes[:150],
+        "noisy_rules_triggered": [
+            str(n.get("rule_id") or "")
+            for n in (action_result.get("noisy_rules") or [])
+            if isinstance(n, dict) and n.get("rule_id")
+        ],
+    }
+    pid = str(profile_id or review_data.get("profile_id") or "default")
+    rid = str(decisions_data.get("review_id") or review_data.get("review_id") or "")
+    return record_audit_event(
+        "decision_applied",
+        profile_id=pid,
+        review_id=rid,
+        payload=payload,
+        audit_dir=audit_dir,
+        ts=ts,
+        stage_key="action",
+    )
+
+
+def record_onboard_event(
+    profile_id: str,
+    dest_path: Path,
+    final_prof: Dict[str, Any],
+    *,
+    mode: str = "create",
+    audit_dir: Optional[Path] = None,
+    ts: Optional[str] = None,
+) -> Optional[Path]:
+    payload: Dict[str, Any] = {
+        "mode": mode,
+        "dest": str(dest_path.name),
+        "repos_count": len(final_prof.get("repos") or []),
+        "topology_edges": len((final_prof.get("topology") or {}).get("edges") or []),
+        "custom_rules": len(final_prof.get("custom_rules") or []),
+        "coding_conventions": len(final_prof.get("coding_conventions") or []),
+    }
+    return record_audit_event(
+        "onboard_applied",
+        profile_id=profile_id,
+        review_id=f"onboard-{profile_id}",
+        payload=payload,
+        audit_dir=audit_dir,
+        ts=ts,
+        stage_key=f"{mode}-{_utc_now_iso()}",
+    )
+
+
+def record_manual_note(
+    *,
+    kind: str,
+    text: str,
+    profile_id: str = "default",
+    repo: str = "",
+    rule_id: str = "",
+    review_id: str = "",
+    audit_dir: Optional[Path] = None,
+    ts: Optional[str] = None,
+) -> Optional[Path]:
+    clean_kind = str(kind or "").strip().lower()
+    if clean_kind not in VALID_NOTE_KINDS:
+        raise rk.ReviewKitError(f"invalid note --kind {kind!r} (expected {'|'.join(VALID_NOTE_KINDS)})")
+    clean_text = redact_sensitive_text(text, max_len=240)
+    if not clean_text:
+        raise rk.ReviewKitError("audit note --text must not be empty")
+    iso_ts = ts or _utc_now_iso()
+    payload: Dict[str, Any] = {
+        "kind": clean_kind,
+        "text": clean_text,
+        "repo": str(repo or "").strip(),
+        "rule_id": str(rule_id or "").strip().upper(),
+    }
+    return record_audit_event(
+        "manual_feedback",
+        profile_id=profile_id or "default",
+        review_id=review_id,
+        payload=payload,
+        audit_dir=audit_dir,
+        ts=iso_ts,
+        stage_key=f"{clean_kind}-{iso_ts}-{hashlib.sha256(clean_text.encode('utf-8')).hexdigest()[:8]}",
+        strict=True,
+    )
