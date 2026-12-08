@@ -667,3 +667,334 @@ def _fmt_delta(val: Optional[float], suffix: str = "") -> str:
     sign = "+" if val > 0 else ""
     v_str = f"{int(val)}" if float(val).is_integer() else f"{val:.1f}"
     return f" ({sign}{v_str}{suffix} vs prev)"
+
+
+def format_audit_text(report: Dict[str, Any]) -> str:
+    k = report["kpis"]
+    d = report.get("mom_deltas") or {}
+    fw = report["firewall_and_discovery"]
+    prec_str = f"{k['overall_precision_pct']}%" if k["overall_precision_pct"] is not None else "N/A"
+    cq_val = k["avg_code_quality_score"] if k["avg_code_quality_score"] is not None else "—"
+    biz_val = k["avg_biz_accuracy_score"] if k["avg_biz_accuracy_score"] is not None else "—"
+    lines: List[str] = [
+        f"Review Kit Monthly Audit — window={report['window']} | profile={report['profile_filter']} | events={report['event_counts']['total']}",
+        "=" * 78,
+        f"  Reviews:       {k['total_reviews']}{_fmt_delta(d.get('total_reviews'))} "
+        f"(Round-2+ Delta: {k['delta_reviews']} / {k['delta_pct']}%) | Draft PRs: {k['draft_reviews_submitted']}",
+        f"  Scope & Speed: {k['total_prod_loc']:,} prod LOC | {k['avg_noise_stripped_pct']}% noise stripped | "
+        f"avg pack ~{k['avg_llm_pack_tokens']:,} tok{_fmt_delta(d.get('avg_llm_pack_tokens'))} | avg Stage-0 {k['avg_stage0_ms']}ms",
+        f"  Quality:       Code Quality {cq_val}/100 ({k['avg_code_quality_grade']}) | "
+        f"Biz Accuracy {biz_val}/100 ({k['avg_biz_accuracy_grade']}) | "
+        f"BLOCKER+CRIT catches: {k['blocker_crit_catches']}",
+        f"  Rule Signal:   accepted={k['decisions_accepted']} dismissed={k['decisions_dismissed']} "
+        f"precision={prec_str}{_fmt_delta(d.get('overall_precision_pct'), '%')} | "
+        f"Judge dropped {fw['judge_dropped_fps']} FPs | Hallucinations blocked {fw['hallucinated_paths_blocked']}",
+    ]
+    sec_s = report.get("security_summary") or {}
+    if sec_s.get("total_security_findings") or sec_s.get("ai_sec_runs") or sec_s.get("sarif_out_of_diff_filtered"):
+        top_cwes = ", ".join(f"{ck}×{cv}" for ck, cv in list((sec_s.get("by_cwe") or {}).items())[:5]) or "none"
+        lines.append(
+            f"  Security:      {sec_s.get('total_security_findings', 0)} SECURITY findings "
+            f"(SCA={sec_s.get('sca_vulns_count', 0)}, rk-sec runs={sec_s.get('ai_sec_runs', 0)}, "
+            f"SARIF diff-filtered={sec_s.get('sarif_out_of_diff_filtered', 0)}) | Top CWEs: {top_cwes}"
+        )
+    if report["rules"]:
+        lines.append("\nTop Rules (Noisy first, then volume):")
+        lines.append(f"  {'STATUS':8s} {'RULE_ID':28s} {'SHOWN':>5s} {'ACC':>4s} {'DIS':>4s} {'DISMISS%':>8s} {'B/C':>4s}")
+        for r in report["rules"][:12]:
+            lines.append(
+                f"  {r['health_status'].upper():8s} {r['rule_id'][:28]:28s} "
+                f"{r['shown']:5d} {r['accepted']:4d} {r['dismissed']:4d} "
+                f"{r['dismiss_rate_pct']:7.1f}% {r['blocker_crit_catches']:4d}"
+            )
+    if report["zero_hit_custom_rules"]:
+        lines.append(f"\nZero-Hit Custom Rules: {', '.join(report['zero_hit_custom_rules'])}")
+    if report["notes"]:
+        lines.append(f"\nLogged Notes / Missed Bugs ({len(report['notes'])}):")
+        for n in report["notes"][:8]:
+            tag = f" [{n['repo']}]" if n["repo"] else ""
+            lines.append(f"  - ({n['kind']}){tag} {n['text']}")
+    lines.append("\nNext-Month Action Plan:")
+    for ap in report["action_plan"]:
+        lines.append(f"  [{ap['priority']}] {ap['title']}")
+        lines.append(f"       {ap['detail']}")
+    return "\n".join(lines) + "\n"
+
+
+def format_audit_markdown(report: Dict[str, Any]) -> str:
+    k = report["kpis"]
+    d = report.get("mom_deltas") or {}
+    fw = report["firewall_and_discovery"]
+    dist = report["distributions"]
+    prec_str = f"{k['overall_precision_pct']}%" if k["overall_precision_pct"] is not None else "N/A"
+    cq_val = k["avg_code_quality_score"] if k["avg_code_quality_score"] is not None else "—"
+    biz_val = k["avg_biz_accuracy_score"] if k["avg_biz_accuracy_score"] is not None else "—"
+    res_pct = f"{k['delta_resolution_rate_pct']}%" if k["delta_resolution_rate_pct"] is not None else "—"
+    lines: List[str] = [
+        f"# Review Kit Monthly Audit Report — `{report['window']}`",
+        "",
+        f"- **Profile Scope:** `{report['profile_filter']}` · **Events Processed:** `{report['event_counts']['total']}` · **Generated:** `{report['generated_at']}`",
+        "",
+        "## 1. Executive KPIs & Trends",
+        "",
+        "| Metric | Value | Notes / MoM Delta |",
+        "|---|---|---|",
+        f"| Total Reviews | **{k['total_reviews']}** | Round-2+ Delta: {k['delta_reviews']} ({k['delta_pct']}%){_fmt_delta(d.get('total_reviews'))} |",
+        f"| Production LOC Reviewed | **{k['total_prod_loc']:,}** | Avg noise stripped: {k['avg_noise_stripped_pct']}% · Avg est: {k['avg_est_review_minutes']} min |",
+        f"| Token & Stage-0 Efficiency | **~{k['avg_llm_pack_tokens']:,} tok** | Avg Stage-0 latency: `{k['avg_stage0_ms']} ms`{_fmt_delta(d.get('avg_llm_pack_tokens'), ' tok')} |",
+        f"| Avg Code Quality / Biz Accuracy | **{cq_val}/100 (`{k['avg_code_quality_grade']}`)** | Biz Accuracy: **{biz_val}/100 (`{k['avg_biz_accuracy_grade']}`)** |",
+        f"| High-Severity Catches | **{k['blocker_crit_catches']} BLOCKER+CRITICAL** | Round-2+ resolved: {k['delta_resolved_findings']} ({res_pct}) |",
+        f"| Reviewer Decision Precision | **{prec_str}** | Accepted: {k['decisions_accepted']} · Dismissed: {k['decisions_dismissed']} · Draft PRs: {k['draft_reviews_submitted']} |",
+        "",
+        "## 2. Rule Precision & Signal-to-Noise Leaderboard",
+        "",
+    ]
+    if not report["rules"]:
+        lines.append("_No rule findings recorded in this window yet._")
+    else:
+        lines.append("| Status | Rule ID | Category | Shown | Accepted | Dismissed | Dismiss % | BLOCKER/CRIT | Top Dismiss Reason |")
+        lines.append("|---|---|---|---:|---:|---:|---:|---:|---|")
+        for r in report["rules"][:25]:
+            reason = (r["top_dismiss_reasons"][0] if r["top_dismiss_reasons"] else "—").replace("|", "\\|")
+            lines.append(
+                f"| `{r['health_status'].upper()}` | `{r['rule_id']}` | `{r['category']}` | {r['shown']} | "
+                f"{r['accepted']} | {r['dismissed']} | {r['dismiss_rate_pct']}% | {r['blocker_crit_catches']} | {reason} |"
+            )
+    if report["zero_hit_custom_rules"]:
+        lines.extend(["", f"- **Zero-Hit Profile Custom Rules:** {', '.join(f'`{x}`' for x in report['zero_hit_custom_rules'])}"])
+
+    lines.extend(
+        [
+            "",
+            "## 3. AI Firewall & Spec Discovery Health",
+            "",
+            f"- **Judge Runs:** {fw['judge_runs']} · **FPs Dropped by Judge:** {fw['judge_dropped_fps']} · **Hallucinated Paths Blocked:** {fw['hallucinated_paths_blocked']} · **Tricorder Auto-Suppressed:** {fw['tricorder_auto_suppressed']}",
+            f"- **Spec Coverage Statuses:** `{json.dumps(dist.get('spec_statuses') or {})}` · **Unavailable Specs:** {fw['unavailable_specs']} · **MCP Handoffs:** Figma={fw['mcp_figma_handoffs']}, Atlassian={fw['mcp_atlassian_handoffs']}",
+            f"- **Verdicts:** `{json.dumps(dist.get('verdicts') or {})}`",
+        ]
+    )
+    sec_s = report.get("security_summary") or {}
+    if sec_s.get("total_security_findings") or sec_s.get("ai_sec_runs") or sec_s.get("sarif_out_of_diff_filtered"):
+        lines.extend(
+            [
+                f"- **Security Posture:** {sec_s.get('total_security_findings', 0)} security finding(s) · SCA CVEs: {sec_s.get('sca_vulns_count', 0)} · `rk-sec` runs: {sec_s.get('ai_sec_runs', 0)} · SARIF out-of-diff filtered: {sec_s.get('sarif_out_of_diff_filtered', 0)}",
+                f"- **Top CWEs:** `{json.dumps(sec_s.get('by_cwe') or {})}` · **Scanners:** `{json.dumps(sec_s.get('by_scanner') or {})}`",
+            ]
+        )
+
+    if report["repo_hotspots"] or report["file_hotspots"]:
+        lines.extend(["", "## 4. Risk Hotspots", ""])
+        if report["repo_hotspots"]:
+            lines.append("| Repo | Reviews | HIGH+ Findings | Total Findings |")
+            lines.append("|---|---:|---:|---:|")
+            for rh in report["repo_hotspots"][:6]:
+                lines.append(f"| `{rh['repo']}` | {rh['reviews']} | **{rh['high_plus']}** | {rh['total_findings']} |")
+        if report["file_hotspots"]:
+            lines.extend(["", "**Top Files with Recurring Findings:**"])
+            for fh in report["file_hotspots"][:6]:
+                rlist = ", ".join(f"`{x}`" for x in fh["top_rules"])
+                lines.append(f"- `{fh['repo']}/{fh['file']}` — **{fh['high_plus']} HIGH+** ({fh['total']} total; {rlist})")
+
+    if report["notes"]:
+        lines.extend(["", f"## 5. Logged Missed Bugs & Improvement Notes ({len(report['notes'])})", ""])
+        for n in report["notes"]:
+            meta = " · ".join(x for x in (n["repo"], n["rule_id"], n["ts"][:10]) if x)
+            lines.append(f"- **`{n['kind']}`** ({meta}): {n['text']}")
+
+    lines.extend(["", "## 6. Next-Month Improvement Action Plan", ""])
+    for ap in report["action_plan"]:
+        lines.append(f"- [ ] **[{ap['priority']} · {ap['category']}]** {ap['title']} — {ap['detail']}")
+    lines.append("")
+    return "\n".join(lines)
+
+
+def render_audit_html(report: Dict[str, Any], *, assets_dir: Optional[Path] = None) -> Tuple[str, str]:
+    """Embed `review-kit.audit-report.v1` JSON safely into `assets/audit-template.html`."""
+    adir = assets_dir or (rk.KIT_ROOT / "assets")
+    tpl_path = adir / "audit-template.html"
+    if not tpl_path.is_file():
+        raise rk.ReviewKitError(f"audit dashboard template not found: {tpl_path}")
+    tpl = tpl_path.read_text(encoding="utf-8")
+    slot = "<!-- REVIEW_KIT_AUDIT_DATA_SLOT -->"
+    if slot not in tpl:
+        raise rk.ReviewKitError(f"audit template missing data slot: {tpl_path}")
+    # Include pre-rendered markdown for one-click Copy Retro MD button
+    embed = dict(report)
+    embed["_markdown_retro"] = format_audit_markdown(report)
+    html = tpl.replace(slot, rk.safe_json_for_html_script(embed), 1)
+    win = re.sub(r"[^a-zA-Z0-9._-]+", "-", str(report.get("window") or "monthly")).strip("-")
+    return html, f"review-audit-{win}.html"
+
+
+def _handle_status(args: argparse.Namespace) -> int:
+    adir = al.get_audit_dir(Path(args.audit_dir) if args.audit_dir else None)
+    months = list_audit_months(adir)
+    rows: List[Dict[str, Any]] = []
+    total_events = 0
+    total_bytes = 0
+    latest_ts = ""
+    for m, p in months:
+        evs = _read_jsonl_events([p], profile_id=args.profile)
+        sz = p.stat().st_size if p.is_file() else 0
+        total_events += len(evs)
+        total_bytes += sz
+        m_latest = max((str(e.get("ts") or "") for e in evs), default="")
+        if m_latest > latest_ts:
+            latest_ts = m_latest
+        rows.append({"month": m, "file": str(p), "events": len(evs), "bytes": sz, "latest_ts": m_latest})
+    summary = {
+        "audit_dir": str(adir),
+        "logging_enabled": al.is_audit_enabled(),
+        "months_recorded": len(rows),
+        "total_events": total_events,
+        "total_bytes": total_bytes,
+        "latest_ts": latest_ts,
+        "months": rows,
+    }
+    if args.json:
+        print(json.dumps(summary, ensure_ascii=False, indent=2))
+        return 0
+    print(
+        f"Review Kit Audit Ledger — dir={summary['audit_dir']} "
+        f"(enabled={summary['logging_enabled']}, months={summary['months_recorded']}, events={summary['total_events']})"
+    )
+    if not rows:
+        print("  (no audit events recorded yet — run `rk prepare`, `rk verify`, `rk action`, or `rk audit note`)")
+        return 0
+    for r in rows:
+        print(f"  {r['month']}  events={r['events']:4d}  size={r['bytes']:6d} B  latest={r['latest_ts'] or '—'}")
+    return 0
+
+
+def _handle_note(args: argparse.Namespace) -> int:
+    adir = al.get_audit_dir(Path(args.audit_dir) if args.audit_dir else None)
+    dest = al.record_manual_note(
+        kind=args.kind,
+        text=args.text,
+        profile_id=args.profile or "default",
+        repo=args.repo or "",
+        rule_id=args.rule or "",
+        review_id=args.review_id or "",
+        audit_dir=adir,
+    )
+    print(f"audit note recorded ({args.kind}): {dest}")
+    return 0
+
+
+def _handle_summary(args: argparse.Namespace) -> int:
+    adir = al.get_audit_dir(Path(args.audit_dir) if args.audit_dir else None)
+    events, prev_events, win_label, prev_label = load_window_events(
+        adir,
+        month=args.month,
+        last_days=args.last,
+        all_time=args.all,
+        profile_id=args.profile,
+    )
+    prof_obj: Optional[Dict[str, Any]] = None
+    if args.profile:
+        try:
+            prof_obj = rk.load_rules(profile=args.profile)
+        except rk.ReviewKitError:
+            prof_obj = None
+
+    report = build_audit_report(
+        events,
+        prev_events=prev_events,
+        window_label=win_label,
+        prev_label=prev_label,
+        profile_id=args.profile or "",
+        profile_obj=prof_obj,
+        redact_titles=args.redact_titles,
+    )
+
+    fmt = args.format
+    if fmt == "json":
+        out_text = json.dumps(report, ensure_ascii=False, indent=2) + "\n"
+    elif fmt == "markdown":
+        out_text = format_audit_markdown(report)
+    elif fmt == "html":
+        out_text, default_name = render_audit_html(report)
+        out_path = Path(args.out).expanduser() if args.out else (pl.get_state_dir() / "boards" / default_name)
+        rk.atomic_write_text(out_path, out_text)
+        print(f"audit dashboard (html): {out_path}")
+        if args.open or args.reopen:
+            lav = rb.open_in_lavish(out_path, reopen=args.reopen)
+            if lav:
+                print(lav)
+        return 0
+    else:
+        out_text = format_audit_text(report)
+
+    if args.out:
+        out_path = Path(args.out).expanduser()
+        rk.atomic_write_text(out_path, out_text)
+        print(f"audit report ({fmt}): {out_path}")
+    else:
+        print(out_text, end="" if out_text.endswith("\n") else "\n")
+    return 0
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        prog="rk audit",
+        description="Monthly Review Audit Ledger & Continuous-Improvement Reports.",
+    )
+    sub = ap.add_subparsers(dest="audit_cmd")
+
+    def _add_summary_args(sp: argparse.ArgumentParser) -> None:
+        sp.add_argument("--month", help="Target calendar month YYYY-MM (default: latest recorded month)")
+        sp.add_argument("--last", type=int, help="Rolling window in days (e.g. --last 30)")
+        sp.add_argument("--all", action="store_true", help="Aggregate across all recorded months")
+        sp.add_argument("--profile", help="Filter by profile ID (also enables zero-hit custom rule audit)")
+        sp.add_argument("--format", choices=["text", "markdown", "json", "html"], default="text")
+        sp.add_argument("--out", help="Destination output path")
+        sp.add_argument("--open", action="store_true", help="Open HTML dashboard via lavish-axi / browser")
+        sp.add_argument("--reopen", action="store_true", help="Reopen HTML dashboard in lavish-axi")
+        sp.add_argument("--redact-titles", action="store_true", help="Redact PR titles and repo names for sharing")
+        sp.add_argument("--audit-dir", help="Override audit ledger directory")
+
+    sp_sum = sub.add_parser("summary", help="Generate monthly audit summary (text, markdown, json, or html)")
+    _add_summary_args(sp_sum)
+
+    sp_exp = sub.add_parser("export", help="Export monthly audit report (alias of summary)")
+    _add_summary_args(sp_exp)
+
+    sp_note = sub.add_parser("note", help="Log a missed bug (False Negative), noisy rule, or improvement idea")
+    sp_note.add_argument("--kind", required=True, choices=list(al.VALID_NOTE_KINDS))
+    sp_note.add_argument("--text", required=True, help="Concise description of the missed bug or improvement idea")
+    sp_note.add_argument("--profile", default="default", help="Profile ID (default: default)")
+    sp_note.add_argument("--repo", default="", help="Optional repository name")
+    sp_note.add_argument("--rule", default="", help="Optional related rule ID")
+    sp_note.add_argument("--review-id", default="", help="Optional review ID")
+    sp_note.add_argument("--audit-dir", help="Override audit ledger directory")
+
+    sp_st = sub.add_parser("status", help="Inspect recorded audit ledger months and event counts")
+    sp_st.add_argument("--profile", help="Filter event counts by profile ID")
+    sp_st.add_argument("--json", action="store_true", help="Print JSON status")
+    sp_st.add_argument("--audit-dir", help="Override audit ledger directory")
+
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    raw = list(argv or ())
+    if not raw or raw[0] in ("-h", "--help"):
+        parse_args(["--help"])
+        return 0
+    args = parse_args(raw)
+    if args.audit_cmd in ("summary", "export"):
+        return _handle_summary(args)
+    if args.audit_cmd == "note":
+        return _handle_note(args)
+    if args.audit_cmd == "status":
+        return _handle_status(args)
+    parse_args(["--help"])
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
