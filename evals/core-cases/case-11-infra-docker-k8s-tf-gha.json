@@ -1,0 +1,31 @@
+{
+  "id": "case-11-infra-docker-k8s-tf-gha",
+  "description": "New infra stack pack catches Dockerfile root & :latest, K8s privileged pod, Terraform public SSH CIDR, and GitHub Actions script injection.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "cloud-infra",
+        "number": 92,
+        "id": "cloud-infra#92",
+        "title": "chore: add service container, helm values, tf sg, and workflow",
+        "author": "carol",
+        "base": "main",
+        "head": "chore/infra-setup"
+      },
+      "diff": "diff --git a/Dockerfile b/Dockerfile\nnew file mode 100644\n--- /dev/null\n+++ b/Dockerfile\n@@ -0,0 +1,5 @@\n+FROM python:latest\n+WORKDIR /app\n+COPY . .\n+USER root\n+CMD [\"python\", \"app.py\"]\ndiff --git a/deploy/k8s/deployment.yaml b/deploy/k8s/deployment.yaml\nnew file mode 100644\n--- /dev/null\n+++ b/deploy/k8s/deployment.yaml\n@@ -0,0 +1,6 @@\n+spec:\n+  containers:\n+    - name: api\n+      securityContext:\n+        privileged: true\ndiff --git a/terraform/security_group.tf b/terraform/security_group.tf\nnew file mode 100644\n--- /dev/null\n+++ b/terraform/security_group.tf\n@@ -0,0 +1,7 @@\n+resource \"aws_security_group_rule\" \"ssh_in\" {\n+  type        = \"ingress\"\n+  from_port   = 22\n+  to_port     = 22\n+  protocol    = \"tcp\"\n+  cidr_blocks = [\"0.0.0.0/0\"]\n+}\ndiff --git a/.github/workflows/pr-label.yml b/.github/workflows/pr-label.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/pr-label.yml\n@@ -0,0 +1,6 @@\n+jobs:\n+  check:\n+    steps:\n+      - name: Echo PR title\n+        run: |\n+          echo \"${{ github.event.pull_request.title }}\"\n"
+    }
+  ],
+  "expected_rules": [
+    "INFRA-DOCKER-ROOT",
+    "INFRA-DOCKER-LATEST",
+    "INFRA-K8S-PRIVILEGED",
+    "INFRA-TF-PUBLIC-CIDR",
+    "INFRA-GHA-INJECTION"
+  ],
+  "forbidden_rules": [
+    "SEC-HARDCODED-SECRET"
+  ],
+  "expect_verdict": "DO_NOT_MERGE"
+}
