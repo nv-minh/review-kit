@@ -1,0 +1,37 @@
+{
+  "id": "case-10-go-ts-py-reliability",
+  "description": "Zero-config reliability rules catch Go defer-in-loop, HTTP body leak, rows.Err, ctx.Background, FE target=_blank, empty catch, hook cleanup, Python requests no-timeout & silent except-pass.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "platform-monorepo",
+        "number": 91,
+        "id": "platform-monorepo#91",
+        "title": "feat: sync workers and UI links",
+        "author": "bob",
+        "base": "main",
+        "head": "feat/sync-workers"
+      },
+      "diff": "diff --git a/backend/service/sync.go b/backend/service/sync.go\nnew file mode 100644\n--- /dev/null\n+++ b/backend/service/sync.go\n@@ -0,0 +1,32 @@\n+package service\n+\n+import (\n+\t\"context\"\n+\t\"database/sql\"\n+\t\"net/http\"\n+\t\"os\"\n+)\n+\n+// SyncAll fetches remote endpoints and scans rows.\n+func SyncAll(ctx context.Context, db *sql.DB, files []string) error {\n+\tfor _, p := range files {\n+\t\tf, _ := os.Open(p)\n+\t\tdefer f.Close()\n+\t}\n+\tresp, err := http.Get(\"https://api.example.com/status\")\n+\tif err != nil {\n+\t\treturn err\n+\t}\n+\t_ = resp.StatusCode\n+\trows, err := db.QueryContext(context.Background(), \"SELECT id FROM jobs\")\n+\tif err != nil {\n+\t\treturn err\n+\t}\n+\tdefer rows.Close()\n+\tfor rows.Next() {\n+\t\tvar id string\n+\t\t_ = rows.Scan(&id)\n+\t}\n+\treturn nil\n+}\ndiff --git a/frontend/components/HelpLink.tsx b/frontend/components/HelpLink.tsx\nnew file mode 100644\n--- /dev/null\n+++ b/frontend/components/HelpLink.tsx\n@@ -0,0 +1,14 @@\n+import { useEffect } from 'react';\n+\n+export function HelpLink({ onPing }: { onPing: () => Promise<void> }) {\n+  useEffect(() => {\n+    window.addEventListener('resize', () => {});\n+  }, []);\n+  const handleClick = () => {\n+    onPing().catch(() => {});\n+  };\n+  return (\n+    <a href=\"https://docs.example.com\" target=\"_blank\" onClick={handleClick}>Docs</a>\n+  );\n+}\ndiff --git a/worker/client.py b/worker/client.py\nnew file mode 100644\n--- /dev/null\n+++ b/worker/client.py\n@@ -0,0 +1,9 @@\n+import requests\n+\n+def fetch_feed(url: str) -> str:\n+    try:\n+        r = requests.get(url)\n+        return r.text\n+    except ValueError:\n+        pass\n+    return \"\"\n"
+    }
+  ],
+  "expected_rules": [
+    "GO-DEFER-IN-LOOP",
+    "GO-HTTP-BODY-LEAK",
+    "GO-SQL-ROWS-ERR",
+    "GO-CONTEXT-TODO",
+    "FE-TARGET-BLANK",
+    "FE-EMPTY-CATCH",
+    "FE-HOOK-CLEANUP",
+    "PY-REQUESTS-NO-TIMEOUT",
+    "PY-SILENT-EXCEPT-PASS"
+  ],
+  "forbidden_rules": [
+    "SEC-HARDCODED-SECRET",
+    "PY-UNSAFE-EXEC",
+    "FE-UNSAFE-HTML"
+  ],
+  "expect_verdict": "NEEDS_CHANGES"
+}
