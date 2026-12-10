@@ -1,0 +1,62 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.9", "3.11", "3.12"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Bytecode compile check
+        run: python -m compileall -q core packs tests install.py
+
+      - name: Validate built-in profiles
+        run: |
+          python bin/rk profile validate --profile default
+          python bin/rk profile validate --profile example-microservices
+
+      - name: Run unit and integration tests
+        run: python -m unittest discover -s tests -v
+
+      - name: Run Core zero-config golden regression evals (strict)
+        run: python bin/rk eval --profile default --cases evals/core-cases --strict
+
+      - name: Run Example multi-repo golden regression evals (strict)
+        run: python bin/rk eval --profile example-microservices --cases evals/example-cases --strict
+
+      - name: Check OSS portability & privacy isolation
+        run: |
+          python -c '
+          import pathlib, re, sys
+          root = pathlib.Path(".")
+          pat = re.compile(r"(?i)(/Users/[^/\s]+/|/home/[^/\s]+/|C:\\Users\\)")
+          bad = []
+          for sub in ("core", "packs", "assets", "skills", "profiles", "evals", "tests"):
+              for p in sorted((root / sub).rglob("*")):
+                  if p.is_file() and p.suffix in (".py", ".html", ".md", ".json"):
+                      for i, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+                          if pat.search(ln):
+                              bad.append(f"{p}:{i}: {ln.strip()[:90]}")
+          if bad:
+              print("Private/project-specific leaks found in repository:\n" + "\n".join(bad))
+              sys.exit(1)
+          print("OK: zero private/project-specific leaks across repo")
+          '
