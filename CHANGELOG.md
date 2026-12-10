@@ -3,6 +3,31 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.3.0] - 2026-12-16
+
+### Added
+- **Monthly Audit Ledger & Continuous-Improvement Engine (`core/audit_logger.py`, `core/audit_report.py`, `assets/audit-template.html`, `rk audit`):**
+  - Automatically appends privacy-safe, secret-scrubbed `review-kit.audit-event.v1` events to `$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl` (isolated from `runs/`, opt-out via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`) across `rk prepare`, `rk verify`, `rk action`, and `rk profile apply-draft --apply`.
+  - Added `rk audit summary|export` (`text`, `markdown`, `json`, and interactive **Monthly Audit Dashboard HTML** with Warm Paper Light ↔ Slate Dark mode, Month-over-Month deltas, Rule Precision/Noise Leaderboard, Zero-Hit Custom Rule detection, Firewall/Spec Health, Risk Hotspots, and auto-generated Next-Month Action Plan).
+  - Added `rk audit note --kind missed-bug|noisy-rule|new-rule-idea|ux-friction` to track False Negatives and workflow friction alongside automated precision telemetry, plus `rk audit status` and `rk doctor` ledger stats.
+- **17 New High-Signal Zero-Token Rules & New `infra` Stack Pack (`packs/stacks/infra.py`):**
+  - Universal Security: `SEC-HARDCODED-SECRET` (`BLOCKER`, high-confidence provider keys & PEM blocks with placeholder exclusions).
+  - SQL Safety: `REV-SQL-INJECTION` (`BLOCKER`, Go/Python/TS dynamic SQL interpolation excluding safe tagged templates) and `REV-SQL-UNSAFE-WRITE` (`CRITICAL`, `UPDATE`/`DELETE` without `WHERE`).
+  - Go Reliability: `GO-DEFER-IN-LOOP`, `GO-HTTP-BODY-LEAK`, `GO-SQL-ROWS-ERR`, `GO-CONTEXT-TODO`.
+  - TS/React Security & Correctness: `FE-TARGET-BLANK`, `FE-EMPTY-CATCH`, `FE-HOOK-CLEANUP`.
+  - Python Reliability: `PY-REQUESTS-NO-TIMEOUT`, `PY-SILENT-EXCEPT-PASS`.
+  - New `infra` Stack Pack: `INFRA-DOCKER-ROOT`, `INFRA-DOCKER-LATEST`, `INFRA-K8S-PRIVILEGED`, `INFRA-TF-PUBLIC-CIDR`, `INFRA-GHA-INJECTION`.
+  - Added `disabled_rules[]` opt-out at both profile and `stacks_config.<stack>` levels.
+- **Anonymized Multi-Repo Reference Profile (`profiles/example-microservices/` + `evals/example-cases/`):** Replaces private company configuration with a clean open-source reference profile (4-repo topology, 3 coding conventions, 3 declarative rules, custom `probes.py`, and 5 strict eval cases) plus `SECURITY.md`.
+- **Expanded Verification Suite:** 30 unit/integration tests + 16 strict golden regression cases (`11 core + 5 example`, `TP=51, FP=0, FN=0 | 100% F1`).
+
+### Fixed
+- **Single-Repo SARIF 2.1.0 URI (`core/exporters.py`):** Emits repo-relative `artifactLocation.uri` for single-repo boards so GitHub Code Scanning maps PR diff annotations cleanly (auto-prefixes `{repo}/` on multi-repo boards or `--prefix-repo`).
+- **Round-2+ Delta Local-Branch Isolation (`core/delta_tracker.py`):** Scopes `--auto-since` matching on local diffs (`number == 0`) by `head` branch name and skips generic `"local"` heads so unrelated branches never cross-contaminate.
+- **Globstar Middle-Directory Matching (`packs/stacks/__init__.py`):** Expanded `/**/` in `match_file_glob()` so patterns like `**/presentation/**/*.go` match zero intermediate directories cleanly, hoisted declarative regex compilation out of per-file loops, and excluded `https?://` URLs from `extract_import_targets()`.
+- **Packaging & Cross-OS Portability (`core/installer.py`, `pyproject.toml`, `core/profile_loader.py`, `core/render_board.py`, `Makefile`):** Moved installer into `core/installer.py` (with thin `install.py` wrapper), added `share/review-kit` wheel `data-files` + `KIT_ROOT` fallback, fixed Windows `os.sep` containment check in `render_board.py`, fixed `unlink` for `outdated-manifest`, and switched `Makefile` to portable `PYTHON ?= python3`.
+- **Resilience, Atomic Writes & i18n (`core/rk_common.py`, `core/review_action.py`, `core/findings_verifier.py`, `core/pipeline_runner.py`, `core/cli.py`, `core/context_investigator.py`):** Added crash-safe `atomic_write_text()` and lock-guarded `append_jsonl_safe()`, raised `metrics.json` `recorded_reviews` retention to 2,000, added actionable HTTP 422 pending-review guidance, respected `brand.ui_lang` (`en` vs `vi`) for verdict headlines, added graceful `investigate` degradation in `rk prepare`, caught bad JSON in `apply-draft`, added ReDoS checks for `import_boundary` `re:` specs and Go `leaf_infra_wrapper_regex`, and removed residual runtime brand strings from `context_investigator.py`.
+
 ## [3.2.0] - 2026-12-16
 
 ### Added
