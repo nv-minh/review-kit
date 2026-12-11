@@ -750,3 +750,99 @@ def _check_unverified_binary_download(ctx: ProbeContext, fentry: Dict[str, Any],
             snippet=ctx.slice_hunk_snippet(h, ln),
             draft_comment="This downloads a remote binary and runs `chmod +x` without verifying a SHA-256 checksum — can we add a `sha256sum -c` check before making it executable?",
         )
+
+
+def _check_package_json_hooks(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+    for h in hunks:
+        for a in h.get("added", []):
+            txt = str(a["text"])
+            m = PKG_LIFECYCLE_HOOK_RE.search(txt)
+            if m and PKG_SUSPICIOUS_CMD_RE.search(m.group(1)):
+                ln = int(a["line"])
+                ctx.add_finding(
+                    severity="CRITICAL",
+                    pass_name="Security (Supply Chain)",
+                    rule_id="SEC-SUPPLY-CHAIN-HOOK",
+                    category="SECURITY",
+                    cwe="CWE-506",
+                    owasp="A08:2021",
+                    scanner="builtin",
+                    confidence=95,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="Suspicious `package.json` install lifecycle script invokes shell/network/eval",
+                    why="Malicious or risky `preinstall`/`postinstall`/`prepare` hooks execute automatically during `npm`/`pnpm` install on developer machines and CI runners.",
+                    action="Verify the script's provenance and replace remote downloads/shell-eval with pinned local tooling.",
+                    exploit_scenario="Running `npm install` automatically executes the embedded shell/network payload on every developer workstation and CI runner.",
+                    evidence_tier="T4",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="This install lifecycle hook runs shell/network/eval commands during package install. Can we verify its necessity and avoid remote/inline execution?",
+                )
+                return
+
+
+def _check_lockfile_tampering(ctx: ProbeContext) -> None:
+    """Inspect L8 lockfile security diffs captured by diff_slicer without un-collapsing them into LLM diffs."""
+    entries = ctx.slice_data.get("lockfile_security_diffs") or []
+    if not entries:
+        return
+    allowed = _allowed_registries(ctx)
+    for item in entries:
+        if not isinstance(item, dict):
+            continue
+        repo = str(item.get("repo") or "")
+        fname = str(item.get("filename") or "")
+        pr_id = str(item.get("pr_id") or "")
+        added_lines = item.get("added_lines") or []
+        for entry in added_lines:
+            ln = int(entry.get("line") or 1)
+            txt = str(entry.get("text") or "")
+            m = LOCKFILE_URL_RE.search(txt)
+            if not m:
+                continue
+            raw_url = m.group(1).strip()
+            norm_url = raw_url[4:] if raw_url.startswith("git+") else raw_url
+            parsed = urlparse(norm_url)
+            scheme = (parsed.scheme or "").lower()
+            host = (parsed.hostname or "").lower()
+            if not host or host in ("localhost", "127.0.0.1"):
+                continue
+
+            reason = ""
+            if raw_url.startswith("git+http://") or scheme == "http":
+                reason = f"plaintext unencrypted `{raw_url[:80]}` package URL"
+            elif RAW_IPV4_RE.match(host):
+                reason = f"package resolved from raw IP address `{host}`"
+            elif not any(host == a or host.endswith("." + a) for a in allowed):
+                reason = f"package resolved from untrusted/non-standard registry host `{host}`"
+
+            if reason:
+                ctx.add_finding(
+                    severity="CRITICAL",
+                    pass_name="Security (Supply Chain)",
+                    rule_id="SEC-LOCKFILE-TAMPER",
+                    category="SECURITY",
+                    cwe="CWE-494",
+                    owasp="A08:2021",
+                    scanner="builtin",
+                    confidence=94,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title=f"Potential lockfile tampering: {reason}",
+                    why="Lockfiles are often skipped during visual review, making them a prime target for redirecting packages to rogue registries or MITM `http://` tarballs.",
+                    action="Verify the dependency resolution source, regenerate the lockfile against the official/approved registry (or add your private registry to `profile.security.allowed_registries`), and check integrity hashes.",
+                    exploit_scenario="A tampered lockfile silently installs a trojanized package archive from an attacker-controlled host during CI/dev install.",
+                    evidence_tier="T4",
+                    snippet=f"+ {ln}: {txt.strip()[:160]}",
+                    draft_comment=f"Lockfile points to {reason}. Please confirm this registry is legitimate or regenerate against the standard package registry.",
+                )
+                break
