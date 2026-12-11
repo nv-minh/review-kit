@@ -846,3 +846,432 @@ def _check_lockfile_tampering(ctx: ProbeContext) -> None:
                     draft_comment=f"Lockfile points to {reason}. Please confirm this registry is legitimate or regenerate against the standard package registry.",
                 )
                 break
+
+
+def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+    low = fname.lower()
+
+    found_flags: Set[str] = set()
+
+    for h in hunks:
+        code_added: List[Tuple[int, str]] = [
+            (int(a["line"]), str(a["text"]))
+            for a in h.get("added", [])
+            if not _is_comment_line(str(a["text"]))
+        ]
+        if not code_added:
+            continue
+        hunk_text = "\n".join(t for _, t in code_added)
+
+        # 3a. TLS verification disabled
+        if "tls" not in found_flags:
+            for ln, txt in code_added:
+                m = TLS_BYPASS_RE.search(txt)
+                if not m:
+                    continue
+                if "verify=False" in m.group(0).replace(" ", "") and not HTTP_CALL_CTX_RE.search(hunk_text):
+                    continue
+                ctx.add_finding(
+                    severity="BLOCKER",
+                    pass_name="Security (Crypto & TLS)",
+                    rule_id="SEC-TLS-VERIFY-DISABLED",
+                    category="SECURITY",
+                    cwe="CWE-295",
+                    owasp="A02:2021",
+                    scanner="builtin",
+                    confidence=97,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="TLS certificate verification explicitly disabled",
+                    why="Disabling TLS validation allows trivial man-in-the-middle interception and credential theft on outbound connections.",
+                    action="Remove certificate bypass flags and configure trusted CA certificates instead.",
+                    exploit_scenario="An on-path attacker presents a self-signed certificate and intercepts or tampers with traffic/tokens.",
+                    evidence_tier="T4",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="TLS certificate verification is disabled here (`InsecureSkipVerify`/`verify=False`/`rejectUnauthorized: false`). Please keep TLS verification enabled and configure the CA bundle if needed.",
+                )
+                found_flags.add("tls")
+                break
+
+        # 3b. Weak crypto / JWT unsafe verify / Go math/rand for secrets
+        if "crypto" not in found_flags:
+            for idx_c, (ln, txt) in enumerate(code_added):
+                if JWT_UNSAFE_RE.search(txt):
+                    ctx.add_finding(
+                        severity="CRITICAL",
+                        pass_name="Security (Crypto & Auth)",
+                        rule_id="SEC-WEAK-CRYPTO",
+                        category="SECURITY",
+                        cwe="CWE-347",
+                        owasp="A02:2021",
+                        scanner="builtin",
+                        confidence=96,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="JWT signature or expiration verification weakened/bypassed",
+                        why="Allowing `alg: none`, disabling `verify_signature`, or ignoring expiration lets attackers forge arbitrary authenticated JWTs.",
+                        action="Enforce an explicit strong algorithm allowlist (e.g. `RS256`/`ES256`/`HS256`) with signature and expiration verification enabled.",
+                        exploit_scenario="An attacker crafts an unsigned or expired JWT with elevated roles/user_id and bypasses authentication.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="JWT verification is weakened/bypassed here. Please enforce signature + expiration checks with an explicit algorithm allowlist.",
+                    )
+                    found_flags.add("crypto")
+                    break
+                if WEAK_HASH_RE.search(txt):
+                    lo = max(0, idx_c - 2)
+                    hi = min(len(code_added), idx_c + 3)
+                    near_ctx = "\n".join(t for _, t in code_added[lo:hi])
+                    if AUTH_CRYPTO_CTX_RE.search(near_ctx):
+                        ctx.add_finding(
+                            severity="HIGH",
+                            pass_name="Security (Crypto & Auth)",
+                            rule_id="SEC-WEAK-CRYPTO",
+                            category="SECURITY",
+                            cwe="CWE-327",
+                            owasp="A02:2021",
+                            scanner="builtin",
+                            confidence=91,
+                            verification_status="PROVEN",
+                            repo=repo,
+                            filename=fname,
+                            line=ln,
+                            pr_id=pr_id,
+                            title="Weak hash algorithm (`MD5`/`SHA1`) used in auth/secret context",
+                            why="MD5 and SHA-1 are cryptographically broken and unsuitable for passwords, tokens, or message authentication.",
+                            action="Use Argon2id/bcrypt/scrypt for passwords and SHA-256/HMAC-SHA256 for integrity or tokens.",
+                            exploit_scenario="Offline cracking or collision attacks recover passwords or forge signatures.",
+                            evidence_tier="T3",
+                            snippet=ctx.slice_hunk_snippet(h, ln),
+                            draft_comment="MD5/SHA1 is used in an auth/secret context here — please switch to Argon2id/bcrypt (for passwords) or SHA-256/HMAC-SHA256.",
+                        )
+                        found_flags.add("crypto")
+                        break
+            if (
+                "crypto" not in found_flags
+                and low.endswith(".go")
+                and GO_MATH_RAND_RE.search(hunk_text)
+                and AUTH_CRYPTO_CTX_RE.search(hunk_text)
+                and "crypto/rand" not in hunk_text
+            ):
+                hit_ln = next((l for l, t in code_added if GO_MATH_RAND_RE.search(t)), code_added[0][0])
+                ctx.add_finding(
+                    severity="HIGH",
+                    pass_name="Security (Crypto & Auth)",
+                    rule_id="SEC-WEAK-CRYPTO",
+                    category="SECURITY",
+                    cwe="CWE-338",
+                    owasp="A02:2021",
+                    scanner="builtin",
+                    confidence=90,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=hit_ln,
+                    pr_id=pr_id,
+                    title="Non-cryptographic `math/rand` used in token/secret generation",
+                    why="`math/rand` is predictable and must never be used to generate security tokens, OTPs, nonces, or secrets.",
+                    action="Switch to `crypto/rand` (`rand.Read`) for all security-sensitive random values.",
+                    exploit_scenario="An attacker predicts generated session tokens or OTPs from the deterministic PRNG state.",
+                    evidence_tier="T3",
+                    snippet=ctx.slice_hunk_snippet(h, hit_ln),
+                    draft_comment="Please use `crypto/rand` instead of `math/rand` when generating tokens, nonces, or secrets.",
+                )
+                found_flags.add("crypto")
+
+        # 3c. CORS wildcard origin + credentials
+        if "cors" not in found_flags and CORS_WILDCARD_RE.search(hunk_text) and CORS_CREDS_RE.search(hunk_text):
+            hit_ln = next((l for l, t in code_added if CORS_WILDCARD_RE.search(t)), code_added[0][0])
+            ctx.add_finding(
+                severity="CRITICAL",
+                pass_name="Security (Access Control)",
+                rule_id="SEC-CORS-WILDCARD-CREDS",
+                category="SECURITY",
+                cwe="CWE-942",
+                owasp="A05:2021",
+                scanner="builtin",
+                confidence=95,
+                verification_status="PROVEN",
+                repo=repo,
+                filename=fname,
+                line=hit_ln,
+                pr_id=pr_id,
+                title="Permissive CORS combines wildcard `*` origin with credentials enabled",
+                why="Combining wildcard CORS origins with `AllowCredentials`/`credentials: true` exposes authenticated API responses to arbitrary cross-origin websites (or breaks browsers/reflects origins unsafely).",
+                action="Replace `*` with an explicit allowlist of trusted origins when credentials are enabled.",
+                exploit_scenario="A malicious website issues credentialed cross-origin requests on behalf of a signed-in user and reads private API responses.",
+                evidence_tier="T4",
+                snippet=ctx.slice_hunk_snippet(h, hit_ln),
+                draft_comment="Wildcard CORS origin `*` should not be combined with credentials enabled — please specify an explicit trusted origin allowlist.",
+            )
+            found_flags.add("cors")
+
+        # 4a. OS Command Injection
+        if "cmdi" not in found_flags:
+            for ln, txt in code_added:
+                hit_cmd = False
+                if low.endswith(".go") and GO_CMD_INJ_RE.search(txt):
+                    hit_cmd = True
+                elif low.endswith((".ts", ".tsx", ".js", ".jsx")) and JS_CMD_INJ_RE.search(txt):
+                    # Guard against RegExp.exec() false positives
+                    if "child_process" in hunk_text or "execSync" in txt or "cp.exec" in txt or "child_process.exec" in txt or not re.search(r"[./]\s*exec\s*\(", txt):
+                        hit_cmd = True
+                elif low.endswith(".py") and PY_CMD_INJ_RE.search(txt):
+                    hit_cmd = True
+                if hit_cmd:
+                    ctx.add_finding(
+                        severity="BLOCKER",
+                        pass_name="Security (Injection)",
+                        rule_id="SEC-CMD-INJECTION",
+                        category="SECURITY",
+                        cwe="CWE-78",
+                        owasp="A03:2021",
+                        scanner="builtin",
+                        confidence=96,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="Dynamic shell command execution (OS Command Injection risk)",
+                        why="Passing interpolated or concatenated strings to a shell (`sh -c`, `child_process.exec`, `os.system`) allows arbitrary command execution via shell metacharacters.",
+                        action="Invoke executables directly with an argument array (`exec.Command(bin, arg1, arg2)`, `execFileSync`, `subprocess.run([...], shell=False)`) and validate inputs.",
+                        exploit_scenario="Attacker-supplied input containing `;`, `|`, or `$(...)` breaks out of the command argument and runs arbitrary OS commands.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="Dynamic shell interpolation here risks OS command injection. Please invoke the binary directly with an argument array instead of a shell string.",
+                    )
+                    found_flags.add("cmdi")
+                    break
+
+        # 4b. SSRF (cloud metadata IP or direct request-param outbound HTTP)
+        if "ssrf" not in found_flags:
+            for ln, txt in code_added:
+                if CLOUD_METADATA_RE.search(txt):
+                    ctx.add_finding(
+                        severity="CRITICAL",
+                        pass_name="Security (SSRF)",
+                        rule_id="SEC-SSRF-RISK",
+                        category="SECURITY",
+                        cwe="CWE-918",
+                        owasp="A10:2021",
+                        scanner="builtin",
+                        confidence=95,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="Direct cloud metadata endpoint reference (`169.254.169.254` / `metadata.google.internal`)",
+                        why="Accessing cloud instance metadata endpoints directly in application code risks credential exfiltration if reachable or exposed to user-controlled paths.",
+                        action="Use official cloud SDK metadata clients with IMDSv2 / Metadata-Flavor headers and ensure no user-controlled URL can reach link-local addresses.",
+                        exploit_scenario="An attacker abuses this path to retrieve cloud IAM temporary credentials from the instance metadata service.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="Direct cloud metadata endpoint reference detected — please verify this cannot be influenced by user input and uses official SDK/IMDSv2 protections.",
+                    )
+                    found_flags.add("ssrf")
+                    break
+                if (
+                    OUTBOUND_HTTP_RE.search(txt)
+                    and UNTRUSTED_REQ_INPUT_RE.search(txt)
+                    and not SSRF_GUARD_RE.search(hunk_text)
+                ):
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (SSRF)",
+                        rule_id="SEC-SSRF-RISK",
+                        category="SECURITY",
+                        cwe="CWE-918",
+                        owasp="A10:2021",
+                        scanner="builtin",
+                        confidence=91,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="Outbound HTTP request uses request-controlled URL without host allowlist (SSRF risk)",
+                        why="Forwarding user-supplied URLs directly to server-side HTTP clients enables Server-Side Request Forgery against internal services or cloud metadata.",
+                        action="Parse and validate the URL scheme (`https`), enforce a strict host allowlist, and block private/link-local IP ranges.",
+                        exploit_scenario="An attacker supplies an internal VPC or cloud metadata URL in the request parameter to probe internal services or steal credentials.",
+                        evidence_tier="T3",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="This outbound HTTP call uses a request-supplied URL directly — let's validate the scheme and enforce a host allowlist to prevent SSRF.",
+                    )
+                    found_flags.add("ssrf")
+                    break
+
+        # 4c. Path Traversal
+        if "path" not in found_flags and not PATH_GUARD_RE.search(hunk_text):
+            for ln, txt in code_added:
+                if FILE_SINK_RE.search(txt) and UNTRUSTED_REQ_INPUT_RE.search(txt):
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (Access Control)",
+                        rule_id="SEC-PATH-TRAVERSAL",
+                        category="SECURITY",
+                        cwe="CWE-22",
+                        owasp="A01:2021",
+                        scanner="builtin",
+                        confidence=92,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="Filesystem read/open uses request-supplied path without containment guard",
+                        why="Passing request parameters directly into file operations lets attackers traverse outside the intended base directory with `../` sequences.",
+                        action="Resolve the canonical path (`filepath.Clean`/`path.resolve`/`realpath`) and assert it stays inside the allowed root directory (or map by opaque ID).",
+                        exploit_scenario="An attacker sends `../../etc/passwd` or `.env` in the filename parameter to read arbitrary files from the server.",
+                        evidence_tier="T3",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="This file read uses request-controlled input without a visible root-containment check — please validate/canonicalize the path to prevent path traversal.",
+                    )
+                    found_flags.add("path")
+                    break
+
+        # 4d. XXE
+        if "xxe" not in found_flags:
+            for ln, txt in code_added:
+                if XXE_UNSAFE_RE.search(txt):
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (Injection)",
+                        rule_id="SEC-XXE-UNSAFE",
+                        category="SECURITY",
+                        cwe="CWE-611",
+                        owasp="A05:2021",
+                        scanner="builtin",
+                        confidence=95,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title="XML parser explicitly enables external entity resolution (XXE risk)",
+                        why="Enabling external entity expansion (`resolve_entities=True` / `noent: true`) allows XML External Entity attacks to read local files or trigger SSRF.",
+                        action="Disable DTDs and external entity resolution (e.g. `resolve_entities=False`, `defusedxml`, or `noent: false`).",
+                        exploit_scenario="An attacker submits an XML payload with a custom `<!ENTITY>` referencing `file:///etc/passwd` or internal URLs.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment="External XML entities are enabled here (`resolve_entities=True`/`noent: true`). Please disable them to prevent XXE.",
+                    )
+                    found_flags.add("xxe")
+                    break
+
+        # 4e. PII / Secret variable leakage in logs
+        if "pii_log" not in found_flags:
+            for ln, txt in code_added:
+                if not LOG_CALL_RE.search(txt):
+                    continue
+                if "redact" in txt.lower() or "mask" in txt.lower():
+                    continue
+                unquoted = _strip_quoted_literals(txt)
+                m_arg = SENSITIVE_VAR_ARG_RE.search(unquoted)
+                m_int = SENSITIVE_INTERP_RE.search(txt)
+                if m_arg or m_int:
+                    var_hint = m_arg.group(1) if m_arg else "sensitive credential/PII"
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (Data Exposure)",
+                        rule_id="SEC-PII-IN-LOGS",
+                        category="SECURITY",
+                        cwe="CWE-532",
+                        owasp="A09:2021",
+                        scanner="builtin",
+                        confidence=91,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title=f"Sensitive credential/PII variable (`{var_hint}`) logged directly",
+                        why="Logging raw passwords, tokens, keys, or PII persists secrets into centralized log aggregators and monitoring systems.",
+                        action="Remove sensitive fields from log statements or apply explicit redaction/masking before logging.",
+                        exploit_scenario="Anyone with read access to application logs or APM dashboards can harvest live user passwords or bearer tokens.",
+                        evidence_tier="T3",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment=f"Looks like `{var_hint}` is logged directly here — please omit or redact sensitive credentials/PII before logging.",
+                    )
+                    found_flags.add("pii_log")
+                    break
+
+        # 4f. LLM System Prompt Injection (OWASP LLM01)
+        if "llm_pi" not in found_flags and LLM_SYS_PROMPT_RE.search(hunk_text) and LLM_UNTRUSTED_INTERP_RE.search(hunk_text):
+            hit_ln = next(
+                (l for l, t in code_added if LLM_UNTRUSTED_INTERP_RE.search(t) or LLM_SYS_PROMPT_RE.search(t)),
+                code_added[0][0],
+            )
+            ctx.add_finding(
+                severity="HIGH",
+                pass_name="Security (AI / LLM)",
+                rule_id="SEC-LLM-PROMPT-INJECTION",
+                category="SECURITY",
+                cwe="CWE-77",
+                owasp="LLM01:2025",
+                scanner="builtin",
+                confidence=89,
+                verification_status="LIKELY",
+                repo=repo,
+                filename=fname,
+                line=hit_ln,
+                pr_id=pr_id,
+                title="Untrusted user/external input interpolated directly into LLM system prompt",
+                why="Mixing untrusted input into the privileged `system` prompt lets attackers override safety instructions and hijack agent/tool behavior.",
+                action="Keep the `system` prompt static and pass untrusted user/external content strictly inside a separate `user` role message with clear data delimiters.",
+                exploit_scenario="An attacker crafts input containing instruction overrides inside the interpolated field to hijack system rules or invoke unauthorized tools.",
+                evidence_tier="T3",
+                snippet=ctx.slice_hunk_snippet(h, hit_ln),
+                draft_comment="Untrusted input is interpolated directly into the `system` prompt here. Please keep system instructions static and pass untrusted data in a separate `user` message.",
+            )
+            found_flags.add("llm_pi")
+
+
+def run_impact_probes(ctx: ProbeContext) -> None:
+    sec_cfg = ctx.profile.get("security") or {}
+    if sec_cfg.get("enabled") is False:
+        return
+
+    # 1. Inspect L8 lockfile security diffs (supply-chain tampering)
+    _check_lockfile_tampering(ctx)
+
+    # 2. Inspect production / config / CI files (skip L7 tests & L8 generated)
+    for fentry in ctx.logic_files:
+        lid = str(fentry.get("layer_id") or "")
+        if lid in ("L7", "L8"):
+            continue
+        fname = str(fentry.get("filename") or "")
+        hunks = ctx.get_file_hunks(fentry)
+        if not hunks:
+            continue
+        low = fname.lower()
+        base = Path(fname).name.lower()
+
+        _check_trojan_source(ctx, fentry, hunks)
+        _check_secrets(ctx, fentry, hunks)
+
+        if (".github/workflows/" in low or ".github/actions/" in low) and low.endswith((".yml", ".yaml")):
+            _check_gha_supply_chain(ctx, fentry, hunks)
+            _check_unverified_binary_download(ctx, fentry, hunks)
+        elif base == "package.json":
+            _check_package_json_hooks(ctx, fentry, hunks)
+        elif base == "dockerfile" or base.startswith("dockerfile.") or base.endswith((".dockerfile", ".sh", ".bash")):
+            _check_unverified_binary_download(ctx, fentry, hunks)
+
+        if low.endswith(PROD_CODE_EXTS):
+            _check_code_security_sinks(ctx, fentry, hunks)
+
+
+def run_quality_probes(ctx: ProbeContext) -> None:
+    # Security probes are high-priority and run in the impact track.
+    return
