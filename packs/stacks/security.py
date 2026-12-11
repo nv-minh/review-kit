@@ -253,3 +253,219 @@ SENSITIVE_INTERP_RE = re.compile(
     r"""(?:\$\{|%s|%v|\{)\s*[A-Za-z0-9_.]*\b(?:password|passwd|secret_?key|api_?key|access_?token|refresh_?token|private_?key|credit_?card|cvv|ssn)\b""",
     re.IGNORECASE,
 )
+
+LLM_SYS_PROMPT_RE = re.compile(
+    r"""(?:["']role["']\s*:\s*["']system["']|\brole\s*[:=]\s*["']system["']|\bsystem_?prompt\s*=|\bsystemInstruction\s*[:=])""",
+    re.IGNORECASE,
+)
+LLM_UNTRUSTED_INTERP_RE = re.compile(
+    r"""(?:\$\{|\{|\+\s*|%s)\s*[A-Za-z0-9_.]*\b(?:req\.body|req\.query|user_?input|user_?message|user_?prompt|email_?body|comment_?body|scraped|document_?text|untrusted)\b""",
+    re.IGNORECASE,
+)
+
+PROD_CODE_EXTS = (".go", ".ts", ".tsx", ".js", ".jsx", ".py", ".java", ".kt", ".rb", ".rs", ".php", ".cs", ".swift", ".sh")
+
+
+def _shannon_entropy(s: str) -> float:
+    if not s:
+        return 0.0
+    freq: Dict[str, int] = {}
+    for ch in s:
+        freq[ch] = freq.get(ch, 0) + 1
+    n = float(len(s))
+    return -sum((c / n) * math.log2(c / n) for c in freq.values())
+
+
+def _char_class_count(s: str) -> int:
+    classes = 0
+    if any("a" <= c <= "z" for c in s):
+        classes += 1
+    if any("A" <= c <= "Z" for c in s):
+        classes += 1
+    if any("0" <= c <= "9" for c in s):
+        classes += 1
+    if any(c in "+/=_-" for c in s):
+        classes += 1
+    return classes
+
+
+def _is_comment_line(txt: str) -> bool:
+    s = txt.strip()
+    return s.startswith(("//", "#", "--", "/*", "*"))
+
+
+def _strip_quoted_literals(line: str) -> str:
+    """Remove simple string literals so static log prose like `'invalid password'` does not trigger PII checks."""
+    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
+    out = re.sub(r"'(?:\\.|[^'\\])*'", "''", out)
+    out = re.sub(r"`(?:\\.|[^`\\])*`", "``", out)
+    return out
+
+
+def _allowed_registries(ctx: ProbeContext) -> Set[str]:
+    sec_cfg = ctx.profile.get("security") or {}
+    extra = sec_cfg.get("allowed_registries") or []
+    allowed = set(DEFAULT_ALLOWED_REGISTRIES)
+    for host in extra:
+        h = str(host or "").strip().lower()
+        if h:
+            allowed.add(h)
+    return allowed
+
+
+def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+    for h in hunks:
+        for a in h.get("added", []):
+            txt = str(a["text"])
+            for ch, label in BIDI_CONTROL_CHARS.items():
+                if ch in txt:
+                    ln = int(a["line"])
+                    ctx.add_finding(
+                        severity="BLOCKER",
+                        pass_name="Security (Supply Chain)",
+                        rule_id="SEC-TROJAN-SOURCE",
+                        category="SECURITY",
+                        cwe="CWE-1007",
+                        owasp="A08:2021",
+                        scanner="builtin",
+                        confidence=99,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title=f"Trojan Source Unicode Bidi control character detected ({label})",
+                        why="Invisible Unicode bidirectional control characters reorder displayed code so reviewers see different logic than the compiler executes (CVE-2021-42574).",
+                        action="Remove the invisible Unicode Bidi control character(s) and inspect the surrounding lines in raw bytes/hex.",
+                        exploit_scenario="An attacker embeds hidden Bidi override chars to disguise an early return or backdoor inside what visually renders as a benign comment.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment=f"Hidden Unicode Bidi control character ({label}) detected on this line — please remove it (Trojan Source / CWE-1007).",
+                    )
+                    return
+
+
+def _check_secrets(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+
+    found_provider = False
+    found_conn = False
+    found_entropy = False
+
+    for h in hunks:
+        for a in h.get("added", []):
+            txt = str(a["text"])
+            ln = int(a["line"])
+            is_cmt = _is_comment_line(txt)
+
+            # 1a. Provider tokens & PEM keys
+            if not found_provider and (not is_cmt or "PRIVATE KEY" in txt):
+                if not SECRET_PLACEHOLDER_RE.search(txt):
+                    for label, rx in SECRET_PATTERNS:
+                        if rx.search(txt):
+                            ctx.add_finding(
+                                severity="BLOCKER",
+                                pass_name="Security (Secrets)",
+                                rule_id="SEC-HARDCODED-SECRET",
+                                category="SECURITY",
+                                cwe="CWE-798",
+                                owasp="A07:2021",
+                                scanner="builtin",
+                                confidence=98,
+                                verification_status="PROVEN",
+                                repo=repo,
+                                filename=fname,
+                                line=ln,
+                                pr_id=pr_id,
+                                title=f"Hardcoded {label} detected in production diff",
+                                why="Committing live credentials or private keys exposes production systems immediately even if removed in a later commit.",
+                                action="Remove the secret from git history, rotate/revoke the credential immediately, and load it from a secret manager or environment variable.",
+                                exploit_scenario="Anyone with repo read access or leaked logs can extract this credential and authenticate directly to the target service.",
+                                evidence_tier="T4",
+                                snippet=ctx.slice_hunk_snippet(h, ln),
+                                draft_comment=f"Looks like a hardcoded {label} was added here — please remove it from git history, rotate the key, and load it via secret manager / env.",
+                            )
+                            found_provider = True
+                            break
+
+            if is_cmt or SECRET_PLACEHOLDER_RE.search(txt):
+                continue
+
+            # 1b. DB / broker connection string with embedded password
+            if not found_conn:
+                cm = CONN_STRING_RE.search(txt)
+                if cm:
+                    pwd = cm.group(2).strip()
+                    host = cm.group(3).split(":", 1)[0].strip().lower()
+                    is_template = any(tok in pwd for tok in ("$", "{", "}", "%", "<", ">"))
+                    if (
+                        not is_template
+                        and host not in CONN_LOCAL_HOSTS
+                        and not host.endswith((".local", ".localhost", ".example", ".test"))
+                        and pwd.lower() not in CONN_DUMMY_PASSWORDS
+                    ):
+                        ctx.add_finding(
+                            severity="BLOCKER",
+                            pass_name="Security (Secrets)",
+                            rule_id="SEC-CONN-STRING",
+                            category="SECURITY",
+                            cwe="CWE-798",
+                            owasp="A07:2021",
+                            scanner="builtin",
+                            confidence=96,
+                            verification_status="PROVEN",
+                            repo=repo,
+                            filename=fname,
+                            line=ln,
+                            pr_id=pr_id,
+                            title=f"Hardcoded database/broker password in connection URI (`{host}`)",
+                            why="Embedding credentials inside connection URIs exposes live infrastructure access in source control and crash logs.",
+                            action="Move the DSN/password to environment variables or a secret manager and rotate the exposed database password.",
+                            exploit_scenario="An attacker with repository read access extracts the embedded credentials and connects directly to the datastore.",
+                            evidence_tier="T4",
+                            snippet=ctx.slice_hunk_snippet(h, ln),
+                            draft_comment="This connection URI embeds a non-local password. Please load credentials from env/secret manager and rotate this password.",
+                        )
+                        found_conn = True
+
+            # 1c. High-entropy string assigned to a credential-named variable
+            if not found_entropy and not found_provider:
+                em = HIGH_ENTROPY_ASSIGN_RE.search(txt)
+                if em:
+                    val = em.group(1)
+                    if (
+                        not PURE_HEX_RE.match(val)
+                        and not UUID_RE.match(val)
+                        and "://" not in val
+                        and "/" not in val[:8]
+                        and _char_class_count(val) >= 3
+                        and _shannon_entropy(val) >= 4.3
+                    ):
+                        ctx.add_finding(
+                            severity="CRITICAL",
+                            pass_name="Security (Secrets)",
+                            rule_id="SEC-HIGH-ENTROPY-SECRET",
+                            category="SECURITY",
+                            cwe="CWE-798",
+                            owasp="A07:2021",
+                            scanner="builtin",
+                            confidence=91,
+                            verification_status="PROVEN",
+                            repo=repo,
+                            filename=fname,
+                            line=ln,
+                            pr_id=pr_id,
+                            title="High-entropy secret literal assigned to credential variable",
+                            why=f"A high-entropy literal (Shannon entropy {_shannon_entropy(val):.2f} bits/char, len {len(val)}) is hardcoded into a secret/token variable.",
+                            action="Inject this secret via environment/secret manager at runtime and rotate it if it was ever used outside local tests.",
+                            exploit_scenario="Static extraction of this signing/API secret enables forged tokens or unauthorized upstream API calls.",
+                            evidence_tier="T3",
+                            snippet=ctx.slice_hunk_snippet(h, ln),
+                            draft_comment="This looks like a hardcoded high-entropy secret literal. Please inject it via environment/secret manager and rotate if active.",
+                        )
+                        found_entropy = True
