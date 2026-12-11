@@ -469,3 +469,284 @@ def _check_secrets(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[s
                             draft_comment="This looks like a hardcoded high-entropy secret literal. Please inject it via environment/secret manager and rotate if active.",
                         )
                         found_entropy = True
+
+
+def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+
+    all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not _is_comment_line(str(a["text"]))]
+    joined = "\n".join(t for _, t, _ in all_added)
+
+    if GHA_PRT_RE.search(joined) and GHA_UNSAFE_REF_RE.search(joined):
+        hit = next(((ln, h) for ln, t, h in all_added if GHA_UNSAFE_REF_RE.search(t) or GHA_PRT_RE.search(t)), (1, hunks[0]))
+        ctx.add_finding(
+            severity="BLOCKER",
+            pass_name="Security (CI/CD Supply Chain)",
+            rule_id="SEC-GHA-PWN-REQUEST",
+            category="SECURITY",
+            cwe="CWE-94",
+            owasp="A08:2021",
+            scanner="builtin",
+            confidence=97,
+            verification_status="PROVEN",
+            repo=repo,
+            filename=fname,
+            line=hit[0],
+            pr_id=pr_id,
+            title="GitHub Actions Pwn-Request: `pull_request_target` checks out untrusted PR head",
+            why="`pull_request_target` runs with base-branch secrets and write token privileges; checking out `pull_request.head` allows untrusted fork PRs to execute arbitrary code with repo secrets.",
+            action="Switch the trigger to `pull_request`, or never check out/execute PR head code inside a `pull_request_target` workflow.",
+            exploit_scenario="An external fork opens a PR modifying a build script or package hook, triggering `pull_request_target` to exfiltrate repository secrets.",
+            evidence_tier="T4",
+            snippet=ctx.slice_hunk_snippet(hit[1], hit[0]),
+            draft_comment="Checking out `pull_request.head` inside a `pull_request_target` workflow is a classic Pwn-Request (arbitrary code execution with repo secrets). Use `pull_request` instead.",
+        )
+
+    for ln, txt, h in all_added:
+        if GHA_WRITE_ALL_RE.match(txt):
+            ctx.add_finding(
+                severity="HIGH",
+                pass_name="Security (CI/CD Supply Chain)",
+                rule_id="SEC-GHA-WRITE-ALL",
+                category="SECURITY",
+                cwe="CWE-250",
+                owasp="A05:2021",
+                scanner="builtin",
+                confidence=95,
+                verification_status="PROVEN",
+                repo=repo,
+                filename=fname,
+                line=ln,
+                pr_id=pr_id,
+                title="GitHub Actions workflow grants `permissions: write-all`",
+                why="Granting `write-all` violates least-privilege GITHUB_TOKEN scoping and expands blast radius if any step or third-party action is compromised.",
+                action="Declare minimal explicit permissions (e.g. `contents: read`, `pull-requests: write` only where required).",
+                exploit_scenario="A compromised action or script in this job gains write access to repo contents, packages, and deployments.",
+                evidence_tier="T4",
+                snippet=ctx.slice_hunk_snippet(h, ln),
+                draft_comment="Avoid `permissions: write-all` — please scope `GITHUB_TOKEN` to the minimal explicit permissions needed.",
+            )
+            break
+
+    # 2b. `secrets: inherit` in reusable workflow calls
+    for ln, txt, h in all_added:
+        if GHA_SECRETS_INHERIT_RE.match(txt):
+            ctx.add_finding(
+                severity="MEDIUM",
+                pass_name="Security (CI/CD Supply Chain)",
+                rule_id="SEC-GHA-SECRETS-INHERIT",
+                category="SECURITY",
+                cwe="CWE-250",
+                owasp="A05:2021",
+                scanner="builtin",
+                confidence=93,
+                verification_status="PROVEN",
+                repo=repo,
+                filename=fname,
+                line=ln,
+                pr_id=pr_id,
+                title="Reusable workflow uses `secrets: inherit` instead of explicit minimal secrets",
+                why="Using `secrets: inherit` forwards every repository and organization secret (including deploy keys and tokens) into the called workflow, violating least privilege.",
+                action="Replace `secrets: inherit` with an explicit `secrets:` map passing only the specific secret keys the callee requires.",
+                exploit_scenario="Any compromise or script injection inside the callee workflow can exfiltrate unrelated repository/org secrets passed via `secrets: inherit`.",
+                evidence_tier="T4",
+                snippet=ctx.slice_hunk_snippet(h, ln),
+                draft_comment="Consider replacing `secrets: inherit` with explicit minimal secret passing so unrelated repo/org secrets are not exposed to the callee workflow.",
+            )
+            break
+
+    # 2c. `${{ inputs.* }}` interpolated directly into `run:` shell commands
+    found_input_inj = False
+    for h in hunks:
+        if found_input_inj:
+            break
+        in_run_block = False
+        run_indent = 0
+        for a in h.get("added", []):
+            txt = str(a["text"])
+            stripped = txt.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            indent = len(txt) - len(txt.lstrip(" "))
+            if re.match(r"^\s*(?:-\s+)?run\s*:", txt):
+                in_run_block = True
+                run_indent = indent
+                m_in = GHA_INPUT_EXPR_RE.search(txt)
+                if m_in:
+                    ln = int(a["line"])
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (CI/CD Supply Chain)",
+                        rule_id="SEC-GHA-INPUT-INJECTION",
+                        category="SECURITY",
+                        cwe="CWE-78",
+                        owasp="A03:2021",
+                        scanner="builtin",
+                        confidence=94,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title=f"GitHub Actions shell injection via `{m_in.group(0).strip()}` in `run:`",
+                        why="Interpolating `${{ inputs.* }}` directly into a `run:` shell script evaluates the raw string before bash parses quotes, allowing command injection via crafted workflow inputs.",
+                        action="Bind `${{ inputs.* }}` to a step `env:` variable (e.g. `INPUT_VAL: ${{ inputs.foo }}`) and quote `\"$INPUT_VAL\"` inside `run:`.",
+                        exploit_scenario="A caller or `workflow_dispatch` user passes shell metacharacters (`$(...)`, `\"`, `;`) in the workflow input to execute arbitrary commands with runner credentials.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment=f"Interpolating `{m_in.group(0).strip()}` directly in `run:` risks shell injection — please pass it via a step `env:` variable and reference `\"$VAR\"`.",
+                    )
+                    found_input_inj = True
+                    break
+                continue
+            if in_run_block:
+                if indent <= run_indent and re.match(r"^\s*(?:-\s+)?[a-zA-Z0-9_-]+\s*:", txt):
+                    in_run_block = False
+                    continue
+                m_in = GHA_INPUT_EXPR_RE.search(txt)
+                if m_in:
+                    ln = int(a["line"])
+                    ctx.add_finding(
+                        severity="HIGH",
+                        pass_name="Security (CI/CD Supply Chain)",
+                        rule_id="SEC-GHA-INPUT-INJECTION",
+                        category="SECURITY",
+                        cwe="CWE-78",
+                        owasp="A03:2021",
+                        scanner="builtin",
+                        confidence=94,
+                        verification_status="PROVEN",
+                        repo=repo,
+                        filename=fname,
+                        line=ln,
+                        pr_id=pr_id,
+                        title=f"GitHub Actions shell injection via `{m_in.group(0).strip()}` in `run:`",
+                        why="Interpolating `${{ inputs.* }}` directly into a `run:` shell script evaluates the raw string before bash parses quotes, allowing command injection via crafted workflow inputs.",
+                        action="Bind `${{ inputs.* }}` to a step `env:` variable (e.g. `INPUT_VAL: ${{ inputs.foo }}`) and quote `\"$INPUT_VAL\"` inside `run:`.",
+                        exploit_scenario="A caller or `workflow_dispatch` user passes shell metacharacters (`$(...)`, `\"`, `;`) in the workflow input to execute arbitrary commands with runner credentials.",
+                        evidence_tier="T4",
+                        snippet=ctx.slice_hunk_snippet(h, ln),
+                        draft_comment=f"Interpolating `{m_in.group(0).strip()}` directly in `run:` risks shell injection — please pass it via a step `env:` variable and reference `\"$VAR\"`.",
+                    )
+                    found_input_inj = True
+                    break
+
+    # 2d. Unpinned third-party / mutable-branch GitHub Actions (1 consolidated finding per workflow)
+    unpinned: List[Tuple[int, str, Dict[str, Any]]] = []
+    for ln, txt, h in all_added:
+        um = GHA_USES_RE.match(txt)
+        if not um:
+            continue
+        action_slug = um.group(1).strip()
+        ref = um.group(2).strip()
+        if SHA40_RE.match(ref):
+            continue
+        owner = action_slug.split("/", 1)[0].lower()
+        is_mutable_branch = ref.lower() in GHA_MUTABLE_BRANCH_REFS
+        if owner in GHA_FIRST_PARTY_OWNERS and not is_mutable_branch:
+            continue
+        ref_str = f"{action_slug}@{ref}"
+        if not any(existing[1] == ref_str for existing in unpinned):
+            unpinned.append((ln, ref_str, h))
+
+    if unpinned:
+        first_ln, _, first_h = unpinned[0]
+        listed = ", ".join(f"`{u[1]}`" for u in unpinned[:4])
+        extra = f" (+{len(unpinned) - 4} more)" if len(unpinned) > 4 else ""
+        ctx.add_finding(
+            severity="MEDIUM",
+            pass_name="Security (CI/CD Supply Chain)",
+            rule_id="SEC-GHA-UNPINNED-ACTION",
+            category="SECURITY",
+            cwe="CWE-829",
+            owasp="A08:2021",
+            scanner="builtin",
+            confidence=91,
+            verification_status="PROVEN",
+            repo=repo,
+            filename=fname,
+            line=first_ln,
+            pr_id=pr_id,
+            title=f"Unpinned third-party/mutable GitHub Action(s): {listed}{extra}",
+            why="Mutable version tags (`@v1`/`@v3`) or branch refs (`@main`) can be silently force-pushed upstream (as in the `tj-actions/changed-files` supply-chain compromise), running unreviewed code with workflow secrets.",
+            action="Pin third-party actions to an immutable 40-character commit SHA with a version comment (e.g. `uses: org/action@<40-char-sha> # v1.2.3`).",
+            exploit_scenario="If an upstream action tag is hijacked and repointed, the next CI run executes malicious code inside the runner with access to tokens and secrets.",
+            evidence_tier="T4",
+            snippet=ctx.slice_hunk_snippet(first_h, first_ln),
+            draft_comment=f"Consider pinning third-party GitHub Action(s) ({listed}{extra}) to a full 40-character commit SHA to prevent mutable-tag supply-chain tampering.",
+        )
+
+
+def _check_unverified_binary_download(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    """Detect remote binary downloads executed or `chmod +x`'d without checksum/signature verification."""
+    repo = str(fentry.get("repo") or "")
+    fname = str(fentry.get("filename") or "")
+    pr_id = str(fentry.get("pr_id") or "")
+
+    all_added = [
+        (int(a["line"]), str(a["text"]), h)
+        for h in hunks
+        for a in h.get("added", [])
+        if not _is_comment_line(str(a["text"]))
+    ]
+    if not all_added:
+        return
+    joined = "\n".join(t for _, t, _ in all_added)
+    if INTEGRITY_CHECK_RE.search(joined):
+        return
+
+    # Pattern 1: curl/wget ... | sh / bash
+    for ln, txt, h in all_added:
+        if BINARY_PIPE_SH_RE.search(txt):
+            ctx.add_finding(
+                severity="HIGH",
+                pass_name="Security (Supply Chain)",
+                rule_id="SEC-UNVERIFIED-BINARY-DL",
+                category="SECURITY",
+                cwe="CWE-494",
+                owasp="A08:2021",
+                scanner="builtin",
+                confidence=95,
+                verification_status="PROVEN",
+                repo=repo,
+                filename=fname,
+                line=ln,
+                pr_id=pr_id,
+                title="Remote script piped directly into shell without integrity verification",
+                why="Piping `curl`/`wget` directly into `sh`/`bash` executes unverified remote code on CI runners or containers with zero checksum or signature validation.",
+                action="Download the pinned release artifact, verify its SHA-256 digest (`sha256sum -c`) or signature (`cosign`/`gpg`), and only then execute it.",
+                exploit_scenario="A compromised upstream release host or CDN serves a tampered script that executes immediately on every CI run or container build.",
+                evidence_tier="T4",
+                snippet=ctx.slice_hunk_snippet(h, ln),
+                draft_comment="Piping a remote URL directly into `sh`/`bash` skips integrity verification — please download a pinned release and verify its SHA-256 checksum first.",
+            )
+            return
+
+    # Pattern 2: curl/wget -o/-O <url> + chmod +x without checksum verification
+    dl_hit = next(((ln, h) for ln, t, h in all_added if BINARY_DL_OUT_RE.search(t)), None)
+    if dl_hit and CHMOD_EXEC_RE.search(joined):
+        ln, h = dl_hit
+        ctx.add_finding(
+            severity="HIGH",
+            pass_name="Security (Supply Chain)",
+            rule_id="SEC-UNVERIFIED-BINARY-DL",
+            category="SECURITY",
+            cwe="CWE-494",
+            owasp="A08:2021",
+            scanner="builtin",
+            confidence=92,
+            verification_status="PROVEN",
+            repo=repo,
+            filename=fname,
+            line=ln,
+            pr_id=pr_id,
+            title="Remote executable binary downloaded and `chmod +x` without SHA-256 checksum verification",
+            why="Downloading a remote binary with `curl`/`wget` and marking it executable without validating its SHA-256 checksum or signature exposes builds and runners to release-artifact tampering.",
+            action="Pin the expected SHA-256 digest and verify with `echo \"<sha256>  <file>\" | sha256sum -c -` before `chmod +x`.",
+            exploit_scenario="A tampered GitHub release asset or compromised mirror replaces the downloaded binary and executes with runner/root privileges.",
+            evidence_tier="T4",
+            snippet=ctx.slice_hunk_snippet(h, ln),
+            draft_comment="This downloads a remote binary and runs `chmod +x` without verifying a SHA-256 checksum — can we add a `sha256sum -c` check before making it executable?",
+        )
