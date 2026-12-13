@@ -532,3 +532,273 @@ def _run_external_scanner_for_repo(
             include_unchanged=False,
         )
         return findings, filtered, "ran"
+
+
+def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Collapse cross-scanner duplicates on same `(repo, file, ±4 lines)` with same CWE or rule_id."""
+    deduped: List[Dict[str, Any]] = []
+    for f in findings:
+        repo = str(f.get("repo") or "")
+        fname = str(f.get("file") or "")
+        ln = int(f.get("line") or 1)
+        cwe = str(f.get("cwe") or "")
+        rid = str(f.get("rule_id") or "").upper()
+        matched_idx = -1
+        for idx, ex in enumerate(deduped):
+            if str(ex.get("repo") or "") != repo or str(ex.get("file") or "") != fname:
+                continue
+            if abs(int(ex.get("line") or 1) - ln) > 4:
+                continue
+            same_cwe = bool(cwe and ex.get("cwe") == cwe)
+            same_rule = bool(rid and str(ex.get("rule_id") or "").upper() == rid)
+            if same_cwe or same_rule:
+                matched_idx = idx
+                break
+        if matched_idx < 0:
+            deduped.append(f)
+            continue
+        ex = deduped[matched_idx]
+        corr = list(dict.fromkeys([*(ex.get("corroborated_by") or []), str(ex.get("scanner") or ""), str(f.get("scanner") or "")]))
+        corr = [c for c in corr if c]
+        new_rank = rk.SEVERITY_RANK.get(str(f.get("severity") or "LOW"), 9)
+        old_rank = rk.SEVERITY_RANK.get(str(ex.get("severity") or "LOW"), 9)
+        winner = f if new_rank < old_rank else ex
+        if len(corr) > 1:
+            winner["corroborated_by"] = corr
+            winner["confidence"] = min(99, max(int(winner.get("confidence") or 85), 95))
+            winner["verification_status"] = "PROVEN"
+        deduped[matched_idx] = winner
+    return deduped
+
+
+def run_security_scan(
+    slice_data: Dict[str, Any],
+    rules: Dict[str, Any],
+    *,
+    sarif_paths: Sequence[Path] = (),
+    scanners: str = "",
+    sca: str = "",
+    offline: bool = False,
+    include_unchanged_sarif: bool = False,
+    workspace_root: Optional[Path] = None,
+    timeout: int = 30,
+    sca_http_fn: Optional[Callable[..., Any]] = None,
+    cmd_runner: Optional[Callable[..., Any]] = None,
+) -> Dict[str, Any]:
+    """Execute Layer 2 diff-scoped SCA, optional external scanners, and SARIF 2.1.0 ingestion."""
+    sec_cfg = rules.get("security") or {}
+    if sec_cfg.get("enabled") is False and not sarif_paths:
+        return {
+            "schema": "review-kit.security.v1",
+            "review_id": slice_data.get("review_id", ""),
+            "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "profile_id": str(rules.get("id") or "default"),
+            "enabled": False,
+            "findings": [],
+            "scanner_status": [{"scanner": "security-engine", "status": "disabled_by_profile"}],
+            "sarif_out_of_diff_filtered": 0,
+            "warnings": [],
+        }
+
+    eff_scanners = str(scanners or sec_cfg.get("scanners") or "auto").strip().lower()
+    eff_sca = str(sca or sec_cfg.get("sca") or "auto").strip().lower()
+
+    all_findings: List[Dict[str, Any]] = []
+    scanner_status: List[Dict[str, Any]] = [
+        {"scanner": "builtin-diff-sec", "kind": "builtin", "status": "ran_in_probe"}
+    ]
+    warnings: List[str] = []
+    sarif_filtered = 0
+
+    # 1. Diff-scoped SCA via OSV.dev API (excluding private org package namespaces)
+    private_prefixes: List[str] = [
+        str(p).strip() for p in (sec_cfg.get("private_package_prefixes") or []) if str(p).strip()
+    ]
+    owner_slug = str(rules.get("owner") or "").strip().lower()
+    if owner_slug:
+        for auto_pref in (f"github.com/{owner_slug}/", f"@{owner_slug}/"):
+            if auto_pref not in private_prefixes:
+                private_prefixes.append(auto_pref)
+
+    sca_res = sca_checker.run_diff_sca(
+        slice_data,
+        mode=eff_sca,
+        offline=offline,
+        http_fn=sca_http_fn,
+        private_prefixes=private_prefixes,
+    )
+    all_findings.extend(sca_res.get("findings") or [])
+    warnings.extend(sca_res.get("warnings") or [])
+    osv_status: Dict[str, Any] = {
+        "scanner": "osv-api",
+        "kind": "sca",
+        "status": sca_res.get("status", "skipped"),
+        "dependencies_checked": int(sca_res.get("dependencies_checked") or 0),
+        "findings": len(sca_res.get("findings") or []),
+    }
+    if int(sca_res.get("private_skipped") or 0) > 0:
+        osv_status["private_skipped"] = int(sca_res["private_skipped"])
+    scanner_status.append(osv_status)
+
+    # 2. Universal SARIF 2.1.0 ingestion (from CI artifacts: CodeQL, Semgrep, Trivy, Snyk, etc.)
+    if sarif_paths:
+        sres = ingest_sarif_files(sarif_paths, slice_data, include_unchanged=include_unchanged_sarif)
+        all_findings.extend(sres["findings"])
+        sarif_filtered += int(sres["out_of_diff_filtered"])
+        warnings.extend(sres["warnings"])
+        scanner_status.append(
+            {
+                "scanner": "sarif-ingest",
+                "kind": "sarif",
+                "status": "ran",
+                "tools": sres["tools"],
+                "findings": len(sres["findings"]),
+                "out_of_diff_filtered": sres["out_of_diff_filtered"],
+            }
+        )
+
+    # 3. Optional External Scanner Adapters (strictly read-only, diff-scoped, graceful skip)
+    if eff_scanners not in ("none", "off", "builtin"):
+        detected = detect_security_scanners()
+        requested = (
+            list(EXTERNAL_SCANNER_REGISTRY.keys())
+            if eff_scanners == "auto"
+            else [x.strip() for x in eff_scanners.split(",") if x.strip() in EXTERNAL_SCANNER_REGISTRY]
+        )
+        repo_targets = _collect_repo_changed_files(slice_data, rules, workspace_root=workspace_root)
+        for sname in requested:
+            if not (detected.get(sname) or {}).get("installed"):
+                if eff_scanners != "auto":
+                    scanner_status.append({"scanner": sname, "kind": EXTERNAL_SCANNER_REGISTRY[sname]["kind"], "status": "skipped_not_installed"})
+                continue
+            if not repo_targets:
+                scanner_status.append({"scanner": sname, "kind": EXTERNAL_SCANNER_REGISTRY[sname]["kind"], "status": "skipped_no_local_repo"})
+                continue
+            tool_findings: List[Dict[str, Any]] = []
+            tool_filtered = 0
+            tool_statuses: List[str] = []
+            for rname, (rroot, cfiles) in repo_targets.items():
+                tf, tfilt, tst = _run_external_scanner_for_repo(
+                    sname,
+                    rname,
+                    rroot,
+                    cfiles,
+                    slice_data,
+                    timeout=timeout,
+                    cmd_runner=cmd_runner,
+                )
+                tool_findings.extend(tf)
+                tool_filtered += tfilt
+                tool_statuses.append(tst)
+            all_findings.extend(tool_findings)
+            sarif_filtered += tool_filtered
+            final_st = "ran" if "ran" in tool_statuses else (tool_statuses[0] if tool_statuses else "skipped")
+            scanner_status.append(
+                {
+                    "scanner": sname,
+                    "kind": EXTERNAL_SCANNER_REGISTRY[sname]["kind"],
+                    "status": final_st,
+                    "findings": len(tool_findings),
+                    "out_of_diff_filtered": tool_filtered,
+                }
+            )
+
+    deduped = _deduplicate_security_findings(all_findings)
+    # Re-number cleanly
+    for idx, f in enumerate(deduped, start=1):
+        f["id"] = f"SEC-{idx:02d}"
+
+    deduped.sort(
+        key=lambda x: (
+            rk.SEVERITY_RANK.get(str(x.get("severity") or "LOW"), 9),
+            str(x.get("repo") or ""),
+            str(x.get("file") or ""),
+            int(x.get("line") or 0),
+        )
+    )
+
+    by_cwe: Dict[str, int] = defaultdict(int)
+    by_scanner: Dict[str, int] = defaultdict(int)
+    for f in deduped:
+        if f.get("cwe"):
+            by_cwe[str(f["cwe"])] += 1
+        by_scanner[str(f.get("scanner") or "builtin")] += 1
+
+    return {
+        "schema": "review-kit.security.v1",
+        "review_id": slice_data.get("review_id", ""),
+        "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "profile_id": str(rules.get("id") or "default"),
+        "enabled": True,
+        "findings": deduped,
+        "scanner_status": scanner_status,
+        "sarif_out_of_diff_filtered": sarif_filtered,
+        "summary": {
+            "total": len(deduped),
+            "by_cwe": dict(sorted(by_cwe.items())),
+            "by_scanner": dict(sorted(by_scanner.items())),
+        },
+        "warnings": warnings,
+    }
+
+
+def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
+    ap = argparse.ArgumentParser(
+        description="Run diff-scoped SCA (OSV.dev), optional external security scanners, and universal SARIF 2.1.0 ingestion."
+    )
+    ap.add_argument("--slice", required=True, help="Path to review-kit.slice.v1 JSON")
+    ap.add_argument("--sarif", action="append", default=[], help="External SARIF 2.1.0 file to ingest & diff-scope (repeatable)")
+    ap.add_argument("--scanners", default="", help="Scanner mode: auto|builtin|none|semgrep,gitleaks,trivy,osv-scanner,gosec,bandit,zizmor")
+    ap.add_argument("--sca", default="", choices=["", "auto", "osv-api", "off", "none"], help="Diff-scoped dependency SCA mode")
+    ap.add_argument("--offline", action="store_true", help="Skip online OSV.dev SCA lookups")
+    ap.add_argument("--include-unchanged-sarif", action="store_true", help="Include SARIF results outside PR changed hunks")
+    ap.add_argument("--timeout", type=int, default=30, help="Per-scanner timeout in seconds (default: 30)")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    ap.add_argument("--rules", help="Legacy alias for --profile")
+    ap.add_argument("--workspace", help="Optional local workspace root")
+    ap.add_argument("--out", help="Destination JSON file (default: stdout)")
+    return ap.parse_args(argv)
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    args = parse_args(argv)
+    spath = Path(args.slice)
+    if not spath.is_file():
+        raise rk.ReviewKitError(f"slice JSON not found: {spath}")
+    slice_data = json.loads(spath.read_text(encoding="utf-8"))
+    rules = rk.load_rules(
+        Path(args.rules) if args.rules else None,
+        profile=args.profile or slice_data.get("profile_id"),
+        pr_refs=slice_data.get("prs") or (),
+    )
+    res = run_security_scan(
+        slice_data,
+        rules,
+        sarif_paths=[Path(p) for p in args.sarif],
+        scanners=args.scanners,
+        sca=args.sca,
+        offline=args.offline,
+        include_unchanged_sarif=args.include_unchanged_sarif,
+        workspace_root=Path(args.workspace) if args.workspace else None,
+        timeout=args.timeout,
+    )
+    out_text = json.dumps(res, ensure_ascii=False, indent=2) + "\n"
+    if args.out:
+        out_path = Path(args.out)
+        rk.atomic_write_text(out_path, out_text)
+        ran = [s["scanner"] for s in res.get("scanner_status", []) if str(s.get("status", "")).startswith("ran")]
+        print(
+            f"security scan written: {out_path} (findings={len(res['findings'])}, "
+            f"scanners={ran}, sarif_filtered={res['sarif_out_of_diff_filtered']})"
+        )
+    else:
+        print(out_text, end="")
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except rk.ReviewKitError as exc:
+        sys.stderr.write(f"error: {exc}\n")
+        raise SystemExit(1)
