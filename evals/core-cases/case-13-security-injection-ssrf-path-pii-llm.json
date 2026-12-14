@@ -1,0 +1,33 @@
+{
+  "id": "case-13-security-injection-ssrf-path-pii-llm",
+  "description": "Built-in Layer 1 security pack detects OS command injection, SSRF, path traversal, CORS wildcard+creds, XXE, PII logging, and LLM system prompt injection.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "gateway-api",
+        "number": 130,
+        "id": "gateway-api#130",
+        "title": "feat: add export, proxy, and assistant handlers",
+        "author": "alice",
+        "base": "main",
+        "head": "feat/gateway-tools"
+      },
+      "diff": "diff --git a/internal/handler/export.go b/internal/handler/export.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/handler/export.go\n@@ -0,0 +1,19 @@\n+package handler\n+\n+import (\n+\t\"fmt\"\n+\t\"net/http\"\n+\t\"os\"\n+\t\"os/exec\"\n+)\n+\n+// RunExport executes export helper and reads output.\n+func RunExport(w http.ResponseWriter, r *http.Request) ([]byte, error) {\n+\tcmd := exec.Command(\"sh\", \"-c\", fmt.Sprintf(\"tar -czf out.tgz %s\", r.URL.Query().Get(\"dir\")))\n+\t_ = cmd.Run()\n+\treturn os.ReadFile(r.URL.Query().Get(\"file\"))\n+}\ndiff --git a/server/cors_and_log.ts b/server/cors_and_log.ts\nnew file mode 100644\n--- /dev/null\n+++ b/server/cors_and_log.ts\n@@ -0,0 +1,10 @@\n+export const corsPolicy = {\n+  origin: \"*\",\n+  credentials: true,\n+};\n+\n+export function auditLogin(logger: any, accessToken: string) {\n+  logger.info(\"user signed in\", accessToken);\n+}\ndiff --git a/ai/assistant.py b/ai/assistant.py\nnew file mode 100644\n--- /dev/null\n+++ b/ai/assistant.py\n@@ -0,0 +1,14 @@\n+import lxml.etree as ET\n+import requests\n+\n+def fetch_and_parse(request):\n+    resp = requests.get(request.args.get(\"target_url\"), timeout=5)\n+    parser = ET.XMLParser(resolve_entities=True)\n+    return ET.fromstring(resp.content, parser=parser)\n+\n+def build_messages(user_input: str):\n+    return [\n+        {\"role\": \"system\", \"content\": f\"You are an admin helper for {user_input}\"},\n+    ]\n"
+    }
+  ],
+  "expected_rules": [
+    "SEC-CMD-INJECTION",
+    "SEC-PATH-TRAVERSAL",
+    "SEC-CORS-WILDCARD-CREDS",
+    "SEC-PII-IN-LOGS",
+    "SEC-SSRF-RISK",
+    "SEC-XXE-UNSAFE",
+    "SEC-LLM-PROMPT-INJECTION"
+  ],
+  "forbidden_rules": [
+    "PY-REQUESTS-NO-TIMEOUT"
+  ],
+  "expect_verdict": "DO_NOT_MERGE"
+}
