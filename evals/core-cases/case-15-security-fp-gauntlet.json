@@ -1,0 +1,38 @@
+{
+  "id": "case-15-security-fp-gauntlet",
+  "description": "Negative false-positive gauntlet: clean idiomatic code with placeholders, localhost DSN, crypto/rand, path containment, SSRF allowlist, static error logs, official npm lockfile, and safe CI MUST yield 0 findings.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "clean-platform",
+        "number": 150,
+        "id": "clean-platform#150",
+        "title": "feat: hardened handlers and build config",
+        "author": "alice",
+        "base": "main",
+        "head": "feat/hardened-handlers"
+      },
+      "diff": "diff --git a/internal/service/safe.go b/internal/service/safe.go\nnew file mode 100644\n--- /dev/null\n+++ b/internal/service/safe.go\n@@ -0,0 +1,33 @@\n+package service\n+\n+import (\n+\t\"crypto/md5\"\n+\t\"crypto/rand\"\n+\t\"net/http\"\n+\t\"os\"\n+\t\"path/filepath\"\n+\t\"strings\"\n+)\n+\n+const localDevDSN = \"postgres://postgres:password@localhost:5432/app_dev\"\n+const exampleKey = \"YOUR_EXAMPLE_PLACEHOLDER_KEY_1234567890\"\n+\n+// ComputeFileETag returns a non-security ETag checksum.\n+func ComputeFileETag(data []byte) [16]byte {\n+\treturn md5.Sum(data)\n+}\n+\n+// GenerateNonce produces a cryptographically secure nonce.\n+func GenerateNonce() ([]byte, error) {\n+\tbuf := make([]byte, 16)\n+\t_, err := rand.Read(buf)\n+\treturn buf, err\n+}\n+\n+// ReadSafeAsset reads a file strictly inside baseDir.\n+func ReadSafeAsset(baseDir string, r *http.Request) ([]byte, error) {\n+\tfull := filepath.Join(baseDir, filepath.Clean(r.URL.Query().Get(\"name\")))\n+\tif !strings.HasPrefix(full, baseDir) {\n+\t\treturn nil, os.ErrPermission\n+\t}\n+\treturn os.ReadFile(full)\n+}\ndiff --git a/web/client.ts b/web/client.ts\nnew file mode 100644\n--- /dev/null\n+++ b/web/client.ts\n@@ -0,0 +1,11 @@\n+export function extractDigits(input: string) {\n+  const rx = /\\d+/g;\n+  return rx.exec(input);\n+}\n+\n+export async function safeProxy(req: { query: { url: string } }, isSafeUrl: (u: string) => boolean, logger: { error: (m: string) => void }) {\n+  if (!isSafeUrl(req.query.url)) {\n+    logger.error(\"invalid password or disallowed url\");\n+    return null;\n+  }\n+  return fetch(req.query.url);\n+}\ndiff --git a/package.json b/package.json\nnew file mode 100644\n--- /dev/null\n+++ b/package.json\n@@ -0,0 +1,7 @@\n+{\n+  \"name\": \"clean-web\",\n+  \"scripts\": {\n+    \"prepare\": \"husky\",\n+    \"postinstall\": \"prisma generate\"\n+  }\n+}\ndiff --git a/package-lock.json b/package-lock.json\nnew file mode 100644\n--- /dev/null\n+++ b/package-lock.json\n@@ -0,0 +1,8 @@\n+{\n+  \"packages\": {\n+    \"node_modules/lodash\": {\n+      \"version\": \"4.17.21\",\n+      \"resolved\": \"https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz\"\n+    }\n+  }\n+}\ndiff --git a/.github/workflows/ci.yml b/.github/workflows/ci.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/ci.yml\n@@ -0,0 +1,9 @@\n+name: CI\n+on: [pull_request]\n+permissions:\n+  contents: read\n+jobs:\n+  test:\n+    runs-on: ubuntu-latest\n+    steps:\n+      - uses: actions/checkout@v4\n"
+    }
+  ],
+  "expected_rules": [],
+  "forbidden_rules": [
+    "SEC-HARDCODED-SECRET",
+    "SEC-CONN-STRING",
+    "SEC-HIGH-ENTROPY-SECRET",
+    "SEC-TROJAN-SOURCE",
+    "SEC-TLS-VERIFY-DISABLED",
+    "SEC-WEAK-CRYPTO",
+    "SEC-CMD-INJECTION",
+    "SEC-PATH-TRAVERSAL",
+    "SEC-SSRF-RISK",
+    "SEC-PII-IN-LOGS",
+    "SEC-GHA-PWN-REQUEST",
+    "SEC-GHA-WRITE-ALL",
+    "SEC-SUPPLY-CHAIN-HOOK",
+    "SEC-LOCKFILE-TAMPER"
+  ],
+  "expect_verdict": "LOOKS_GOOD"
+}
