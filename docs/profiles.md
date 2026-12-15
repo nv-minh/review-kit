@@ -116,3 +116,86 @@ When extending `"default"`, you can augment lists without copying the entire def
 - `protected_rule_prefixes_append`: appends rule prefixes exempt from historical dismissal auto-suppression.
 - `rule_aliases`: maps canonical rule IDs (e.g. `RK-STALE-BASE`, `PROTO-PIN-UNRELEASED`) to project-specific legacy rule IDs.
 
+## 4. Zero-Code Declarative Rules (`custom_rules[]`) — 4 Modes
+
+Add project conventions directly in JSON without writing any Python (all regexes are protected by a built-in ReDoS safety guard):
+
+- **`mode: "forbid"`** *(default)* — flag added lines matching `pattern` (supports `exclude_pattern`, `allow_capture_tokens`, `require_absence_in_file`).
+- **`mode: "require_in_file"`** — enforce positive house invariants: when an added line matches `trigger_pattern` (e.g., new mutating handler), verify `must_contain_pattern` exists in the changed hunks or file on disk (e.g., `authz.Check(`).
+- **`mode: "import_boundary"`** — enforce architectural layering (`forbidden_imports[]` or `allowed_imports[]`, e.g., handlers must not directly import repositories).
+- **`mode: "naming"`** — enforce naming style (`filename_regex`) on newly added files (e.g., `^use[A-Z][A-Za-z0-9]*\.ts$` inside `src/hooks/`).
+
+```json
+"custom_rules": [
+  {
+    "id": "ACME-HANDLER-NO-REPO",
+    "mode": "import_boundary",
+    "track": "quality",
+    "severity": "HIGH",
+    "file_glob": "internal/handler/*.go",
+    "forbidden_imports": ["internal/repository"],
+    "title": "Handler must call usecase instead of importing {match} directly"
+  }
+]
+```
+
+## 5. Project Golden Patterns (`coding_conventions[]`)
+
+Capture established positive house style and idioms directly in `profile.json` — mined automatically from linter configs and real exemplar files during `rk-onboard`, and verified on disk by `rk profile verify-draft`:
+
+```json
+"coding_conventions": [
+  {
+    "id": "CONV-GO-LAYER",
+    "title": "Thin handler -> usecase -> repository flow",
+    "languages": ["go"],
+    "repos": ["payments-api"],
+    "layers": ["L3", "L5"],
+    "good_pattern": "Handlers validate input, call a usecase interface, and map domain errors; SQL stays in repository.",
+    "anti_pattern": "Direct DB queries or multi-step domain orchestration inside transport handlers.",
+    "exemplars": ["payments-api/internal/handler/create_payment.go"],
+    "severity": "MEDIUM"
+  }
+]
+```
+
+During reviews, `rk pack` filters `coding_conventions[]` strictly by touched `languages`, `repos`, and `layers`, injecting only relevant conventions (~120–250 tokens) into `llm-pack.json -> project_conventions[]` for `rk-quality`, `rk-audit`, and `rk-judge`.
+
+## 6. Security Scanning & Supply-Chain Policy (`security`)
+
+Configure built-in diff security probes, diff-scoped OSV.dev SCA, optional external scanners (`semgrep`, `gitleaks`, `osv-scanner`, `trivy`, `gosec`, `bandit`, `zizmor`), and corporate package registries:
+
+```json
+{
+  "security": {
+    "enabled": true,
+    "scanners": "auto",
+    "sca": "auto",
+    "allowed_registries": ["npm.internal.company.com"],
+    "private_package_prefixes": ["github.com/acme-internal/", "@acme-internal/"],
+    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"],
+    "fail_on_secret": true
+  }
+}
+```
+
+## 7. Disabling Specific Built-In Rules (`disabled_rules[]`)
+
+Any built-in or stack rule can be selectively turned off at the profile level or inside `stacks_config.<stack>`:
+
+```json
+{
+  "disabled_rules": ["QUAL-GO-DOC"],
+  "stacks_config": {
+    "infra": {
+      "disabled_rules": ["INFRA-DOCKER-LATEST"]
+    }
+  }
+}
+```
+
+## 8. Structural Python Probes (`custom_probes[]`)
+
+For cross-file or multi-line structural invariants (like tenant authorization checks, SQL-vs-stub parity, or cross-repo Helm chart verification), place a `probes.py` next to `profile.json` and list `"custom_probes": ["probes.py"]`.
+
+See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).
