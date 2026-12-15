@@ -109,3 +109,104 @@ rk profile validate --profile acme
 
 ---
 
+## Pipeline Review 4 giai đoạn
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Pipeline Review 4 giai đoạn tối ưu token và tường lửa kiểm chứng" width="920">
+  </picture>
+</p>
+
+> *File nguồn Excalidraw: [review-pipeline.excalidraw](docs/diagrams/review-pipeline.excalidraw) · [SVG](docs/diagrams/review-pipeline.svg)*
+
+1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
+2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) chỉ đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec.
+3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`); `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards).
+4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit HTML nhẹ (Lazy DOM); `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
+
+---
+
+## Hiệu năng & Tối ưu Token
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
+    <img src="docs/diagrams/token-economy-light.png" alt="Đo đạc hiệu năng tối ưu Token và Lazy DOM" width="920">
+  </picture>
+</p>
+
+> *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
+
+| Benchmark thực tế | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json` + Lazy DOM) | Mức cải thiện |
+|---|---:|---:|---:|
+| **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% token** |
+| **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% token** |
+| **Nhiễu yêu cầu Spec** | 155 mục nhiễu | 0 mục nhiễu | **-100% nhiễu** |
+| **Tốc độ Probe đa repo** | Quét tuần tự từng symbol | Batched `git -C` grep | **-89% thời gian** |
+| **Số node DOM ban đầu (Cockpit)** | 45,000+ DOM nodes | 2,768 DOM nodes (Lazy) | **-94% DOM · -30.2% HTML** |
+| **Golden Regression Evals** | Core (11 cases) + Example (5 cases) | `TP=51, FP=0, FN=0` | **100% Precision · 100% Recall** |
+
+---
+
+## Cơ chế tự nhận diện Profile (5 tầng)
+
+Mỗi lệnh `rk` tự chọn đúng profile theo thứ tự ưu tiên từ cao xuống thấp:
+
+1. `--profile <name|path>` *(cờ CLI chỉ định trực tiếp)*
+2. `$REVIEW_KIT_PROFILE` *(biến môi trường)*
+3. File `<git-root>/.review-kit/profile.json` gần nhất *(profile dùng chung trong repo)*
+4. Tự động khớp `owner/repo` của PR với `~/.config/review-kit/profiles/` và `profiles/` tích hợp sẵn
+5. Profile mặc định Zero-Config (`profiles/default/profile.json`)
+
+Bạn có thể khai báo luật riêng bằng **JSON thuần** (`custom_rules[]`) không cần viết Python, hoặc mở rộng bằng `probes.py`. Xem chi tiết tại [docs/profiles.md](docs/profiles.md).
+
+---
+
+## Cam kết An toàn & Bảo mật
+
+- **Chỉ đọc tuyệt đối trên repo mục tiêu:** Mọi lệnh git đều dùng `git -C <abs-path>`, không bao giờ sửa file, commit, hay checkout trên repo đang review.
+- **Chỉ tạo GitHub Pending Draft Review:** `rk action --apply-draft-review` không bao giờ truyền trường `event` (`APPROVE`/`REQUEST_CHANGES`/`COMMENT`). Mọi review đều ở trạng thái nháp để con người kiểm tra cuối trước khi gửi, kèm cơ chế bảo vệ HTTP 422 tự chuyển comment ngoài diff lên review body.
+- **Chống XSS & kiểm tra Magic-Byte:** Kiểm tra schema trước khi render, chặn URL `javascript:`/`data:`, xác thực magic byte (`PNG`/`JPEG`/`WEBP`) và thư mục hợp lệ trước khi nhúng ảnh thiết kế Figma.
+- **Không phụ thuộc package ngoài:** 100% thư viện chuẩn Python 3.9+.
+
+---
+
+## Audit Định Kỳ & Cải Tiến Liên Tục (`rk audit`)
+
+Mọi phiên chạy `rk prepare`, `rk verify`, `rk action` và `rk profile apply-draft` tự động ghi metadata cục bộ (đã lọc bỏ secret, không lưu mã nguồn diff) vào `$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl` (tắt bằng `REVIEW_KIT_AUDIT_LOG=0` hoặc `--no-audit-log`):
+
+```sh
+# 1. Xem trạng thái nhật ký các tháng đã ghi
+rk audit status
+
+# 2. Ghi nhận bug bị sót (False Negative) hoặc ý tưởng thêm rule mới
+rk audit note --kind missed-bug --repo payments-api --text "Sót kiểm tra nil trong gRPC interceptor"
+
+# 3. Xuất báo cáo tổng kết cuối tháng (Terminal, Markdown, JSON hoặc HTML Dashboard Light/Dark)
+rk audit summary --month 2026-12 --format html --open
+rk audit export --month 2026-12 --format markdown --redact-titles --out audit-2026-12.md
+```
+
+---
+
+## Kiểm thử & Golden Evals
+
+Chạy toàn bộ cổng kiểm thử (compile check, validate profile, 36 unit/integration tests, 15 Core Zero-Config evals và 5 Example multi-repo evals):
+
+```sh
+make check
+```
+
+Xem thêm tài liệu chi tiết:
+- [Kiến trúc hệ thống (Architecture Deep Dive)](docs/architecture.md)
+- [Hướng dẫn Profile & Custom Rules](docs/profiles.md)
+- [Bảng tra cứu lệnh CLI (`rk`)](docs/cli-reference.md)
+- [Chuẩn dữ liệu (`review-kit.*.v1`)](schemas/contracts.md)
+- [Chính sách Bảo mật (Security Policy)](SECURITY.md)
+- [Hướng dẫn đóng góp (Contributing)](CONTRIBUTING.md)
+- [Lịch sử phiên bản (Changelog)](CHANGELOG.md)
+
+## Giấy phép
+
+[MIT](LICENSE)

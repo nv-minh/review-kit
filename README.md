@@ -217,3 +217,109 @@ Project-specific rules can be declared in **pure JSON** (`custom_rules[]`) with 
 
 ---
 
+## Agent Skills (`skills/rk-*`)
+
+| Skill | Role |
+|---|---|
+| `rk-onboard` | AI-assisted workspace onboarding: zero-token scan-pack, cross-repo `topology.edges[]` discovery, 4-gate rule dry-run & safe `--refresh` apply |
+| `rk-orchestrator` | End-to-end PR & peer-PR review coordinator (Stage 0 → Adaptive Lenses → Judge → Cockpit) |
+| `rk-triage` | Multi-repo open PR scanner, stack dependency DAG, conflict detector & Triage Radar |
+| `rk-spec` | 4-hop GitHub Issues / Jira / Confluence / Figma discovery & `review-kit.spec.v1` compiler |
+| `rk-brief` | Zero-context Ticket Onboarding Brief (Biz + Tech + Author Intent vs. Diff + Figma + Reading Tour) |
+| `rk-map` | Standalone Guided Reading Tour & Human Must-Check generator |
+| `rk-biz` | Strictly isolated Business Accuracy verifier (Bidirectional RTM, Truth Table, Field Mapping) |
+| `rk-audit` | Deep correctness, concurrency, data integrity & edge-case auditor |
+| `rk-sec` | Security-surface-gated AppSec auditor: Trust Boundaries/STRIDE, sibling authz drift, IDOR/BOLA, mass assignment, TOCTOU & AI/LLM security |
+| `rk-quality` | Language-gated code quality, cohesion, error semantics & test craftsmanship lens |
+| `rk-impact` | Cross-repo blast-radius, contract/schema ripple & caller tracer |
+| `rk-judge` | Adversarial clean-context Verifier-Judge & Security Exploitability Firewall (`KEEP` / `DROP` / `DOWNGRADE`) |
+| `rk-cockpit` | Interactive Cockpit renderer, executive digest & safe `rk action` processor |
+
+---
+
+## Safety & Security Guarantees
+
+- **Strictly Read-Only on Target Repos:** All git operations use `git -C <abs-path>`; Review Kit never edits, commits, checks out, or mutates target repositories.
+- **Pending/Draft GitHub Reviews Only:** `rk action --apply-draft-review` **never** sets GitHub's `event` field (`APPROVE` / `REQUEST_CHANGES` / `COMMENT`). Every review is created as a private Pending Draft for final human submission, with an HTTP 422 guard routing out-of-diff comments to the top-level draft body.
+- **Fail-Closed Rendering & Media Guards:** Validates schema contracts before rendering, blocks `javascript:`/`data:` XSS URLs, verifies image magic bytes (`PNG`/`JPEG`/`WEBP`) and allowed directory roots before inlining Figma previews.
+- **Zero Runtime Supply-Chain Surface:** Pure Python 3.9+ standard library (`dependencies = []`).
+
+---
+
+## Monthly Audit & Continuous Improvement (`rk audit`)
+
+Review Kit automatically records local-only, secret-scrubbed review lifecycle metrics to `$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl` (never storing source diffs; opt-out via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`):
+
+```sh
+# 1. Inspect recorded months & ledger status
+rk audit status
+
+# 2. Log bugs that slipped past review (False Negatives) or new rule ideas anytime
+rk audit note --kind missed-bug --repo payments-api --text "Missed nil check in gRPC interceptor"
+
+# 3. Run your end-of-month audit retrospective (CLI, Markdown, JSON, or Interactive HTML Dashboard)
+rk audit summary --month 2026-12 --format html --open
+rk audit export --month 2026-12 --format markdown --redact-titles --out audit-2026-12.md
+```
+
+---
+
+## Testing & Golden Evals
+
+Run the full verification gate (bytecode check, profile validation, unit/integration suite, Core Zero-Config evals, and multi-repo Example evals):
+
+```sh
+make check
+```
+
+Or run individual targets:
+
+```sh
+make test          # 36 unit & integration security, audit & portability tests
+make eval-core     # 15 Core Zero-Config golden eval cases (--strict, 100% F1)
+make eval-example  # 5 multi-repo reference profile eval cases (--strict, 100% F1)
+make doctor        # Check transports, security scanners, audit ledger, rule health & profiles
+```
+
+---
+
+## Repository Layout
+
+```text
+review-kit/
+├── bin/rk                     # Unified CLI entry point
+├── core/                      # Portable zero-dependency review engine (27 modules)
+├── packs/
+│   ├── stacks/                # 9 reusable Stack Packs (universal, security, sql, go, ts_react, python, infra, proto_grpc, graphql)
+│   └── trackers/              # Pluggable tracker adapters (github_issues, ...)
+├── profiles/
+│   ├── default/               # Zero-config fallback profile
+│   ├── _template/             # Starter profile.json + probes.py.example
+│   └── example-microservices/ # Anonymized 4-repo reference profile + probes.py
+├── skills/rk-*/               # 13 multi-harness agent skills (incl. adaptive rk-sec)
+├── assets/                    # Self-contained Cockpit, Triage Radar & Monthly Audit Dashboard HTML templates
+├── schemas/contracts.md       # Versioned review-kit.*.v1 JSON contracts
+├── evals/                     # Golden regression suites (core-cases + example-cases)
+├── tests/                     # Portability, security, v3.1/v3.2/v3.3 & audit unittest suites
+├── docs/                      # Architecture, Profiles, CLI reference & Excalidraw diagrams
+├── install.py                 # Backward-compatible wrapper around core/installer.py
+├── SECURITY.md                # Security guarantees & vulnerability disclosure policy
+├── pyproject.toml             # PEP 621 zero-dependency packaging (with wheel data-files)
+└── Makefile                   # One-command check, test, eval, doctor & install targets
+```
+
+---
+
+## Documentation
+
+- [Architecture Deep Dive](docs/architecture.md)
+- [Project Profiles & Customization Guide](docs/profiles.md)
+- [CLI Reference (`rk`)](docs/cli-reference.md)
+- [Data Contracts (`review-kit.*.v1`)](schemas/contracts.md)
+- [Security Policy](SECURITY.md)
+- [Contributing Guide](CONTRIBUTING.md)
+- [Changelog](CHANGELOG.md)
+
+## License
+
+[MIT](LICENSE)
