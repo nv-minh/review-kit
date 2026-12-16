@@ -17,10 +17,23 @@ from __future__ import annotations
 import re
 from typing import Any, Dict, List, Tuple
 
+from core import regex_guard
 from packs.stacks import ProbeContext
 
+# `.innerHTML`/`.outerHTML` ASSIGNMENT only (a `=` that is not part of `==`/`===`/`=>`), `insertAdjacentHTML`,
+# `document.write`, bare `eval(` (not `obj.eval(`) and `new Function(`. No leading `\b` before `\.`:
+# a word boundary never exists between `)` and `.`, which hid `document.getElementById('x').innerHTML = y`.
 FE_UNSAFE_HTML_RE = re.compile(
-    r"\b(dangerouslySetInnerHTML|\.innerHTML\s*=|\beval\s*\(|new\s+Function\s*\()"
+    r"\bdangerouslySetInnerHTML\b"
+    r"|\.(?:inner|outer)HTML\s*\+?=(?![=>])"
+    r"|\.insertAdjacentHTML\s*\("
+    r"|\bdocument\.write(?:ln)?\s*\("
+    r"|(?<![.\w$])eval\s*\("
+    r"|\bnew\s+Function\s*\("
+)
+# `el.innerHTML = ''` / `el.innerHTML = "<b>static</b>"`: a plain literal with no interpolation is not a sink.
+FE_STATIC_HTML_ASSIGN_RE = re.compile(
+    r"""\.(?:inner|outer)HTML\s*=\s*(?:'[^'$\\]*'|"[^"$\\]*"|`[^`$\\]*`)\s*;?\s*(?://.*)?$"""
 )
 FE_STORAGE_RE = re.compile(r"\b(sessionStorage|localStorage)\.(setItem|getItem|removeItem)\b")
 FE_TEST_SKIP_RE = re.compile(r"\b(it|test|describe)\.(only|skip)\s*\(")
@@ -33,6 +46,8 @@ FE_EMPTY_CATCH_RE = re.compile(
     r"""|\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}"""
 )
 TS_JS_EXTS = (".ts", ".tsx", ".js", ".jsx")
+# Per-line scan cap: minified bundles must not make every regex pay for megabytes.
+MAX_SCAN_LINE_LEN = regex_guard.MAX_LINE_LEN
 
 
 def run_impact_probes(ctx: ProbeContext) -> None:
@@ -82,12 +97,15 @@ def run_impact_probes(ctx: ProbeContext) -> None:
                 txt = str(a["text"])
                 if txt.strip().startswith(("//", "/*", "*")):
                     continue
-                if FE_UNSAFE_HTML_RE.search(txt):
+                txt = txt[:MAX_SCAN_LINE_LEN]
+                if FE_UNSAFE_HTML_RE.search(txt) and not FE_STATIC_HTML_ASSIGN_RE.search(txt):
                     ctx.add_finding(
-                        severity="BLOCKER",
+                        severity="HIGH",
                         pass_name="Security",
                         rule_id="FE-UNSAFE-HTML",
                         category="SECURITY",
+                        confidence=75,
+                        verification_status="LIKELY",
                         repo=repo,
                         filename=fname,
                         line=int(a["line"]),

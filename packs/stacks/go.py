@@ -23,7 +23,9 @@ from typing import Any, Dict, List, Optional, Tuple
 from core import profile_loader as pl
 from packs.stacks import ProbeContext
 
-GO_FUNC_DECL_RE = re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*\(")
+# Optional receiver and optional type-parameter list (`func Map[T any](...)`, `func (s *Set[T]) Add(...)`).
+GO_FUNC_DECL_RE = re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(")
+GO_FUNC_LITERAL_RE = re.compile(r"\bfunc\s*\(")
 GO_ERR_EQ_RE = re.compile(r"\berr\s*(?:==|!=)\s*(?!nil\b)([A-Za-z_][A-Za-z0-9_.]*)")
 GO_HTTP_LIT_RE = re.compile(
     r"(?:WriteHeader|Status|JSON|String)\s*\(\s*(200|201|204|400|401|403|404|409|422|500|502|503)\b"
@@ -32,7 +34,11 @@ GO_HTTP_LIT_RE = re.compile(
 DEFAULT_SPEC_NAME_PREFIXES = ("rfc", "jira", "ticket", "digital")
 GO_CTRL_RE = re.compile(r"^\s*(?:if|for|switch|select)\b")
 FMT_ERRORF_RE = re.compile(r"\bfmt\.Errorf\s*\(")
-GO_HTTP_CALL_RE = re.compile(r"\b(?:http\.(?:Get|Post|PostForm|Head)|[A-Za-z0-9_]+\.Do)\s*\(")
+# `.Do(` only counts when its argument is a request (`client.Do(req)`); `once.Do(func...)`,
+# `singleflight.Group.Do(key, fn)` and `retry.Do(...)` are unrelated to HTTP bodies.
+GO_HTTP_CALL_RE = re.compile(
+    r"\b(?:http\.(?:Get|Post|PostForm|Head)\s*\(|[A-Za-z0-9_]+\.Do\s*\(\s*[A-Za-z0-9_]*(?:[rR]eq|[rR]equest)[A-Za-z0-9_]*\s*\))"
+)
 GO_ROWS_NEXT_RE = re.compile(r"\bfor\s+[A-Za-z0-9_]*rows\.Next\s*\(\s*\)")
 GO_CTX_TODO_RE = re.compile(r"\bcontext\.(?:Background|TODO)\s*\(\s*\)")
 GO_DEFER_RES_RE = re.compile(r"^\s*defer\s+.*\.(?:Close|Unlock|RUnlock|Stop)\s*\(")
@@ -71,9 +77,31 @@ def strip_go_strings_and_comments(line: str) -> str:
     return "".join(out)
 
 
-def measure_go_funcs_in_hunks(ctx: ProbeContext, fentry: Dict[str, Any]) -> List[Tuple[str, int, int, str, Dict[str, Any]]]:
-    """Measure non-comment line count and full added body of Go functions cleanly per hunk."""
-    results: List[Tuple[str, int, int, str, Dict[str, Any]]] = []
+def strip_go_code_stateful(line: str, in_raw: bool) -> Tuple[str, bool]:
+    """Like `strip_go_strings_and_comments`, but carries an open multi-line raw string (backtick) across lines."""
+    if in_raw:
+        end = line.find("`")
+        if end < 0:
+            return "", True
+        rest, still_raw = strip_go_code_stateful(line[end + 1 :], False)
+        return rest, still_raw
+    code = strip_go_strings_and_comments(line)
+    # An odd number of backticks outside comments/quotes means a raw string opens on this line.
+    scrubbed = re.sub(r'"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', "", line.split("//", 1)[0])
+    return code, scrubbed.count("`") % 2 == 1
+
+
+GoFunc = Tuple[str, int, int, str, Dict[str, Any], List[int]]
+
+
+def measure_go_funcs_in_hunks(ctx: ProbeContext, fentry: Dict[str, Any]) -> List[GoFunc]:
+    """Measure non-comment line count and full added body of Go functions per hunk.
+
+    Each result is `(name, first_line, non_comment_lines, body_text, hunk, line_numbers)` where
+    `line_numbers[i]` is the new-file line of `body_text.splitlines()[i]` (added lines of a hunk need
+    not be contiguous, so offsets from `first_line` would misattribute findings).
+    """
+    results: List[GoFunc] = []
     for hunk in ctx.get_file_hunks(fentry):
         cur_name: Optional[str] = None
         cur_line = 1
@@ -81,34 +109,45 @@ def measure_go_funcs_in_hunks(ctx: ProbeContext, fentry: Dict[str, Any]) -> List
         started_body = False
         non_comment_lines = 0
         body_lines: List[str] = []
+        body_nos: List[int] = []
+        in_raw = False
+
+        def _finish() -> None:
+            results.append((str(cur_name), cur_line, non_comment_lines, "\n".join(body_lines), hunk, list(body_nos)))
 
         for item in hunk.get("added", []):
             ln = int(item["line"])
             text = str(item["text"])
             stripped = text.strip()
-            code_only = strip_go_strings_and_comments(text)
+            code_only, in_raw = strip_go_code_stateful(text, in_raw)
             if cur_name is None:
+                if in_raw and not GO_FUNC_DECL_RE.match(text):
+                    continue
                 m = GO_FUNC_DECL_RE.match(text)
                 if m:
                     cur_name = m.group(1)
                     cur_line = ln
                     brace_depth = code_only.count("{") - code_only.count("}")
-                    started_body = brace_depth > 0
+                    started_body = "{" in code_only
                     non_comment_lines = 1
                     body_lines = [text]
+                    body_nos = [ln]
                     if started_body and brace_depth <= 0:
-                        results.append((cur_name, cur_line, non_comment_lines, "\n".join(body_lines), hunk))
+                        # One-line function (`func f() int { return 1 }`): complete on its declaration line.
+                        _finish()
                         cur_name = None
+                        started_body = False
                 continue
 
             body_lines.append(text)
+            body_nos.append(ln)
             if stripped and not stripped.startswith("//"):
                 non_comment_lines += 1
             brace_depth += code_only.count("{") - code_only.count("}")
-            if brace_depth > 0:
+            if "{" in code_only:
                 started_body = True
             if started_body and brace_depth <= 0:
-                results.append((cur_name, cur_line, non_comment_lines, "\n".join(body_lines), hunk))
+                _finish()
                 cur_name = None
                 started_body = False
     return results
@@ -238,7 +277,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
             continue
 
         # 1. Function-scoped checks (QUAL-GO-FUNLEN + reliability rules)
-        for fn_name, fn_line, fn_len, fn_body, fn_hunk in measure_go_funcs_in_hunks(ctx, fentry):
+        for fn_name, fn_line, fn_len, fn_body, fn_hunk, fn_nos in measure_go_funcs_in_hunks(ctx, fentry):
             if fn_len > go_max_fn:
                 sev = "HIGH" if fn_len > go_high_fn else "MEDIUM"
                 ctx.add_finding(
@@ -261,17 +300,30 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                 )
 
             body_lines = fn_body.splitlines()
-            fn_sig = body_lines[0] if body_lines else ""
+            # Signature = everything up to the line that opens the body (multi-line parameter lists).
+            sig_parts: List[str] = []
+            for sig_line in body_lines[:12]:
+                sig_parts.append(sig_line)
+                if "{" in strip_go_strings_and_comments(sig_line):
+                    break
+            fn_sig = " ".join(p.strip() for p in sig_parts)
+
+            def _ln_at(offset: int) -> int:
+                return fn_nos[offset] if 0 <= offset < len(fn_nos) else fn_line
 
             # 1b. GO-DEFER-IN-LOOP: defer Close/Unlock inside a `for` loop
-            loop_depths: List[int] = []
+            # Scope stack of ("loop"|"func", brace depth before opening). A `defer` inside a function
+            # literal runs when that literal returns, so only a defer whose innermost scope is a loop leaks.
+            scopes: List[Tuple[str, int]] = []
             cur_depth = 0
             for offset, bline in enumerate(body_lines):
                 code_only = strip_go_strings_and_comments(bline)
-                if offset > 0 and re.match(r"^\s*for\b", code_only):
-                    loop_depths.append(cur_depth)
-                if loop_depths and GO_DEFER_RES_RE.match(code_only):
-                    hit_ln = fn_line + offset
+                if offset > 0 and GO_FUNC_LITERAL_RE.search(code_only):
+                    scopes.append(("func", cur_depth))
+                elif offset > 0 and re.match(r"^\s*for\b", code_only):
+                    scopes.append(("loop", cur_depth))
+                if scopes and scopes[-1][0] == "loop" and GO_DEFER_RES_RE.match(code_only):
+                    hit_ln = _ln_at(offset)
                     ctx.add_finding(
                         rule_id="GO-DEFER-IN-LOOP",
                         severity="HIGH",
@@ -292,28 +344,28 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     )
                     break
                 cur_depth += code_only.count("{") - code_only.count("}")
-                while loop_depths and cur_depth <= loop_depths[-1]:
-                    loop_depths.pop()
+                while scopes and cur_depth <= scopes[-1][1]:
+                    scopes.pop()
 
             # 1c. GO-HTTP-BODY-LEAK: http.Get/Post/Do without Body.Close() (skip helpers returning *http.Response)
             if (
                 GO_HTTP_CALL_RE.search(fn_body)
                 and "*http.Response" not in fn_sig
-                and "Body.Close()" not in fn_body
+                and "Body.Close" not in fn_body
             ):
                 hit_off = next(
                     (idx for idx, bl in enumerate(body_lines) if GO_HTTP_CALL_RE.search(strip_go_strings_and_comments(bl))),
                     0,
                 )
-                hit_ln = fn_line + hit_off
+                hit_ln = _ln_at(hit_off)
                 ctx.add_finding(
                     rule_id="GO-HTTP-BODY-LEAK",
                     severity="HIGH",
                     category="CORRECTNESS",
                     pass_name="Reliability (Go)",
                     evidence_tier="T3",
-                    confidence=91,
-                    verification_status="PROVEN",
+                    confidence=80,
+                    verification_status="LIKELY",
                     repo=repo,
                     filename=fname,
                     line=hit_ln,
@@ -331,7 +383,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     (idx for idx, bl in enumerate(body_lines) if GO_ROWS_NEXT_RE.search(strip_go_strings_and_comments(bl))),
                     0,
                 )
-                hit_ln = fn_line + hit_off
+                hit_ln = _ln_at(hit_off)
                 ctx.add_finding(
                     rule_id="GO-SQL-ROWS-ERR",
                     severity="HIGH",
@@ -361,7 +413,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     (idx for idx, bl in enumerate(body_lines) if GO_CTX_TODO_RE.search(strip_go_strings_and_comments(bl))),
                     0,
                 )
-                hit_ln = fn_line + hit_off
+                hit_ln = _ln_at(hit_off)
                 ctx.add_finding(
                     rule_id="GO-CONTEXT-TODO",
                     severity="MEDIUM",
@@ -436,7 +488,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                 new_ln = int(h.get("new_start", 1))
                 prev_raw = ""
                 for rln in raw[1:]:
-                    if rln.startswith("+") and not rln.startswith("+++"):
+                    if rln.startswith("+"):
                         body = rln[1:]
                         fm = GO_FUNC_DECL_RE.match(body)
                         is_one_line_getter = ("{" in body and "}" in body and "return " in body)
