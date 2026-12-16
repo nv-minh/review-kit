@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12"]
 
     steps:
       - name: Checkout repository
@@ -28,12 +28,26 @@ jobs:
       - name: Bytecode compile check
         run: python -m compileall -q core packs tests install.py
 
+      - name: Import every module with syntax and deprecation warnings as errors
+        env:
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -W error::SyntaxWarning -W error::DeprecationWarning -c '
+          import importlib, pkgutil, core, packs
+          for pkg in (core, packs):
+              for m in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + "."):
+                  importlib.import_module(m.name)
+          print("OK: all modules import cleanly")
+          '
+
       - name: Validate built-in profiles
         run: |
           python bin/rk profile validate --profile default
           python bin/rk profile validate --profile example-microservices
 
       - name: Run unit and integration tests
+        env:
+          REVIEW_KIT_AUDIT_LOG: "0"
         run: python -m unittest discover -s tests -v
 
       - name: Run Core zero-config golden regression evals (strict)
@@ -60,3 +74,43 @@ jobs:
               sys.exit(1)
           print("OK: zero private/project-specific leaks across repo")
           '
+
+  package:
+    name: pip install smoke test
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install into a clean virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install .
+
+      - name: Run the installed CLI from a neutral directory
+        working-directory: ${{ runner.temp }}
+        env:
+          REVIEW_KIT_AUDIT_LOG: "0"
+          HOME: ${{ runner.temp }}/home
+        run: |
+          mkdir -p "$HOME"
+          "$RUNNER_TEMP/venv/bin/rk" --version
+          "$RUNNER_TEMP/venv/bin/rk" doctor > /dev/null
+          "$RUNNER_TEMP/venv/bin/rk" profile validate --profile default
+          "$RUNNER_TEMP/venv/bin/rk" eval --profile default --cases "$GITHUB_WORKSPACE/evals/core-cases" --strict
+
+      - name: Run the packaged launcher with the system interpreter (symlink layout)
+        working-directory: ${{ runner.temp }}
+        env:
+          REVIEW_KIT_AUDIT_LOG: "0"
+          HOME: ${{ runner.temp }}/home
+        run: |
+          mkdir -p "$RUNNER_TEMP/linkbin"
+          ln -sf "$RUNNER_TEMP/venv/share/review-kit/bin/rk" "$RUNNER_TEMP/linkbin/rk"
+          python "$RUNNER_TEMP/linkbin/rk" --version

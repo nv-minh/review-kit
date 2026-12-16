@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Unified CLI launcher for Review Kit v3 (`rk`).
 
-Resolves its real repository root even when invoked via a symlink in `~/.local/bin/rk`.
+Works from three layouts, even when invoked through a symlink such as `~/.local/bin/rk`:
+  1. a source checkout (`<root>/bin/rk` next to `<root>/core`);
+  2. a pip install (`<prefix>/share/review-kit/bin/rk`, packages in `<prefix>/lib/pythonX.Y/site-packages`);
+  3. the same pip layout reached with a different interpreter than the one that owns the install.
 """
 
 from __future__ import annotations
@@ -11,8 +14,64 @@ import sys
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
-if str(KIT_ROOT) not in sys.path:
-    sys.path.insert(0, str(KIT_ROOT))
+_REEXEC_GUARD = "REVIEW_KIT_LAUNCHER_REEXEC"
+
+
+def _installed_prefix() -> Path:
+    # <prefix>/share/review-kit -> <prefix>
+    return KIT_ROOT.parent.parent
+
+
+def _site_packages_with_core(prefix: Path):
+    patterns = ("lib/python*/site-packages", "lib64/python*/site-packages", "Lib/site-packages")
+    for pat in patterns:
+        for sp in sorted(prefix.glob(pat)):
+            if (sp / "core" / "cli.py").is_file():
+                return sp
+    return None
+
+
+def _owning_python(prefix: Path):
+    if not (prefix / "pyvenv.cfg").is_file():
+        return None
+    for rel in ("bin/python3", "bin/python", "Scripts/python.exe"):
+        cand = prefix / rel
+        if cand.is_file():
+            return cand
+    return None
+
+
+def _bootstrap() -> None:
+    if (KIT_ROOT / "core" / "cli.py").is_file():
+        if str(KIT_ROOT) not in sys.path:
+            sys.path.insert(0, str(KIT_ROOT))
+        return
+    prefix = _installed_prefix()
+    # An installed copy lives in a venv/prefix: prefer the interpreter that owns it so
+    # sys.prefix (and with it the share/review-kit asset lookup) is correct.
+    py = _owning_python(prefix)
+    if py is not None and not os.environ.get(_REEXEC_GUARD):
+        try:
+            if Path(sys.prefix).resolve() != prefix.resolve():
+                os.environ[_REEXEC_GUARD] = "1"
+                os.execv(str(py), [str(py), str(Path(__file__).resolve()), *sys.argv[1:]])
+        except OSError:
+            pass
+    site = _site_packages_with_core(prefix)
+    if site is not None:
+        if str(site) not in sys.path:
+            sys.path.insert(0, str(site))
+        return
+    sys.stderr.write(
+        "rk: cannot locate the review-kit 'core' package.\n"
+        f"  launcher: {Path(__file__).resolve()}\n"
+        "  Re-run `pip install review-kit` in the environment that owns this launcher,\n"
+        "  or relink with `python3 install.py link --target cli --apply` from a source checkout.\n"
+    )
+    raise SystemExit(2)
+
+
+_bootstrap()
 
 from core.cli import main  # noqa: E402
 

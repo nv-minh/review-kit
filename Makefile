@@ -17,6 +17,7 @@ help:
 
 lint:
 	$(PYTHON) -m compileall -q core packs tests install.py
+	PYTHONDONTWRITEBYTECODE=1 $(PYTHON) -W error::SyntaxWarning -W error::DeprecationWarning -c 'import importlib, pkgutil, core, packs; [importlib.import_module(m.name) for pkg in (core, packs) for m in pkgutil.walk_packages(pkg.__path__, pkg.__name__ + ".")]'
 	$(RK) profile validate --profile default
 	$(RK) profile validate --profile example-microservices
 

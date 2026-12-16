@@ -2,6 +2,7 @@
 <html lang="en" data-lavish-annotate="off">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>Review Kit — Monthly Audit Dashboard</title>
 <style>
@@ -309,15 +310,15 @@ th { font-family: var(--font-mono); font-size: 0.69rem; text-transform: uppercas
     if (val === undefined || val === null) return "";
     var s = (val > 0 ? "+" : "") + val + (suffix || "");
     var good = invertGood ? val <= 0 : val >= 0;
-    return "<span class='" + (good ? "delta-up" : "delta-warn") + "'>" + s + " vs prev</span>";
+    return { cls: good ? "delta-up" : "delta-warn", text: s + " vs prev" };
   }
   var kpiDefs = [
-    { num: String(k.total_reviews || 0), lbl: "Total Reviews", sub: "Round-2+ Delta: " + (k.delta_pct || 0) + "% " + deltaTag(mom.total_reviews, "", false) },
+    { num: String(k.total_reviews || 0), lbl: "Total Reviews", sub: "Round-2+ Delta: " + (k.delta_pct || 0) + "% ", tag: deltaTag(mom.total_reviews, "", false) },
     { num: (k.total_prod_loc || 0).toLocaleString(), lbl: "Prod LOC Reviewed", sub: (k.avg_noise_stripped_pct || 0) + "% noise stripped · " + (k.avg_est_review_minutes || 0) + "m avg" },
-    { num: k.avg_code_quality_score != null ? (k.avg_code_quality_score + " (" + k.avg_code_quality_grade + ")") : "—", lbl: "Avg Code Quality", sub: "Biz Acc: " + (k.avg_biz_accuracy_score != null ? k.avg_biz_accuracy_score + " (" + k.avg_biz_accuracy_grade + ")" : "N/A") + " " + deltaTag(mom.avg_code_quality_score, "", false) },
-    { num: k.overall_precision_pct != null ? (k.overall_precision_pct + "%") : "N/A", lbl: "Decision Precision", sub: (k.decisions_accepted || 0) + " acc · " + (k.decisions_dismissed || 0) + " dis " + deltaTag(mom.overall_precision_pct, "%", false) },
+    { num: k.avg_code_quality_score != null ? (k.avg_code_quality_score + " (" + k.avg_code_quality_grade + ")") : "-", lbl: "Avg Code Quality", sub: "Biz Acc: " + (k.avg_biz_accuracy_score != null ? k.avg_biz_accuracy_score + " (" + k.avg_biz_accuracy_grade + ")" : "N/A") + " ", tag: deltaTag(mom.avg_code_quality_score, "", false) },
+    { num: k.overall_precision_pct != null ? (k.overall_precision_pct + "%") : "N/A", lbl: "Decision Precision", sub: (k.decisions_accepted || 0) + " acc · " + (k.decisions_dismissed || 0) + " dis ", tag: deltaTag(mom.overall_precision_pct, "%", false) },
     { num: String(k.blocker_crit_catches || 0), lbl: "BLOCKER+CRIT Caught", sub: "Delta resolved: " + (k.delta_resolved_findings || 0) + (k.delta_resolution_rate_pct != null ? " (" + k.delta_resolution_rate_pct + "%)" : "") },
-    { num: "~" + (k.avg_llm_pack_tokens || 0).toLocaleString(), lbl: "Avg Pack Tokens", sub: "Stage-0: " + (k.avg_stage0_ms || 0) + "ms " + deltaTag(mom.avg_llm_pack_tokens, "", true) }
+    { num: "~" + (k.avg_llm_pack_tokens || 0).toLocaleString(), lbl: "Avg Pack Tokens", sub: "Stage-0: " + (k.avg_stage0_ms || 0) + "ms ", tag: deltaTag(mom.avg_llm_pack_tokens, "", true) }
   ];
   var kpiBox = document.getElementById("a-kpis");
   kpiDefs.forEach(function (item) {
@@ -325,7 +326,8 @@ th { font-family: var(--font-mono); font-size: 0.69rem; text-transform: uppercas
     c.appendChild(el("div", "kpi__num", item.num));
     c.appendChild(el("div", "kpi__lbl", item.lbl));
     var sub = el("div", "kpi__sub");
-    sub.innerHTML = item.sub;
+    sub.appendChild(document.createTextNode(item.sub));
+    if (item.tag) sub.appendChild(el("span", item.tag.cls, item.tag.text));
     c.appendChild(sub);
     kpiBox.appendChild(c);
   });

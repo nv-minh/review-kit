@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Safe retention cleaner for Review Kit run directories.
 
-Dry-run by default: lists stale run subdirectories beyond `--keep N` (sorted by
-modification time, newest kept) and deletes ONLY when `--apply` is passed.
+Dry-run by default: lists stale run subdirectories beyond `--keep N` (sorted by the age of their
+run artifacts, newest kept) and deletes ONLY when `--apply` is passed.
+Only directories that contain a review-kit run artifact are ever considered; any other
+directory under `runs_dir` is reported as skipped and never touched.
 Refuses to touch paths outside `runs_dir`.
 """
 
@@ -18,6 +20,27 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import profile_loader as pl
+
+
+# A directory is a review-kit run only if `rk prepare` / `rk verify` left one of these inside it.
+RUN_MARKERS = ("slice.json", "review.json", "llm-pack.json", "probe.json")
+
+
+def _run_mtime(path: Path) -> Optional[float]:
+    """Newest mtime among the run's own artifacts, or None when the directory is not a run.
+
+    The directory mtime is deliberately ignored: reusing a run dir, adding a stray file or renaming
+    it bumps that value without making the run any newer.
+    """
+    mtimes: List[float] = []
+    for name in RUN_MARKERS:
+        marker = path / name
+        try:
+            if marker.is_file() and not marker.is_symlink():
+                mtimes.append(marker.stat().st_mtime)
+        except OSError:
+            continue
+    return max(mtimes) if mtimes else None
 
 
 def _dir_size_bytes(path: Path) -> int:
@@ -39,6 +62,14 @@ def _fmt_bytes(n: int) -> str:
     return f"{n} B"
 
 
+def list_non_run_dirs(runs_dir: Path) -> List[str]:
+    if not runs_dir.is_dir():
+        return []
+    return sorted(
+        c.name for c in runs_dir.iterdir() if c.is_dir() and not c.is_symlink() and _run_mtime(c) is None
+    )
+
+
 def plan_run_cleanup(
     runs_dir: Path,
     *,
@@ -52,10 +83,9 @@ def plan_run_cleanup(
     for child in runs_dir.iterdir():
         if not child.is_dir() or child.is_symlink():
             continue
-        try:
-            mtime = child.stat().st_mtime
-        except OSError:
-            mtime = 0.0
+        mtime = _run_mtime(child)
+        if mtime is None:
+            continue
         entries.append(
             {
                 "name": child.name,
@@ -105,6 +135,7 @@ def apply_run_cleanup(
         "kept": [k["name"] for k in kept],
         "prune_candidates": [{"name": x["name"], "bytes": x["bytes"]} for x in prune],
         "deleted": deleted,
+        "skipped_non_runs": list_non_run_dirs(runs_resolved),
         "reclaimed_bytes": reclaimed,
     }
 
@@ -129,6 +160,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     for item in res["prune_candidates"]:
         verb = "deleted" if args.apply else "would delete"
         print(f"  - {verb}: {item['name']} ({_fmt_bytes(item['bytes'])})")
+    for name in res["skipped_non_runs"]:
+        print(f"  - skipped (not a review-kit run, no run artifacts inside): {name}")
     return 0
 
 

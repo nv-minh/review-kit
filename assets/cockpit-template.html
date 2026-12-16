@@ -2,6 +2,7 @@
 <html lang="vi" data-lavish-annotate="off">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://esm.sh; worker-src blob:; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>PR Review Cockpit</title>
 <style>
@@ -765,10 +766,17 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
 
   var pierrePatchDiffPromise = null;
   function loadPierreDiffs() {
+    /* Optional network enhancement. The board is fully usable offline: the built-in gutter-numbered
+       diff above is the default, and the esm.sh syntax-highlighted renderer only replaces it when it
+       loads. Open the file with `#offline` in the URL (or block esm.sh) to stay 100% local. */
     if (!pierrePatchDiffPromise) {
-      pierrePatchDiffPromise = import("https://esm.sh/@pierre/diffs@1.2.10?bundle")
-        .then(function (mod) { return mod.PatchDiff || null; })
-        .catch(function () { return null; });
+      if (/(^|[#&])offline\b/.test(String(window.location.hash || ""))) {
+        pierrePatchDiffPromise = Promise.resolve(null);
+      } else {
+        pierrePatchDiffPromise = import("https://esm.sh/@pierre/diffs@1.2.10?bundle")
+          .then(function (mod) { return mod.PatchDiff || null; })
+          .catch(function () { return null; });
+      }
     }
     return pierrePatchDiffPromise;
   }

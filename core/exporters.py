@@ -12,8 +12,11 @@ Python 3.9+ standard library only.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
 import sys
+from urllib.parse import quote
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -43,6 +46,39 @@ _SEV_ICON = {
 }
 
 
+def _parse_line(value: Any, default: int = 1) -> int:
+    """First positive integer in `value` ("12", 12, "10-12" -> 10); `default` when none."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, int):
+        return value if value >= 1 else default
+    m = re.search(r"\d+", str(value if value is not None else ""))
+    if not m:
+        return default
+    return max(1, int(m.group(0)))
+
+
+def _safe_int(value: Any) -> int:
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return 0
+
+
+def _line_hash(f: Dict[str, Any], uri: str, line_no: int, seen: Dict[str, int]) -> str:
+    """`primaryLocationLineHash` in the GitHub `<hash>:<occurrence>` convention.
+
+    The hash covers rule, file and the line content (snippet when present, else title + line), so
+    findings of one rule in one file stay distinct and survive unrelated edits above them. The
+    occurrence suffix separates identical contents.
+    """
+    rid = str(f.get("rule_id") or f.get("id") or "RK-FINDING").strip().upper()
+    content = str(f.get("snippet") or "").strip() or f"{f.get('title') or ''}@{line_no}"
+    digest = hashlib.sha256(f"{rid}\x00{uri}\x00{content}".encode("utf-8")).hexdigest()[:32]
+    seen[digest] = seen.get(digest, 0) + 1
+    return f"{digest}:{seen[digest]}"
+
+
 def check_fail_on_gate(board: Dict[str, Any], fail_on: str) -> Tuple[bool, int]:
     """Return `(failed, matching_count)` for a severity threshold (`none|blocker|critical|high|medium|low`)."""
     thresh = str(fail_on or "none").strip().upper()
@@ -51,10 +87,11 @@ def check_fail_on_gate(board: Dict[str, Any], fail_on: str) -> Tuple[bool, int]:
     if thresh not in rk.SEVERITY_RANK:
         raise rk.ReviewKitError(f"invalid --fail-on severity: {fail_on!r} (expected none|blocker|critical|high|medium|low)")
     cutoff = rk.SEVERITY_RANK[thresh]
+    # Fail closed: a severity value we do not recognise counts as the most severe, never as "below the bar".
     hits = [
         f
         for f in (board.get("findings") or [])
-        if isinstance(f, dict) and rk.SEVERITY_RANK.get(str(f.get("severity") or "LOW").upper(), 9) <= cutoff
+        if isinstance(f, dict) and rk.SEVERITY_RANK.get(str(f.get("severity") or "LOW").strip().upper(), -1) <= cutoff
     ]
     return bool(hits), len(hits)
 
@@ -186,6 +223,7 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
     should_prefix = (len(distinct_repos) > 1) if prefix_repo is None else bool(prefix_repo)
     rules_map: Dict[str, Dict[str, Any]] = {}
     results: List[Dict[str, Any]] = []
+    hash_seen: Dict[str, int] = {}
 
     for f in findings:
         rid = str(f.get("rule_id") or f.get("id") or "RK-FINDING").strip()
@@ -226,7 +264,8 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
             uri = f"{repo}/{fname}"
         else:
             uri = fname or "(slice)"
-        line_no = max(1, int(f.get("line") or 1))
+        uri = quote(uri, safe="/")
+        line_no = _parse_line(f.get("line"))
         msg_parts = [str(f.get("title") or "")]
         if f.get("why"):
             msg_parts.append(str(f["why"]))
@@ -246,13 +285,14 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
                 }
             ],
             "partialFingerprints": {
-                "primaryLocationLineHash": rk.compute_finding_fingerprint(f),
+                "primaryLocationLineHash": _line_hash(f, uri, line_no, hash_seen),
+                "reviewKitFingerprint/v1": rk.compute_finding_fingerprint(f),
             },
             "properties": {
                 "finding_id": str(f.get("id") or ""),
                 "severity": sev,
                 "category": cat,
-                "confidence": int(f.get("confidence") or 0),
+                "confidence": _safe_int(f.get("confidence")),
                 "evidence_tier": str(f.get("evidence_tier") or "T1"),
                 "verification_status": str(f.get("verification_status") or "UNVERIFIED"),
             },

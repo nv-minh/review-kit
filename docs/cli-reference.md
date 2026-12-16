@@ -22,10 +22,21 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk render <board.json>` | Validate board JSON and render interactive HTML Cockpit/Triage, Markdown, or SARIF 2.1.0 | `--format html\|markdown\|sarif`, `--out <path>`, `--open`, `--reopen`, `--fail-on`, `--profile` |
 | `rk export <board.json>` | Export a verified review board to GitHub-Flavored Markdown or SARIF 2.1.0 with optional CI exit-code gate | `--format markdown\|sarif`, `--prefix-repo`, `--out <path>`, `--fail-on none\|blocker\|critical\|high\|medium\|low` |
 | `rk action` | Convert submitted `review-kit.decisions.v1` into handoff docs, rule metrics & safe GitHub Pending Draft reviews | `--review`, `--decisions`, `--out-dir`, `--dry-run`, `--apply-draft-review`, `--comment-lang`, `--no-audit-log`, `--profile` |
-| `rk audit summary\|export\|note\|status` | Audit monthly review volume, token efficiency, rule precision/noise, firewall health, missed-bug notes & action plan | `--month YYYY-MM`, `--last <N>`, `--all`, `--profile`, `--format text\|markdown\|json\|html`, `--out`, `--open`, `--redact-titles`, `--kind`, `--text` |
-| `rk eval` | Run golden regression eval suite with Precision / Recall / F1 / F2 / FPR scoring | `--profile`, `--cases <dir>`, `--strict`, `--min-precision`, `--min-recall`, `--out` |
+| `rk audit summary\|export\|note\|status` | Audit monthly review volume, token efficiency, rule precision/noise, firewall health, missed-bug notes & action plan | `--month YYYY-MM`, `--last <N>[d]`, `--all`, `--profile`, `--format text\|markdown\|json\|html`, `--out`, `--open`, `--redact-titles`, `--kind`, `--text` |
+| `rk eval` | Run golden regression eval suite with Precision / Recall / F1 / F2 / false-discovery-rate scoring; `--strict` fails on any failing case | `--profile`, `--cases <dir>`, `--strict`, `--min-precision`, `--min-recall`, `--out` |
 | `rk clean` | Prune old run directories under `$REVIEW_KIT_STATE_DIR/runs` (dry-run by default) | `--runs-dir`, `--keep N`, `--protect <name>`, `--apply` |
 | `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
+
+## Exit Codes
+
+| Code | Meaning |
+|---|---|
+| `0` | Success (or the CI gate passed) |
+| `1` | A deliberate gate failure: `--fail-on` threshold hit, `rk eval --strict` with any failing case, a draft that fails verification |
+| `2` | Tool or usage error: bad input, missing file, invalid JSON, or an unexpected internal error (set `REVIEW_KIT_DEBUG=1` for the traceback) |
+| `130` | Interrupted (Ctrl-C) |
+
+Pipeline warnings (degraded investigation, scanner failures, profile warnings) are printed to stderr as `warning: ...` by default.
 
 ## Environment Variables
 

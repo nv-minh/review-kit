@@ -9,7 +9,7 @@ and synthesizes actionable monthly reports in 4 formats:
   - Self-contained interactive HTML Dashboard (`--format html [--open]`, Warm Paper Light / Slate Dark)
 
 Subcommands:
-  - `rk audit summary [--month YYYY-MM | --last <N>d | --all] [--profile <id>] [--format ...] [--out ...] [--open]`
+  - `rk audit summary [--month YYYY-MM | --last <N>[d] | --all] [--profile <id>] [--format ...] [--out ...] [--open]`
   - `rk audit note --kind missed-bug|noisy-rule|new-rule-idea|ux-friction --text "..." [--profile <id>] [--repo <r>] [--rule <id>]`
   - `rk audit status [--profile <id>] [--json]`
   - `rk audit export ...` (convenience alias for `summary`)
@@ -38,7 +38,7 @@ from core import render_board as rb
 from core import rk_common as rk
 
 AUDIT_REPORT_SCHEMA = "review-kit.audit-report.v1"
-MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
+MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
 EVENT_FILE_RE = re.compile(r"^events-(\d{4}-\d{2})\.jsonl$")
 
 
@@ -161,30 +161,45 @@ def _grade_from_avg(score: Optional[float]) -> str:
     return "F"
 
 
+def _review_key(e: Dict[str, Any], fallback: str) -> str:
+    """Identity of one review round: `review_id` plus the round key when the event carries one."""
+    rid = str(e.get("review_id") or "").strip() or fallback
+    rkey = str((e.get("payload") or {}).get("round_key") or "")
+    return f"{rid}#{rkey}" if rkey else rid
+
+
+def _latest_per_review(events: Sequence[Dict[str, Any]]) -> Dict[str, Dict[str, Any]]:
+    """Collapse repeated events of one review round (e.g. verified in two modes) to the latest one."""
+    out: Dict[str, Dict[str, Any]] = {}
+    for idx, e in enumerate(events):
+        key = _review_key(e, f"anon-{idx}")
+        prev = out.get(key)
+        if prev is None or str(e.get("ts") or "") >= str(prev.get("ts") or ""):
+            out[key] = e
+    return out
+
+
 def _aggregate_core_kpis(events: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
-    prepares = [e for e in events if e.get("event_type") == "prepare_completed"]
-    verifies = [e for e in events if e.get("event_type") == "review_verified"]
+    ver_by_rid = _latest_per_review([e for e in events if e.get("event_type") == "review_verified"])
+    prep_by_rid = _latest_per_review([e for e in events if e.get("event_type") == "prepare_completed"])
+    prepares = list(prep_by_rid.values())
+    verifies = list(ver_by_rid.values())
     actions = [e for e in events if e.get("event_type") == "decision_applied"]
 
-    # Deduplicate review count by review_id across prepare/verify
-    review_ids = {
-        str(e.get("review_id") or f"anon-{idx}")
-        for idx, e in enumerate(verifies or prepares)
-    }
+    # One review = one (review_id, round). A review that was only prepared still counts next to verified ones.
+    review_ids = set(ver_by_rid) | set(prep_by_rid)
     total_reviews = len(review_ids)
-    delta_reviews = sum(1 for e in (verifies or prepares) if (e.get("payload") or {}).get("delta_active"))
+    # Prefer verify events for LOC/scores/delta flag, fall back to prepare when verify wasn't run
+    chosen = {rid: (ver_by_rid.get(rid) or prep_by_rid.get(rid) or {}) for rid in review_ids}
+    delta_reviews = sum(1 for e in chosen.values() if (e.get("payload") or {}).get("delta_active"))
     delta_pct = round(delta_reviews * 100.0 / total_reviews, 1) if total_reviews else 0.0
-
-    # Prefer verify events for LOC/scores, fall back to prepare when verify wasn't run
-    ver_by_rid = {str(e.get("review_id") or ""): e for e in verifies}
-    prep_by_rid = {str(e.get("review_id") or ""): e for e in prepares}
 
     total_prod_loc = 0
     total_gen_loc = 0
     noise_pcts: List[float] = []
     est_mins: List[float] = []
     for rid in review_ids:
-        src = (ver_by_rid.get(rid) or prep_by_rid.get(rid) or {}).get("payload") or {}
+        src = chosen[rid].get("payload") or {}
         total_prod_loc += int(src.get("prod_loc") or 0)
         total_gen_loc += int(src.get("generated_loc") or 0)
         if src.get("noise_stripped_pct") is not None:
@@ -299,8 +314,8 @@ def build_audit_report(
             "blocker_crit_catches": _compute_delta(float(kpis["blocker_crit_catches"]), float(prev_kpis["blocker_crit_catches"])),
         }
 
-    prepares = [e for e in events if e.get("event_type") == "prepare_completed"]
-    verifies = [e for e in events if e.get("event_type") == "review_verified"]
+    prepares = list(_latest_per_review([e for e in events if e.get("event_type") == "prepare_completed"]).values())
+    verifies = list(_latest_per_review([e for e in events if e.get("event_type") == "review_verified"]).values())
     actions = [e for e in events if e.get("event_type") == "decision_applied"]
     notes_ev = [e for e in events if e.get("event_type") == "manual_feedback"]
     onboards = [e for e in events if e.get("event_type") == "onboard_applied"]
@@ -934,6 +949,13 @@ def _handle_summary(args: argparse.Namespace) -> int:
     return 0
 
 
+def _days_arg(raw: str) -> int:
+    m = re.fullmatch(r"\s*(\d+)\s*d?\s*", str(raw), re.IGNORECASE)
+    if not m or int(m.group(1)) < 1:
+        raise argparse.ArgumentTypeError(f"invalid window {raw!r} (expected a positive number of days, e.g. 30 or 30d)")
+    return int(m.group(1))
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         prog="rk audit",
@@ -943,7 +965,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
     def _add_summary_args(sp: argparse.ArgumentParser) -> None:
         sp.add_argument("--month", help="Target calendar month YYYY-MM (default: latest recorded month)")
-        sp.add_argument("--last", type=int, help="Rolling window in days (e.g. --last 30)")
+        sp.add_argument("--last", type=_days_arg, help="Rolling window in days (e.g. --last 30 or --last 30d)")
         sp.add_argument("--all", action="store_true", help="Aggregate across all recorded months")
         sp.add_argument("--profile", help="Filter by profile ID (also enables zero-hit custom rule audit)")
         sp.add_argument("--format", choices=["text", "markdown", "json", "html"], default="text")

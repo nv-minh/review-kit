@@ -36,9 +36,32 @@ from core import profile_loader as pl
 from core import rk_common as rk
 from packs.stacks import match_file_glob
 
+# Accepts `git@github.com:o/r`, SSH host aliases that start with "github" (`git@github-work:o/r`),
+# `ssh://git@github.com/o/r` and `https://[user[:token]@]github.com/o/r`.
 GH_REMOTE_RE = re.compile(
-    r"(?:git@github\.com:|https?://github\.com/)([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?$"
+    r"(?:git@github[A-Za-z0-9_.-]*:"
+    r"|ssh://git@github[A-Za-z0-9_.-]*(?::\d+)?/"
+    r"|https?://(?:[^@/\s]+@)?github\.com/)"
+    r"([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+?)(?:\.git)?/?$"
 )
+
+# Binary / media assets never carry manifests: they must not consume the per-repo file budget.
+BINARY_SUFFIXES = frozenset(
+    {
+        ".png", ".jpg", ".jpeg", ".gif", ".webp", ".ico", ".bmp", ".tiff", ".svgz", ".psd",
+        ".woff", ".woff2", ".ttf", ".otf", ".eot",
+        ".pdf", ".zip", ".gz", ".tgz", ".bz2", ".xz", ".7z", ".rar", ".jar", ".war",
+        ".mp3", ".mp4", ".mov", ".avi", ".webm", ".wav", ".ogg",
+        ".exe", ".dll", ".so", ".dylib", ".a", ".o", ".class", ".pyc", ".wasm", ".bin", ".dat",
+    }
+)
+
+
+def _slug_in(slug: str, text: str) -> bool:
+    """True when `owner/repo` occurs in `text` as a whole path segment (optionally followed by `.git`)."""
+    if not slug:
+        return False
+    return bool(re.search(rf"(?<![a-z0-9_.-]){re.escape(slug.lower())}(?:\.git)?(?![a-z0-9_.-])", text.lower()))
 
 SKIP_DIRS = {
     ".git",
@@ -135,9 +158,17 @@ def _git_default_branch(repo_dir: Path) -> str:
         check=False,
         timeout=10,
     )
-    if proc.returncode == 0 and proc.stdout.strip():
-        return proc.stdout.strip().split("/")[-1]
+    if proc.returncode == 0:
+        return _parse_default_branch(proc.stdout)
     return "main"
+
+
+def _parse_default_branch(symbolic_ref_output: str) -> str:
+    """`origin/release/2024` -> `release/2024` (only the remote name is stripped, never path segments)."""
+    ref = str(symbolic_ref_output or "").strip()
+    if ref.startswith("origin/"):
+        ref = ref[len("origin/"):]
+    return ref or "main"
 
 
 def _safe_read_text(path: Path, max_bytes: int = 48_000) -> str:
@@ -364,8 +395,14 @@ def _scan_single_repo(
     from collections import deque as _deque
 
     scanned = 0
+    seen_entries = 0
+    max_entries = max(max_files * 25, 5_000)
+    try:
+        repo_real = repo_dir.resolve()
+    except OSError:
+        repo_real = repo_dir
     dir_q: _deque[Tuple[Path, int]] = _deque([(repo_dir, 0)])
-    while dir_q and scanned < max_files:
+    while dir_q and scanned < max_files and seen_entries < max_entries:
         dp, depth = dir_q.popleft()
         try:
             entries = sorted(dp.iterdir(), key=lambda p: (p.is_dir(), p.name.lower()))
@@ -373,6 +410,14 @@ def _scan_single_repo(
             continue
         for p in entries:
             fn = p.name
+            seen_entries += 1
+            if p.is_symlink():
+                # Never follow a link out of the repository: its target is not part of the repo
+                # and would be copied into the (shareable) onboarding pack.
+                try:
+                    p.resolve().relative_to(repo_real)
+                except (OSError, ValueError, RuntimeError):
+                    continue
             if p.is_dir():
                 if fn not in SKIP_DIRS and (not fn.startswith(".") or fn in (".github", ".review-kit")):
                     if depth < 5:
@@ -380,9 +425,11 @@ def _scan_single_repo(
                 continue
             if scanned >= max_files:
                 break
-            scanned += 1
             low = fn.lower()
             suf = p.suffix.lower()
+            if suf in BINARY_SUFFIXES:
+                continue
+            scanned += 1
             rel_in = str(p.relative_to(repo_dir)).replace("\\", "/")
             ws_rel = _ws_rel(p)
 
@@ -808,7 +855,7 @@ def _detect_deterministic_edges(
                 # Fallback: match against github.com/<owner>/<repo>
                 if not target_repo:
                     for gh_slug, owner_repo in gh_to_repo.items():
-                        if owner_repo != src and f"github.com/{gh_slug}" in req_l:
+                        if owner_repo != src and _slug_in(f"github.com/{gh_slug}", req_l):
                             target_repo = owner_repo
                             break
                 if target_repo:
@@ -841,7 +888,7 @@ def _detect_deterministic_edges(
                 target_repo = pkg_to_repo.get(dl, "")
                 if not target_repo:
                     for gh_slug, owner_repo in gh_to_repo.items():
-                        if owner_repo != src and gh_slug in vl:
+                        if owner_repo != src and _slug_in(gh_slug, vl):
                             target_repo = owner_repo
                             break
                 if target_repo and target_repo != src:
@@ -859,7 +906,7 @@ def _detect_deterministic_edges(
             for gref in pm.get("git_refs") or []:
                 gl = gref.lower()
                 for gh_slug, owner_repo in gh_to_repo.items():
-                    if owner_repo != src and gh_slug in gl:
+                    if owner_repo != src and _slug_in(gh_slug, gl):
                         _add_edge(
                             src,
                             owner_repo,
@@ -929,7 +976,7 @@ def _detect_deterministic_edges(
             for frel, ftxt in samples:
                 fl = ftxt.lower()
                 for tok in tokens:
-                    if re.search(rf"(?<![a-z0-9_-]){re.escape(tok)}(?![a-z0-9_-])", fl):
+                    if re.search(rf"(?<![a-z0-9_.-]){re.escape(tok)}(?![a-z0-9_.-])", fl):
                         matched_files.append(frel)
                         if not matched_tok:
                             matched_tok = tok
@@ -1207,6 +1254,21 @@ def _strip_line_suffix(path_str: str) -> str:
     return m.group(1) if m else s
 
 
+def _grounding_problem(cand: Path, ws: Path, kind: str) -> Optional[str]:
+    """Return None when `cand` exists (as `kind`: dir|file|any) INSIDE `ws`, else `"outside"` or `"missing"`.
+
+    Containment is checked first and on the fully resolved path, so absolute paths, `..` escapes and
+    symlinks that leave the workspace are refused without revealing whether the target exists.
+    """
+    try:
+        real = cand.resolve(strict=False)
+        real.relative_to(ws)
+    except (ValueError, OSError, RuntimeError):
+        return "outside"
+    ok = real.is_dir() if kind == "dir" else real.is_file() if kind == "file" else real.exists()
+    return None if ok else "missing"
+
+
 def verify_profile_draft(
     draft: Dict[str, Any],
     *,
@@ -1245,9 +1307,31 @@ def verify_profile_draft(
         merged = copy.deepcopy(draft)
 
     ws = workspace_root.expanduser().resolve() if workspace_root else pl.get_workspace_root(merged)
+    grounding_failed = False
+    if ws is not None:
+        try:
+            ws = ws.resolve()
+        except OSError:
+            pass
     if ws is not None and not ws.is_dir():
         errors.append(f"workspace_root does not exist: {ws}")
+        grounding_failed = True
         ws = None
+    if ws is None and not grounding_failed:
+        warnings.append(
+            "Gate 2 (path grounding) SKIPPED: no workspace_root, so repo paths, ssot docs, exemplars and "
+            "topology evidence were NOT checked against disk. Re-run with --workspace <dir> before trusting this draft."
+        )
+
+    def _ground(label: str, value: str, cand: Path, kind: str, missing_msg: str) -> None:
+        nonlocal grounding_failed
+        problem = _grounding_problem(cand, ws, kind) if ws is not None else None
+        if problem == "outside":
+            errors.append(f"{label} {value} is outside the workspace ({ws}); refusing to ground it")
+            grounding_failed = True
+        elif problem == "missing":
+            errors.append(missing_msg)
+            grounding_failed = True
 
     # Gate 1: Core schema + regex + ReDoS validation for `custom_rules`, `proposed_rules`, and `coding_conventions`
     errors.extend(pl.validate_profile(merged))
@@ -1275,8 +1359,13 @@ def verify_profile_draft(
             lpath = str(rc.get("local_path") or "")
             if lpath:
                 cand = pl.resolve_workspace_path(lpath, merged, workspace_root=ws)
-                if not cand.is_dir():
-                    errors.append(f"repos[{rname}].local_path not found on disk: {lpath} (resolved: {cand})")
+                _ground(
+                    f"repos[{rname}].local_path",
+                    lpath,
+                    cand,
+                    "dir",
+                    f"repos[{rname}].local_path not found on disk: {lpath} (resolved: {cand})",
+                )
 
         ssot = merged.get("ssot") or {}
         if isinstance(ssot, dict):
@@ -1289,8 +1378,7 @@ def verify_profile_draft(
                         doc_checks.append((f"ssot.by_language.{lang}", str(d)))
             for label, drel in doc_checks:
                 cand = pl.resolve_workspace_path(drel, merged, workspace_root=ws)
-                if not cand.is_file():
-                    errors.append(f"{label} file not found on disk: {drel}")
+                _ground(label, drel, cand, "file", f"{label} file not found on disk: {drel}")
 
         # Verify coding_conventions[].exemplars[] exist on disk (no hallucinated exemplar files)
         for cidx, conv in enumerate(merged.get("coding_conventions") or []):
@@ -1300,18 +1388,23 @@ def verify_profile_draft(
             for ex in conv.get("exemplars") or []:
                 clean_ex = _strip_line_suffix(str(ex))
                 cand = pl.resolve_workspace_path(clean_ex, merged, workspace_root=ws)
-                if not cand.is_file():
+                problem = _grounding_problem(cand, ws, "file")
+                if problem == "outside":
+                    errors.append(f"coding_conventions[{cid}] exemplar {ex} is outside the workspace ({ws}); refusing to ground it")
+                    grounding_failed = True
+                elif problem == "missing":
                     # Also try resolving relative to any declared repo local_path
                     found_in_repo = False
                     for rname in conv.get("repos") or known_repo_names:
                         rpath = pl.resolve_repo_local_path(merged, str(rname), workspace_root=ws)
-                        if rpath is not None and (rpath / clean_ex).is_file():
+                        if rpath is not None and _grounding_problem(rpath / clean_ex, ws, "file") is None:
                             found_in_repo = True
                             break
                     if not found_in_repo:
                         errors.append(
                             f"coding_conventions[{cid}] exemplar not found on disk: {ex}"
                         )
+                        grounding_failed = True
 
     # Gate 3: Topology grounding & DAG topological ordering
     topo = merged.get("topology") if isinstance(merged.get("topology"), dict) else {}
@@ -1331,10 +1424,13 @@ def verify_profile_draft(
             for ev in evs:
                 clean_ev = _strip_line_suffix(str(ev))
                 cand = pl.resolve_workspace_path(clean_ev, merged, workspace_root=ws)
-                if not cand.exists():
-                    errors.append(
-                        f"topology.edges[{idx}] ({efrom}->{eto}) evidence not found on disk: {ev}"
-                    )
+                _ground(
+                    f"topology.edges[{idx}] ({efrom}->{eto}) evidence",
+                    str(ev),
+                    cand,
+                    "any",
+                    f"topology.edges[{idx}] ({efrom}->{eto}) evidence not found on disk: {ev}",
+                )
 
     topo_order, cycle_repos = pl.compute_topological_stack_order(repos_cfg, edges)
     if cycle_repos:
@@ -1378,6 +1474,9 @@ def verify_profile_draft(
         "topology_order": topo_order,
         "cycle_repos": cycle_repos,
         "rule_dry_run": dry_run_results,
+        "gates": {
+            "grounding": "FAIL" if grounding_failed else ("SKIPPED" if ws is None else "PASS"),
+        },
         "stats": {
             "repos": len(repos_cfg),
             "topology_edges": len(edges),

@@ -614,7 +614,8 @@ def execute_plan(
     comment_lang: str = "en",
 ) -> Dict[str, Any]:
     """Execute safe local artifacts and (only if explicitly enabled) GitHub Pending Draft Reviews."""
-    out_dir.mkdir(parents=True, exist_ok=True)
+    if apply_local_outputs:
+        out_dir.mkdir(parents=True, exist_ok=True)
     receipt_by_id = {r["id"]: r for r in plan["receipt"]}
     artifacts: Dict[str, str] = {}
 
@@ -663,13 +664,23 @@ def execute_plan(
         artifacts["dismissed_jsonl"] = str(jsonl_path)
 
     draft_results: List[Dict[str, Any]] = []
+    draft_failure: Optional[Dict[str, Any]] = None
     for entry in plan["draft_reviews"]:
         pr_label = f"{entry['repo']}#{entry['number']}"
+        if draft_failure is not None:
+            # Stop at the first failure so the reviewer is never left guessing which PRs got a draft.
+            draft_results.append({"pr": pr_label, "status": "not-attempted"})
+            continue
         fids = [c.get("_finding_id", "") for c in entry["payload"]["comments"]] + [
             bn.get("_finding_id", "") for bn in entry.get("_body_notes", [])
         ]
         if apply_draft_review:
-            res = submit_draft_pending_review(entry)
+            try:
+                res = submit_draft_pending_review(entry)
+            except rk.ReviewKitError as exc:
+                draft_failure = {"failed": pr_label, "error": str(exc)}
+                draft_results.append({"pr": pr_label, "status": "failed", "error": str(exc)})
+                continue
             draft_results.append({"pr": pr_label, "status": "pending-draft-created", "response": res})
             for fid in fids:
                 if fid in receipt_by_id:
@@ -715,7 +726,7 @@ def execute_plan(
         artifacts["rule_metrics"] = mres["metrics_path"]
         noisy_rules = mres["noisy_rules"]
 
-    return {
+    result: Dict[str, Any] = {
         "review_id": plan["review_id"],
         "overall_action": plan["overall_action"],
         "artifacts": artifacts,
@@ -723,6 +734,28 @@ def execute_plan(
         "noisy_rules": noisy_rules,
         "receipt": list(receipt_by_id.values()),
     }
+    if draft_failure is not None:
+        result["draft_apply_error"] = {
+            "failed": draft_failure["failed"],
+            "error": draft_failure["error"],
+            "posted": [d["pr"] for d in draft_results if d["status"] == "pending-draft-created"],
+            "not_attempted": [d["pr"] for d in draft_results if d["status"] == "not-attempted"],
+        }
+    return result
+
+
+def describe_draft_apply_failure(err: Dict[str, Any]) -> str:
+    """Human-readable partial-failure report for `--apply-draft-review` across several PRs."""
+    posted = err.get("posted") or []
+    not_attempted = err.get("not_attempted") or []
+    lines = [f"--apply-draft-review stopped at {err.get('failed')}: {err.get('error')}"]
+    lines.append(
+        "  already created as PENDING drafts on GitHub (nothing is public yet; submit or delete them there): "
+        + (", ".join(posted) if posted else "none")
+    )
+    lines.append(f"  failed: {err.get('failed')}")
+    lines.append("  not attempted: " + (", ".join(not_attempted) if not_attempted else "none"))
+    return "\n".join(lines)
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -795,6 +828,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             profile_id=str(rules.get("id") or review_data.get("profile_id") or "default"),
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    if result.get("draft_apply_error"):
+        sys.stderr.write(describe_draft_apply_failure(result["draft_apply_error"]) + "\n")
+        return 2
     return 0
 
 
