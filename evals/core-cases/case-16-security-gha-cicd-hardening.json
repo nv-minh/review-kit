@@ -1,0 +1,33 @@
+{
+  "id": "case-16-security-gha-cicd-hardening",
+  "description": "Live-PR-hardened CI/CD security rules detect github.base_ref & inputs.* shell injection, unverified composite-action binary download, secrets: inherit, and unpinned 3rd-party actions while keeping safe env-indirected/SHA-pinned/sha256-verified workflows clean.",
+  "profile": "default",
+  "prs": [
+    {
+      "meta": {
+        "owner": "acme-corp",
+        "repo": "deploy-infra",
+        "number": 160,
+        "id": "deploy-infra#160",
+        "title": "chore: add reusable cloud run deploy workflows",
+        "author": "alice",
+        "base": "main",
+        "head": "chore/ci-cd-workflows"
+      },
+      "diff": "diff --git a/.github/workflows/ci-lint.yml b/.github/workflows/ci-lint.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/ci-lint.yml\n@@ -0,0 +1,12 @@\n+name: CI\n+on: [pull_request]\n+jobs:\n+  lint:\n+    runs-on: ubuntu-latest\n+    steps:\n+      - uses: actions/checkout@v5\n+      - uses: reviewdog/action-actionlint@v1\n+      - name: Check changed files\n+        run: |\n+          git diff --name-only \"origin/${{ github.base_ref }}...HEAD\"\ndiff --git a/.github/workflows/reusable-promote.yml b/.github/workflows/reusable-promote.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/reusable-promote.yml\n@@ -0,0 +1,19 @@\n+name: Promote\n+on:\n+  workflow_call:\n+    inputs:\n+      component:\n+        required: true\n+        type: string\n+jobs:\n+  promote:\n+    runs-on: ubuntu-latest\n+    steps:\n+      - name: Lookup component\n+        run: |\n+          echo \"promoting ${{ inputs.component }}\"\n+  call_downstream:\n+    uses: ./.github/workflows/other.yml\n+    secrets: inherit\ndiff --git a/.github/actions/install-tool/action.yml b/.github/actions/install-tool/action.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/actions/install-tool/action.yml\n@@ -0,0 +1,10 @@\n+name: Install tool\n+runs:\n+  using: composite\n+  steps:\n+    - name: Download binary\n+      shell: bash\n+      run: |\n+        sudo wget -qO /usr/local/bin/yq \"https://github.com/mikefarah/yq/releases/download/v4.44.2/yq_linux_amd64\"\n+        sudo chmod +x /usr/local/bin/yq\ndiff --git a/.github/workflows/safe-release.yml b/.github/workflows/safe-release.yml\nnew file mode 100644\n--- /dev/null\n+++ b/.github/workflows/safe-release.yml\n@@ -0,0 +1,18 @@\n+name: Safe Release\n+on:\n+  workflow_dispatch:\n+    inputs:\n+      tag:\n+        required: true\n+        type: string\n+jobs:\n+  release:\n+    runs-on: ubuntu-latest\n+    steps:\n+      - uses: actions/checkout@v5\n+      - uses: docker/build-push-action@0123456789abcdef0123456789abcdef01234567\n+      - name: Safe env handling\n+        env:\n+          TAG: ${{ inputs.tag }}\n+        run: |\n+          curl -fsSL -o /tmp/tool \"https://releases.example.com/tool\" && echo \"abc  /tmp/tool\" | sha256sum -c - && chmod +x /tmp/tool && echo \"$TAG\"\n"
+    }
+  ],
+  "expected_rules": [
+    "INFRA-GHA-INJECTION",
+    "SEC-GHA-INPUT-INJECTION",
+    "SEC-GHA-SECRETS-INHERIT",
+    "SEC-GHA-UNPINNED-ACTION",
+    "SEC-UNVERIFIED-BINARY-DL"
+  ],
+  "forbidden_rules": [
+    "SEC-HARDCODED-SECRET",
+    "SEC-GHA-PWN-REQUEST",
+    "SEC-GHA-WRITE-ALL"
+  ],
+  "expect_verdict": "DO_NOT_MERGE"
+}
