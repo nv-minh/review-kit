@@ -8,7 +8,7 @@ Every `rk` command resolves the active profile in this exact order:
 
 1. **Explicit CLI flag:** `--profile <name|path>` (or legacy `--rules <path>`)
 2. **Environment variable:** `$REVIEW_KIT_PROFILE`
-3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd`
+3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never above the git root). It is untrusted by default: only declarative fields apply and `custom_probes` never run. Opt in with `--trust-repo-profile` or `REVIEW_KIT_TRUST_REPO_PROFILE=1` (see `SECURITY.md`)
 4. **Automatic PR `owner/repo` match:** Scans `~/.config/review-kit/profiles/*/profile.json` and built-in `profiles/*/profile.json` for a profile whose `repos[].github` matches the target PR URL
 5. **Zero-Config Default Fallback:** Built-in `profiles/default/profile.json` (auto-infers `owner` from PR URL, activates stack packs by touched file extensions, enables GitHub Issues + Figma, and auto-discovers `REVIEW.md` / `AGENTS.md` / `CLAUDE.md` in local clones)
 
@@ -173,11 +173,13 @@ Configure built-in diff security probes, diff-scoped OSV.dev SCA, optional exter
     "sca": "auto",
     "allowed_registries": ["npm.internal.company.com"],
     "private_package_prefixes": ["github.com/acme-internal/", "@acme-internal/"],
-    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"],
-    "fail_on_secret": true
+    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"]
   }
 }
 ```
+
+Detected secrets are always reported as `BLOCKER` findings.
+There is no switch to relax that, and the former `fail_on_secret` key was never read by any code, so it has been removed.
 
 ## 7. Disabling Specific Built-In Rules (`disabled_rules[]`)
 
