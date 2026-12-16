@@ -39,6 +39,10 @@ TEST_FN_RE = re.compile(
     r"|@test\s+['\"]([^'\"\n]{2,100})['\"]"
     r")"
 )
+# Byte budgets: line counts alone let one minified/huge line balloon the pack.
+MAX_PATCH_LINE_CHARS = 2000
+MAX_TOTAL_DIFF_BYTES = 400_000
+
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
 
 SEC_AUTH_CRYPTO_RE = re.compile(
@@ -425,6 +429,12 @@ def filter_project_conventions(
     return matched
 
 
+def _requirements_by_priority(requirements: Any) -> List[Dict[str, Any]]:
+    """Order requirements so independent spec sources outrank the PR description (`pr:` refs) under the cap."""
+    reqs = [r for r in (requirements or []) if isinstance(r, dict)]
+    return sorted(reqs, key=lambda r: 1 if str(r.get("source_ref") or "").startswith("pr:") else 0)
+
+
 def build_llm_pack(
     *,
     slice_data: Dict[str, Any],
@@ -472,6 +482,7 @@ def build_llm_pack(
     touched_layers: Set[str] = set()
 
     used_diff_lines = 0
+    used_diff_bytes = 0
     truncated_files = 0
     delta_omitted_unchanged = 0
     for lf in logic_files:
@@ -531,7 +542,7 @@ def build_llm_pack(
         if not raw_patch:
             raw_patch = str(lf.get("patch_preview") or "")
 
-        lines = raw_patch.splitlines()
+        lines = rk.split_diff_lines(raw_patch)
         remaining = max(0, max_total_diff_lines - used_diff_lines)
         # Always reserve at least 24 lines for L0/L1/L2/L3 even on giant PRs
         floor_budget = 24 if lid in ("L0", "L1", "L2", "L3") else 0
@@ -553,7 +564,15 @@ def build_llm_pack(
             )
             continue
 
-        kept = lines[:budget]
+        kept = []
+        for raw_ln in lines[:budget]:
+            if len(raw_ln) > MAX_PATCH_LINE_CHARS:
+                raw_ln = raw_ln[:MAX_PATCH_LINE_CHARS] + f" ...[+{len(raw_ln) - MAX_PATCH_LINE_CHARS} chars truncated]"
+            ln_bytes = len(raw_ln.encode("utf-8", errors="replace")) + 1
+            if used_diff_bytes + ln_bytes > MAX_TOTAL_DIFF_BYTES:
+                break
+            used_diff_bytes += ln_bytes
+            kept.append(raw_ln)
         omitted = max(0, len(lines) - len(kept))
         used_diff_lines += len(kept)
         if omitted:
@@ -672,7 +691,7 @@ def build_llm_pack(
                             "src": r.get("source_ref"),
                         }
                     )
-                    for r in spec_data.get("requirements", [])[:80]
+                    for r in _requirements_by_priority(spec_data.get("requirements", []))[:80]
                 ],
                 "business_rules": [
                     _prune_empty(

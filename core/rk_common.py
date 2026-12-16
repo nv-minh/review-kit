@@ -88,7 +88,8 @@ PR_URL_RE = re.compile(
 PR_SHORT_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)$")
 JIRA_KEY_RE = re.compile(r"\b([A-Z]{2,10}-\d+)\b")
 DEFAULT_SCREEN_ID_RE = re.compile(
-    r"\b(SCR[-_]?\d+(?:[-_]?\d+)*|SC[-_]?\d+(?:[-_]?\d+)*|UI[-_]?\d+(?:[-_]?\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
+    # A separator is mandatory between digit groups: `\d+(?:[-_]?\d+)*` is exponential on a long digit run.
+    r"\b(SCR[-_]?\d+(?:[-_]\d+)*|SC[-_]?\d+(?:[-_]\d+)*|UI[-_]?\d+(?:[-_]\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
     re.IGNORECASE,
 )
 FIGMA_URL_RE = re.compile(
@@ -301,6 +302,8 @@ def run_cmd(
             list(argv),
             input=input_text,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -611,11 +614,11 @@ def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) 
     hit_idx = -1
     for ln in raw[1:]:
         coords.append((old_line, new_line, ln))
-        if ln.startswith("+") and not ln.startswith("+++"):
+        if ln.startswith("+"):
             if new_line == target_line and hit_idx < 0:
                 hit_idx = len(coords) - 1
             new_line += 1
-        elif ln.startswith("-") and not ln.startswith("---"):
+        elif ln.startswith("-"):
             old_line += 1
         elif ln.startswith("\\"):
             pass
@@ -656,8 +659,27 @@ def _compile_regex(pattern: str) -> re.Pattern:
     return re.compile(pattern)
 
 
+def split_diff_lines(text: str) -> List[str]:
+    """Split diff text on "\\n" only (never on U+2028, form feed, lone CR, ...).
+
+    A single trailing "\\r" is dropped from each line so CRLF diffs parse like LF ones.
+    `str.splitlines()` must not be used on diffs: attacker-controlled content can contain
+    characters it treats as line breaks and thereby forge hunk or file headers.
+    """
+    if not text:
+        return []
+    lines = text.split("\n")
+    if lines and lines[-1] == "":
+        lines.pop()
+    return [ln[:-1] if ln.endswith("\r") else ln for ln in lines]
+
+
 def parse_patch_hunks(patch_text: str) -> List[Dict[str, Any]]:
-    """Parse a single file's unified diff patch into hunks with exact new-side line numbers."""
+    """Parse a single file's unified diff patch into hunks with exact new-side line numbers.
+
+    Parsing is driven by the old/new line counts in each `@@ -a,b +c,d @@` header, so a body
+    line such as `+++i;` or `--- sql comment` is never mistaken for a file header.
+    """
     hunks: List[Dict[str, Any]] = []
     if not patch_text:
         return hunks
@@ -665,21 +687,25 @@ def parse_patch_hunks(patch_text: str) -> List[Dict[str, Any]]:
     current: Optional[Dict[str, Any]] = None
     old_line = 0
     new_line = 0
+    old_left = 0
+    new_left = 0
 
-    for raw in patch_text.splitlines():
+    for raw in split_diff_lines(patch_text):
         m = HUNK_HEADER_RE.match(raw)
         if m:
             if current is not None:
                 hunks.append(current)
             old_line = int(m.group(1))
             new_line = int(m.group(3))
+            old_left = int(m.group(2) or "1")
+            new_left = int(m.group(4) or "1")
             current = {
                 "header": raw,
                 "context": m.group(5).strip(),
                 "old_start": old_line,
-                "old_count": int(m.group(2) or "1"),
+                "old_count": old_left,
                 "new_start": new_line,
-                "new_count": int(m.group(4) or "1"),
+                "new_count": new_left,
                 "added": [],
                 "removed": [],
                 "raw_lines": [raw],
@@ -689,18 +715,32 @@ def parse_patch_hunks(patch_text: str) -> List[Dict[str, Any]]:
         if current is None:
             continue
 
-        current["raw_lines"].append(raw)
-        if raw.startswith("+") and not raw.startswith("+++"):
+        if raw.startswith("\\"):
+            current["raw_lines"].append(raw)
+            continue
+        if old_left <= 0 and new_left <= 0:
+            # Hunk is complete: anything else is trailing text (truncation marker, signature).
+            continue
+
+        if raw.startswith("+"):
+            current["raw_lines"].append(raw)
             current["added"].append({"line": new_line, "text": raw[1:]})
             new_line += 1
-        elif raw.startswith("-") and not raw.startswith("---"):
+            new_left -= 1
+        elif raw.startswith("-"):
+            current["raw_lines"].append(raw)
             current["removed"].append({"line": old_line, "text": raw[1:]})
             old_line += 1
-        elif raw.startswith("\\"):
-            pass
-        else:
+            old_left -= 1
+        elif raw.startswith(" ") or raw == "":
+            current["raw_lines"].append(raw)
             old_line += 1
             new_line += 1
+            old_left -= 1
+            new_left -= 1
+        else:
+            # Not a valid body line: the hunk ended early (truncated or malformed counts).
+            old_left = new_left = 0
 
     if current is not None:
         hunks.append(current)
@@ -751,6 +791,17 @@ def _repo_skip_layers(rules: Dict[str, Any], repo: Optional[str], filename: str)
     return skip
 
 
+# Config / delivery files that carry credentials or deployment behaviour but match no profile layer pattern.
+_CONFIG_DELIVERY_FILE_RE = re.compile(
+    r"(?:^|/)(?:[Dd]ockerfile|Containerfile)(?:\.[^/]*)?$"
+    r"|(?:^|/)\.env(?:\.[^/]*)?$"
+    r"|(?:^|/)\.(?:npmrc|pypirc|yarnrc\.yml|netrc)$"
+    r"|(?:^|/)appsettings[^/]*\.json$"
+    r"|(?:^|/)application[^/]*\.(?:ya?ml|properties)$"
+    r"|(?:^|/)(?:manifests?|kustomize|overlays)/.*\.ya?ml$"
+)
+
+
 def classify_file_layer(
     filename: str, rules: Dict[str, Any], repo: Optional[str] = None
 ) -> Dict[str, Any]:
@@ -775,11 +826,15 @@ def classify_file_layer(
             if _compile_regex(pat).search(filename):
                 return layer
 
+    # Explicit, extension-independent config/delivery files: never let them fall into the L7 "docs" bucket.
+    if "L2" in by_id and "L2" not in skip_layers and _CONFIG_DELIVERY_FILE_RE.search(filename):
+        return by_id["L2"]
+
     if role in ("frontend", "fe", "mobile") or re.search(r"\.(tsx|jsx|vue|svelte|css|scss|less)$", filename):
         return by_id.get("L6", by_id["L3"])
-    if re.search(r"\.(ts|js)$", filename) and role not in ("backend", "be", "be-bff", "contract", "infra"):
+    if re.search(r"\.(ts|js|mjs|cjs|mts|cts)$", filename) and role not in ("backend", "be", "be-bff", "contract", "infra"):
         return by_id.get("L6", by_id["L3"])
-    if re.search(r"\.(go|py|sql|proto|tf|sh|java|kt|rs|rb|cs|cpp|c|h)$", filename):
+    if re.search(r"\.(go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|ex|exs|lua|ps1|mjs|cjs|mts|cts)$", filename):
         return by_id["L3"]
     return by_id["L7"]
 
@@ -854,13 +909,53 @@ def infer_finding_category(finding: Dict[str, Any]) -> str:
     return "CORRECTNESS"
 
 
+def coerce_line(value: Any, default: int = 1) -> int:
+    """Parse a finding line from untrusted JSON (`42`, `"42"`, `"42-44"`, `None`) into a positive int."""
+    if isinstance(value, bool):
+        return default
+    if isinstance(value, (int, float)):
+        return int(value) if value >= 1 else default
+    m = re.match(r"\s*(\d+)", str(value or ""))
+    if m and int(m.group(1)) >= 1:
+        return int(m.group(1))
+    return default
+
+
+def normalize_repo_path(path: Any) -> str:
+    """Normalize a repo-relative path: `\\` to `/`, drop leading `./` PREFIXES (never a character set)."""
+    p = str(path or "").strip().replace("\\", "/")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _normalize_title_for_fingerprint(title: Any) -> str:
+    t = re.sub(r"\d+", "#", str(title or "").lower())
+    t = re.sub(r"[^a-z0-9#]+", " ", t)
+    return re.sub(r"\s+", " ", t).strip()[:80]
+
+
 def compute_finding_fingerprint(finding: Dict[str, Any]) -> str:
-    """Stable suppression/dedup fingerprint keyed by (rule_id, repo, normalized file path)."""
+    """Stable, line-insensitive suppression/dedup fingerprint.
+
+    Format `RULE|repo|path` plus `|<title-hash>` when a title is known, so two different issues of the
+    same rule in the same file are not conflated. Path digits are significant (`0001_x.sql` != `0002_x.sql`).
+    """
+    import hashlib
+
     rid = str(finding.get("rule_id") or finding.get("pass_name") or "UNKNOWN").strip().upper()
     repo = str(finding.get("repo") or "").strip().lower()
-    fpath = str(finding.get("file") or "").strip()
-    norm_path = re.sub(r"\d+", "#", fpath)
-    return f"{rid}|{repo}|{norm_path}"
+    norm_path = normalize_repo_path(finding.get("file"))
+    base = f"{rid}|{repo}|{norm_path}"
+    title = _normalize_title_for_fingerprint(finding.get("title"))
+    if not title:
+        return base
+    return f"{base}|{hashlib.sha1(title.encode('utf-8')).hexdigest()[:10]}"
+
+
+def compute_finding_fingerprint_coarse(finding: Dict[str, Any]) -> str:
+    """Legacy `RULE|repo|path` key (no title) used to honour title-less dismissal records."""
+    return compute_finding_fingerprint({k: v for k, v in finding.items() if k != "title"})
 
 
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
