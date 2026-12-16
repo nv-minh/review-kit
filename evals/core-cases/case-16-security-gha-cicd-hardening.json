@@ -29,5 +29,5 @@
     "SEC-GHA-PWN-REQUEST",
     "SEC-GHA-WRITE-ALL"
   ],
-  "expect_verdict": "DO_NOT_MERGE"
+  "expect_verdict": "NEEDS_CHANGES"
 }

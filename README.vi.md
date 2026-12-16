@@ -4,7 +4,7 @@
 
 **Hệ sinh thái Review Code, Onboarding Peer-PR & Kiểm chứng Business Accuracy — Di động, Đa dự án, Tối ưu Token**
 
-[![Version](https://img.shields.io/badge/version-3.4.0-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4.1-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-10b981?style=flat-square)](pyproject.toml)
 [![Golden Evals](https://img.shields.io/badge/golden%20evals-100%25%20F1-10b981?style=flat-square)](#kiểm-thử--golden-evals)
@@ -43,7 +43,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 | **Zero-Config ngay lập tức** | Dán bất kỳ GitHub PR URL nào là chạy được ngay — tự nhận diện ngôn ngữ, phân tầng rủi ro `L0`–`L8`, GitHub Issues, `REVIEW.md`/`AGENTS.md` và probes tương ứng. |
 | **Onboarding Peer-PR 4-Hop** | Tự động truy vết GitHub Issues, Jira ticket/epic, Confluence PRD/whiteboard và thiết kế Figma (MCP / REST / cache cục bộ) để xuất **Ticket Onboarding Brief** + **Guided Reading Tour**. |
 | **Chấm điểm độc lập 2 trục (Dual Scorecards)** | Chấm riêng **Code Quality (`A`–`F`)** và **Business Accuracy (`A`–`F`, `NO_SPEC`, hoặc `PENDING_AUDIT`)** kèm bảng RTM 2 chiều và Truth Table. |
-| **Giảm 91%–96.5% Token LLM** | Lệnh 1 bước `rk prepare` chạy song song `investigate`+`probe`+`quality`, cắt file generated (`L8`), lập chỉ mục test (`L7`), và chế độ **Delta Round 2+** (`--auto-since`) cắt tiếp **60–85%** token ở các vòng review sau. |
+| **Giảm tới 91%–96.5% Token LLM** *(đo một lần)* | Lệnh 1 bước `rk prepare` chạy song song `investigate`+`probe`+`quality`, cắt file generated (`L8`), lập chỉ mục test (`L7`), và chế độ **Delta Round 2+** (`--auto-since`) cắt tiếp **60–85%** token ở các vòng review sau. |
 | **Golden Patterns & 4 Chế độ Rule** | Tự quét linter config & file mẫu chuẩn (`exemplars[]`) thành `coding_conventions[]` (~150 tok lọc theo ngôn ngữ/layer) + 4 chế độ rule JSON có bảo vệ ReDoS (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Tường lửa kiểm chứng & Telemetry** | `rk-judge` clean-context + 5 cổng lọc deterministic + vòng phản hồi Tricorder `metrics.json` (`rk profile metrics`) loại bỏ hallucination, dòng ngoài diff và cảnh báo rule nhiễu. |
 | **Cockpit, Markdown & SARIF CI** | Cockpit HTML hỗ trợ **Dark/Light (`t`)**, đồ thị Topology SVG, tìm kiếm `/`, phím tắt `j/k`, Delta drawer, Copy Markdown, cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
@@ -138,14 +138,17 @@ rk profile validate --profile acme
 
 > *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
-| Benchmark thực tế | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json` + Lazy DOM) | Mức cải thiện |
+> Các số liệu benchmark bên dưới được đo một lần trên 2 PR nội bộ và không thể tái lập từ repo này.
+> Hãy xem chúng là ví dụ minh họa, không phải cam kết.
+
+| Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json` + Lazy DOM) | Mức cải thiện |
 |---|---:|---:|---:|
 | **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% token** |
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% token** |
 | **Nhiễu yêu cầu Spec** | 155 mục nhiễu | 0 mục nhiễu | **-100% nhiễu** |
 | **Tốc độ Probe đa repo** | Quét tuần tự từng symbol | Batched `git -C` grep | **-89% thời gian** |
 | **Số node DOM ban đầu (Cockpit)** | 45,000+ DOM nodes | 2,768 DOM nodes (Lazy) | **-94% DOM · -30.2% HTML** |
-| **Golden Regression Evals** | Core (11 cases) + Example (5 cases) | `TP=51, FP=0, FN=0` | **100% Precision · 100% Recall** |
+| **Golden Regression Evals** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---
 
@@ -192,7 +195,7 @@ rk audit export --month 2026-12 --format markdown --redact-titles --out audit-20
 
 ## Kiểm thử & Golden Evals
 
-Chạy toàn bộ cổng kiểm thử (compile check, validate profile, 36 unit/integration tests, 15 Core Zero-Config evals và 5 Example multi-repo evals):
+Chạy toàn bộ cổng kiểm thử (compile check, validate profile, toàn bộ unit/integration tests, 16 Core Zero-Config evals và 5 Example multi-repo evals; `--strict` fail ngay khi có bất kỳ case nào lỗi):
 
 ```sh
 make check

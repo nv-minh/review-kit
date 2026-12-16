@@ -375,8 +375,10 @@ class OptimizationV32Tests(unittest.TestCase):
             # Non-protected QUALITY rule gets tagged noisy & auto-downgraded to LOW
             self.assertEqual(by_rule["QUAL-PY-MUTABLE-DEFAULT"]["rule_health"]["status"], "noisy")
             self.assertEqual(by_rule["QUAL-PY-MUTABLE-DEFAULT"]["severity"], "LOW")
-            # Protected SECURITY/BLOCKER rule MUST stay BLOCKER and NOT be weakened
-            self.assertEqual(by_rule["PY-UNSAFE-EXEC"]["severity"], "BLOCKER")
+            # Protected SECURITY rule MUST keep the severity the probe gave it and NOT be weakened by rule health
+            probe_sev = next(f["severity"] for f in p["findings"] if f["rule_id"] == "PY-UNSAFE-EXEC")
+            self.assertIn(probe_sev, ("BLOCKER", "CRITICAL", "HIGH"))
+            self.assertEqual(by_rule["PY-UNSAFE-EXEC"]["severity"], probe_sev)
             self.assertNotIn("rule_health", by_rule["PY-UNSAFE-EXEC"])
 
             # Verify CLI `rk profile metrics --json` works cleanly

@@ -4,7 +4,7 @@
 
 **Portable, token-engineered Code Review, Peer-PR Onboarding & Business-Accuracy Verification Ecosystem**
 
-[![Version](https://img.shields.io/badge/version-3.4.0-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.4.1-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-10b981?style=flat-square)](pyproject.toml)
 [![Golden Evals](https://img.shields.io/badge/golden%20evals-100%25%20F1-10b981?style=flat-square)](#testing--golden-evals)
@@ -43,11 +43,11 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 | **Zero-Config Default** | Paste any GitHub PR URL and run immediately — auto-detects languages, `L0`–`L8` risk layers, GitHub Issues, `REVIEW.md`/`AGENTS.md`, and stack probes. |
 | **4-Hop Spec & Figma Onboarding** | Automatically resolves GitHub Issues, Jira tickets/epics, Confluence PRDs/whiteboards, and Figma screens (via budgeted MCP, REST, or local cache) into a zero-context **Ticket Onboarding Brief** + **Guided Reading Tour**. |
 | **Dual Independent Scorecards** | Grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)** independently using Bidirectional RTM and Truth Tables. |
-| **91%–96.5% Token Reduction** | One-shot `rk prepare` strips `L8` noise, runs `investigate`+`probe`+`quality` in parallel, indexes `L7` tests, and compiles one `llm-pack.json`. Round 2+ `--auto-since` Delta Re-Review cuts follow-up tokens another **60–85%**. |
+| **Up to 91%–96.5% Token Reduction** *(one-off measurement)* | One-shot `rk prepare` strips `L8` noise, runs `investigate`+`probe`+`quality` in parallel, indexes `L7` tests, and compiles one `llm-pack.json`. Round 2+ `--auto-since` Delta Re-Review cuts follow-up tokens another **60–85%**. The percentages come from two internal PRs and are not reproducible from this repository; your savings depend on diff size, generated-file share and spec volume. |
 | **Golden Patterns & 4 Rule Modes** | Mines linter configs & real repo `exemplars[]` into `coding_conventions[]` (~150 tok filtered by lang/layer) plus 4 ReDoS-guarded JSON rule modes (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Adversarial Verification Firewall** | Fresh-context `rk-judge` + 5 deterministic gates + Tricorder `metrics.json` rule-health loop (`rk profile metrics`) eliminate hallucinations, out-of-diff lines, linter nitpicks, and chronically noisy rules. |
 | **4-Layer Hybrid Security** | Built-in OWASP/CWE/Secrets/Supply-Chain & L8 Lockfile diff probes + zero-install OSV.dev diff-scoped SCA + optional external SAST/Secrets scanners & universal SARIF 2.1.0 ingestion (`rk security`) + adaptive `rk-sec` IDOR/Authz lens + `rk-judge` Exploitability Proof. |
-| **Interactive Cockpit, MD & SARIF** | Self-contained Warm Light / Slate Dark HTML Cockpit (Security Layers strip, CWE/OWASP/Exploit Scenario cards, Topology SVG, `/` search, `j/k` hotkeys, Delta badges) plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
+| **Interactive Cockpit, MD & SARIF** | Single-file Warm Light / Slate Dark HTML Cockpit (Security Layers strip, CWE/OWASP/Exploit Scenario cards, Topology SVG, `/` search, `j/k` hotkeys, Delta badges) plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
 | **Monthly Audit & Continuous Improvement** | Local-only append-only monthly ledger (`audit/events-YYYY-MM.jsonl`), `rk audit summary --format html --open` dashboard, `rk audit note` (missed-bug tracking), and prioritized monthly action plans. |
 | **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
 
@@ -148,7 +148,10 @@ rk profile validate --profile acme
    - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
-   - `rk render` produces a self-contained interactive HTML Cockpit (or Triage Radar) with Lazy DOM diff rendering.
+   - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar) with Lazy DOM diff rendering.
+   - The board works fully offline with a built-in diff renderer.
+   - When online, the Cockpit optionally loads a syntax-highlighting diff renderer from `esm.sh`; a Content-Security-Policy limits the page to that one host.
+   - Open the file with `#offline` appended to the URL (or block `esm.sh`) to keep everything 100% local.
    - `rk action` converts reviewer decisions into local handoffs, idempotent Tricorder rule metrics (`metrics.json`), dismissal memory (`dismissed.jsonl`), and **strictly Pending/Draft GitHub reviews**.
 
 ---
@@ -164,14 +167,17 @@ rk profile validate --profile acme
 
 > *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
-| Live Benchmark | Before (`raw slice + specs`) | After (`llm-pack.json` + Lazy DOM) | Improvement |
+> The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
+> Treat them as an illustration, not a guarantee.
+
+| Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json` + Lazy DOM) | Improvement |
 |---|---:|---:|---:|
 | **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% tokens** |
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |
 | **Spec Requirement Noise** | 155 spurious hits | 0 spurious hits | **-100% noise** |
 | **Cross-Repo Probe Runtime** | Sequential per-symbol greps | Batched `git -C` grep | **-89% latency** |
 | **Cockpit Initial DOM Nodes** | 45,000+ eager DOM nodes | 2,768 lazy DOM nodes | **-94% DOM · -30.2% HTML** |
-| **Golden Regression Suites** | Core (11 cases) + Example (5 cases) | `TP=51, FP=0, FN=0` | **100% Precision · 100% Recall** |
+| **Golden Regression Suites** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---
 
@@ -275,8 +281,8 @@ make check
 Or run individual targets:
 
 ```sh
-make test          # 36 unit & integration security, audit & portability tests
-make eval-core     # 15 Core Zero-Config golden eval cases (--strict, 100% F1)
+make test          # unit & integration tests (security, audit, diff parsing, installer, portability)
+make eval-core     # 16 Core Zero-Config golden eval cases (--strict: any failing case fails the run)
 make eval-example  # 5 multi-repo reference profile eval cases (--strict, 100% F1)
 make doctor        # Check transports, security scanners, audit ledger, rule health & profiles
 ```
@@ -297,7 +303,7 @@ review-kit/
 │   ├── _template/             # Starter profile.json + probes.py.example
 │   └── example-microservices/ # Anonymized 4-repo reference profile + probes.py
 ├── skills/rk-*/               # 13 multi-harness agent skills (incl. adaptive rk-sec)
-├── assets/                    # Self-contained Cockpit, Triage Radar & Monthly Audit Dashboard HTML templates
+├── assets/                    # Single-file Cockpit, Triage Radar & Monthly Audit Dashboard HTML templates
 ├── schemas/contracts.md       # Versioned review-kit.*.v1 JSON contracts
 ├── evals/                     # Golden regression suites (core-cases + example-cases)
 ├── tests/                     # Portability, security, v3.1/v3.2/v3.3 & audit unittest suites

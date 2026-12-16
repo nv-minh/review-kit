@@ -97,14 +97,8 @@
       "SEC-",
       "SCA-",
       "SAST-",
-      "REV-SQL",
-      "REV-LIKE",
       "REV-PLATFORM",
-      "FE-UNSAFE",
-      "PY-UNSAFE",
-      "INFRA-K8S",
-      "INFRA-TF",
-      "INFRA-GHA"
+      "INFRA-K8S"
     ]
   },
   "security": {
@@ -113,8 +107,7 @@
     "sca": "auto",
     "allowed_registries": [],
     "private_package_prefixes": [],
-    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"],
-    "fail_on_secret": true
+    "exclude_fp_categories": ["theoretical_dos", "generic_rate_limit"]
   },
   "disabled_rules": [],
   "discovery_limits": {

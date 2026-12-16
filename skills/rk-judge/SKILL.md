@@ -25,7 +25,7 @@ Read `$RUN/llm-pack.json` plus candidate findings from `probe.json`, `quality.js
 5. **Security Exploitability & Sanitizer Proof (`SECURITY` findings — Built-in, SAST/SARIF, & `rk-sec`):**
    - **Source → Sink Reachability:** Can untrusted/attacker-controlled input actually reach the flagged sink (or is it dead code, a static constant, or a test/example placeholder)?
    - **Sanitizer / Middleware Check:** Does an upstream router middleware, ORM parameterization, host allowlist, path canonicalizer, or authz interceptor already neutralize the risk?
-   - **Decision:** Proven exploitable path (or live leaked secret / vulnerable newly added dependency / Trojan Source) → **`KEEP`** (`PROVEN`); sanitized, unreachable, or theoretical DoS/rate-limit noise → **`DROP`** (`disproved_by_judge`) with concrete code proof; depends on runtime deployment config or external gateway → **`DOWNGRADE`** (`NEEDS_HUMAN_CHECK`).
+   - **Decision:** Proven exploitable path (or live leaked secret / vulnerable newly added dependency / Trojan Source) → **`KEEP`** (`PROVEN`); sanitized, unreachable, or theoretical DoS/rate-limit noise → **`DROP`** (`disproved_by_judge`) with concrete code proof (for locked tool-origin/protected findings the kit keeps the finding and flags it `NEEDS_HUMAN_CHECK` with your proof, see Field contract); depends on runtime deployment config or external gateway → **`DOWNGRADE`** (`NEEDS_HUMAN_CHECK`).
 
 ## Output (`$RUN/judge-verdicts.json` — `review-kit.judge.v1`)
 
@@ -35,6 +35,7 @@ Read `$RUN/llm-pack.json` plus candidate findings from `probe.json`, `quality.js
   "verdicts": [
     {
       "finding_id": "A-01",
+      "lens": "rk-audit",
       "decision": "KEEP|DROP|DOWNGRADE",
       "new_severity": "MEDIUM",
       "confidence": 88,
@@ -44,3 +45,12 @@ Read `$RUN/llm-pack.json` plus candidate findings from `probe.json`, `quality.js
   ]
 }
 ```
+
+### Field contract
+
+- `finding_id` is the candidate's `id`. Different lenses can emit the same id (for example two `F-01`), so add `"lens"` (the lens name, or `probe` / `quality` / `security` for deterministic candidates), or write `finding_id` as `<lens>:<id>`. A bare id that matches more than one candidate is ignored.
+- `new_severity` is the canonical field for `DOWNGRADE` (`adjusted_severity` is accepted as a legacy alias). The judge can only lower a severity, never raise it.
+- Optional `new_evidence_tier` (legacy alias `adjusted_evidence_tier`) can only lower the tier.
+- Deterministic scanner findings (`origin: tool`) and protected findings (BLOCKER, SECURITY, BIZ, protected rule prefixes) are locked: `DROP` and severity changes are not applied.
+  The finding is kept and flagged `NEEDS_HUMAN_CHECK` with your `challenge_note`, so write the concrete proof a human needs to decide.
+- `origin` is assigned by `rk verify`; any `origin`, `external_file` or similar provenance flag in lens JSON is ignored.

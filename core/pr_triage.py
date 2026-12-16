@@ -43,6 +43,7 @@ def fetch_open_prs_for_repo(
         "author: .user.login,"
         "base: .base.ref,"
         "head: .head.ref,"
+        "head_owner: (.head.repo.owner.login // null),"
         "sha: .head.sha,"
         "created_at, updated_at,"
         "requested_reviewers: [.requested_reviewers[].login],"
@@ -84,6 +85,7 @@ def fetch_single_pr_summary(owner: str, repo: str, number: int) -> Dict[str, Any
         "author: .user.login,"
         "base: .base.ref,"
         "head: .head.ref,"
+        "head_owner: (.head.repo.owner.login // null),"
         "sha: .head.sha,"
         "mergeable_state: (.mergeable_state // \"unknown\"),"
         "additions, deletions, changed_files,"
@@ -250,6 +252,14 @@ def enrich_pr_live_details(
     return pr
 
 
+def _is_fork_pr(pr: Dict[str, Any], default_owner: str = "") -> bool:
+    """True when the PR head lives in another owner's repo (a fork), so its head ref name says nothing
+    about branches of the base repository. Unknown head owner is treated as same-repo (legacy data)."""
+    head_owner = str(pr.get("head_owner") or "").strip().lower()
+    owner = str(pr.get("owner") or default_owner or "").strip().lower()
+    return bool(head_owner) and bool(owner) and head_owner != owner
+
+
 def build_stack_graph_and_rank(
     prs: List[Dict[str, Any]],
     rules: Dict[str, Any],
@@ -306,7 +316,8 @@ def build_stack_graph_and_rank(
         pr.setdefault("proto_pins", {})
         pr.setdefault("est_minutes", round(max(1.0, pr["real_loc"] / 45.0), 1))
         by_id[pid] = pr
-        by_repo_head[(pr["repo"], pr["head"])] = pid
+        if not _is_fork_pr(pr, default_owner):
+            by_repo_head[(pr["repo"], pr["head"])] = pid
         if pr["repo"] == proto_repo and pr.get("sha"):
             proto_sha_to_id[pr["sha"][:8]] = pid
             proto_sha_to_id[pr["sha"][:12]] = pid
@@ -615,6 +626,19 @@ def build_stack_graph_and_rank(
     }
 
 
+def _unknown_conflict(repo: str, id_a: str, id_b: str, overlap: List[str], error: str) -> Dict[str, Any]:
+    """Pair whose conflict state could not be verified: reported as an unverified overlap, never as clean."""
+    return {
+        "repo": repo,
+        "pr_a": id_a,
+        "pr_b": id_b,
+        "mode": "merge-tree-unknown",
+        "count": len(overlap),
+        "files": overlap[:20],
+        "error": error,
+    }
+
+
 def detect_sibling_conflicts(
     prs: List[Dict[str, Any]],
     *,
@@ -628,7 +652,9 @@ def detect_sibling_conflicts(
 
     # Identify direct parent-child links so we don't report a child conflicting with its own parent
     parent_pairs: Set[Tuple[str, str]] = set()
-    by_repo_head = {(p["repo"], p["head"]): f"{p['repo']}#{p['number']}" for p in prs}
+    by_repo_head = {
+        (p["repo"], p["head"]): f"{p['repo']}#{p['number']}" for p in prs if not _is_fork_pr(p)
+    }
     for p in prs:
         pid = f"{p['repo']}#{p['number']}"
         par = by_repo_head.get((p["repo"], p["base"]))
@@ -665,6 +691,7 @@ def detect_sibling_conflicts(
             continue
 
         bare_dir: Optional[Path] = None
+        fetch_error = ""
         if use_merge_tree and cache_dir:
             bare_dir = rk.ensure_bare_cache(cache_dir, owner, repo)
             url = f"https://github.com/{owner}/{repo}"
@@ -674,13 +701,21 @@ def detect_sibling_conflicts(
             refspecs = [
                 f"+refs/pull/{n}/head:refs/review-kit/{repo}/{n}" for n in needed_nums
             ]
-            # Fetch in one call per repo
-            rk.git_run(bare_dir, "fetch", "-q", url, *refspecs, check=False, timeout=120)
+            # Fetch in one call per repo. A failed fetch means every merge-tree result below would be
+            # computed from stale or missing refs, so those pairs are reported as unknown, never as clean.
+            fetch_proc = rk.git_run(bare_dir, "fetch", "-q", url, *refspecs, check=False, timeout=120)
+            if fetch_proc.returncode != 0:
+                fetch_error = (
+                    f"git fetch failed (exit {fetch_proc.returncode}): "
+                    f"{(fetch_proc.stderr or '').strip()[:160]}"
+                )
 
         for a, b, overlap in candidate_pairs[:25]:
             id_a = f"{repo}#{a['number']}"
             id_b = f"{repo}#{b['number']}"
-            if bare_dir is not None:
+            if bare_dir is not None and fetch_error:
+                conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, fetch_error))
+            elif bare_dir is not None:
                 proc = rk.git_run(
                     bare_dir,
                     "merge-tree",
@@ -697,14 +732,22 @@ def detect_sibling_conflicts(
                     if not ln:
                         break
                     conflict_files.append(ln)
-                if proc.returncode != 0 and conflict_files:
+                if proc.returncode not in (0, 1):
+                    # `git merge-tree --write-tree`: 0 = clean, 1 = conflicts, anything else = the tool failed
+                    # (old git without --write-tree, corrupt cache, missing ref).
+                    err_txt = (proc.stderr or proc.stdout or "").strip().splitlines()
+                    detail = err_txt[0][:160] if err_txt else "no output"
+                    conflicts.append(
+                        _unknown_conflict(repo, id_a, id_b, overlap, f"git merge-tree failed (exit {proc.returncode}): {detail}")
+                    )
+                elif proc.returncode == 1:
                     conflicts.append(
                         {
                             "repo": repo,
                             "pr_a": id_a,
                             "pr_b": id_b,
                             "mode": "merge-tree",
-                            "count": len(conflict_files),
+                            "count": len(conflict_files) or 1,
                             "files": conflict_files[:20],
                         }
                     )

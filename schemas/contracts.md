@@ -18,7 +18,7 @@ for full backward compatibility.
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, tour patches |
 | `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest`) |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
-| `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID |
+| `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
 | `review-kit.triage.v1` | `mint-triage-board.v1` | `rk triage` | Ranked PR stack DAG (`stack_order`, edges, conflicts, LOC breakdown) |
 | `review-kit.decisions.v1` | `mint-review-decisions.v1` | Cockpit HTML | Submitted reviewer actions (`comment`, `question`, `fix`, `followup`, `dismiss`) |

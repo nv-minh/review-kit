@@ -393,6 +393,7 @@ def run_prepare_pipeline(
         warnings_list.append(f"investigate degraded gracefully: {inv_warning}")
     if security_data and security_data.get("warnings"):
         warnings_list.extend(str(w) for w in security_data["warnings"])
+    warnings_list.extend(str(w) for w in (rules.get("_meta") or {}).get("warnings") or [])
     if warnings_list:
         receipt["warnings"] = warnings_list
     if ci_result is not None:
@@ -487,6 +488,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         fail_on=args.fail_on,
         audit_log=not args.no_audit_log,
     )
+    for w in receipt.get("warnings") or []:
+        sys.stderr.write(f"warning: {w}\n")
     if args.json:
         print(json.dumps(receipt, ensure_ascii=False, indent=2))
     else:

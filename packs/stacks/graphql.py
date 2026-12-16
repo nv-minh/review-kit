@@ -17,7 +17,9 @@ from typing import Dict, List, Tuple
 
 from packs.stacks import ProbeContext
 
-GQL_OP_RE = re.compile(r"^\s*([a-z][A-Za-z0-9_]+)\s*\([^)]*\)\s*:")
+# MULTILINE is required: operations are matched against the joined added lines, and `^` must anchor at
+# every line start, not only at the start of the whole block.
+GQL_OP_RE = re.compile(r"^[ \t]*([a-z][A-Za-z0-9_]+)[ \t]*\([^)]{0,400}\)[ \t]*:", re.MULTILINE)
 FE_MUTATION_RE = re.compile(r"\buse[A-Za-z0-9_]*Mutation\s*\(")
 FE_ERR_HANDLING_RE = re.compile(
     r"\b(onError|catch\s*\(|error\b|toast|snackbar|enqueueSnackbar|Alert)\b",

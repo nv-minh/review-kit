@@ -15,13 +15,44 @@ from __future__ import annotations
 
 import re
 
+from core import regex_guard
 from packs.stacks import ProbeContext
 
-PY_UNSAFE_RE = re.compile(
-    r"\b(?:eval|exec|pickle\.loads|pickle\.load)\s*\("
-    r"|\byaml\.load\s*\((?![^)]*SafeLoader)"
-    r"|\bsubprocess\.[a-zA-Z_]+\([^)]*\bshell\s*=\s*True\b"
-)
+# Bare `eval(`/`exec(` only: `model.eval()` (torch), `session.exec(...)` (SQLModel) are method calls, not
+# the builtins. Every alternative is a single linear pass; nothing here uses nested quantifiers.
+PY_BARE_EXEC_RE = re.compile(r"(?<![.\w])(?:eval|exec)\s*\(")
+PY_PICKLE_RE = re.compile(r"\b(?:c?[pP]ickle|marshal|dill|shelve)\.(?:loads?|open)\s*\(")
+PY_YAML_LOAD_RE = re.compile(r"\byaml\.load\s*\(")
+PY_YAML_SAFE_RE = re.compile(r"\b(?:Safe|CSafe|Base|CBase)Loader\b")
+PY_SHELL_TRUE_RE = re.compile(r"\bshell\s*=\s*True\b")
+PY_SUBPROCESS_OPEN_RE = re.compile(r"\b(?:subprocess\.[A-Za-z_]+|Popen|check_output|check_call)\s*\(")
+MAX_SCAN_LINE_LEN = regex_guard.MAX_LINE_LEN
+
+
+def py_unsafe_exec_kind(txt: str, *, prev_lines: tuple = ()) -> str:
+    """Return a short label when the line contains unsafe dynamic execution, else ''.
+
+    `prev_lines` are the preceding added lines of the same hunk, used to attribute a `shell=True`
+    on a continuation line to an open `subprocess.*(` call.
+    """
+    txt = txt[:MAX_SCAN_LINE_LEN]
+    if PY_BARE_EXEC_RE.search(txt):
+        return "eval/exec"
+    if PY_PICKLE_RE.search(txt):
+        return "pickle"
+    m = PY_YAML_LOAD_RE.search(txt)
+    if m and not PY_YAML_SAFE_RE.search(txt, m.end()):
+        return "yaml.load"
+    if PY_SHELL_TRUE_RE.search(txt):
+        if PY_SUBPROCESS_OPEN_RE.search(txt):
+            return "shell=True"
+        for prev in prev_lines:
+            prev = prev[:MAX_SCAN_LINE_LEN]
+            if PY_SUBPROCESS_OPEN_RE.search(prev) and prev.count("(") > prev.count(")"):
+                return "shell=True"
+    return ""
+
+
 PY_TEST_SKIP_RE = re.compile(r"@(?:pytest\.mark\.skip|unittest\.skip)\s*(?:\(\s*\)|$)")
 PY_BARE_EXCEPT_RE = re.compile(r"^\s*except\s*:")
 PY_MUTABLE_DEFAULT_RE = re.compile(r"^\s*(?:async\s+)?def\s+[A-Za-z_][A-Za-z0-9_]*\s*\([^)]*=\s*(?:\[\s*\]|\{\s*\}|set\(\s*\))")
@@ -68,16 +99,19 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             continue
 
         for h in hunks:
-            for a in h.get("added", []):
+            added_texts = [str(x["text"]) for x in h.get("added", [])]
+            for idx_u, a in enumerate(h.get("added", [])):
                 txt = str(a["text"])
                 if txt.strip().startswith("#"):
                     continue
-                if PY_UNSAFE_RE.search(txt):
+                if py_unsafe_exec_kind(txt, prev_lines=tuple(added_texts[max(0, idx_u - 6) : idx_u])):
                     ctx.add_finding(
-                        severity="BLOCKER",
+                        severity="HIGH",
                         pass_name="Security",
                         rule_id="PY-UNSAFE-EXEC",
                         category="SECURITY",
+                        confidence=78,
+                        verification_status="LIKELY",
                         repo=repo,
                         filename=fname,
                         line=int(a["line"]),

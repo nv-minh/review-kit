@@ -5,8 +5,10 @@ Runs the full deterministic pipeline (`diff_slicer` + `probe_runner` +
 `spec_ingest` + `findings_verifier`) across curated golden cases for any
 profile (e.g. `--profile default` for core cases, `--profile mint` for Mint parity).
 
-Computes Precision, Recall, F1, F2 (weighting recall 2x), and False Positive
-Rate (FPR). Under `--strict`, exits non-zero if Precision < 0.90 or Recall < 0.90.
+Computes Precision, Recall, F1, F2 (weighting recall 2x), and the False
+Discovery Rate (FDR = FP / (TP + FP) = 1 - Precision). The suite has no true
+negatives, so a classic false positive rate is not defined.
+Under `--strict`, exits non-zero if any case fails, Precision < 0.90 or Recall < 0.90.
 """
 
 from __future__ import annotations
@@ -164,6 +166,10 @@ def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, A
     }
 
 
+def case_passed(r: Dict[str, Any]) -> bool:
+    return r["fp"] == 0 and r["fn"] == 0 and bool(r["extra_checks_ok"])
+
+
 def run_eval_suite(cases_dir: Path, rules: Dict[str, Any]) -> Dict[str, Any]:
     case_files = sorted(cases_dir.glob("*.json"))
     if not case_files:
@@ -176,7 +182,7 @@ def run_eval_suite(cases_dir: Path, rules: Dict[str, Any]) -> Dict[str, Any]:
     recall = (tot_tp / (tot_tp + tot_fn)) if (tot_tp + tot_fn) > 0 else 1.0
     f1 = (2 * precision * recall / (precision + recall)) if (precision + recall) > 0 else 0.0
     f2 = (5 * precision * recall / (4 * precision + recall)) if (4 * precision + recall) > 0 else 0.0
-    fpr = (tot_fp / (tot_tp + tot_fp)) if (tot_tp + tot_fp) > 0 else 0.0
+    false_discovery_rate = (tot_fp / (tot_tp + tot_fp)) if (tot_tp + tot_fp) > 0 else 0.0
     all_extra_ok = all(r["extra_checks_ok"] for r in results)
 
     return {
@@ -190,9 +196,10 @@ def run_eval_suite(cases_dir: Path, rules: Dict[str, Any]) -> Dict[str, Any]:
             "recall": round(recall, 4),
             "f1": round(f1, 4),
             "f2": round(f2, 4),
-            "fpr": round(fpr, 4),
+            "false_discovery_rate": round(false_discovery_rate, 4),
         },
         "all_extra_checks_ok": all_extra_ok,
+        "failed_cases": [r["id"] for r in results if not case_passed(r)],
         "cases": results,
     }
 
@@ -206,7 +213,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     ap.add_argument("--profile", help="Profile name or path to profile.json (default: default)")
     ap.add_argument("--rules", help="Legacy alias for --profile")
-    ap.add_argument("--strict", action="store_true", help="Exit non-zero if Precision < 0.90, Recall < 0.90, or extra checks fail")
+    ap.add_argument("--strict", action="store_true", help="Exit non-zero if any case fails, Precision < 0.90, Recall < 0.90, or extra checks fail")
     ap.add_argument("--min-precision", type=float, default=0.90)
     ap.add_argument("--min-recall", type=float, default=0.90)
     ap.add_argument("--out", help="Optional JSON report path")
@@ -226,7 +233,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(f"Review Kit Golden Eval ({report['case_count']} cases, profile={report['profile']})")
     print("-" * 76)
     for r in report["cases"]:
-        status = "PASS" if (r["fp"] == 0 and r["fn"] == 0 and r["extra_checks_ok"]) else "FAIL"
+        status = "PASS" if case_passed(r) else "FAIL"
         print(
             f"[{status}] {r['id']} | TP={r['tp']} FP={r['fp']} FN={r['fn']} "
             f"| Verdict={r['verdict']} CQ={r['code_quality_grade']} BIZ={r['business_accuracy_grade']}"
@@ -241,7 +248,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(
         f"TOTAL: TP={t['tp']} FP={t['fp']} FN={t['fn']} | "
         f"Precision={m['precision']*100:.1f}% Recall={m['recall']*100:.1f}% "
-        f"F1={m['f1']*100:.1f}% F2={m['f2']*100:.1f}% FPR={m['fpr']*100:.1f}%"
+        f"F1={m['f1']*100:.1f}% F2={m['f2']*100:.1f}% FDR={m['false_discovery_rate']*100:.1f}%"
     )
 
     if args.out:
@@ -250,6 +257,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_path.write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
     if args.strict:
+        if report["failed_cases"]:
+            print(f"STRICT: {len(report['failed_cases'])} failing case(s): {', '.join(report['failed_cases'])}")
+            return 1
         if m["precision"] < args.min_precision or m["recall"] < args.min_recall or not report["all_extra_checks_ok"]:
             return 1
     return 0

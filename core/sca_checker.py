@@ -8,7 +8,7 @@ Extracts ONLY newly added or version-bumped dependencies from PR diffs across:
 
 Queries Google's free, zero-auth OSV.dev batch API (`POST https://api.osv.dev/v1/querybatch`)
 using Python 3.9+ stdlib `urllib.request`, with:
-  - Strict privacy: sends ONLY `(ecosystem, package_name, version)` — never source code.
+  - Strict privacy: sends ONLY `(ecosystem, package_name, version)` - never source code.
   - 24-hour local cache under `$REVIEW_KIT_STATE_DIR/cache/osv-cache.json`.
   - Clean `--offline` bypass and non-fatal network timeout (8s default).
 """
@@ -16,7 +16,10 @@ using Python 3.9+ stdlib `urllib.request`, with:
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import json
+import math
+import os
 import re
 import time
 import urllib.error
@@ -31,21 +34,30 @@ from core import rk_common as rk
 OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL_TMPL = "https://api.osv.dev/v1/vulns/{vuln_id}"
 DEFAULT_CACHE_TTL_SEC = 86400  # 24 hours
+MAX_DEPENDENCIES = 250          # dependencies queried per run; the remainder is reported, never dropped silently
+MAX_ADVISORIES_PER_DEP = 10     # findings emitted per dependency
+MAX_HYDRATED_ADVISORIES = 100   # advisory detail lookups per run
 
 # Dependency extraction patterns
 PKG_JSON_DEP_RE = re.compile(
-    r"""^\s*"(@?[A-Za-z0-9._/-]+)"\s*:\s*"[~^=<>]*(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)"\s*,?\s*$"""
+    r"""^\s*"(@?[A-Za-z0-9._/-]+)"\s*:\s*"([~^=<>]*)(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)"\s*,?\s*$"""
 )
 PKG_JSON_NON_DEP_KEYS = {
     "version", "node", "npm", "pnpm", "yarn", "bun", "engine", "engines", "os", "cpu",
 }
 PKG_LOCK_NODE_MOD_RE = re.compile(r'"node_modules/(@?[A-Za-z0-9._/-]+)"\s*:\s*\{')
 PKG_LOCK_VER_RE = re.compile(r'"version"\s*:\s*"(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)"')
-PNPM_LOCK_PKG_RE = re.compile(
-    r"""^\s*['"]?/?(@?[A-Za-z0-9._/-]+)@(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)['"]?\s*:"""
-)
+_PKG_NAME = r"@?[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)?"
+_SEMVER = r"\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?"
+# pnpm v6-v9 `/name@1.2.3:` / `name@1.2.3:` (optionally with a `(peer@x)` suffix) and pnpm v5 `/name/1.2.3:`.
+PNPM_LOCK_PKG_RE = re.compile(rf"""^\s*['"]?/?({_PKG_NAME})@({_SEMVER})(?:\([^)]*\))*['"]?\s*:""")
+PNPM_LOCK_V5_RE = re.compile(rf"""^\s*['"]?/({_PKG_NAME})/({_SEMVER})(?:_[^:\s'"]*)?['"]?\s*:""")
 YARN_LOCK_HEADER_RE = re.compile(r"""^["']?(@?[A-Za-z0-9._/-]+)@[^:\n]+["']?:""")
-YARN_LOCK_VER_RE = re.compile(r"""^\s+version\s+["']?(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)["']?""")
+# yarn v1 `version "1.2.3"` and yarn Berry `version: 1.2.3`
+YARN_LOCK_VER_RE = re.compile(rf"""^\s+version:?\s+["']?({_SEMVER})["']?""")
+YARN_BERRY_RESOLUTION_RE = re.compile(rf"""^\s+resolution:\s+["']?(@?[^@\s"']+)@npm:({_SEMVER})["']?""")
+# `.../lodash/-/lodash-4.17.21.tgz` and `.../@babel/core/-/core-7.0.0.tgz`
+NPM_TARBALL_RE = re.compile(r"""/((?:@[^/\s"']+/)?[^/\s"']+)/-/([^/\s"'#?]+)\.tgz""")
 
 GO_MOD_REQ_RE = re.compile(
     r"""^\s*(?:require\s+)?([a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._~-]+)+)\s+(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)"""
@@ -55,15 +67,37 @@ GO_SUM_LINE_RE = re.compile(
 )
 
 PY_REQ_LINE_RE = re.compile(
-    r"""^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]+\])?\s*(?:==|>=|~=|===)\s*([0-9]+(?:\.[0-9]+){1,3}(?:[a-zA-Z0-9._+-]*)?)"""
+    r"""^\s*([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]+\])?\s*(===|==|>=|~=)\s*([0-9]+(?:\.[0-9]+){1,3}(?:[a-zA-Z0-9._+-]*)?)"""
 )
 PYPROJECT_DEP_RE = re.compile(
-    r"""["']([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]+\])?\s*(?:==|>=|~=)\s*([0-9]+(?:\.[0-9]+){1,3}(?:[a-zA-Z0-9._+-]*)?)"""
+    r"""["']([A-Za-z0-9][A-Za-z0-9._-]*)\s*(?:\[[^\]]+\])?\s*(==|>=|~=)\s*([0-9]+(?:\.[0-9]+){1,3}(?:[a-zA-Z0-9._+-]*)?)"""
 )
+
+
+def _tarball_dep(text: str) -> Optional[Tuple[str, str]]:
+    """`(name, version)` from an npm registry tarball URL on a lockfile line, if present."""
+    m = NPM_TARBALL_RE.search(text)
+    if not m:
+        return None
+    name, fname = m.group(1), m.group(2)
+    base = name.rsplit("/", 1)[-1]
+    if not fname.startswith(base + "-"):
+        return None
+    version = fname[len(base) + 1:]
+    return (name, version) if re.match(r"^\d+\.\d+\.\d+", version) else None
 
 
 def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Extract newly added or version-bumped dependencies from PR manifests and L8 lockfiles."""
+    """Added or bumped dependencies, capped at `MAX_DEPENDENCIES` (see `extract_all_added_dependencies`)."""
+    return extract_all_added_dependencies(slice_data)[:MAX_DEPENDENCIES]
+
+
+def extract_all_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Extract newly added or version-bumped dependencies from PR manifests and L8 lockfiles (uncapped).
+
+    Each record carries `pinned`: False when the manifest only declares a range (`^1.2.3`, `>=1.2.3`, `~=1.2.3`),
+    in which case `version` is the range minimum and the resolved version may differ.
+    """
     found: List[Dict[str, Any]] = []
     seen_keys: Dict[Tuple[str, str, str], int] = {}
 
@@ -77,6 +111,8 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
         line: int,
         pr_id: str,
         is_lockfile: bool = False,
+        pinned: bool = True,
+        spec: str = "",
     ) -> None:
         eco = ecosystem.strip()
         pkg = name.strip()
@@ -95,12 +131,18 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
             "line": max(1, int(line)),
             "pr_id": pr_id,
             "is_lockfile": is_lockfile,
+            "pinned": bool(pinned or is_lockfile),
+            "spec": spec,
         }
         if key in seen_keys:
-            # Prefer manifest location over lockfile location for cleaner PR comments
+            # Prefer manifest location over lockfile location for cleaner PR comments;
+            # the dependency counts as pinned if any source pins this exact version.
             prev_idx = seen_keys[key]
-            if found[prev_idx]["is_lockfile"] and not is_lockfile:
+            prev = found[prev_idx]
+            was_pinned = bool(prev.get("pinned"))
+            if prev["is_lockfile"] and not is_lockfile:
                 found[prev_idx] = rec
+            found[prev_idx]["pinned"] = was_pinned or rec["pinned"]
             return
         seen_keys[key] = len(found)
         found.append(rec)
@@ -122,7 +164,11 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                 for a in h.get("added", []):
                     m = PKG_JSON_DEP_RE.match(str(a["text"]))
                     if m and m.group(1).lower() not in PKG_JSON_NON_DEP_KEYS:
-                        _add("npm", m.group(1), m.group(2), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id)
+                        op = m.group(2)
+                        _add(
+                            "npm", m.group(1), m.group(3), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id,
+                            pinned=op in ("", "="), spec=f"{op}{m.group(3)}",
+                        )
         elif base == "go.mod":
             for h in hunks:
                 for a in h.get("added", []):
@@ -140,7 +186,10 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                         continue
                     m = PY_REQ_LINE_RE.match(txt)
                     if m:
-                        _add("PyPI", m.group(1), m.group(2), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id)
+                        _add(
+                            "PyPI", m.group(1), m.group(3), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id,
+                            pinned=m.group(2) in ("==", "==="), spec=f"{m.group(2)}{m.group(3)}",
+                        )
         elif base == "pyproject.toml":
             for h in hunks:
                 for a in h.get("added", []):
@@ -148,7 +197,10 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                     if not txt or txt.startswith("#"):
                         continue
                     for m in PYPROJECT_DEP_RE.finditer(txt):
-                        _add("PyPI", m.group(1), m.group(2), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id)
+                        _add(
+                            "PyPI", m.group(1), m.group(3), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id,
+                            pinned=m.group(2) == "==", spec=f"{m.group(2)}{m.group(3)}",
+                        )
 
     # 2. L8 Lockfile security diffs captured by diff_slicer
     for item in slice_data.get("lockfile_security_diffs") or []:
@@ -176,13 +228,23 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                     if vm:
                         _add("npm", cur_pkg, vm.group(1), repo=repo, filename=fname, line=cur_line, pr_id=pr_id, is_lockfile=True)
                         cur_pkg = ""
+                        continue
+                # A version bump often leaves the `node_modules/<name>` header untouched, so it is not in the diff.
+                # The registry tarball URL on the `resolved` line still names the package and version.
+                td = _tarball_dep(txt)
+                if td:
+                    _add("npm", td[0], td[1], repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
         elif base == "pnpm-lock.yaml":
             for entry in lines:
                 ln = int(entry.get("line") or 1)
                 txt = str(entry.get("text") or "")
-                pm = PNPM_LOCK_PKG_RE.match(txt)
+                pm = PNPM_LOCK_PKG_RE.match(txt) or PNPM_LOCK_V5_RE.match(txt)
                 if pm:
                     _add("npm", pm.group(1), pm.group(2), repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
+                    continue
+                td = _tarball_dep(txt)
+                if td:
+                    _add("npm", td[0], td[1], repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
         elif base == "yarn.lock":
             cur_pkg = ""
             cur_line = 1
@@ -193,6 +255,16 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                 if hm:
                     cur_pkg = hm.group(1)
                     cur_line = ln
+                    continue
+                rm = YARN_BERRY_RESOLUTION_RE.match(txt)
+                if rm:
+                    _add("npm", rm.group(1), rm.group(2), repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
+                    cur_pkg = ""
+                    continue
+                td = _tarball_dep(txt)
+                if td:
+                    _add("npm", td[0], td[1], repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
+                    cur_pkg = ""
                     continue
                 if cur_pkg:
                     vm = YARN_LOCK_VER_RE.match(txt)
@@ -207,7 +279,7 @@ def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any
                 if gm:
                     _add("Go", gm.group(1), gm.group(2), repo=repo, filename=fname, line=ln, pr_id=pr_id, is_lockfile=True)
 
-    return found[:250]
+    return found
 
 
 def _get_cache_path(cache_path: Optional[Path] = None) -> Path:
@@ -222,22 +294,36 @@ def _load_osv_cache(path: Path) -> Dict[str, Any]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict):
-            data.setdefault("queries", {})
-            data.setdefault("vulns", {})
+            if not isinstance(data.get("queries"), dict):
+                data["queries"] = {}
+            if not isinstance(data.get("vulns"), dict):
+                data["vulns"] = {}
             return data
     except Exception:
         pass
     return {"queries": {}, "vulns": {}}
 
 
+def _entry_ts(entry: Any) -> float:
+    """Timestamp of a cache entry; anything unreadable counts as the epoch (expired, first to be trimmed)."""
+    try:
+        return float((entry or {}).get("ts", 0))
+    except (TypeError, ValueError, AttributeError):
+        return 0.0
+
+
+def _entry_fresh(entry: Any, now: float) -> bool:
+    return isinstance(entry, dict) and 0 <= now - _entry_ts(entry) < DEFAULT_CACHE_TTL_SEC
+
+
 def _save_osv_cache(path: Path, data: Dict[str, Any]) -> None:
     try:
         # Cap cache size cleanly to keep startup fast
         if len(data.get("queries", {})) > 2000:
-            items = sorted(data["queries"].items(), key=lambda kv: float((kv[1] or {}).get("ts", 0)))[-1500:]
+            items = sorted(data["queries"].items(), key=lambda kv: _entry_ts(kv[1]))[-1500:]
             data["queries"] = dict(items)
         if len(data.get("vulns", {})) > 1000:
-            items = sorted(data["vulns"].items(), key=lambda kv: float((kv[1] or {}).get("ts", 0)))[-800:]
+            items = sorted(data["vulns"].items(), key=lambda kv: _entry_ts(kv[1]))[-800:]
             data["vulns"] = dict(items)
         rk.atomic_write_text(path, json.dumps(data, ensure_ascii=False, separators=(",", ":")) + "\n")
     except Exception:
@@ -257,57 +343,165 @@ def _default_http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeo
         return json.loads(resp.read().decode("utf-8", errors="replace"))
 
 
-def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str]:
-    """Return `(rk_severity, numeric_score_str)` from an OSV vulnerability detail record."""
-    db_spec = vuln_detail.get("database_specific") or {}
-    raw_sev = str(db_spec.get("severity") or "").strip().upper()
-    if raw_sev == "CRITICAL":
-        return "CRITICAL", "9.2"
-    if raw_sev == "HIGH":
-        return "HIGH", "7.8"
-    if raw_sev in ("MODERATE", "MEDIUM"):
-        return "MEDIUM", "5.5"
-    if raw_sev == "LOW":
-        return "LOW", "3.0"
+# ---------------------------------------------------------------------------
+# Severity
+# ---------------------------------------------------------------------------
+_CVSS3_AV = {"N": 0.85, "A": 0.62, "L": 0.55, "P": 0.2}
+_CVSS3_AC = {"L": 0.77, "H": 0.44}
+_CVSS3_PR_UNCHANGED = {"N": 0.85, "L": 0.62, "H": 0.27}
+_CVSS3_PR_CHANGED = {"N": 0.85, "L": 0.68, "H": 0.5}
+_CVSS3_UI = {"N": 0.85, "R": 0.62}
+_CVSS3_CIA = {"H": 0.56, "L": 0.22, "N": 0.0}
 
-    # Try CVSS numeric or vector hint
+
+def _cvss3_roundup(value: float) -> float:
+    as_int = int(round(value * 100000))
+    if as_int % 10000 == 0:
+        return as_int / 100000.0
+    return (math.floor(as_int / 10000) + 1) / 10.0
+
+
+def cvss3_base_score(vector: str) -> Optional[float]:
+    """CVSS v3.0/v3.1 base score from a vector string, or None when it is not a valid v3 vector."""
+    m = re.match(r"^CVSS:3\.[01]/(.+)$", str(vector or "").strip())
+    if not m:
+        return None
+    metrics: Dict[str, str] = {}
+    for part in m.group(1).split("/"):
+        if ":" in part:
+            key, val = part.split(":", 1)
+            metrics[key] = val
+    try:
+        changed = metrics["S"] == "C"
+        if metrics["S"] not in ("U", "C"):
+            return None
+        pr = (_CVSS3_PR_CHANGED if changed else _CVSS3_PR_UNCHANGED)[metrics["PR"]]
+        iss = 1 - (
+            (1 - _CVSS3_CIA[metrics["C"]]) * (1 - _CVSS3_CIA[metrics["I"]]) * (1 - _CVSS3_CIA[metrics["A"]])
+        )
+        exploit = 8.22 * _CVSS3_AV[metrics["AV"]] * _CVSS3_AC[metrics["AC"]] * pr * _CVSS3_UI[metrics["UI"]]
+    except KeyError:
+        return None
+    if changed:
+        impact = 7.52 * (iss - 0.029) - 3.25 * (iss - 0.02) ** 15
+    else:
+        impact = 6.42 * iss
+    if impact <= 0:
+        return 0.0
+    total = 1.08 * (impact + exploit) if changed else impact + exploit
+    return _cvss3_roundup(min(total, 10.0))
+
+
+def _band(num: float) -> Tuple[str, str]:
+    if num >= 9.0:
+        return "CRITICAL", f"{num:.1f}"
+    if num >= 7.0:
+        return "HIGH", f"{num:.1f}"
+    if num >= 4.0:
+        return "MEDIUM", f"{num:.1f}"
+    return "LOW", f"{num:.1f}"
+
+
+def _map_osv_severity_ex(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
+    """Return `(rk_severity, numeric_score_str, known)`; `known` is False when OSV gave nothing usable."""
+    db_spec = vuln_detail.get("database_specific") or {}
+    raw_sev = str(db_spec.get("severity") or "").strip().upper() if isinstance(db_spec, dict) else ""
+    if raw_sev == "CRITICAL":
+        return "CRITICAL", "9.2", True
+    if raw_sev == "HIGH":
+        return "HIGH", "7.8", True
+    if raw_sev in ("MODERATE", "MEDIUM"):
+        return "MEDIUM", "5.5", True
+    if raw_sev == "LOW":
+        return "LOW", "3.0", True
+
     for sev_item in vuln_detail.get("severity") or []:
         if not isinstance(sev_item, dict):
             continue
-        score_raw = str(sev_item.get("score") or "")
+        score_raw = str(sev_item.get("score") or "").strip()
+        vector_score = cvss3_base_score(score_raw)
+        if vector_score is not None:
+            return (*_band(vector_score), True)
         try:
             num = float(score_raw)
-            if num >= 9.0:
-                return "CRITICAL", f"{num:.1f}"
-            if num >= 7.0:
-                return "HIGH", f"{num:.1f}"
-            if num >= 4.0:
-                return "MEDIUM", f"{num:.1f}"
-            return "LOW", f"{num:.1f}"
         except ValueError:
-            pass
-    return "HIGH", "7.5"
+            continue
+        return (*_band(num), True)
+    # CVSS v2 / v4 vectors and missing data: do not invent HIGH.
+    return "MEDIUM", "5.0", False
 
 
-def _extract_fixed_version(vuln_detail: Dict[str, Any], pkg_name: str) -> str:
+def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str]:
+    """Return `(rk_severity, numeric_score_str)` from an OSV vulnerability detail record."""
+    sev, score, _known = _map_osv_severity_ex(vuln_detail)
+    return sev, score
+
+
+# ---------------------------------------------------------------------------
+# Fixed-version advice
+# ---------------------------------------------------------------------------
+def _norm_pkg_name(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", str(name or "").strip().lower())
+
+
+def _looks_like_commit(value: str) -> bool:
+    v = value.strip().lower()
+    return bool(re.fullmatch(r"[0-9a-f]{7,40}", v)) and (len(v) == 40 or bool(re.search(r"[a-f]", v)))
+
+
+def _version_key(version: str) -> Tuple[int, ...]:
+    return tuple(int(n) for n in re.findall(r"\d+", str(version or "").lstrip("vV")))
+
+
+def _extract_fixed_version(vuln_detail: Dict[str, Any], pkg_name: str, installed: str = "") -> str:
+    """Lowest released fix above `installed` for `pkg_name`; commit hashes and git ranges are never advice."""
+    want = _norm_pkg_name(pkg_name)
+    fixes: List[str] = []
     for aff in vuln_detail.get("affected") or []:
         if not isinstance(aff, dict):
             continue
         p = (aff.get("package") or {}).get("name") or ""
-        if p and p.lower() != pkg_name.lower():
+        if p and _norm_pkg_name(p) != want:
             continue
         for rng in aff.get("ranges") or []:
+            if not isinstance(rng, dict) or str(rng.get("type") or "").upper() == "GIT":
+                continue
             for ev in rng.get("events") or []:
-                if isinstance(ev, dict) and ev.get("fixed"):
-                    return str(ev["fixed"])
-    return ""
+                fixed = str(ev.get("fixed") or "").strip() if isinstance(ev, dict) else ""
+                if fixed and not _looks_like_commit(fixed):
+                    fixes.append(fixed)
+    if not fixes:
+        return ""
+    if installed:
+        above = [f for f in fixes if _version_key(f) > _version_key(installed)]
+        return min(above, key=_version_key) if above else ""
+    return min(fixes, key=_version_key)
 
 
+# ---------------------------------------------------------------------------
+# Private package filter
+# ---------------------------------------------------------------------------
 PRIVATE_HOST_SUFFIXES = (".internal", ".local", ".corp", ".lan", ".localhost", ".invalid")
+# Names that announce themselves as non-public (`acme-internal-billing`, `@org/internal-tools`, `sdk-private`).
+PRIVATE_NAME_MARKER_RE = re.compile(r"(?:^|[-_./@])(?:internal|private|corp)(?:$|[-_./])", re.IGNORECASE)
+
+
+def _go_private_patterns() -> List[str]:
+    return [p.strip() for p in os.environ.get("GOPRIVATE", "").split(",") if p.strip()]
+
+
+def _go_private_match(name: str, pattern: str) -> bool:
+    """`GOPRIVATE` semantics: the glob must match a whole-element prefix of the module path."""
+    n_parts = pattern.count("/") + 1
+    prefix = "/".join(name.split("/")[:n_parts])
+    return fnmatch.fnmatchcase(prefix, pattern)
 
 
 def _is_private_package(dep: Dict[str, Any], private_prefixes: Sequence[str]) -> bool:
-    """Return True if a dependency belongs to a private org namespace and must never be queried externally."""
+    """Return True if a dependency looks private and must never be queried externally.
+
+    Sources: configured prefixes (plain or glob), `GOPRIVATE`, private-looking Go hosts and name markers.
+    """
     name = str(dep.get("name") or "").strip().lower()
     if not name:
         return False
@@ -315,13 +509,26 @@ def _is_private_package(dep: Dict[str, Any], private_prefixes: Sequence[str]) ->
         pref = str(raw_pref or "").strip().lower()
         if not pref:
             continue
+        if any(ch in pref for ch in "*?["):
+            if fnmatch.fnmatchcase(name, pref):
+                return True
+            continue
         if name.startswith(pref) or name == pref.rstrip("/"):
             return True
     if dep.get("ecosystem") == "Go" and "/" in name:
         host = name.split("/", 1)[0]
         if any(host.endswith(suf) for suf in PRIVATE_HOST_SUFFIXES):
             return True
-    return False
+        if any(_go_private_match(name, pat.lower()) for pat in _go_private_patterns()):
+            return True
+    return bool(PRIVATE_NAME_MARKER_RE.search(name))
+
+
+# ---------------------------------------------------------------------------
+# OSV lookup
+# ---------------------------------------------------------------------------
+def _query_key(dep: Dict[str, Any]) -> str:
+    return f"{dep['ecosystem']}|{dep['name'].lower()}|{dep['version']}"
 
 
 def run_diff_sca(
@@ -334,9 +541,12 @@ def run_diff_sca(
     http_fn: Optional[Callable[..., Any]] = None,
     private_prefixes: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Check added/bumped dependencies in PR diff against OSV.dev and return findings + status."""
+    """Check added/bumped dependencies in PR diff against OSV.dev and return findings + status.
+
+    Nothing is dropped silently: every cap or skipped lookup is recorded in `warnings`.
+    """
     norm_mode = str(mode or "auto").strip().lower()
-    all_deps = extract_added_dependencies(slice_data)
+    all_deps = extract_all_added_dependencies(slice_data)
     deps: List[Dict[str, Any]] = []
     private_skipped = 0
     for dep in all_deps:
@@ -345,13 +555,21 @@ def run_diff_sca(
         else:
             deps.append(dep)
 
+    warnings: List[str] = []
+    if len(deps) > MAX_DEPENDENCIES:
+        extra = len(deps) - MAX_DEPENDENCIES
+        warnings.append(
+            f"{extra} dependencies beyond the {MAX_DEPENDENCIES}-dependency limit were not checked against OSV.dev."
+        )
+        deps = deps[:MAX_DEPENDENCIES]
+
     result: Dict[str, Any] = {
         "scanner": "osv-api",
         "dependencies_checked": len(deps),
         "private_skipped": private_skipped,
         "status": "ran",
         "findings": [],
-        "warnings": [],
+        "warnings": warnings,
     }
     if norm_mode in ("off", "none"):
         result["status"] = "skipped_disabled"
@@ -376,14 +594,15 @@ def run_diff_sca(
     vuln_ids_by_dep: Dict[int, List[str]] = {}
     uncached_indices: List[int] = []
     for idx, dep in enumerate(deps):
-        ckey = f"{dep['ecosystem']}|{dep['name'].lower()}|{dep['version']}"
-        cached = (cache.get("queries") or {}).get(ckey)
-        if isinstance(cached, dict) and (now - float(cached.get("ts", 0))) < DEFAULT_CACHE_TTL_SEC:
-            vuln_ids_by_dep[idx] = list(cached.get("vuln_ids") or [])
+        cached = cache["queries"].get(_query_key(dep))
+        ids = cached.get("vuln_ids") if isinstance(cached, dict) else None
+        if _entry_fresh(cached, now) and isinstance(ids, list) and all(isinstance(i, str) for i in ids):
+            vuln_ids_by_dep[idx] = list(ids)
         else:
             uncached_indices.append(idx)
 
     # Batch query OSV.dev in chunks of 100
+    unchecked = 0
     for chunk_start in range(0, len(uncached_indices), 100):
         chunk_idxs = uncached_indices[chunk_start : chunk_start + 100]
         queries = [
@@ -395,32 +614,64 @@ def run_diff_sca(
         ]
         try:
             resp = fetch_json(OSV_QUERYBATCH_URL, {"queries": queries}, timeout=timeout)
-            rows = (resp or {}).get("results") or []
-            for pos, orig_idx in enumerate(chunk_idxs):
-                row = rows[pos] if pos < len(rows) and isinstance(rows[pos], dict) else {}
-                vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
-                vuln_ids_by_dep[orig_idx] = vids
-                dep = deps[orig_idx]
-                ckey = f"{dep['ecosystem']}|{dep['name'].lower()}|{dep['version']}"
-                cache["queries"][ckey] = {"ts": now, "vuln_ids": vids}
-                cache_dirty = True
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             result["status"] = "degraded_network"
             result["warnings"].append(f"OSV.dev SCA lookup skipped (network/timeout: {exc})")
+            unchecked += len(uncached_indices) - chunk_start
             break
+        rows = resp.get("results") if isinstance(resp, dict) else None
+        if not isinstance(rows, list):
+            # A response without a `results` list says nothing about the dependencies: never cache it as "clean".
+            result["status"] = "degraded_network"
+            result["warnings"].append("OSV.dev returned a malformed batch response; the dependencies in it were not checked.")
+            unchecked += len(chunk_idxs)
+            continue
+        incomplete = 0
+        for pos, orig_idx in enumerate(chunk_idxs):
+            row = rows[pos] if pos < len(rows) else None
+            if not isinstance(row, dict):
+                incomplete += 1
+                continue
+            vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
+            vuln_ids_by_dep[orig_idx] = vids
+            cache["queries"][_query_key(deps[orig_idx])] = {"ts": now, "vuln_ids": vids}
+            cache_dirty = True
+        if incomplete:
+            result["status"] = "degraded_network"
+            result["warnings"].append(
+                f"OSV.dev returned an incomplete batch response ({incomplete} of {len(chunk_idxs)} dependencies not checked)."
+            )
+            unchecked += incomplete
+    if unchecked:
+        result["dependencies_unchecked"] = unchecked
 
-    # Hydrate detail records for unique matched vuln IDs (capped at 20 per PR)
+    # Which advisories become findings: all of them per dependency, up to MAX_ADVISORIES_PER_DEP.
+    emit_vids: Dict[int, List[str]] = {}
+    for idx, vids in vuln_ids_by_dep.items():
+        unique = list(dict.fromkeys(vids))
+        emit_vids[idx] = unique[:MAX_ADVISORIES_PER_DEP]
+        if len(unique) > MAX_ADVISORIES_PER_DEP:
+            result["warnings"].append(
+                f"{len(unique) - MAX_ADVISORIES_PER_DEP} more advisories for `{deps[idx]['name']}@{deps[idx]['version']}` not reported (limit {MAX_ADVISORIES_PER_DEP} per dependency)."
+            )
+
+    # Hydrate detail records for unique matched vuln IDs
     unique_vids: List[str] = []
-    for vids in vuln_ids_by_dep.values():
-        for vid in vids:
-            if vid not in unique_vids and len(unique_vids) < 20:
+    for idx in sorted(emit_vids):
+        for vid in emit_vids[idx]:
+            if vid not in unique_vids:
                 unique_vids.append(vid)
+    hydrate = unique_vids[:MAX_HYDRATED_ADVISORIES]
+    if len(unique_vids) > len(hydrate):
+        result["warnings"].append(
+            f"{len(unique_vids) - len(hydrate)} advisories were not looked up (limit {MAX_HYDRATED_ADVISORIES}); their severity is unknown."
+        )
 
     vuln_details: Dict[str, Dict[str, Any]] = {}
-    for vid in unique_vids:
-        vcached = (cache.get("vulns") or {}).get(vid)
-        if isinstance(vcached, dict) and (now - float(vcached.get("ts", 0))) < DEFAULT_CACHE_TTL_SEC:
-            vuln_details[vid] = dict(vcached.get("detail") or {})
+    for vid in hydrate:
+        vcached = cache["vulns"].get(vid)
+        if _entry_fresh(vcached, now) and isinstance(vcached.get("detail"), dict):
+            vuln_details[vid] = dict(vcached["detail"])
             continue
         try:
             detail = fetch_json(OSV_VULN_URL_TMPL.format(vuln_id=vid), None, timeout=timeout)
@@ -437,23 +688,30 @@ def run_diff_sca(
     # Emit grounded findings
     seq = 0
     for idx, dep in enumerate(deps):
-        vids = vuln_ids_by_dep.get(idx) or []
-        if not vids:
-            continue
-        for vid in vids[:3]:
+        for vid in emit_vids.get(idx, []):
             seq += 1
             detail = vuln_details.get(vid) or {}
-            sev, sec_score = _map_osv_severity(detail)
+            sev, sec_score, sev_known = _map_osv_severity_ex(detail)
             summary = str(detail.get("summary") or f"Known vulnerability {vid}").strip()[:180]
             aliases = [str(a) for a in (detail.get("aliases") or []) if str(a).startswith("CVE-")]
             cve_tag = f" ({aliases[0]})" if aliases and not vid.startswith("CVE-") else ""
-            fixed = _extract_fixed_version(detail, dep["name"])
+            fixed = _extract_fixed_version(detail, dep["name"], dep["version"])
             fix_hint = f"Upgrade `{dep['name']}` to `>= {fixed}`." if fixed else f"Upgrade `{dep['name']}` to a patched version or evaluate mitigations."
             adv_url = f"https://osv.dev/vulnerability/{vid}"
+            pinned = bool(dep.get("pinned", True))
 
             # Try extracting specific CWE from OSV database_specific.cwe_ids
             raw_cwes = (detail.get("database_specific") or {}).get("cwe_ids") or []
             cwe = cwe_cat.normalize_cwe(raw_cwes[0]) if raw_cwes else "CWE-1395"
+
+            why = f"{summary}. Advisory: {adv_url}"
+            if not sev_known:
+                why += " OSV gave no usable severity, so MEDIUM is assumed."
+            if not pinned:
+                why = (
+                    f"The manifest declares a version range (`{dep.get('spec') or dep['version']}`); the lowest version in it is affected, "
+                    f"but the version that actually installs may differ, so check the lockfile. {why}"
+                )
 
             finding: Dict[str, Any] = {
                 "id": f"SCA-{seq:02d}",
@@ -465,21 +723,24 @@ def run_diff_sca(
                 "owasp": "A06:2021",
                 "scanner": "osv",
                 "security_severity": sec_score,
-                "evidence_tier": "T4",
-                "confidence": 94,
-                "verification_status": "PROVEN",
+                "evidence_tier": "T4" if pinned else "T3",
+                "confidence": 94 if pinned else 70,
+                "verification_status": "PROVEN" if pinned else "LIKELY",
                 "pr_id": dep["pr_id"],
                 "repo": dep["repo"],
                 "file": dep["file"],
                 "line": dep["line"],
                 "title": f"Vulnerable dependency `{dep['name']}@{dep['version']}` ({vid}{cve_tag})",
-                "why": f"{summary}. Advisory: {adv_url}",
+                "why": why,
                 "action": fix_hint,
                 "exploit_scenario": f"Introducing vulnerable `{dep['ecosystem']}` package `{dep['name']}@{dep['version']}` exposes the application to {vid}{cve_tag}.",
                 "snippet": f"+ {dep['line']}: {dep['name']} @ {dep['version']} ({dep['ecosystem']})",
                 "draft_comment": f"This PR introduces `{dep['name']}@{dep['version']}`, which is affected by {vid}{cve_tag} ({adv_url}). {fix_hint}",
                 "source": "osv-api",
                 "req_ids": [],
+                "dependency": _query_key(dep),
+                "advisory": vid,
+                "pinned": pinned,
             }
             cwe_cat.enrich_security_finding(finding)
             result["findings"].append(finding)

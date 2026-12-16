@@ -72,60 +72,276 @@ GENERIC_SIGNAL_STOPWORDS = {
 parse_patch_hunks = rk.parse_patch_hunks
 
 
+_C_ESCAPES = {"a": 7, "b": 8, "f": 12, "n": 10, "r": 13, "t": 9, "v": 11, "\\": 92, '"': 34}
+_MNEMONIC_PREFIX_RE = re.compile(r"^[abciwo12]/")
+
+
+def _read_quoted(text: str, start: int = 0) -> Optional[Tuple[str, int]]:
+    """Decode a git C-style quoted string beginning at `text[start]` (a double quote).
+
+    Returns (decoded, index_after_closing_quote), or None when the string is not terminated.
+    """
+    if start >= len(text) or text[start] != '"':
+        return None
+    out = bytearray()
+    i = start + 1
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == '"':
+            return out.decode("utf-8", errors="replace"), i + 1
+        if ch == "\\" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt in "01234567":
+                j = i + 1
+                digits = ""
+                while j < n and len(digits) < 3 and text[j] in "01234567":
+                    digits += text[j]
+                    j += 1
+                out.append(int(digits, 8) & 0xFF)
+                i = j
+                continue
+            if nxt in _C_ESCAPES:
+                out.append(_C_ESCAPES[nxt])
+                i += 2
+                continue
+        out.extend(ch.encode("utf-8", errors="replace"))
+        i += 1
+    return None
+
+
+def _unquote_path(token: str) -> str:
+    """Return the path in `token`, decoding git C-quoting and dropping a trailing tab suffix."""
+    token = token.rstrip("\r")
+    if token.startswith('"'):
+        parsed = _read_quoted(token)
+        if parsed is not None:
+            return parsed[0]
+    return token.split("\t", 1)[0]
+
+
+def _strip_prefix(path: str, prefix: str) -> str:
+    return path[len(prefix):] if prefix and path.startswith(prefix) else path
+
+
+def _header_prefixes(rest: str) -> Optional[Tuple[str, str, str]]:
+    """Parse the remainder of a `diff --git` line.
+
+    Returns (src_prefix, dst_prefix, path) when old and new path are the same file and the split
+    is unambiguous, otherwise None (renames/copies, or truly ambiguous paths).
+    """
+    left: Optional[str] = None
+    right: Optional[str] = None
+    if rest.startswith('"'):
+        parsed = _read_quoted(rest)
+        if parsed is None:
+            return None
+        left = parsed[0]
+        tail = rest[parsed[1]:]
+        if not tail.startswith(" "):
+            return None
+        tail = tail[1:]
+        right = _unquote_path(tail) if tail.startswith('"') else tail
+    elif rest.endswith('"') and ' "' in rest:
+        idx = rest.rfind(' "')
+        parsed = _read_quoted(rest, idx + 1)
+        if parsed is None or parsed[1] != len(rest):
+            return None
+        left, right = rest[:idx], parsed[0]
+    if left is not None and right is not None:
+        candidates = [(left, right)]
+    else:
+        candidates = [
+            (rest[:i], rest[i + 1:]) for i, ch in enumerate(rest) if ch == " " and 0 < i < len(rest) - 1
+        ]
+    found = set()
+    for lft, rgt in candidates:
+        if lft == rgt:
+            found.add(("", "", lft))
+        elif len(lft) > 2 and len(rgt) > 2 and lft[1] == "/" and rgt[1] == "/" and lft[2:] == rgt[2:]:
+            found.add((lft[:2], rgt[:2], lft[2:]))
+    if len(found) == 1:
+        return next(iter(found))
+    return None
+
+
+def _marker_prefixes(hdr: Optional[Tuple[str, str, str]], old_val: str, new_val: str) -> Tuple[str, str]:
+    """Work out the (old, new) path prefixes used by `---` / `+++` lines.
+
+    The `diff --git` header is authoritative when it was unambiguous. Otherwise infer from the
+    marker lines: two different one-letter prefixes (a/ b/, c/ w/, ...) or a lone prefix next
+    to /dev/null. A diff without prefixes (diff.noprefix) yields empty prefixes.
+    """
+    if hdr is not None:
+        return hdr[0], hdr[1]
+    if old_val == "/dev/null" and _MNEMONIC_PREFIX_RE.match(new_val):
+        return "", new_val[:2]
+    if new_val == "/dev/null" and _MNEMONIC_PREFIX_RE.match(old_val):
+        return old_val[:2], ""
+    if (
+        _MNEMONIC_PREFIX_RE.match(old_val)
+        and _MNEMONIC_PREFIX_RE.match(new_val)
+        and old_val[0] != new_val[0]
+    ):
+        return old_val[:2], new_val[:2]
+    return "", ""
+
+
+def _marker_path(line: str, prefix: str) -> Optional[str]:
+    """Path from a `--- x` / `+++ x` line with `prefix` removed; None for /dev/null."""
+    value = _unquote_path(line[4:])
+    if value == "/dev/null":
+        return None
+    return _strip_prefix(value, prefix)
+
+
 def split_unified_diff(diff_text: str) -> List[Dict[str, Any]]:
-    """Split a multi-file unified diff string into per-file records matching GitHub files API."""
+    """Split a multi-file unified diff string into per-file records matching GitHub files API.
+
+    Hunks are consumed by their `@@ -a,b +c,d @@` line counts, and the text is split on "\\n" only,
+    so file content can never forge a `diff --git`, `---`, `+++` or `@@` header.
+    Raises ReviewKitError when a non-empty diff yields no files.
+    """
     files: List[Dict[str, Any]] = []
-    current_name: Optional[str] = None
-    current_lines: List[str] = []
-    status = "modified"
+    lines = rk.split_diff_lines(diff_text)
 
-    def flush() -> None:
-        nonlocal current_name, current_lines, status
-        if not current_name:
+    cur: Optional[Dict[str, Any]] = None  # in-progress file
+
+    def start(header_rest: Optional[str]) -> None:
+        nonlocal cur
+        finish()
+        info = _header_prefixes(header_rest) if header_rest is not None else None
+        cur = {
+            "header_rest": header_rest,
+            "hdr": info,
+            "name": info[2] if info else None,
+            "old_path": None,
+            "new_path": None,
+            "rename_to": None,
+            "rename_from": None,
+            "prefixes": None,
+            "status": "modified",
+            "patch": [],
+            "adds": 0,
+            "dels": 0,
+        }
+
+    def finish() -> None:
+        nonlocal cur
+        if cur is None:
             return
-        patch_lines: List[str] = []
-        in_hunk = False
-        adds = 0
-        dels = 0
-        for ln in current_lines:
-            if ln.startswith("@@ "):
-                in_hunk = True
-            if in_hunk:
-                patch_lines.append(ln)
-                if ln.startswith("+") and not ln.startswith("+++"):
-                    adds += 1
-                elif ln.startswith("-") and not ln.startswith("---"):
-                    dels += 1
-            elif ln.startswith("new file mode"):
-                status = "added"
-            elif ln.startswith("deleted file mode"):
-                status = "removed"
-            elif ln.startswith("rename to "):
-                status = "renamed"
-        files.append(
-            {
-                "filename": current_name,
-                "status": status,
-                "additions": adds,
-                "deletions": dels,
-                "changes": adds + dels,
-                "patch": "\n".join(patch_lines),
+        name = cur["rename_to"] or cur["new_path"] or cur["old_path"] or cur["name"]
+        if not name and cur["header_rest"]:
+            m = DIFF_GIT_RE.match("diff --git " + cur["header_rest"])
+            if m:
+                name = m.group(2)
+        if name:
+            entry = {
+                "filename": name,
+                "status": cur["status"],
+                "additions": cur["adds"],
+                "deletions": cur["dels"],
+                "changes": cur["adds"] + cur["dels"],
+                "patch": "\n".join(cur["patch"]),
             }
-        )
-        current_name = None
-        current_lines = []
-        status = "modified"
+            if cur["status"] == "renamed" and cur["rename_from"]:
+                entry["previous_filename"] = cur["rename_from"]
+            files.append(entry)
+        cur = None
 
-    for raw in diff_text.splitlines():
-        m = DIFF_GIT_RE.match(raw)
-        if m:
-            flush()
-            current_name = m.group(2)
-            current_lines = []
+    i = 0
+    n = len(lines)
+    in_hunk = False
+    old_left = new_left = 0
+    while i < n:
+        raw = lines[i]
+
+        if in_hunk and cur is not None:
+            if raw.startswith("\\"):
+                cur["patch"].append(raw)
+                i += 1
+                continue
+            if old_left > 0 or new_left > 0:
+                if raw.startswith("+"):
+                    cur["patch"].append(raw)
+                    cur["adds"] += 1
+                    new_left -= 1
+                    i += 1
+                    continue
+                if raw.startswith("-"):
+                    cur["patch"].append(raw)
+                    cur["dels"] += 1
+                    old_left -= 1
+                    i += 1
+                    continue
+                if raw.startswith(" ") or raw == "":
+                    cur["patch"].append(raw)
+                    old_left -= 1
+                    new_left -= 1
+                    i += 1
+                    continue
+            m = HUNK_HEADER_RE.match(raw)
+            if m:
+                cur["patch"].append(raw)
+                old_left = int(m.group(2) or "1")
+                new_left = int(m.group(4) or "1")
+                i += 1
+                continue
+            in_hunk = False
+            # fall through: raw may start the next file
+
+        if raw.startswith("diff --git "):
+            start(raw[len("diff --git "):])
+            i += 1
             continue
-        if current_name is not None:
-            current_lines.append(raw)
-    flush()
+
+        if (
+            raw.startswith("--- ")
+            and i + 2 < n
+            and lines[i + 1].startswith("+++ ")
+            and lines[i + 2].startswith("@@ ")
+            and (cur is None or cur["header_rest"] is None or cur["patch"])
+        ):
+            # Plain `diff -u` style file without a `diff --git` line.
+            start(None)
+
+        if cur is None:
+            i += 1
+            continue
+
+        if raw.startswith("--- ") and not cur["patch"]:
+            nxt = lines[i + 1] if i + 1 < n and lines[i + 1].startswith("+++ ") else ""
+            cur["prefixes"] = _marker_prefixes(cur["hdr"], _unquote_path(raw[4:]), _unquote_path(nxt[4:]) if nxt else "")
+            cur["old_path"] = _marker_path(raw, cur["prefixes"][0])
+        elif raw.startswith("+++ ") and not cur["patch"]:
+            prefixes = cur.get("prefixes") or _marker_prefixes(cur["hdr"], "", _unquote_path(raw[4:]))
+            cur["new_path"] = _marker_path(raw, prefixes[1])
+        elif raw.startswith("@@ "):
+            m = HUNK_HEADER_RE.match(raw)
+            if m:
+                cur["patch"].append(raw)
+                old_left = int(m.group(2) or "1")
+                new_left = int(m.group(4) or "1")
+                in_hunk = True
+        elif raw.startswith("new file mode"):
+            cur["status"] = "added"
+        elif raw.startswith("deleted file mode"):
+            cur["status"] = "removed"
+        elif raw.startswith("rename from "):
+            cur["rename_from"] = _unquote_path(raw[len("rename from "):])
+        elif raw.startswith("rename to "):
+            cur["status"] = "renamed"
+            cur["rename_to"] = _unquote_path(raw[len("rename to "):])
+        elif raw.startswith("copy to "):
+            cur["rename_to"] = _unquote_path(raw[len("copy to "):])
+        i += 1
+    finish()
+
+    if diff_text.strip() and not files:
+        raise rk.ReviewKitError(
+            "diff is not empty but no files could be parsed from it "
+            "(expected `diff --git` headers or `---`/`+++` file headers)"
+        )
     return files
 
 
@@ -545,7 +761,7 @@ def slice_entries(
             else:
                 total_prod_loc += loc
                 pr_prod += loc
-            patch_lines = patch.splitlines()
+            patch_lines = rk.split_diff_lines(patch)
             cap = max_test_patch_lines_per_file if lid == "L7" else max_patch_lines_per_file
             truncated = len(patch_lines) > cap
             display_patch = "\n".join(patch_lines[:cap])
@@ -650,6 +866,10 @@ def slice_entries(
     if len(pr_summaries) == 1:
         p0 = pr_summaries[0]
         review_id = f"{p0['repo']}-{p0['number']}"
+        # Include the head SHA so Round 2 of the same PR is a distinct review (ledger, dismissals, metrics)
+        sha7 = re.sub(r"[^0-9A-Za-z]", "", str(p0.get("sha") or ""))[:7]
+        if sha7:
+            review_id = f"{review_id}-{sha7}"
         title = f"{p0['repo']} #{p0['number']}: {p0['title']}"
     else:
         jiras = []
@@ -729,6 +949,15 @@ def slice_diff_texts(
     )
 
 
+def _validate_git_range(git_range: str) -> None:
+    """Reject values that git would parse as an option (e.g. `--output=<file>`) or that are not one line."""
+    if not git_range.strip() or git_range.startswith("-") or any(c in git_range for c in "\0\r\n"):
+        raise rk.ReviewKitError(
+            f"invalid --git-range {git_range!r}: expected a revision range such as main..HEAD "
+            "(must not start with '-')"
+        )
+
+
 def fetch_local_git_diff_entry(
     repo_path: Path,
     *,
@@ -763,13 +992,19 @@ def fetch_local_git_diff_entry(
     sha_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "HEAD"], check=False, timeout=10)
     head_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
 
-    diff_cmd = ["git", "-C", str(git_root), "diff", "--unified=3", "--no-color"]
+    diff_cmd = [
+        "git", "-C", str(git_root),
+        "diff", "--unified=3", "--no-color", "--no-ext-diff", "--no-textconv",
+        "--src-prefix=a/", "--dst-prefix=b/",
+    ]
     base_ref = "main"
     range_label = "staged"
     if staged:
         diff_cmd.append("--cached")
     elif git_range:
-        diff_cmd.append(git_range)
+        _validate_git_range(git_range)
+        # `--` ends revisions so the range can never be read as a pathspec or option.
+        diff_cmd.extend([git_range, "--"])
         range_label = git_range
         if ".." in git_range:
             base_ref = git_range.split("..", 1)[0] or "main"
@@ -784,7 +1019,7 @@ def fetch_local_git_diff_entry(
     commit_msgs: List[str] = []
     if git_range:
         log_proc = rk.run_cmd(
-            ["git", "-C", str(git_root), "log", "--format=%s", "-n", "50", git_range],
+            ["git", "-C", str(git_root), "log", "--format=%s", "-n", "50", git_range, "--"],
             check=False,
             timeout=15,
         )

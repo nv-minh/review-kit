@@ -89,9 +89,29 @@ def _month_from_iso(ts: str) -> str:
     return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m")
 
 
-def _compute_event_id(event_type: str, profile_id: str, review_id: str, stage_key: str) -> str:
+def _compute_event_id(event_type: str, profile_id: str, review_id: str, stage_key: str, round_key: str = "") -> str:
     raw = f"{event_type}|{profile_id}|{review_id}|{stage_key}".encode("utf-8")
+    if round_key:
+        # Appended (not interleaved) so ids of events without a round key stay unchanged.
+        raw += f"|{round_key}".encode("utf-8")
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def compute_round_key(prs: Sequence[Dict[str, Any]], previous_review_id: str = "") -> str:
+    """Short, stable id for one review round: the PR head SHAs under review plus the previous round id.
+
+    `review_id` alone (`<repo>-<n>`) repeats across rounds of one PR, so without this a Round 2
+    event would overwrite Round 1 in the ledger.
+    """
+    parts = sorted(
+        f"{p.get('id') or p.get('repo') or ''}@{p.get('sha') or p.get('head_sha') or ''}"
+        for p in prs
+        if isinstance(p, dict) and (p.get("sha") or p.get("head_sha"))
+    )
+    prev = str(previous_review_id or "").strip()
+    if not parts and not prev:
+        return ""
+    return hashlib.sha256(("|".join(parts) + "#" + prev).encode("utf-8")).hexdigest()[:12]
 
 
 def record_audit_event(
@@ -117,7 +137,10 @@ def record_audit_event(
     month = _month_from_iso(iso_ts)
     pid = str(profile_id or "default").strip() or "default"
     rid = str(review_id or "").strip()
-    eid = _compute_event_id(event_type, pid, rid, stage_key or (iso_ts if event_type == "manual_feedback" else "v1"))
+    round_key = str((payload or {}).get("round_key") or "")
+    eid = _compute_event_id(
+        event_type, pid, rid, stage_key or (iso_ts if event_type == "manual_feedback" else "v1"), round_key
+    )
 
     record: Dict[str, Any] = {
         "schema": AUDIT_EVENT_SCHEMA,
@@ -182,6 +205,9 @@ def record_prepare_event(
         "investigate_degraded": bool((inv_data or {}).get("degraded_error")),
         "timings_ms": dict(receipt.get("timings_ms") or {}),
     }
+    rkey = compute_round_key(prs)
+    if rkey:
+        payload["round_key"] = rkey
     return record_audit_event(
         "prepare_completed",
         profile_id=str(receipt.get("profile_id") or "default"),
@@ -292,6 +318,9 @@ def record_verify_event(
         if delta_s
         else None,
     }
+    rkey = compute_round_key(prs, str((delta_s or {}).get("previous_review_id") or ""))
+    if rkey:
+        payload["round_key"] = rkey
     return record_audit_event(
         "review_verified",
         profile_id=str(board.get("profile_id") or "default"),

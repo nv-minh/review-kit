@@ -55,15 +55,48 @@ def _default_antigravity_plugins_dir() -> Path:
     return Path(os.environ.get("ANTIGRAVITY_PLUGINS_DIR", "~/.gemini/config/plugins")).expanduser()
 
 
+def _link_target(link: Path) -> Optional[Path]:
+    """One-hop, normalised symlink target. Never follows further links and works on dangling links."""
+    try:
+        raw = os.readlink(link)
+    except OSError:
+        return None
+    p = Path(raw)
+    if not p.is_absolute():
+        p = link.parent / p
+    return Path(os.path.normpath(str(p)))
+
+
+def _under(path: Path, root: Path) -> bool:
+    return path == root or str(path).startswith(str(root) + os.sep)
+
+
 def _is_owned_symlink(target: Path, owned_root: Path) -> bool:
     if not target.is_symlink():
         return False
+    hop = _link_target(target)
+    if hop is not None and _under(hop, owned_root):
+        return True
     try:
         resolved = target.resolve(strict=False)
         root_resolved = owned_root.resolve(strict=False)
-        return resolved == root_resolved or str(resolved).startswith(str(root_resolved) + os.sep)
+        return _under(resolved, root_resolved)
     except OSError:
         return False
+
+
+def _is_stale_owned_symlink(dst: Path, src: Path) -> bool:
+    """A dangling link that used to point at this item in a kit checkout that has since moved.
+
+    Only dangling links qualify, and only when the link target ends with the same
+    `<parent>/<name>` as the item we would install (`bin/rk`, `skills/rk-*`).
+    """
+    if not dst.is_symlink() or dst.exists():
+        return False
+    hop = _link_target(dst)
+    if hop is None or len(hop.parts) < 2:
+        return False
+    return hop.parts[-2:] == (src.parent.name, src.name)
 
 
 def _inspect_link(name: str, src: Path, dst: Path, owned_root: Path) -> Dict[str, str]:
@@ -74,6 +107,8 @@ def _inspect_link(name: str, src: Path, dst: Path, owned_root: Path) -> Dict[str
             state = "linked"
         elif _is_owned_symlink(dst, owned_root):
             state = "linked-other-kit-path"
+        elif _is_stale_owned_symlink(dst, src):
+            state = "stale-link"
         else:
             state = "conflict-foreign-symlink"
     elif dst.exists():
@@ -248,7 +283,7 @@ def unlink_targets(
                         actions.append(f"[dry-run] would remove: {dst}")
                 continue
             owned_root = kit_root if r["item"] == "cli:rk" else skills_root
-            if _is_owned_symlink(dst, owned_root):
+            if _is_owned_symlink(dst, owned_root) or r["state"] == "stale-link":
                 if apply:
                     dst.unlink()
                     actions.append(f"unlinked: {dst}")

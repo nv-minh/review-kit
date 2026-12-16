@@ -17,12 +17,14 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import re
 import shutil
 import sys
 import tempfile
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import unquote
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -70,6 +72,21 @@ EXTERNAL_SCANNER_REGISTRY: Dict[str, Dict[str, str]] = {
     },
 }
 
+def _strip_dot_slash(path: str) -> str:
+    """Remove leading `./` path prefixes (never individual characters: `.env` and `.github/x` keep their dot)."""
+    p = str(path or "")
+    while p.startswith("./"):
+        p = p[2:]
+    return p
+
+
+def _mask_credentials(text: str) -> str:
+    """Scanner messages sometimes quote the secret they found: mask provider tokens before they reach a board."""
+    from packs.stacks import security as sec_pack  # local import: packs depend on core, not the other way round
+
+    return sec_pack._redact_snippet(text)
+
+
 SARIF_LEVEL_TO_SEV = {
     "error": "HIGH",
     "warning": "MEDIUM",
@@ -107,7 +124,7 @@ def _build_changed_file_index(
         if not isinstance(lf, dict):
             continue
         repo = str(lf.get("repo") or "")
-        fname = str(lf.get("filename") or "").lstrip("./")
+        fname = _strip_dot_slash(str(lf.get("filename") or ""))
         key = (repo, fname)
         by_path[fname] = lf
         if repo:
@@ -126,7 +143,7 @@ def _build_changed_file_index(
         if not isinstance(lk, dict):
             continue
         repo = str(lk.get("repo") or "")
-        fname = str(lk.get("filename") or "").lstrip("./")
+        fname = _strip_dot_slash(str(lk.get("filename") or ""))
         key = (repo, fname)
         lockfile_keys.add(key)
         by_path[fname] = lk
@@ -260,7 +277,7 @@ def ingest_sarif_payload(
             locs = res.get("locations") or []
             phys = (locs[0].get("physicalLocation") if locs and isinstance(locs[0], dict) else {}) or {}
             uri = str((phys.get("artifactLocation") or {}).get("uri") or "").strip()
-            uri = uri.replace("file://", "").lstrip("./")
+            uri = _strip_dot_slash(unquote(uri.replace("file://", "")))
             line_no = max(1, int((phys.get("region") or {}).get("startLine") or 1))
 
             # Match URI against touched PR files
@@ -283,7 +300,7 @@ def ingest_sarif_payload(
                 f_pr_id = default_pr_id
             else:
                 f_repo = str(matched_file.get("repo") or repo_override or default_repo)
-                f_file = str(matched_file.get("filename") or uri).lstrip("./")
+                f_file = _strip_dot_slash(str(matched_file.get("filename") or uri))
                 f_pr_id = str(matched_file.get("pr_id") or default_pr_id)
 
                 # Check hunk proximity (skip legacy lines untouched by PR diff unless lockfile/include_unchanged)
@@ -301,8 +318,8 @@ def ingest_sarif_payload(
             msg = str((res.get("message") or {}).get("text") or "").strip()
             short_desc = str((rule_meta.get("shortDescription") or {}).get("text") or "").strip()
             full_desc = str((rule_meta.get("fullDescription") or {}).get("text") or "").strip()
-            title = (short_desc or msg or raw_rid)[:140]
-            why = (msg or full_desc or short_desc or f"Reported by {tool_slug} ({raw_rid}).")[:420]
+            title = _mask_credentials((short_desc or msg or raw_rid)[:140])
+            why = _mask_credentials((msg or full_desc or short_desc or f"Reported by {tool_slug} ({raw_rid}).")[:420])
 
             # Build normalized rule_id preserving SAST/SCA prefix protection
             clean_rid = raw_rid if raw_rid.upper().startswith(("SEC-", "SCA-", "SAST-", "INFRA-", "REV-")) else f"SAST-{tool_slug.upper()}-{raw_rid[:42]}"
@@ -393,14 +410,14 @@ def _collect_repo_changed_files(
         if lf.get("status") == "removed":
             continue
         r = str(lf.get("repo") or "").strip()
-        fn = str(lf.get("filename") or "").lstrip("./")
+        fn = _strip_dot_slash(str(lf.get("filename") or ""))
         if r and fn and fn not in files_by_repo[r]:
             files_by_repo[r].append(fn)
     for lk in slice_data.get("lockfile_security_diffs") or []:
         if not isinstance(lk, dict):
             continue
         r = str(lk.get("repo") or "").strip()
-        fn = str(lk.get("filename") or "").lstrip("./")
+        fn = _strip_dot_slash(str(lk.get("filename") or ""))
         if r and fn and fn not in files_by_repo[r]:
             files_by_repo[r].append(fn)
 
@@ -424,8 +441,16 @@ def _run_external_scanner_for_repo(
     *,
     timeout: int = 30,
     cmd_runner: Optional[Callable[..., Any]] = None,
+    offline: bool = False,
+    semgrep_config: str = "",
 ) -> Tuple[List[Dict[str, Any]], int, str]:
-    """Run one installed external scanner strictly read-only over changed files and parse SARIF."""
+    """Run one installed external scanner strictly read-only over changed files and parse SARIF.
+
+    Status values: `ran`, `ran_no_report` (clean exit, no SARIF written), `error:<detail>`,
+    `skipped_offline`, `skipped_no_matching_files`, `unsupported_scanner`.
+    `offline` never lets an adapter reach the network: semgrep (registry config) and osv-scanner are skipped,
+    trivy and zizmor are switched to their offline modes.
+    """
     runner = cmd_runner or rk.run_cmd
     with tempfile.TemporaryDirectory(prefix=f"rk-sec-{scanner_name}-") as tmpdir:
         tmp = Path(tmpdir)
@@ -433,10 +458,16 @@ def _run_external_scanner_for_repo(
 
         cmd: Optional[List[str]] = None
         if scanner_name == "semgrep":
+            if offline and not semgrep_config:
+                return [], 0, "skipped_offline"  # `--config auto` downloads rules from the semgrep registry
             targets = [str(repo_root / f) for f in changed_files if not f.endswith((".lock", ".sum", ".md"))][:60]
             if not targets:
                 return [], 0, "skipped_no_matching_files"
-            cmd = ["semgrep", "scan", "--config", "auto", "--sarif", "--output", str(sarif_out), "--quiet", *targets]
+            config = semgrep_config or "auto"
+            cmd = [
+                "semgrep", "scan", "--config", config, "--metrics", "off", "--disable-version-check",
+                "--sarif", "--output", str(sarif_out), "--quiet", *targets,
+            ]
         elif scanner_name == "bandit":
             targets = [str(repo_root / f) for f in changed_files if f.endswith(".py")][:60]
             if not targets:
@@ -446,7 +477,7 @@ def _run_external_scanner_for_repo(
             targets = [str(repo_root / f) for f in changed_files if ".github/workflows/" in f.lower() and f.endswith((".yml", ".yaml"))][:20]
             if not targets:
                 return [], 0, "skipped_no_matching_files"
-            cmd = ["zizmor", "--format", "sarif", *targets]
+            cmd = ["zizmor", "--format", "sarif", *(["--offline"] if offline else []), *targets]
         elif scanner_name == "gosec":
             go_dirs = sorted({str((repo_root / f).parent) for f in changed_files if f.endswith(".go") and not f.endswith("_test.go")})[:15]
             if not go_dirs:
@@ -488,8 +519,13 @@ def _run_external_scanner_for_repo(
                         shutil.copy2(src, dst)
                 except OSError:
                     continue
-            cmd = ["trivy", "fs", "--format", "sarif", "--output", str(sarif_out), "--scanners", "vuln,misconfig,secret", "--quiet", str(snap)]
+            cmd = ["trivy", "fs", "--format", "sarif", "--output", str(sarif_out), "--scanners", "vuln,misconfig,secret", "--quiet"]
+            if offline:
+                cmd.extend(["--skip-db-update", "--skip-java-db-update", "--offline-scan"])
+            cmd.append(str(snap))
         elif scanner_name == "osv-scanner":
+            if offline:
+                return [], 0, "skipped_offline"  # queries api.osv.dev
             lockfiles = [
                 rel for rel in changed_files
                 if Path(rel).name.lower() in ("package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.mod", "requirements.txt", "poetry.lock", "cargo.lock")
@@ -505,19 +541,22 @@ def _run_external_scanner_for_repo(
         try:
             proc = runner(cmd, check=False, timeout=timeout)
         except Exception as exc:
-            return [], 0, f"error:{exc}"
+            return [], 0, f"error:{type(exc).__name__}:{str(exc)[:160]}"
 
+        rc = getattr(proc, "returncode", 0)
         raw_sarif = ""
         if sarif_out.is_file():
             raw_sarif = sarif_out.read_text(encoding="utf-8", errors="replace")
-        elif getattr(proc, "stdout", "").strip().startswith("{"):
+        elif str(getattr(proc, "stdout", "") or "").strip().startswith("{"):
             raw_sarif = proc.stdout
 
         if not raw_sarif.strip():
-            rc = getattr(proc, "returncode", 0)
-            if rc not in (0, 1):
-                return [], 0, f"error:exit_{rc}"
-            return [], 0, "ran"
+            # Scanners exit 1 when they find something, but then they also write a report.
+            # No report at all means the run did not produce a result, whatever the exit code.
+            if rc != 0:
+                detail = " ".join(str(getattr(proc, "stderr", "") or "").split())[:160]
+                return [], 0, f"error:exit_{rc}" + (f":{detail}" if detail else "")
+            return [], 0, "ran_no_report"
 
         try:
             payload = json.loads(raw_sarif)
@@ -534,6 +573,56 @@ def _run_external_scanner_for_repo(
         return findings, filtered, "ran"
 
 
+def _summarize_scanner_statuses(statuses: Sequence[str]) -> str:
+    """One status per scanner across repos: never `ran` when any repo failed or produced no report."""
+    if not statuses:
+        return "skipped"
+    ok = [st for st in statuses if st == "ran"]
+    bad = [st for st in statuses if st.startswith("error")]
+    if bad and ok:
+        return "partial_error"
+    if bad:
+        return bad[0]
+    if ok:
+        return "ran" if len(ok) == len(statuses) else "ran_partial"
+    for st in statuses:
+        if st == "ran_no_report":
+            return st
+    return statuses[0]
+
+
+def _working_tree_warnings(
+    repo_targets: Dict[str, Tuple[Path, List[str]]],
+    slice_data: Dict[str, Any],
+    runner: Callable[..., Any],
+) -> List[str]:
+    """External adapters read the local checkout. Warn when it is not the PR head or has local edits."""
+    head_by_repo: Dict[str, str] = {}
+    for pr in slice_data.get("prs") or []:
+        if isinstance(pr, dict):
+            sha = str(pr.get("sha") or pr.get("head_sha") or "").strip().lower()
+            if sha:
+                head_by_repo[str(pr.get("repo") or "")] = sha
+    out: List[str] = []
+    for rname, (rroot, _files) in repo_targets.items():
+        try:
+            head = runner(["git", "-C", str(rroot), "rev-parse", "HEAD"], check=False, timeout=10)
+            local = str(getattr(head, "stdout", "") or "").strip().lower() if getattr(head, "returncode", 1) == 0 else ""
+            dirty_proc = runner(["git", "-C", str(rroot), "status", "--porcelain", "--untracked-files=no"], check=False, timeout=10)
+            dirty = bool(str(getattr(dirty_proc, "stdout", "") or "").strip()) if getattr(dirty_proc, "returncode", 1) == 0 else False
+        except Exception:
+            continue
+        pr_head = head_by_repo.get(rname, "")
+        if pr_head and local and local != pr_head:
+            out.append(
+                f"External scanners for `{rname}` ran on the local working tree at {local[:7]}, "
+                f"not on the PR head {pr_head[:7]}: check out the PR head first or their results may not match the diff."
+            )
+        elif dirty:
+            out.append(f"External scanners for `{rname}` ran on a working tree with uncommitted changes.")
+    return out
+
+
 def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """Collapse cross-scanner duplicates on same `(repo, file, ±4 lines)` with same CWE or rule_id."""
     deduped: List[Dict[str, Any]] = []
@@ -548,6 +637,11 @@ def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[
             if str(ex.get("repo") or "") != repo or str(ex.get("file") or "") != fname:
                 continue
             if abs(int(ex.get("line") or 1) - ln) > 4:
+                continue
+            # Dependency findings share one rule id and CWE, but different packages or advisories are different findings.
+            if ex.get("dependency") and f.get("dependency") and (
+                ex.get("dependency") != f.get("dependency") or ex.get("advisory") != f.get("advisory")
+            ):
                 continue
             same_cwe = bool(cwe and ex.get("cwe") == cwe)
             same_rule = bool(rid and str(ex.get("rule_id") or "").upper() == rid)
@@ -660,12 +754,22 @@ def run_security_scan(
     # 3. Optional External Scanner Adapters (strictly read-only, diff-scoped, graceful skip)
     if eff_scanners not in ("none", "off", "builtin"):
         detected = detect_security_scanners()
-        requested = (
-            list(EXTERNAL_SCANNER_REGISTRY.keys())
-            if eff_scanners == "auto"
-            else [x.strip() for x in eff_scanners.split(",") if x.strip() in EXTERNAL_SCANNER_REGISTRY]
-        )
+        if eff_scanners == "auto":
+            requested = list(EXTERNAL_SCANNER_REGISTRY.keys())
+        else:
+            requested = []
+            for raw_name in (x.strip() for x in eff_scanners.split(",")):
+                if not raw_name:
+                    continue
+                if raw_name in EXTERNAL_SCANNER_REGISTRY:
+                    requested.append(raw_name)
+                else:
+                    known = ", ".join(sorted(EXTERNAL_SCANNER_REGISTRY))
+                    warnings.append(f"Unknown security scanner `{raw_name}` ignored (known: {known}).")
+                    scanner_status.append({"scanner": raw_name, "kind": "unknown", "status": "unknown_scanner"})
         repo_targets = _collect_repo_changed_files(slice_data, rules, workspace_root=workspace_root)
+        semgrep_config = str(sec_cfg.get("semgrep_config") or "").strip()
+        wt_warned = False
         for sname in requested:
             if not (detected.get(sname) or {}).get("installed"):
                 if eff_scanners != "auto":
@@ -674,6 +778,9 @@ def run_security_scan(
             if not repo_targets:
                 scanner_status.append({"scanner": sname, "kind": EXTERNAL_SCANNER_REGISTRY[sname]["kind"], "status": "skipped_no_local_repo"})
                 continue
+            if not wt_warned:
+                warnings.extend(_working_tree_warnings(repo_targets, slice_data, cmd_runner or rk.run_cmd))
+                wt_warned = True
             tool_findings: List[Dict[str, Any]] = []
             tool_filtered = 0
             tool_statuses: List[str] = []
@@ -686,13 +793,19 @@ def run_security_scan(
                     slice_data,
                     timeout=timeout,
                     cmd_runner=cmd_runner,
+                    offline=offline,
+                    semgrep_config=semgrep_config,
                 )
                 tool_findings.extend(tf)
                 tool_filtered += tfilt
                 tool_statuses.append(tst)
+                if tst.startswith("error"):
+                    warnings.append(f"Scanner `{sname}` failed on `{rname}`: {tst[len('error:'):] or 'unknown error'}")
+                elif tst == "ran_no_report":
+                    warnings.append(f"Scanner `{sname}` exited cleanly on `{rname}` but wrote no SARIF report; its result is unknown.")
             all_findings.extend(tool_findings)
             sarif_filtered += tool_filtered
-            final_st = "ran" if "ran" in tool_statuses else (tool_statuses[0] if tool_statuses else "skipped")
+            final_st = _summarize_scanner_statuses(tool_statuses)
             scanner_status.append(
                 {
                     "scanner": sname,
@@ -750,7 +863,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--sarif", action="append", default=[], help="External SARIF 2.1.0 file to ingest & diff-scope (repeatable)")
     ap.add_argument("--scanners", default="", help="Scanner mode: auto|builtin|none|semgrep,gitleaks,trivy,osv-scanner,gosec,bandit,zizmor")
     ap.add_argument("--sca", default="", choices=["", "auto", "osv-api", "off", "none"], help="Diff-scoped dependency SCA mode")
-    ap.add_argument("--offline", action="store_true", help="Skip online OSV.dev SCA lookups")
+    ap.add_argument("--offline", action="store_true", help="Skip OSV.dev lookups and external scanners that need the network (semgrep registry rules, osv-scanner); trivy and zizmor run in their offline modes")
     ap.add_argument("--include-unchanged-sarif", action="store_true", help="Include SARIF results outside PR changed hunks")
     ap.add_argument("--timeout", type=int, default=30, help="Per-scanner timeout in seconds (default: 30)")
     ap.add_argument("--profile", help="Profile name or path to profile.json")

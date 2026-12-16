@@ -33,5 +33,5 @@
     "MINT-L5",
     "QUAL-FE-MMDS-BARREL"
   ],
-  "expect_verdict": "DO_NOT_MERGE"
+  "expect_verdict": "NEEDS_CHANGES"
 }

@@ -19,12 +19,21 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from core import rk_common as rk
 
 
-def _pr_match_key(pr: Dict[str, Any]) -> Tuple[str, int, str]:
+def _pr_match_key(pr: Dict[str, Any]) -> Tuple[str, str, int, str]:
+    owner = str(pr.get("owner") or "").strip().lower()
     repo = str(pr.get("repo") or "").strip().lower()
-    num = int(pr.get("number") or 0)
-    # For real PRs (num > 0), match by (repo, number); for local git diffs (num == 0), scope by branch name
+    try:
+        num = int(pr.get("number") or 0)
+    except (TypeError, ValueError):
+        num = 0
+    # For real PRs (num > 0), match by (owner, repo, number); for local git diffs (num == 0), scope by branch name
     head = "" if num > 0 else str(pr.get("head") or "").strip().lower()
-    return (repo, num, head)
+    return (owner, repo, num, head)
+
+
+def _pr_keys_match(a: Tuple[str, str, int, str], b: Tuple[str, str, int, str]) -> bool:
+    """Keys match when repo/number/head agree and owners agree (an unknown owner, as in older boards, is a wildcard)."""
+    return a[1:] == b[1:] and (a[0] == b[0] or not a[0] or not b[0])
 
 
 def find_previous_review(
@@ -38,13 +47,13 @@ def find_previous_review(
     if not runs_dir.is_dir() or not current_prs:
         return None
 
-    target_keys: Dict[Tuple[str, int, str], str] = {}
+    target_keys: Dict[Tuple[str, str, int, str], str] = {}
     for p in current_prs:
         if not isinstance(p, dict):
             continue
         k = _pr_match_key(p)
         # Never auto-match generic unlabeled local diffs across unrelated sessions
-        if k[1] == 0 and k[2] in ("", "local", "head"):
+        if k[2] == 0 and k[3] in ("", "local", "head"):
             continue
         target_keys[k] = str(p.get("sha") or "").strip()
     if not target_keys:
@@ -80,10 +89,11 @@ def find_previous_review(
             if not isinstance(pp, dict):
                 continue
             pk = _pr_match_key(pp)
-            if pk not in target_keys:
+            matched_key = next((tk for tk in target_keys if _pr_keys_match(pk, tk)), None)
+            if matched_key is None:
                 continue
             prev_sha = str(pp.get("sha") or "").strip()
-            curr_sha = target_keys[pk]
+            curr_sha = target_keys[matched_key]
             # Prefer a run with a different SHA (true Round 2+), or match when SHA is absent in offline runs
             if not curr_sha or not prev_sha or prev_sha != curr_sha:
                 return rev_path
@@ -126,7 +136,7 @@ def compute_local_git_delta(
         return {}
     try:
         names_proc = rk.run_cmd(
-            ["git", "-C", str(repo_path), "diff", "--name-status", f"{base_sha}..{head_sha}"],
+            ["git", "-C", str(repo_path), "diff", "--name-status", "-z", "--no-ext-diff", f"{base_sha}..{head_sha}"],
             check=False,
             timeout=30,
         )
@@ -140,13 +150,22 @@ def compute_local_git_delta(
     if names_proc.returncode != 0:
         return {}
     files: List[Dict[str, Any]] = []
-    for raw in names_proc.stdout.splitlines():
-        parts = raw.strip().split("\t")
-        if len(parts) >= 2:
-            st = parts[0][:1].upper()
-            fn = parts[-1].strip()
-            status = {"A": "added", "D": "removed", "R": "renamed"}.get(st, "modified")
-            files.append({"filename": fn, "status": status})
+    # -z output: NUL-separated tokens, status then one path (two for rename/copy). Paths are
+    # never C-quoted, so non-ASCII names survive verbatim.
+    tokens = names_proc.stdout.split("\0")
+    i = 0
+    while i < len(tokens):
+        st = tokens[i][:1].upper()
+        i += 1
+        if not st:
+            continue
+        npaths = 2 if st in ("R", "C") else 1
+        paths = tokens[i:i + npaths]
+        i += npaths
+        if len(paths) != npaths or not paths[-1]:
+            continue
+        status = {"A": "added", "D": "removed", "R": "renamed"}.get(st, "modified")
+        files.append({"filename": paths[-1], "status": status})
     commits = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()] if log_proc.returncode == 0 else []
     return {"status": "local", "ahead_by": len(commits), "commits": commits[:30], "files": files}
 
@@ -166,11 +185,10 @@ def build_delta_context(
     if not isinstance(prev_board, dict):
         raise rk.ReviewKitError(f"invalid previous review board JSON: {prev_review_path}")
 
-    prev_prs_by_key = {
-        _pr_match_key(pp): pp
-        for pp in (prev_board.get("prs") or [])
-        if isinstance(pp, dict)
-    }
+    prev_prs = [pp for pp in (prev_board.get("prs") or []) if isinstance(pp, dict)]
+
+    def _prev_pr_for(key: Tuple[str, str, int, str]) -> Optional[Dict[str, Any]]:
+        return next((pp for pp in prev_prs if _pr_keys_match(_pr_match_key(pp), key)), None)
 
     pr_deltas: List[Dict[str, Any]] = []
     delta_files_qualified: List[str] = []
@@ -181,7 +199,7 @@ def build_delta_context(
         if not isinstance(cp, dict):
             continue
         key = _pr_match_key(cp)
-        pp = prev_prs_by_key.get(key)
+        pp = _prev_pr_for(key)
         repo = str(cp.get("repo") or "")
         owner = str(cp.get("owner") or "")
         prev_sha = str((pp or {}).get("sha") or "").strip()
@@ -234,7 +252,7 @@ def build_delta_context(
             "category": str(f.get("category") or "QUALITY"),
             "repo": str(f.get("repo") or ""),
             "file": str(f.get("file") or ""),
-            "line": int(f.get("line") or 1),
+            "line": rk.coerce_line(f.get("line")),
             "title": str(f.get("title") or "")[:140],
         }
         for f in (prev_board.get("findings") or [])
@@ -255,21 +273,34 @@ def build_delta_context(
     }
 
 
+def _is_stable_rule(finding: Dict[str, Any]) -> bool:
+    """A rule id identifies an issue class only if it is a real rule (not a synthetic `LLM-*` / per-run finding id)."""
+    rid = str(finding.get("rule_id") or "").strip().upper()
+    return bool(rid) and not rid.startswith("LLM-") and rid != str(finding.get("id") or "").strip().upper()
+
+
 def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
     """Return True if two findings represent the same underlying issue across review rounds."""
     if rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev):
         return True
     c_repo = str(curr.get("repo") or "").strip().lower()
     p_repo = str(prev.get("repo") or "").strip().lower()
-    c_file = str(curr.get("file") or "").strip()
-    p_file = str(prev.get("file") or "").strip()
+    c_file = rk.normalize_repo_path(curr.get("file"))
+    p_file = rk.normalize_repo_path(prev.get("file"))
     if c_repo != p_repo or c_file != p_file:
         return False
     c_rule = str(curr.get("rule_id") or "").strip().upper()
     p_rule = str(prev.get("rule_id") or "").strip().upper()
-    c_line = int(curr.get("line") or 1)
-    p_line = int(prev.get("line") or 1)
-    if c_rule and p_rule and c_rule == p_rule and abs(c_line - p_line) <= line_tolerance:
+    c_line = rk.coerce_line(curr.get("line"))
+    p_line = rk.coerce_line(prev.get("line"))
+    if (
+        c_rule
+        and p_rule
+        and c_rule == p_rule
+        and _is_stable_rule(curr)
+        and _is_stable_rule(prev)
+        and abs(c_line - p_line) <= line_tolerance
+    ):
         return True
     # Fallback when LLM finding lacks stable rule_id: same title prefix within tight proximity
     c_title = str(curr.get("title") or "").strip().lower()[:40]
@@ -338,7 +369,7 @@ def reconcile_findings_delta(
                 "category": str(pf.get("category") or rk.infer_finding_category(pf)),
                 "repo": p_repo,
                 "file": p_file,
-                "line": int(pf.get("line") or 1),
+                "line": rk.coerce_line(pf.get("line")),
                 "title": str(pf.get("title") or ""),
                 "resolution_hint": "file_modified_in_delta" if touched else "not_reproduced",
                 "first_seen_review_id": str(pf.get("first_seen_review_id") or prev_review_id),

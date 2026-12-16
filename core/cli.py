@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import importlib
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Dict, List, Optional, Sequence, Tuple
 
 from core import profile_loader as pl
 from core import rk_common as rk
+
+EXIT_GATE_FAILED = 1
+EXIT_TOOL_ERROR = 2
 
 SUBCOMMANDS: Dict[str, Tuple[str, str]] = {
     "prepare": ("core.pipeline_runner", "One-shot concurrent Stage 0 pipeline (slice + parallel investigate/probe/quality + spec + llm-pack)"),
@@ -39,7 +43,9 @@ def _print_help() -> None:
     print("Usage:")
     print("  rk <command> [args...]")
     print("  rk profile <list|show|validate|metrics|verify-draft|apply-draft> [options]")
-    print("  rk doctor [--profile <name|path>]\n")
+    print("  rk doctor [--profile <name|path>]")
+    print("  rk --trust-repo-profile <command> ...   honor the full <repo>/.review-kit/profile.json (custom_probes, ssot, ...)")
+    print("                                          default: that file is untrusted; also REVIEW_KIT_TRUST_REPO_PROFILE=1\n")
     print("Commands:")
     for cmd, (_, desc) in SUBCOMMANDS.items():
         print(f"  {cmd:14s} {desc}")
@@ -78,12 +84,12 @@ def _handle_profile_verify_draft(rest: Sequence[str]) -> int:
     p = Path(draft_path).expanduser()
     if not p.is_file():
         sys.stderr.write(f"error: draft file not found: {p}\n")
-        return 1
+        return EXIT_TOOL_ERROR
     try:
         draft = json.loads(p.read_text(encoding="utf-8"))
     except Exception as exc:
         sys.stderr.write(f"error: invalid JSON in {p}: {exc}\n")
-        return 1
+        return EXIT_TOOL_ERROR
 
     report = ob.verify_profile_draft(
         draft,
@@ -102,6 +108,9 @@ def _handle_profile_verify_draft(rest: Sequence[str]) -> int:
         f"conventions={st.get('coding_conventions', 0)}, "
         f"custom_rules={st.get('custom_rules', 0)}, proposed_rules={st.get('proposed_rules', 0)})"
     )
+    grounding = (report.get("gates") or {}).get("grounding")
+    if grounding:
+        print(f"  Gate 2 (path grounding): {grounding}")
     if report.get("topology_order"):
         ordered = [k for k, _ in sorted(report["topology_order"].items(), key=lambda kv: kv[1])]
         print(f"  Topological stack_order: {' -> '.join(ordered)}")
@@ -176,12 +185,12 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
     p = Path(draft_path).expanduser()
     if not p.is_file():
         sys.stderr.write(f"error: draft file not found: {p}\n")
-        return 1
+        return EXIT_TOOL_ERROR
     try:
         draft = json.loads(p.read_text(encoding="utf-8"))
     except Exception as exc:
         sys.stderr.write(f"error: invalid JSON in {p}: {exc}\n")
-        return 1
+        return EXIT_TOOL_ERROR
 
     # Fail-closed gate before applying
     report = ob.verify_profile_draft(
@@ -239,12 +248,22 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
         )
         return 0
 
-    rk.atomic_write_text(dest, out_text)
-    loaded = rk.load_rules(profile=str(dest))
-    val_errs = pl.validate_profile(loaded)
-    if val_errs:
-        sys.stderr.write("error: post-write validation failed:\n" + "\n".join(val_errs) + "\n")
-        return 1
+    # Validate a staged copy first: an invalid profile must never replace (or become) the real one.
+    staged = dest.parent / f".{dest.name}.rk-staged"
+    rk.atomic_write_text(staged, out_text)
+    try:
+        try:
+            loaded = rk.load_rules(profile=str(staged))
+            val_errs = pl.validate_profile(loaded)
+        except rk.ReviewKitError as exc:
+            val_errs = [str(exc)]
+        if val_errs:
+            sys.stderr.write("error: profile validation failed; nothing was written:\n" + "\n".join(val_errs) + "\n")
+            return 1
+        os.replace(staged, dest)
+    finally:
+        if staged.exists():
+            staged.unlink()
     from core import audit_logger as al
 
     al.record_onboard_event(
@@ -437,11 +456,18 @@ def _handle_doctor_cmd(argv: Sequence[str]) -> int:
     return 0
 
 
-def main(argv: Optional[Sequence[str]] = None) -> int:
+def _main_impl(argv: Optional[Sequence[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
     if not args or args[0] in ("-h", "--help", "help"):
         _print_help()
         return 0
+    if "--trust-repo-profile" in args:
+        # Global opt-in: honor the full `<repo>/.review-kit/profile.json` (custom_probes, ssot, trackers, ...).
+        args = [a for a in args if a != "--trust-repo-profile"]
+        os.environ[pl.TRUST_ENV] = "1"
+        if not args:
+            _print_help()
+            return 0
     cmd = args[0]
     rest = args[1:]
     if cmd == "--version":
@@ -453,13 +479,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return _handle_profile_cmd(rest)
         except rk.ReviewKitError as exc:
             sys.stderr.write(f"error: {exc}\n")
-            return 1
+            return EXIT_TOOL_ERROR
     if cmd == "doctor":
         try:
             return _handle_doctor_cmd(rest)
         except rk.ReviewKitError as exc:
             sys.stderr.write(f"error: {exc}\n")
-            return 1
+            return EXIT_TOOL_ERROR
     if cmd not in SUBCOMMANDS:
         sys.stderr.write(f"error: unknown command {cmd!r}. Run `rk --help` for usage.\n")
         return 2
@@ -470,7 +496,29 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return int(mod.main(rest) or 0)
     except rk.ReviewKitError as exc:
         sys.stderr.write(f"error: {exc}\n")
-        return 1
+        return EXIT_TOOL_ERROR
+
+
+def main(argv: Optional[Sequence[str]] = None) -> int:
+    """Entry point with a stable exit-code contract.
+
+    0 = success, 1 = a deliberate gate/verdict failure (`--fail-on`, `--strict`, CI gate),
+    2 = tool or usage error (bad input, unexpected internal error), 130 = interrupted.
+    Set `REVIEW_KIT_DEBUG=1` to get the full traceback for internal errors.
+    """
+    try:
+        return _main_impl(argv)
+    except KeyboardInterrupt:
+        sys.stderr.write("interrupted\n")
+        return 130
+    except Exception as exc:  # noqa: BLE001 - last-resort boundary: never show a raw traceback to CLI users
+        if os.environ.get("REVIEW_KIT_DEBUG", "").strip() not in ("", "0"):
+            raise
+        sys.stderr.write(
+            f"internal error: {type(exc).__name__}: {exc}\n"
+            "  This is a bug in review-kit, not a review result. Re-run with REVIEW_KIT_DEBUG=1 for the traceback.\n"
+        )
+        return EXIT_TOOL_ERROR
 
 
 if __name__ == "__main__":

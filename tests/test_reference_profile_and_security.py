@@ -163,7 +163,7 @@ class ReferenceProfileAndSecurityTests(unittest.TestCase):
             for name in ("r1", "r2", "r3"):
                 d = runs / name
                 d.mkdir(parents=True)
-                (d / "x.json").write_text("{}", encoding="utf-8")
+                (d / "slice.json").write_text("{}", encoding="utf-8")
             dry = clean_runs.apply_run_cleanup(runs, keep=1, protect=["r1"], apply=False)
             self.assertEqual(len(dry["prune_candidates"]), 1)
             self.assertTrue((runs / "r2").is_dir())

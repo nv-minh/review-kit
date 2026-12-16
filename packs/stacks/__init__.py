@@ -57,7 +57,7 @@ def _expand_globstar(pattern: str) -> List[str]:
 def match_file_glob(filename: str, glob_expr: str) -> bool:
     if not glob_expr:
         return True
-    norm = filename.lstrip("./")
+    norm = filename[2:] if filename.startswith("./") else filename
     for expanded in _expand_braces(glob_expr):
         for cand in _expand_globstar(expanded):
             if fnmatch.fnmatch(norm, cand):
@@ -297,7 +297,7 @@ def detect_active_stacks(slice_data: Dict[str, Any], profile: Dict[str, Any]) ->
             active.add("ts_react")
         if fname.endswith(".py"):
             active.add("python")
-        if fname.endswith(".sql") or lid in ("L0", "L4"):
+        if fname.endswith((".sql", ".go", ".py", ".ts", ".tsx", ".js", ".jsx")) or lid in ("L0", "L4"):
             active.add("sql")
         if fname.endswith(".proto") or (fname.endswith("go.mod") and has_proto_module):
             active.add("proto_grpc")
@@ -331,10 +331,65 @@ IMPORT_LINE_PATTERNS = (
 )
 
 
-def extract_import_targets(line: str) -> List[str]:
-    """Extract imported module/package paths from a JS/TS, Go, or Python source line."""
+_COMMENT_PREFIXES_BY_EXT: Dict[str, Tuple[str, ...]] = {
+    **{ext: ("//", "/*") for ext in (".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".java", ".kt", ".kts", ".c", ".h", ".cc", ".cpp", ".hpp", ".cs", ".swift", ".rs", ".scala", ".dart", ".proto", ".graphql", ".graphqls", ".gql", ".vue", ".svelte")},
+    **{ext: ("#",) for ext in (".py", ".pyi", ".rb", ".sh", ".bash", ".zsh", ".yml", ".yaml", ".toml", ".tf", ".tfvars", ".dockerfile", ".mk", ".r", ".ex", ".exs")},
+    ".sql": ("--", "/*"),
+    ".php": ("//", "/*", "#"),
+    ".lua": ("--",),
+    ".hs": ("--",),
+}
+_BLOCK_COMMENT_CONTINUATION_EXTS = frozenset(
+    ext for ext, pre in _COMMENT_PREFIXES_BY_EXT.items() if "/*" in pre
+)
+
+
+def is_comment_line(stripped: str, filename: str) -> bool:
+    """True when a stripped source line is a full-line comment in the language implied by `filename`.
+
+    Prefixes are per language: `#` starts a comment in Python/shell/YAML but is a private field in
+    JS and a preprocessor directive in C; `--` is a comment only in SQL/Lua/Haskell (it is a
+    decrement operator elsewhere); a leading `*` only continues a block comment where `/* */` exists
+    and only when followed by space, `/` or `*` (so `*args` or `*ptr = 1` stay code).
+    Unknown extensions fall back to the common `//`, `/*`, `#` prefixes.
+    """
+    if not stripped:
+        return False
+    name = Path(filename).name.lower()
+    ext = Path(filename).suffix.lower()
+    if name in ("dockerfile", "containerfile", "makefile") or name.startswith(("dockerfile.", "containerfile.")):
+        ext = ".sh"
+    prefixes = _COMMENT_PREFIXES_BY_EXT.get(ext)
+    if prefixes is None:
+        prefixes = ("//", "/*", "#")
+    if stripped.startswith(prefixes):
+        return True
+    if ext in _BLOCK_COMMENT_CONTINUATION_EXTS or prefixes == ("//", "/*", "#"):
+        if stripped.startswith("*") and (len(stripped) == 1 or stripped[1] in " /*\t"):
+            return True
+    return False
+
+
+# Which IMPORT_LINE_PATTERNS apply to which language, by index. `import os` (Python) must not be
+# read out of a TypeScript `import React from 'react'` line, and Go's bare quoted path must not be
+# applied to Python or JS. Unknown extensions keep every pattern.
+_IMPORT_PATTERNS_BY_EXT: Dict[str, Tuple[int, ...]] = {
+    **{ext: (0, 1, 2) for ext in (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", ".vue", ".svelte")},
+    ".go": (2, 3),
+    ".py": (4, 5),
+    ".pyi": (4, 5),
+}
+
+
+def extract_import_targets(line: str, filename: str = "") -> List[str]:
+    """Extract imported module/package paths from a JS/TS, Go, or Python source line.
+
+    When `filename` is given, only that language's import syntax is applied.
+    """
     found: List[str] = []
-    for rx in IMPORT_LINE_PATTERNS:
+    idxs = _IMPORT_PATTERNS_BY_EXT.get(Path(filename).suffix.lower()) if filename else None
+    patterns = [IMPORT_LINE_PATTERNS[i] for i in idxs] if idxs else IMPORT_LINE_PATTERNS
+    for rx in patterns:
         for m in rx.finditer(line):
             val = str(m.group(1) or "").strip()
             if val and val not in found:
@@ -476,7 +531,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                     for a in h.get("added", []):
                         txt = str(a.get("text") or "")
                         stripped = txt.strip()
-                        if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                        if skip_comments and is_comment_line(stripped, fname):
                             continue
                         if ex_rx and ex_rx.search(txt):
                             continue
@@ -499,11 +554,11 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                     for a in h.get("added", []):
                         txt = str(a.get("text") or "")
                         stripped = txt.strip()
-                        if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                        if skip_comments and is_comment_line(stripped, fname):
                             continue
                         if ex_rx and ex_rx.search(txt):
                             continue
-                        for imp in extract_import_targets(txt):
+                        for imp in extract_import_targets(txt, fname):
                             violated = False
                             if forb_specs and any(_import_matches_spec(imp, sp) for sp in forb_specs):
                                 violated = True
@@ -532,7 +587,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                 for a in h.get("added", []):
                     txt = str(a.get("text") or "")
                     stripped = txt.strip()
-                    if skip_comments and stripped.startswith(("//", "/*", "*", "#", "--")):
+                    if skip_comments and is_comment_line(stripped, fname):
                         continue
                     if ex_rx and ex_rx.search(txt):
                         continue
@@ -560,8 +615,18 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
 
 
 def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> None:
-    """Dynamically load and execute optional Python `custom_probes[]` listed by the active profile."""
-    for idx, probe_path_str in enumerate(ctx.profile.get("custom_probes") or []):
+    """Dynamically load and execute optional Python `custom_probes[]` listed by the active profile.
+
+    Executes arbitrary code, so it only runs for a trusted profile (explicit, env, user dir, built-in,
+    or a repo profile the operator opted into). Untrusted profiles never reach here with probes.
+    """
+    meta = ctx.profile.get("_meta") or {}
+    probes = ctx.profile.get("custom_probes") or []
+    if probes and meta.get("trusted") is False:
+        return
+    if not isinstance(probes, list):
+        return
+    for idx, probe_path_str in enumerate(probes):
         pp = Path(str(probe_path_str))
         if not pp.is_file():
             continue

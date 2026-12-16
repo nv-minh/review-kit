@@ -4,7 +4,9 @@
 5-level fail-closed profile resolution order:
   1. Explicit `--profile <name|path>` (or legacy `--rules <path>`)
   2. `$REVIEW_KIT_PROFILE` environment variable
-  3. Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd`
+  3. Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never past the git root).
+     This file lives in the tree under review, so it is UNTRUSTED unless the operator opts in with
+     `REVIEW_KIT_TRUST_REPO_PROFILE=1` / `--trust-repo-profile`: only declarative fields are honored.
   4. Auto-match against PR `owner/repo` across `~/.config/review-kit/profiles/` and `<KIT_ROOT>/profiles/`
   5. Built-in Zero-Config Default Profile (`profiles/default/profile.json`)
 
@@ -242,7 +244,58 @@ def _find_named_profile(name: str) -> Optional[Path]:
     return None
 
 
-def _load_profile_file(path: Path, *, _seen: Optional[set] = None) -> Dict[str, Any]:
+TRUST_ENV = "REVIEW_KIT_TRUST_REPO_PROFILE"
+
+# A profile found inside the working tree under review is authored by the PR author.
+# Only these declarative keys are honored from it. Everything else (custom_probes, generated_patterns*,
+# disabled_rules, layers, stacks*, ssot paths, trackers, security, thresholds, workspace_root, ...) can
+# execute code, hide files or findings, widen file reads, or redirect credentials, so it is dropped.
+UNTRUSTED_ALLOWED_KEYS = frozenset(
+    {
+        "schema",
+        "id",
+        "extends",
+        "brand",
+        "owner",
+        "repos",
+        "platform_repos",
+        "topology",
+        "consumer_map",
+        "coding_conventions",
+        "custom_rules",
+    }
+)
+
+_WARNED: set = set()
+
+
+def repo_profile_trusted() -> bool:
+    return os.environ.get(TRUST_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+
+
+def warn_once(message: str) -> None:
+    if message in _WARNED:
+        return
+    _WARNED.add(message)
+    sys.stderr.write(f"warning: {message}\n")
+
+
+def _sanitize_untrusted(raw: Dict[str, Any], source: Path) -> Tuple[Dict[str, Any], List[str]]:
+    clean = {k: v for k, v in raw.items() if k in UNTRUSTED_ALLOWED_KEYS}
+    dropped = sorted(k for k in raw if k not in UNTRUSTED_ALLOWED_KEYS)
+    warnings: List[str] = []
+    if dropped:
+        warnings.append(
+            f"ignored untrusted repo profile fields {', '.join(dropped)} from {source}; "
+            f"the profile lives in the tree under review. Set {TRUST_ENV}=1 "
+            "(or pass --trust-repo-profile) only for repositories you control"
+        )
+    return clean, warnings
+
+
+def _load_profile_file(
+    path: Path, *, _seen: Optional[set] = None, untrusted: bool = False
+) -> Dict[str, Any]:
     resolved = path.resolve()
     seen = set(_seen or ())
     if str(resolved) in seen:
@@ -250,13 +303,21 @@ def _load_profile_file(path: Path, *, _seen: Optional[set] = None) -> Dict[str, 
     seen.add(str(resolved))
 
     raw = _load_raw_json(resolved)
+    trust_warnings: List[str] = []
+    if untrusted:
+        raw, trust_warnings = _sanitize_untrusted(raw, resolved)
     schema = str(raw.get("schema") or "")
     if schema == "mint-review-rules.v1":
         merged = _adapt_legacy_mint_rules(raw, resolved)
     elif schema == "review-kit.profile.v1":
         extends = str(raw.get("extends") or "").strip()
         if extends:
-            parent_path = _find_named_profile(extends)
+            parent_path = _find_named_profile(extends) if re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9_.-]*", extends) else None
+            if parent_path is None and untrusted:
+                trust_warnings.append(
+                    f"untrusted repo profile extends {extends!r}, which is not a user or built-in profile; using 'default'"
+                )
+                parent_path = _find_named_profile("default")
             if parent_path is None:
                 cand = (resolved.parent / extends)
                 if cand.is_dir():
@@ -297,32 +358,91 @@ def _load_profile_file(path: Path, *, _seen: Optional[set] = None) -> Dict[str, 
 
     # Resolve custom_probes relative to profile file directory
     raw_probes = merged.get("custom_probes") or []
-    resolved_probes: List[str] = []
-    for p in raw_probes:
-        pp = Path(str(p)).expanduser()
-        if not pp.is_absolute():
-            pp = (resolved.parent / pp).resolve()
-        resolved_probes.append(str(pp))
-    merged["custom_probes"] = resolved_probes
+    if isinstance(raw_probes, list) and all(isinstance(p, str) for p in raw_probes):
+        resolved_probes: List[str] = []
+        for p in raw_probes:
+            pp = Path(p).expanduser()
+            if not pp.is_absolute():
+                pp = (resolved.parent / pp).resolve()
+            resolved_probes.append(str(pp))
+        merged["custom_probes"] = resolved_probes
+    else:
+        # Malformed value: keep it as-is so `validate_profile` reports it (never iterate a str per character)
+        merged["custom_probes"] = raw_probes
 
     merged["_meta"] = {
         "source_path": str(resolved),
         "profile_dir": str(resolved.parent),
         "is_default": str(merged.get("id") or "") == "default",
+        "trusted": not untrusted,
+        "warnings": list(trust_warnings),
     }
     return merged
 
 
+def _git_root_of(start: Path) -> Optional[Path]:
+    cur = start
+    for _ in range(64):
+        if (cur / ".git").exists():
+            return cur
+        if cur.parent == cur:
+            return None
+        cur = cur.parent
+    return None
+
+
+def _announce_untrusted(prof: Dict[str, Any]) -> None:
+    for w in (prof.get("_meta") or {}).get("warnings") or []:
+        warn_once(w)
+
+
 def _discover_cwd_profile(cwd: Optional[Path] = None) -> Optional[Path]:
+    """Nearest `.review-kit/profile.json` from `cwd` up to (and including) the git root.
+
+    Never walks past the git root. Outside any git repo only `cwd` itself is checked.
+    """
     cur = (cwd or Path.cwd()).resolve()
+    root = _git_root_of(cur)
+    while True:
+        cand = cur / ".review-kit" / "profile.json"
+        if cand.is_file():
+            return cand
+        if root is None or cur == root or cur.parent == cur:
+            return None
+        cur = cur.parent
+
+
+def _find_ignored_outer_profile(cwd: Optional[Path] = None) -> Optional[Path]:
+    """A profile above the git root (for example a workspace-level one) that discovery deliberately skips."""
+    start = (cwd or Path.cwd()).resolve()
+    root = _git_root_of(start) or start
     home = Path.home().resolve()
+    cur = root.parent
     for _ in range(12):
         cand = cur / ".review-kit" / "profile.json"
         if cand.is_file():
             return cand
-        if (cur / ".git").exists() or cur == home or cur.parent == cur:
+        if cur == home or cur.parent == cur:
             break
         cur = cur.parent
+    return None
+
+
+def _find_profile_by_id(profile_id: str, cwd: Optional[Path]) -> Optional[Tuple[Path, str, bool]]:
+    """Resolve a recorded profile `id` back to a file: (path, resolved_via, untrusted)."""
+    pid = str(profile_id or "").strip()
+    if not pid:
+        return None
+    cwd_prof = _discover_cwd_profile(cwd)
+    if cwd_prof is not None:
+        try:
+            if str(_load_raw_json(cwd_prof).get("id") or "") == pid:
+                return cwd_prof, "cwd-repo-id", not repo_profile_trusted()
+        except Exception:
+            pass
+    for row in list_available_profiles():
+        if row["id"] == pid:
+            return Path(row["path"]), f"{row['scope']}-id", False
     return None
 
 
@@ -459,8 +579,18 @@ def resolve_profile(
             prof = _load_profile_file(named)
             prof["_meta"]["resolved_via"] = "explicit-name"
             return prof
+        # A `profile_id` recorded in a prior stage output (slice.json, receipt) is not a file name:
+        # resolve it back to the profile it came from (repo profile under the same trust rules).
+        by_id = _find_profile_by_id(explicit, cwd)
+        if by_id is not None:
+            id_path, via, id_untrusted = by_id
+            prof = _load_profile_file(id_path, untrusted=id_untrusted)
+            prof["_meta"]["resolved_via"] = via
+            _announce_untrusted(prof)
+            return prof
         raise FileNotFoundError(
-            f"profile {explicit!r} not found (checked path, {get_user_profiles_dir()}, and {BUILTIN_PROFILES_DIR})"
+            f"profile {explicit!r} not found (checked path, profile id, {get_user_profiles_dir()}, and {BUILTIN_PROFILES_DIR}). "
+            "If it is a repo profile (<repo>/.review-kit/profile.json), run from inside that repo or pass --profile <path>"
         )
 
     # Level 2: $REVIEW_KIT_PROFILE
@@ -473,9 +603,19 @@ def resolve_profile(
     # Level 3: <git-root>/.review-kit/profile.json
     cwd_prof = _discover_cwd_profile(cwd)
     if cwd_prof is not None:
-        prof = _load_profile_file(cwd_prof)
+        prof = _load_profile_file(cwd_prof, untrusted=not repo_profile_trusted())
         prof["_meta"]["resolved_via"] = "cwd-repo"
+        _announce_untrusted(prof)
         return prof
+
+    outer_warning = ""
+    outer = _find_ignored_outer_profile(cwd)
+    if outer is not None:
+        outer_warning = (
+            f"profile {outer} is above the git root and is not used automatically; "
+            "pass --profile <path> (or set REVIEW_KIT_PROFILE) to use it"
+        )
+        warn_once(outer_warning)
 
     # Level 4: Auto-match by PR owner/repo
     pairs = _extract_owner_repo_pairs(pr_refs)
@@ -483,12 +623,16 @@ def resolve_profile(
     if matched is not None:
         prof = _load_profile_file(matched)
         prof["_meta"]["resolved_via"] = "auto-pr-match"
+        if outer_warning:
+            prof["_meta"]["warnings"].append(outer_warning)
         return prof
 
     # Level 5: Zero-Config Default Profile
     default_path = BUILTIN_PROFILES_DIR / "default" / "profile.json"
     prof = _load_profile_file(default_path)
     prof["_meta"]["resolved_via"] = "default-zero-config"
+    if outer_warning:
+        prof["_meta"]["warnings"].append(outer_warning)
     if pairs and not prof.get("owner"):
         prof["owner"] = pairs[0][0]
     return prof
@@ -686,7 +830,9 @@ def get_downstream_repos(
 
 VALID_RULE_MODES = {"forbid", "require_in_file", "import_boundary", "naming"}
 
-_REDOS_PATTERNS = (
+# Legacy textual heuristics. Rules 1-2 are only used when the regex parser is unavailable; the
+# structural check below is exact about nested quantifiers and avoids their false positives.
+_REDOS_TEXT_NESTED = (
     (
         re.compile(r"\((?:\?:)?[^()\\]*(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
         "nested unbounded quantifier (catastrophic backtracking risk)",
@@ -695,6 +841,8 @@ _REDOS_PATTERNS = (
         re.compile(r"\((?:\?:)?(?:\\[wdsWD]|[.\[])(?:[^()]*?)(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
         "nested character-class quantifier (catastrophic backtracking risk)",
     ),
+)
+_REDOS_PATTERNS = (
     (
         re.compile(r"(?:\.\*){2,}|(?:\.\+){2,}"),
         "adjacent wildcard quantifiers (.*.* or .+.+)",
@@ -706,15 +854,126 @@ _REDOS_PATTERNS = (
 )
 
 
+def _regex_parser():
+    """Return `(parser_module, constants_module)` for the stdlib regex parser, or None."""
+    try:
+        import re._constants as consts  # type: ignore[import-not-found]
+        import re._parser as parser  # type: ignore[import-not-found]
+
+        return parser, consts
+    except ImportError:
+        pass
+    try:  # Python < 3.11
+        import sre_constants as consts  # type: ignore[no-redef]
+        import sre_parse as parser  # type: ignore[no-redef]
+
+        return parser, consts
+    except ImportError:
+        return None
+
+
+def _structural_redos(pattern: str) -> Optional[str]:
+    """Detect `(X+Y?)+`-style ambiguity from the parsed regex tree.
+
+    An unbounded repeat whose body both *starts* and *ends* with an unbounded repeat (ignoring
+    optional parts in between/after) can split the same input many ways, which is the
+    catastrophic-backtracking shape (`(a+)+`, `(\\w+\\s?)+$`, `(x+x?)+y`). A body that ends in a
+    mandatory delimiter, such as `(\\w+,)+` or `(?:_[a-z]+)*`, is unambiguous and allowed.
+    """
+    mods = _regex_parser()
+    if mods is None:
+        return None
+    parser, consts = mods
+    try:
+        tree = parser.parse(pattern)
+    except Exception:
+        return None
+    big = 1 << 16
+    repeats = {consts.MAX_REPEAT, consts.MIN_REPEAT}
+    for name in ("POSSESSIVE_REPEAT",):
+        if hasattr(consts, name):
+            repeats.add(getattr(consts, name))
+    atomic = getattr(consts, "ATOMIC_GROUP", None)
+
+    def min_width(items) -> int:
+        try:
+            return parser.SubPattern(tree.state, list(items)).getwidth()[0]
+        except Exception:
+            return 1
+
+    def edge_open(sub, from_end: bool) -> bool:
+        seq = list(sub.data)
+        if from_end:
+            seq.reverse()
+        for op, av in seq:
+            if op in repeats:
+                _lo, hi, body = av
+                if hi >= big:
+                    return True
+                if min_width([(op, av)]) == 0:
+                    continue
+                return False
+            if op == consts.SUBPATTERN:
+                inner = av[-1]
+                if edge_open(inner, from_end):
+                    return True
+                if min_width(inner.data) == 0:
+                    continue
+                return False
+            if op == consts.BRANCH:
+                branches = av[1]
+                if any(edge_open(b, from_end) for b in branches):
+                    return True
+                if min(min_width(b.data) for b in branches) == 0:
+                    continue
+                return False
+            if atomic is not None and op == atomic:
+                return False
+            if min_width([(op, av)]) == 0:
+                continue
+            return False
+        return False
+
+    def walk(sub) -> Optional[str]:
+        for op, av in sub.data:
+            if op in repeats:
+                _lo, hi, body = av
+                if hi >= big and edge_open(body, False) and edge_open(body, True):
+                    return "nested unbounded quantifier (catastrophic backtracking risk)"
+                found = walk(body)
+                if found:
+                    return found
+            elif op == consts.SUBPATTERN:
+                found = walk(av[-1])
+                if found:
+                    return found
+            elif op == consts.BRANCH:
+                for b in av[1]:
+                    found = walk(b)
+                    if found:
+                        return found
+            elif op in (consts.ASSERT, consts.ASSERT_NOT):
+                found = walk(av[1])
+                if found:
+                    return found
+        return None
+
+    return walk(tree)
+
+
 def check_regex_safety(pattern: str) -> Optional[str]:
-    """Lightweight deterministic ReDoS guard for user/AI-supplied regex rules.
+    """Deterministic ReDoS guard for user/AI-supplied regex rules.
 
     Returns an actionable error message if the pattern looks unsafe, or None if safe.
     """
     s = str(pattern or "")
     if len(s) > 500:
         return f"regex length {len(s)} exceeds safe cap (500 chars)"
-    for rx, reason in _REDOS_PATTERNS:
+    structural = _structural_redos(s)
+    if structural:
+        return structural
+    rules = _REDOS_PATTERNS if _regex_parser() is not None else _REDOS_TEXT_NESTED + _REDOS_PATTERNS
+    for rx, reason in rules:
         if rx.search(s):
             return reason
     return None
@@ -812,6 +1071,26 @@ def validate_profile(profile: Dict[str, Any]) -> List[str]:
     dr_global = profile.get("disabled_rules")
     if dr_global is not None and not isinstance(dr_global, list):
         errors.append("disabled_rules must be a list of rule ID strings")
+
+    for list_key in ("custom_probes", "generated_patterns", "generated_patterns_append", "stacks", "disabled_rules"):
+        lv = profile.get(list_key)
+        if lv is None:
+            continue
+        if not isinstance(lv, list):
+            if list_key != "disabled_rules":
+                errors.append(f"{list_key} must be a list of strings (got {type(lv).__name__})")
+        elif not all(isinstance(x, str) and x.strip() for x in lv):
+            errors.append(f"{list_key} must contain only non-empty strings")
+    for gp in profile.get("generated_patterns") or []:
+        if isinstance(gp, str):
+            try:
+                re.compile(gp)
+            except re.error as exc:
+                errors.append(f"generated_patterns entry {gp!r} is not a valid regex: {exc}")
+    for obj_key in ("ssot", "trackers", "signals", "stacks_config", "quality_thresholds", "protected_suppression"):
+        ov = profile.get(obj_key)
+        if ov is not None and not isinstance(ov, dict):
+            errors.append(f"{obj_key} must be an object (got {type(ov).__name__})")
 
     sec_cfg = profile.get("security")
     if sec_cfg is not None:

@@ -162,7 +162,7 @@ class ReleaseAndAuditV33Tests(unittest.TestCase):
             bad_json = Path(td) / "broken.json"
             bad_json.write_text("{not valid json", encoding="utf-8")
             rc = cli.main(["profile", "apply-draft", str(bad_json)])
-            self.assertEqual(rc, 1)
+            self.assertEqual(rc, 2)  # tool/input error, distinct from a gate failure (1)
 
     def test_installer_unlink_removes_outdated_manifest(self) -> None:
         with tempfile.TemporaryDirectory() as td:
