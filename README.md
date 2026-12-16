@@ -60,7 +60,7 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 Review Kit requires only **Python 3.9+ standard library** (zero `pip` runtime dependencies).
 
 ```sh
-git clone https://github.com/<your-org>/review-kit.git ~/Documents/review-kit
+git clone https://github.com/nv-minh/review-kit.git ~/Documents/review-kit
 cd ~/Documents/review-kit
 
 # Preview symlinks for CLI (~/.local/bin/rk), Claude Code, and Antigravity Plugin

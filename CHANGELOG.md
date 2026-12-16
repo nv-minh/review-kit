@@ -3,6 +3,23 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.1] - 2026-12-16
+
+### Added
+- **Live-PR-Hardened CI/CD & Supply-Chain Security Rules (`packs/stacks/security.py`, `packs/stacks/infra.py`, `core/cwe_catalog.py`):**
+  - Added `SEC-GHA-INPUT-INJECTION` (`HIGH`, `CWE-78`) for `${{ inputs.* }}` interpolated directly into `run:` shell commands.
+  - Added `SEC-UNVERIFIED-BINARY-DL` (`HIGH`, `CWE-494`) for `curl|wget ... | sh` and `curl|wget -o/-O ... + chmod +x` without SHA-256/signature verification across workflows, composite actions, Dockerfiles, and shell scripts.
+  - Added `SEC-GHA-SECRETS-INHERIT` (`MEDIUM`, `CWE-250`) for `secrets: inherit` in reusable workflow calls.
+  - Added `SEC-GHA-UNPINNED-ACTION` (`MEDIUM`, `CWE-829`) consolidating unpinned third-party / mutable-branch GitHub Actions (1 finding per file; excludes `actions/*` & `github/*` major tags to avoid alert fatigue).
+  - Expanded `INFRA-GHA-INJECTION` (`BLOCKER`, `CWE-78`) to cover `${{ github.head_ref }}`, `${{ github.base_ref }}`, and `${{ github.event.inputs.* }}`, and enriched all `INFRA-*` security findings with explicit CWE/OWASP/Exploit Scenario metadata.
+- **Golden Eval & Tests:** Added `evals/core-cases/case-16-security-gha-cicd-hardening.json` and 4 new unit tests in `tests/test_v34_security_engine.py` (**40 total unit tests, 21 strict in-repo golden evals**).
+
+### Fixed & Optimized
+- **L2 Layer Classification Blind Spot (`profiles/default/profile.json`):** Promoted `.github/actions/`, `.github/dependabot.yml`, and production `registry|config|policy|rbac|security/*.{yaml,yml,json,toml}` files into `L2` so composite actions and policy configs are never skipped as `L7` tests/docs.
+- **OSV.dev SCA Privacy & Latency (`core/sca_checker.py`, `core/security_scanner.py`):** Auto-skips private organization modules (`github.com/<profile.owner>/`, `@<profile.owner>/`, `.internal/.local/.corp` hosts, and `security.private_package_prefixes`) before making any external OSV.dev API request, reporting `private_skipped` in `scanner_status`.
+- **LLM Context Token Economy (`core/context_pack.py`):** Compacts 100%-deleted production files (`L3`–`L6` tombstones, `L0`–`L2` bounded 24-line preview), adds explicit `L2_AUTH_REMOVED` security-surface trigger, and extends `TEST_FN_RE` to extract Python `def test_*` and Bats `@test` names into `test_index[]`.
+- **CLI Ergonomics (`core/pipeline_runner.py`):** Added `--pr` alias for `--prs`, `--out` alias for `--out-dir`, and a compact `security:` line in `rk prepare` plain-text output.
+
 ## [3.4.0] - 2026-12-16
 
 ### Added

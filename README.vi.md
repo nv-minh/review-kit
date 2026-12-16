@@ -59,7 +59,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 Chỉ cần **Python 3.9+ chuẩn** (không cài thêm bất kỳ package bên thứ 3 nào).
 
 ```sh
-git clone https://github.com/<your-org>/review-kit.git ~/Documents/review-kit
+git clone https://github.com/nv-minh/review-kit.git ~/Documents/review-kit
 cd ~/Documents/review-kit
 
 # Xem trước các symlink cho CLI (~/.local/bin/rk), Claude Code và Antigravity Plugin
