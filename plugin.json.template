@@ -1,6 +1,6 @@
 {
   "name": "review-kit",
-  "version": "3.3.0",
+  "version": "3.4.0",
   "description": "Portable multi-project Code Review, Layered Hybrid Security, AI Onboarding, Peer-PR Briefing, Business-Accuracy Verification & Monthly Audit Ecosystem (v3.4).",
   "skills": [
     "skills/rk-onboard",

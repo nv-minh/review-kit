@@ -3,6 +3,29 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.4.0] - 2026-12-16
+
+### Added
+- **4-Layer Hybrid Security Architecture (Zero Mandatory External Dependencies, Diff-Scoped, FP=0):**
+  - **Layer 1 — Always-Active Built-in Diff Security Engine (`packs/stacks/security.py`, `core/cwe_catalog.py`):**
+    - Expanded `SEC-HARDCODED-SECRET` (11+ live provider patterns & PEM keys) plus `SEC-CONN-STRING` (DB/broker URIs with non-local passwords) and `SEC-HIGH-ENTROPY-SECRET` (Shannon entropy `>= 4.3` scoped strictly to credential-named variables with placeholder/UUID/hex exclusions).
+    - Supply-chain & CI anti-tampering: `SEC-TROJAN-SOURCE` (Unicode Bidi control chars / CWE-1007), `SEC-GHA-PWN-REQUEST` (`pull_request_target` + untrusted PR head checkout), `SEC-GHA-WRITE-ALL` (`permissions: write-all`), `SEC-SUPPLY-CHAIN-HOOK` (suspicious `package.json` install lifecycle scripts), and `SEC-LOCKFILE-TAMPER` (inspects L8 lockfile diffs captured by `diff_slicer.py` for plaintext `http://`, raw-IP, or untrusted registry URLs without un-collapsing lockfiles into LLM diffs).
+    - OWASP/CWE sinks across Go/TS/Python/AI: `SEC-TLS-VERIFY-DISABLED`, `SEC-WEAK-CRYPTO` (JWT `alg:none`/no-verify, MD5/SHA1 in tight auth context, Go `math/rand` for secrets), `SEC-CORS-WILDCARD-CREDS`, `SEC-CMD-INJECTION`, `SEC-SSRF-RISK` (cloud metadata IP + request-controlled URL), `SEC-PATH-TRAVERSAL`, `SEC-XXE-UNSAFE`, `SEC-PII-IN-LOGS`, and `SEC-LLM-PROMPT-INJECTION` (`OWASP LLM01:2025`).
+    - Canonical CWE + OWASP Top 10 + GitHub `security-severity` catalog (`core/cwe_catalog.py`) auto-enriching all `SECURITY` findings.
+  - **Layer 2 — Diff-Scoped SCA, Optional External Scanner Adapters & Universal SARIF 2.1.0 Ingestion (`core/sca_checker.py`, `core/security_scanner.py`, `rk security`):**
+    - Zero-install diff-scoped Dependency SCA parsing newly added/bumped packages in `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `go.sum`, `requirements*.txt`, and `pyproject.toml`, querying Google OSV.dev `POST /v1/querybatch` via stdlib `urllib` (privacy-safe package+version only, 24h local cache, clean `--offline` bypass) to emit `SEC-DEP-VULN`.
+    - Optional read-only, diff-scoped adapters for `semgrep`, `gitleaks`, `osv-scanner`, `trivy`, `gosec`, `bandit`, and `zizmor` (auto-detected via `rk doctor`, skipped cleanly when absent).
+    - Universal SARIF 2.1.0 ingester (`rk security --sarif <file>` / `rk prepare --sarif <file>`) filtering external CI scanner outputs (CodeQL, Snyk, Semgrep, Trivy, Checkmarx) strictly to PR changed hunks with cross-scanner CWE deduplication & corroboration (`corroborated_by[]`).
+    - Runs concurrently inside `rk prepare`'s 4-way Stage 0 parallel pool (`investigate` + `probe` + `quality` + `security`).
+  - **Layer 3 — Dedicated Security-Surface-Gated LLM Lens (`skills/rk-sec/SKILL.md` — 13th Skill):**
+    - `core/context_pack.py` computes `security_surface` (`score`, `triggers[]`, `scanners_ran[]`) and activates `rk-sec` ONLY when PR touches security surfaces (`L2`, API routes `L5`, DB `L4`, auth/crypto, exec/HTTP/IO, dependency changes, LLM prompts, or deterministic security hits) — 0 extra tokens on pure UI/docs/test PRs.
+    - Applies Anthropic `/security-review` + Trail of Bits Differential Security Review 3-phase methodology (Trust Boundaries/STRIDE → Sibling Baseline Drift → Semantic IDOR/BOLA/BFLA/Mass Assignment/TOCTOU/AI-Security) with mandatory `cwe`, `owasp`, `exploit_scenario`, and Anthropic-style FP exclusions.
+  - **Layer 4 — Exploitability Proof Firewall, Standards SARIF 2.1.0, Cockpit UX & Monthly Security Audit:**
+    - Upgraded `skills/rk-judge/SKILL.md` with Checklist #5 (**Security Exploitability & Sanitizer Proof**) to verify source→sink reachability and middleware/ORM guards across built-in, SAST/SARIF, and `rk-sec` candidates.
+    - Upgraded `core/exporters.py` SARIF 2.1.0 export with GitHub Code Scanning `security-severity` (`0.0–10.0`), `external/cwe/cwe-*`, `security`, and OWASP tags.
+    - Added **Security Layers Coverage Strip**, **CWE/OWASP/Scanner provenance pills**, and **Exploit Scenario** callouts to `assets/cockpit-template.html` (Light & Dark modes), plus monthly **Security Posture & Top CWEs** aggregation in `rk audit`.
+- **Expanded Verification Suite:** 36 unit/integration tests + 20 strict in-repo golden eval cases (`15 core + 5 example`, `TP=67, FP=0, FN=0 | 100% F1`).
+
 ## [3.3.0] - 2026-12-16
 
 ### Added
