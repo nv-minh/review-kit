@@ -45,9 +45,14 @@ AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
 CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 COUNT_ONLY_RE = re.compile(r"^\d+(?:\s*[×xX*]\s*\d+)?$")
 NON_SPEC_HEADING_RE = re.compile(
-    r"(how\s+has\s+this\s+been\s+tested|test\s+results?|test\s+configuration|type\s+of\s+change|checklist|screenshots?|local\s+test|deploy|changelog|revision\s+history|change\s+history|table\s+of\s+contents|related\s+(?:pages|docs|links)|references|更新履歴|変更履歴|関連リンク|目次)",
+    r"(?<![A-Za-z])(?:how\s+has\s+this\s+been\s+tested|test\s+results?|test\s+configuration|type\s+of\s+change|checklist|screenshots?|local\s+test|deploy(?:ment|ments|ing|ed)?|changelog|revision\s+history|change\s+history|table\s+of\s+contents|related\s+(?:pages|docs|links)|references)(?![A-Za-z])"
+    r"|更新履歴|変更履歴|関連リンク|目次",
     re.IGNORECASE,
 )
+PLAIN_AC_LINE_RE = re.compile(r"^[*_]{0,2}(?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*[*_]{0,2}\s*[:.)\-\u2013]\s*\S")
+GWT_START_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?given(?:\*\*)?\s+\S", re.IGNORECASE)
+GWT_STEP_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?(given|when|then|and|but)(?:\*\*)?\s+\S", re.IGNORECASE)
+PR_BODY_MAX_REQS = 20
 METADATA_TABLE_HEADERS = {
     "version", "date", "author", "owner", "status", "link", "links", "url",
     "figma", "jira", "ticket", "pr", "repo", "repository", "reviewer",
@@ -231,6 +236,16 @@ def adf_to_markdown(node: Any) -> str:
                 prefix = f"{idx}. " if ntype == "orderedList" else "- "
                 items.append(prefix + body.replace("\n", " "))
         return "\n".join(items)
+    if ntype == "taskList":
+        items = []
+        for child in content:
+            if not isinstance(child, dict):
+                continue
+            done = str((child.get("attrs") or {}).get("state", "")).upper() == "DONE"
+            body = "".join(adf_to_markdown(c) for c in (child.get("content") or [])).strip()
+            if body:
+                items.append(f"- [{'x' if done else ' '}] " + body.replace("\n", " "))
+        return "\n".join(items)
     if ntype == "listItem":
         return "\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
     if ntype == "codeBlock":
@@ -268,6 +283,7 @@ class SpecAccumulator:
         self.github_issues: List[Dict[str, Any]] = []
         self.google_drive_links: List[Dict[str, Any]] = []
         self.mcp_handoff_queries: List[Dict[str, Any]] = []
+        self.warnings: List[str] = []
         self._req_ids: Set[str] = set()
         self._rule_ids: Set[str] = set()
         self._req_sigs: Set[str] = set()
@@ -293,6 +309,9 @@ class SpecAccumulator:
             if cand not in target_pool:
                 target_pool.add(cand)
                 return cand
+
+    def content_count(self) -> int:
+        return len(self.requirements) + len(self.business_rules) + len(self.field_mappings) + len(self.ui_states)
 
     def mark_content_seen(self, text: str) -> bool:
         """Return True if normalized content was already ingested (prevents PR body double-load)."""
@@ -356,7 +375,12 @@ class SpecAccumulator:
         clean_stmt = re.sub(r"\s+", " ", _unescape_md_text(statement)).strip()
         if not clean_title or not clean_stmt:
             return ""
-        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs)
+        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs, except from the PR body:
+        # the PR author must not be able to flood or crowd out the real spec with self-numbered items)
+        if source_ref.startswith("pr:"):
+            pr_key = source_ref.split("!")[0].split("#")[0]
+            if self._doc_req_counts.get(pr_key, 0) >= PR_BODY_MAX_REQS:
+                return ""
         if not explicit_id:
             if len(self.requirements) >= self.max_total_reqs:
                 return ""
@@ -499,8 +523,10 @@ class SpecAccumulator:
             "transports": rk.detect_transports(),
             "sources": self.sources,
             "unavailable_sources": self.unavailable_sources,
+            "warnings": list(self.warnings),
             "summary": {
                 "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
+                "sources_parsed_empty": sum(1 for s in self.sources if s["status"] == "parsed_empty"),
                 "sources_unavailable": len(self.unavailable_sources),
                 "requirements_count": len(self.requirements),
                 "field_mappings_count": len(self.field_mappings),
@@ -912,6 +938,7 @@ def parse_markdown_text(
     if acc.mark_content_seen(text):
         return
     lines = text.splitlines()
+    content_before = acc.content_count()
     if harvest_jira_keys:
         acc.add_jira_keys(text)
 
@@ -942,6 +969,24 @@ def parse_markdown_text(
         hm = re.match(r"^(#{1,6})\s+(.+)$", stripped)
         if hm:
             cur_heading = _unescape_md_text(hm.group(2).strip())
+            heading_ac = AC_ID_RE.search(cur_heading)
+            if heading_ac and not NON_SPEC_HEADING_RE.search(cur_heading):
+                # Heading-style criterion (`### AC-1: Title` + body lines): the body is the statement
+                detail: List[str] = []
+                j = i + 1
+                while j < len(lines) and len(detail) < 12:
+                    nxt = lines[j].strip()
+                    if re.match(r"^#{1,6}\s", nxt) or nxt.startswith("```") or nxt.startswith("~~~"):
+                        break
+                    if nxt:
+                        detail.append(re.sub(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)", "", nxt))
+                    j += 1
+                acc.add_requirement(
+                    title=cur_heading[:120],
+                    statement=cur_heading + (": " + " ".join(detail) if detail else ""),
+                    explicit_id=heading_ac.group(1),
+                    source_ref=f"{source_prefix}#L{i + 1}",
+                )
             i += 1
             continue
 
@@ -966,10 +1011,34 @@ def parse_markdown_text(
                 )
             continue
 
+        # Given/When/Then scenarios (Gherkin-style acceptance criteria)
+        if not skip_section and GWT_START_RE.match(stripped):
+            steps = [re.sub(r"^(?:[-*+]\s+)?", "", stripped)]
+            j = i + 1
+            while j < len(lines) and GWT_STEP_RE.match(lines[j].strip()) and len(steps) < 12:
+                steps.append(re.sub(r"^(?:[-*+]\s+)?", "", lines[j].strip()))
+                j += 1
+            if any(re.match(r"(?:\*\*)?(?:when|then)\b", st, re.IGNORECASE) for st in steps):
+                prev_line = lines[i - 1].strip() if i > 0 else ""
+                scen = re.sub(r"^[*_]*scenario[^:]*:\s*", "", prev_line, flags=re.IGNORECASE).strip("*_ ") if re.match(r"^[*_]*scenario", prev_line, re.IGNORECASE) else ""
+                statement = " ".join(steps)
+                acc.add_requirement(
+                    title=("Scenario: " + (scen or steps[0]))[:120],
+                    statement=(f"[{cur_heading}] {statement}" if cur_heading else statement),
+                    source_ref=f"{source_prefix}#L{i + 1}",
+                )
+                i = j
+                continue
+
         # Checklist items or bullets with AC/REQ IDs or under AC/Requirements headings
         bm = re.match(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)(.+)$", stripped)
+        if bm is None and PLAIN_AC_LINE_RE.match(stripped):
+            bm = re.match(r"^()(.+)$", stripped)  # plain `AC-1: ...` line (no bullet marker)
+            body_text = stripped
+        else:
+            body_text = bm.group(1).strip() if bm else ""
         if bm and not skip_section:
-            body = _unescape_md_text(bm.group(1).strip())
+            body = _unescape_md_text(body_text)
             if _meaningful_len(body) < 12 and not AC_ID_RE.search(body):
                 i += 1
                 continue
@@ -1011,7 +1080,18 @@ def parse_markdown_text(
                     )
         i += 1
 
-    acc.add_source(src_type, title, ref, status="parsed", note=f"{len(lines)} line(s)")
+    if acc.content_count() == content_before:
+        acc.add_source(
+            src_type, title, ref, status="parsed_empty",
+            note=f"{len(lines)} line(s), 0 requirements/rules extracted",
+        )
+        if src_type != "pr_body":
+            acc.warnings.append(
+                f"source `{title}` ({src_type}) parsed_empty: 0 requirements extracted - "
+                "check the document format or ingest it explicitly"
+            )
+    else:
+        acc.add_source(src_type, title, ref, status="parsed", note=f"{len(lines)} line(s)")
 
 
 def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
@@ -1216,6 +1296,46 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     return True
 
 
+def _storage_html_to_markdown(markup: str) -> str:
+    """Convert Confluence storage-format / HTML into the Markdown subset `parse_markdown_text` understands."""
+    import html as html_lib
+
+    t = re.sub(r"(?is)<ac:structured-macro[^>]*ac:name=\"code\".*?</ac:structured-macro>", "\n", markup)
+
+    def _task(m: "re.Match[str]") -> str:
+        done = m.group(1).strip().lower() == "complete"
+        return f"\n- [{'x' if done else ' '}] {m.group(2).strip()}\n"
+
+    t = re.sub(
+        r"(?is)<ac:task>.*?<ac:task-status>(.*?)</ac:task-status>.*?<ac:task-body>(.*?)</ac:task-body>.*?</ac:task>",
+        _task,
+        t,
+    )
+
+    def _table(m: "re.Match[str]") -> str:
+        rows = []
+        for ridx, row in enumerate(re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", m.group(0))):
+            cells = [
+                re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", c)).strip().replace("|", "/")
+                for c in re.findall(r"(?is)<t[hd][^>]*>(.*?)</t[hd]>", row)
+            ]
+            if not cells:
+                continue
+            rows.append("| " + " | ".join(cells) + " |")
+            if ridx == 0:
+                rows.append("|" + "|".join(["---"] * len(cells)) + "|")
+        return "\n" + "\n".join(rows) + "\n"
+
+    t = re.sub(r"(?is)<table[^>]*>.*?</table>", _table, t)
+    t = re.sub(r"(?is)<h([1-6])[^>]*>(.*?)</h\1>", lambda m: f"\n{'#' * int(m.group(1))} {re.sub(r'<[^>]+>', '', m.group(2)).strip()}\n", t)
+    t = re.sub(r"(?i)<li[^>]*>", "\n- ", t)
+    t = re.sub(r"(?i)</p>|<br\s*/?>|</div>|</ul>|</ol>|</li>", "\n", t)
+    t = re.sub(r"(?s)<[^>]+>", "", t)
+    t = html_lib.unescape(t)
+    t = re.sub(r"[ \t]+\n", "\n", t)
+    return re.sub(r"\n{3,}", "\n\n", t).strip()
+
+
 def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_name: str) -> bool:
     """Ingest a Confluence page from twg CLI, Atlassian MCP, or REST JSON."""
     pid = str(page.get("pageId") or page.get("id") or "").strip()
@@ -1232,6 +1352,8 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
                 or body.get("value")
                 or json.dumps(body, ensure_ascii=False)
             )
+    if isinstance(body, str) and re.search(r"<(?:h[1-6]|p|li|ul|ol|table|ac:)\b", body, re.IGNORECASE):
+        body = _storage_html_to_markdown(body)
     parse_markdown_text(
         acc,
         f"# {title}\n\n{body or ''}",

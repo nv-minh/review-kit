@@ -30,7 +30,7 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -208,6 +208,67 @@ MERGE_HYGIENE_RULES = {
 }
 
 
+def normalize_finding_path(path: Any, *, known: Iterable[str] = ()) -> str:
+    """Normalize a finding path against the PR file set.
+
+    Drops leading `./` prefixes (never a character set, so `.github/...` and `.env` survive) and a
+    `a/` / `b/` git prefix only when the remainder is a file actually present in the diff.
+    """
+    known_set = known if isinstance(known, (set, frozenset)) else set(known)
+    p = rk.normalize_repo_path(path)
+    if p in known_set:
+        return p
+    for pref in ("a/", "b/"):
+        if p.startswith(pref) and p[len(pref):] in known_set:
+            return p[len(pref):]
+    return p
+
+
+def _llm_rule_id(finding: Dict[str, Any]) -> str:
+    """Stable synthetic rule id for LLM findings that carry none (never the per-run finding id)."""
+    slug = re.sub(r"[^A-Za-z0-9]+", "-", str(finding.get("pass_name") or "")).strip("-").upper()
+    return f"LLM-{slug}" if slug else str(finding.get("id") or "RULE")
+
+
+def _tour_patch_key(patch: Any) -> str:
+    """Reading-tour patches are keyed by `stop_id` (canonical); legacy payloads used `id`."""
+    if not isinstance(patch, dict):
+        return ""
+    return str(patch.get("stop_id") or patch.get("id") or "").strip()
+
+
+def _as_str_list(value: Any) -> List[str]:
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(x) for x in value if x not in (None, "")]
+    return [str(value)]
+
+
+def _snippet_matches_diff(snippet: str, hunks: Sequence[Dict[str, Any]]) -> bool:
+    """True when at least half of the snippet's code lines occur in the file's diff (Gate 5 content check)."""
+    known: Set[str] = set()
+    for h in hunks:
+        for raw in (h.get("raw_lines") or [])[1:]:
+            body = raw[1:] if raw[:1] in ("+", "-", " ") else raw
+            if body.strip():
+                known.add(body.strip())
+    if not known:
+        return True
+    total = matched = 0
+    for ln in str(snippet).splitlines():
+        s = ln.strip()
+        if not s or s.startswith("@@"):
+            continue
+        total += 1
+        forms = {s}
+        if ln[:1] in ("+", "-", " "):
+            forms.add(ln[1:].strip())
+        if forms & known:
+            matched += 1
+    return total == 0 or matched * 2 >= total
+
+
 def _build_hunks_index(slice_data: Dict[str, Any]) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
     out: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
     for f in slice_data.get("logic_files", []):
@@ -344,7 +405,10 @@ def compute_scorecards(
     # --- 2. Business Accuracy Scorecard ---
     biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
     sources = list((spec_data or {}).get("sources", []))
-    parsed_sources = [s for s in sources if s.get("status") == "parsed"]
+    # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
+    parsed_sources = [
+        s for s in sources if s.get("status") == "parsed" and str(s.get("type") or "") != "pr_body"
+    ]
     has_spec_basis = bool(
         parsed_sources
         or spec_coverage
@@ -426,48 +490,65 @@ def compute_scorecards(
                 denom = max(1, len(spec_coverage) - scope_creep)
                 coverage_ratio = (matched + 0.5 * partial + 0.7 * untested) / denom
                 base_score = int(round(coverage_ratio * 100))
+            elif biz_findings or tt_drifts or fm_drifts:
+                base_score = 100  # nothing was matched against a spec; only the findings below can lower it
             else:
-                base_score = 100
+                base_score = None
 
-            biz_penalty = (
-                drift * 18
-                + missing * 22
-                + scope_creep * 8
-                + tt_drifts * 10
-                + fm_drifts * 10
-                + sum(sev_weights.get(f["severity"], 0) // 2 for f in biz_findings)
-            )
-            biz_score = max(0, min(100, min(base_score, 100 - biz_penalty)))
-            biz_max_grade = "A"
-            if any(f["severity"] == "BLOCKER" for f in biz_findings) or missing > 0:
-                biz_max_grade = "D"
-            elif any(f["severity"] == "CRITICAL" for f in biz_findings) or drift > 0:
-                biz_max_grade = "C"
-            biz_grade = _letter_grade(biz_score, max_grade=biz_max_grade)
-            biz_status = (
-                "FAIL"
-                if biz_grade in ("D", "F")
-                else ("WARN" if (drift or missing or partial or scope_creep or biz_findings) else "PASS")
-            )
-            biz_summary = (
-                f"Grade {biz_grade} ({biz_score}/100) · {matched}/{total_reqs} REQ khớp"
-                + (f" · {drift} DRIFT" if drift else "")
-                + (f" · {missing} MISSING" if missing else "")
-                + (f" · {scope_creep} scope creep" if scope_creep else "")
-            )
-            biz_card = {
-                "grade": biz_grade,
-                "score": biz_score,
-                "status": biz_status,
-                "summary": biz_summary,
-                "spec_sources_count": len(parsed_sources),
-                "total_reqs": total_reqs,
-                "matched_reqs": matched,
-                "drift_reqs": drift,
-                "missing_reqs": missing,
-                "partial_reqs": partial,
-                "scope_creep_count": scope_creep,
-            }
+            if base_score is None:
+                biz_card = {
+                    "grade": "N/A",
+                    "score": None,
+                    "status": "NO_SPEC",
+                    "summary": "Không có spec độc lập hoặc dòng đối chiếu nào được đánh giá (mô tả PR không tính là spec) - chạy `rk spec` / `rk-biz`.",
+                    "spec_sources_count": len(parsed_sources),
+                    "total_reqs": total_reqs,
+                    "matched_reqs": 0,
+                    "drift_reqs": 0,
+                    "missing_reqs": 0,
+                    "partial_reqs": 0,
+                    "scope_creep_count": 0,
+                }
+            else:
+                biz_penalty = (
+                    drift * 18
+                    + missing * 22
+                    + scope_creep * 8
+                    + tt_drifts * 10
+                    + fm_drifts * 10
+                    + sum(sev_weights.get(f["severity"], 0) // 2 for f in biz_findings)
+                )
+                biz_score = max(0, min(100, min(base_score, 100 - biz_penalty)))
+                biz_max_grade = "A"
+                if any(f["severity"] == "BLOCKER" for f in biz_findings) or missing > 0:
+                    biz_max_grade = "D"
+                elif any(f["severity"] == "CRITICAL" for f in biz_findings) or drift > 0:
+                    biz_max_grade = "C"
+                biz_grade = _letter_grade(biz_score, max_grade=biz_max_grade)
+                biz_status = (
+                    "FAIL"
+                    if biz_grade in ("D", "F")
+                    else ("WARN" if (drift or missing or partial or scope_creep or biz_findings) else "PASS")
+                )
+                biz_summary = (
+                    f"Grade {biz_grade} ({biz_score}/100) · {matched}/{total_reqs} REQ khớp"
+                    + (f" · {drift} DRIFT" if drift else "")
+                    + (f" · {missing} MISSING" if missing else "")
+                    + (f" · {scope_creep} scope creep" if scope_creep else "")
+                )
+                biz_card = {
+                    "grade": biz_grade,
+                    "score": biz_score,
+                    "status": biz_status,
+                    "summary": biz_summary,
+                    "spec_sources_count": len(parsed_sources),
+                    "total_reqs": total_reqs,
+                    "matched_reqs": matched,
+                    "drift_reqs": drift,
+                    "missing_reqs": missing,
+                    "partial_reqs": partial,
+                    "scope_creep_count": scope_creep,
+                }
 
     return {
         "code_quality": {
@@ -711,10 +792,76 @@ def build_baseline_ticket_brief(
     }
 
 
+def _brief_text(value: Any) -> str:
+    if isinstance(value, dict):
+        for k in ("id", "name", "title", "key", "label", "screen"):
+            if value.get(k):
+                return str(value[k])
+        return ""
+    return "" if value is None else str(value)
+
+
+def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
+    """Coerce the loosely-typed shapes an LLM may emit (validator-passing) into the shapes the renderer expects."""
+    nb = dict(llm_brief)
+    epic = nb.get("epic")
+    if isinstance(epic, str):
+        nb["epic"] = {"key": epic.strip()} if epic.strip() else None
+    elif epic is not None and not isinstance(epic, dict):
+        nb["epic"] = None
+    screens = nb.get("screens")
+    if isinstance(screens, (str, dict)):
+        screens = [screens]
+    if isinstance(screens, list):
+        nb["screens"] = [t for t in (_brief_text(x) for x in screens) if t]
+    elif "screens" in nb:
+        nb["screens"] = []
+    if isinstance(nb.get("biz_summary"), dict):
+        bz = dict(nb["biz_summary"])
+        for k in ("user_flow", "in_scope", "out_of_scope", "key_business_rules", "ui_figma_highlights"):
+            if k in bz and isinstance(bz[k], (str, dict)):
+                bz[k] = [bz[k]]
+            elif k in bz and not isinstance(bz[k], list):
+                bz[k] = []
+        for k in ("user_flow", "in_scope", "out_of_scope"):
+            if isinstance(bz.get(k), list):
+                bz[k] = [_brief_text(x) for x in bz[k] if _brief_text(x)]
+        nb["biz_summary"] = bz
+    if isinstance(nb.get("tech_summary"), dict):
+        ts = dict(nb["tech_summary"])
+        for k in ("data_flow", "key_surfaces"):
+            if k in ts and not isinstance(ts[k], list):
+                ts[k] = [ts[k]] if isinstance(ts[k], dict) else []
+            if isinstance(ts.get(k), list):
+                ts[k] = [x for x in ts[k] if isinstance(x, dict)]
+        aid = ts.get("author_intent_vs_diff")
+        if isinstance(aid, dict) and "risk_callouts" in aid and not isinstance(aid["risk_callouts"], list):
+            aid = dict(aid)
+            aid["risk_callouts"] = [str(aid["risk_callouts"])] if aid["risk_callouts"] else []
+            ts["author_intent_vs_diff"] = aid
+        nb["tech_summary"] = ts
+    rq = nb.get("reviewer_questions")
+    if isinstance(rq, (str, dict)):
+        rq = [rq]
+    if isinstance(rq, list):
+        nb["reviewer_questions"] = [
+            x if isinstance(x, dict) else {"priority": "MEDIUM", "topic": str(x), "question_vi": ""}
+            for x in rq
+            if x not in (None, "")
+        ]
+    elif "reviewer_questions" in nb:
+        nb["reviewer_questions"] = []
+    lineage = nb.get("context_lineage")
+    if "context_lineage" in nb:
+        nb["context_lineage"] = [x for x in lineage if isinstance(x, dict)] if isinstance(lineage, list) else []
+    return nb
+
+
 def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Overlay LLM-authored `review-kit.brief.v1` onto deterministic baseline while preserving verified lineage."""
     if not isinstance(llm_brief, dict):
         return baseline
+    llm_brief = _normalize_llm_brief(llm_brief)
     merged = dict(baseline)
     for top_k in ("ticket_key", "ticket_title", "ticket_url", "one_liner"):
         if llm_brief.get(top_k):
@@ -803,7 +950,7 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
     ]
     if tb.get("ticket_url"):
         lines.append(f"- **Ticket:** [{tb.get('ticket_key')} — {tb.get('ticket_title')}]({tb['ticket_url']})")
-    if tb.get("epic") and tb["epic"].get("key"):
+    if isinstance(tb.get("epic"), dict) and tb["epic"].get("key"):
         ep = tb["epic"]
         lines.append(f"- **Parent Epic:** {ep.get('key')} — {ep.get('title', '')}" + (f" ({ep['url']})" if ep.get("url") else ""))
     if tb.get("screens"):
@@ -952,27 +1099,79 @@ def verify_and_assemble(
         except Exception:
             rule_metrics_by_id = {}
 
-    # Gather all candidate findings
+    # Gather all candidate findings, tagging provenance. `origin`/`source` are assigned HERE and can never
+    # be supplied by LLM JSON: deterministic scanners are "tool", specialist lenses are "llm".
     raw_candidates: List[Dict[str, Any]] = []
-    for f in probe_data.get("findings", []):
-        raw_candidates.append(dict(f))
-    if quality_data:
-        for f in quality_data.get("findings", []):
-            raw_candidates.append(dict(f))
-    if security_data:
-        for f in security_data.get("findings", []):
-            raw_candidates.append(dict(f))
-    for lo in lens_outputs:
-        for f in lo.get("findings", []):
-            raw_candidates.append(dict(f))
 
-    # Index judge verdicts by finding_id
-    judge_by_id: Dict[str, Dict[str, Any]] = {}
+    def _gather(items: Any, origin: str, source: str) -> None:
+        for item in items or []:
+            if isinstance(item, dict):
+                cand = dict(item)
+                cand["origin"] = origin
+                cand["source"] = source
+                raw_candidates.append(cand)
+
+    _gather(probe_data.get("findings"), "tool", "probe")
+    if quality_data:
+        _gather(quality_data.get("findings"), "tool", "quality")
+    if security_data:
+        _gather(security_data.get("findings"), "tool", "security")
+    for lens_idx, lo in enumerate(lens_outputs):
+        _gather(lo.get("findings"), "llm", str(lo.get("lens") or f"lens-{lens_idx + 1}"))
+
+    # Known diff files per repo, used to normalise path variants (`./x`, `b/x`)
+    known_files_by_repo: Dict[str, Set[str]] = defaultdict(set)
+    for repo_name, file_name in list(added_lines_map) + list(all_gen) + list(suspect_gen):
+        known_files_by_repo[str(repo_name)].add(str(file_name))
+
+    for cand in raw_candidates:
+        cand["repo"] = str(cand.get("repo") or "")
+        cand["file"] = normalize_finding_path(cand.get("file"), known=known_files_by_repo.get(cand["repo"], set()))
+        cand["line"] = rk.coerce_line(cand.get("line"))
+        cand["req_ids"] = _as_str_list(cand.get("req_ids"))
+        if str(cand.get("severity") or "").upper() in rk.SEVERITY_ORDER:
+            cand["severity"] = str(cand["severity"]).upper()
+        else:
+            cand["severity"] = "MEDIUM"
+        if cand.get("evidence_tier") not in rk.EVIDENCE_TIERS:
+            cand["evidence_tier"] = "T3"
+        if "confidence" in cand:
+            try:
+                cand["confidence"] = max(0, min(100, int(float(cand["confidence"]))))
+            except (TypeError, ValueError):
+                del cand["confidence"]
+
+    # Index judge verdicts. Bare ids only apply when exactly one candidate carries that id; verdicts may
+    # also be namespaced (`<lens>:<id>` or an explicit `lens`/`source` field) so that two lenses that both
+    # emit `F-01` can never cross-delete each other.
+    id_counts: Dict[str, int] = defaultdict(int)
+    for cand in raw_candidates:
+        id_counts[str(cand.get("id", "")).strip()] += 1
+    judge_bare: Dict[str, Dict[str, Any]] = {}
+    judge_scoped: Dict[str, Dict[str, Any]] = {}
     if judge_data:
         for v in judge_data.get("verdicts", []):
+            if not isinstance(v, dict):
+                continue
             fid = str(v.get("finding_id", "")).strip()
-            if fid:
-                judge_by_id[fid] = v
+            if not fid:
+                continue
+            scope = str(v.get("lens") or v.get("source") or "").strip().lower()
+            if scope:
+                judge_scoped[f"{scope}:{fid}".lower()] = v
+            elif ":" in fid:
+                judge_scoped[fid.lower()] = v
+            else:
+                judge_bare[fid] = v
+
+    def find_verdict(cand: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        fid = str(cand.get("id", "")).strip()
+        scoped = judge_scoped.get(f"{cand.get('source') or ''}:{fid}".lower())
+        if scoped is not None:
+            return scoped
+        if fid in judge_bare and id_counts.get(fid, 0) == 1:
+            return judge_bare[fid]
+        return None
 
     suppressed: List[Dict[str, Any]] = []
     surviving: List[Dict[str, Any]] = []
@@ -995,10 +1194,10 @@ def verify_and_assemble(
 
     for f in raw_candidates:
         f["category"] = rk.infer_finding_category(f)
-        f.setdefault("rule_id", f.get("id", "RULE"))
+        if not str(f.get("rule_id") or "").strip():
+            f["rule_id"] = _llm_rule_id(f)
         if f["category"] == "SECURITY":
             cwe_cat.enrich_security_finding(f)
-        f.setdefault("req_ids", [])
         f.setdefault("confidence", 85 if f.get("evidence_tier") in ("T4", "T5") else 75)
         f.setdefault(
             "verification_status",
@@ -1007,16 +1206,30 @@ def verify_and_assemble(
         key = (f.get("repo", ""), f.get("file", ""))
         rid = str(f.get("rule_id", ""))
         is_lockfile_sec = key in lockfile_keys and f["category"] == "SECURITY"
+        # Only deterministic (tool-origin) findings may claim to live outside the diff; the flags an LLM
+        # lens can write into its JSON (`external_file`, `REV-PLATFORM*`, `pass_name`) are not trusted.
         is_external = (
-            bool(f.get("external_file"))
-            or rid.startswith("REV-PLATFORM")
-            or f.get("pass_name") == "Cross-repo platform impact"
-            or f.get("file") in ("go.mod", "(cross-repo)", "(slice)")
-            or is_lockfile_sec
+            is_lockfile_sec
+            or f.get("file") in ("(cross-repo)", "(slice)")
+            or (
+                f["origin"] == "tool"
+                and (
+                    bool(f.get("external_file"))
+                    or rid.startswith("REV-PLATFORM")
+                    or f.get("pass_name") == "Cross-repo platform impact"
+                    or f.get("file") == "go.mod"
+                )
+            )
         )
 
         # Gate 2: Generated file / Linter-owned exclusion (allow SECURITY supply-chain/SCA hits on L8 lockfiles)
-        if key in all_gen and key not in suspect_gen and rid != "REV-GENERATED-EDIT" and not is_lockfile_sec:
+        if (
+            key in all_gen
+            and key not in suspect_gen
+            and rid != "REV-GENERATED-EDIT"
+            and not is_lockfile_sec
+            and f["category"] != "SECURITY"
+        ):
             suppress(f, "generated_or_linter", "Target file is L8 generated code without hand-edit markers.")
             continue
         if (
@@ -1029,7 +1242,7 @@ def verify_and_assemble(
             continue
 
         # Gate 1: Diff & Line Grounding
-        if not is_external and key not in added_lines_map and key not in suspect_gen:
+        if not is_external and key not in added_lines_map and key not in suspect_gen and key not in all_gen:
             # Check if file exists anywhere in slice (e.g. deleted or renamed)
             if not any(x.get("filename") == f.get("file") for x in slice_data.get("logic_files", [])):
                 suppress(f, "hallucinated_path", f"Path `{f.get('repo')}/{f.get('file')}` not present in PR diff.")
@@ -1042,23 +1255,44 @@ def verify_and_assemble(
                 nearest = min(changed_lines, key=lambda x: abs(x - target_ln))
                 if abs(nearest - target_ln) <= 3:
                     f["line"] = nearest
-                elif f["category"] != "BIZ" and f["severity"] not in ("BLOCKER", "CRITICAL"):
-                    # REVIEW.md line rule: untouched adjacent lines capped at LOW
-                    f["severity"] = "LOW"
+                else:
+                    # Evidence that points outside the changed hunks is never PROVEN, whatever the severity.
                     f["verification_status"] = "NEEDS_HUMAN_CHECK"
-                    f["challenge_note"] = (
-                        (f.get("challenge_note", "") + " ").strip()
-                        + f"Downgraded to LOW: line {target_ln} is outside changed hunks."
-                    ).strip()
+                    f["confidence"] = min(int(f.get("confidence", 75)), 64)
+                    if rk.EVIDENCE_RANK.get(str(f.get("evidence_tier")), 0) > rk.EVIDENCE_RANK["T3"]:
+                        f["evidence_tier"] = "T3"
+                    if f["category"] != "BIZ" and f["severity"] not in ("BLOCKER", "CRITICAL"):
+                        # REVIEW.md line rule: untouched adjacent lines capped at LOW
+                        f["severity"] = "LOW"
+                        note = f"Downgraded to LOW: line {target_ln} is outside changed hunks."
+                    else:
+                        note = (
+                            f"Line {target_ln} is outside changed hunks: severity kept, "
+                            "but the evidence is not proven (needs human check)."
+                        )
+                    f["challenge_note"] = ((f.get("challenge_note", "") + " ").strip() + " " + note).strip()
+
+        # Gate 5 (content): an LLM-supplied snippet must actually come from this file's diff
+        if f["origin"] == "llm" and f.get("snippet") and hunks_by_file.get(key):
+            if not _snippet_matches_diff(str(f["snippet"]), hunks_by_file[key]):
+                f["snippet"] = ""
+                f["verification_status"] = "NEEDS_HUMAN_CHECK"
+                f["confidence"] = min(int(f.get("confidence", 75)), 64)
+                f["challenge_note"] = (
+                    (f.get("challenge_note", "") + " ").strip()
+                    + " LLM-supplied snippet did not match the diff; replaced with the actual diff excerpt."
+                ).strip()
 
         # Gate 3: Historical Dismissal Suppression (Tricorder feedback loop)
         if not _is_protected_finding(f, rules):
             fp = rk.compute_finding_fingerprint(f)
-            if by_fp.get(fp, 0) >= dismiss_min:
+            fp_coarse = rk.compute_finding_fingerprint_coarse(f)
+            dismissed_n = by_fp.get(fp, 0) + (by_fp.get(fp_coarse, 0) if fp_coarse != fp else 0)
+            if dismissed_n >= dismiss_min:
                 suppress(
                     f,
                     "dismissed_pattern",
-                    f"Auto-suppressed: fingerprint dismissed {by_fp[fp]} time(s) in feedback/dismissed.jsonl.",
+                    f"Auto-suppressed: fingerprint dismissed {dismissed_n} time(s) in feedback/dismissed.jsonl.",
                 )
                 continue
             matched_bp = next(
@@ -1097,19 +1331,47 @@ def verify_and_assemble(
                         + f"Auto-downgraded to LOW: rule marked noisy ({int(f['rule_health']['dismiss_rate'] * 100)}% dismiss across {f['rule_health']['decided']} decision(s))."
                     ).strip()
 
-        # Gate 4a: Adversarial Judge Verdict
-        jv = judge_by_id.get(str(f.get("id", "")))
+        # Gate 4a: Adversarial Judge Verdict.
+        # Tool-origin (deterministic scanner) and protected findings are LOCKED: the judge may annotate them
+        # and flag them for a human, but can never drop them, change their severity/tier, or raise confidence.
+        jv = find_verdict(f)
         if jv:
             decision = str(jv.get("decision", "KEEP")).upper()
+            locked = f["origin"] == "tool" or _is_protected_finding(f, rules)
             if "confidence" in jv:
-                f["confidence"] = int(jv["confidence"])
+                try:
+                    jconf = max(0, min(100, int(float(jv["confidence"]))))
+                except (TypeError, ValueError):
+                    jconf = int(f["confidence"])
+                if locked:
+                    f["confidence"] = max(drop_conf, min(int(f["confidence"]), jconf))
+                else:
+                    f["confidence"] = jconf
             if jv.get("challenge_note"):
                 f["challenge_note"] = str(jv["challenge_note"])
-            if jv.get("adjusted_severity") in rk.SEVERITY_ORDER:
-                f["severity"] = jv["adjusted_severity"]
-            if jv.get("adjusted_evidence_tier") in rk.EVIDENCE_TIERS:
-                f["evidence_tier"] = jv["adjusted_evidence_tier"]
+            new_sev = jv.get("new_severity") or jv.get("adjusted_severity")
+            if (
+                not locked
+                and new_sev in rk.SEVERITY_ORDER
+                and rk.SEVERITY_RANK[new_sev] >= rk.SEVERITY_RANK.get(f["severity"], 9)
+            ):
+                f["severity"] = new_sev
+            new_tier = jv.get("new_evidence_tier") or jv.get("adjusted_evidence_tier")
+            if (
+                not locked
+                and new_tier in rk.EVIDENCE_TIERS
+                and rk.EVIDENCE_RANK[new_tier] <= rk.EVIDENCE_RANK.get(str(f.get("evidence_tier")), 0)
+            ):
+                f["evidence_tier"] = new_tier
             if decision == "DROP" or jv.get("verification_status") == "DROPPED":
+                if locked:
+                    f["verification_status"] = "NEEDS_HUMAN_CHECK"
+                    f["challenge_note"] = (
+                        "Judge proposed DROP (not applied to tool-origin/protected findings): "
+                        + str(jv.get("challenge_note") or "no reason given")
+                    )
+                    surviving.append(f)
+                    continue
                 suppress(
                     f,
                     str(jv.get("drop_reason") or "disproved_by_judge"),
@@ -1124,7 +1386,10 @@ def verify_and_assemble(
                 )
                 continue
             if jv.get("verification_status") in rk.VERIFICATION_STATUSES:
-                f["verification_status"] = jv["verification_status"]
+                if not locked or jv["verification_status"] in ("LIKELY", "NEEDS_HUMAN_CHECK", "UNVERIFIED"):
+                    f["verification_status"] = jv["verification_status"]
+            if locked and decision == "DOWNGRADE":
+                f["verification_status"] = "NEEDS_HUMAN_CHECK"
         elif int(f.get("confidence", 75)) < drop_conf:
             suppress(
                 f,
@@ -1193,6 +1458,21 @@ def verify_and_assemble(
         winner = f if new_better else existing
         loser = existing if new_better else f
         winner["req_ids"] = merged_reqs
+        winner["merged_from"] = (
+            list(winner.get("merged_from") or [])
+            + list(loser.get("merged_from") or [])
+            + [
+                {
+                    "id": str(loser.get("id") or ""),
+                    "rule_id": str(loser.get("rule_id") or ""),
+                    "scanner": str(loser.get("scanner") or ""),
+                    "origin": str(loser.get("origin") or ""),
+                    "severity": str(loser.get("severity") or ""),
+                    "line": int(loser.get("line", 1) or 1),
+                    "title": str(loser.get("title") or ""),
+                }
+            ]
+        )
         if winner.get("category") == "SECURITY":
             corr = list(
                 dict.fromkeys(
@@ -1297,9 +1577,10 @@ def verify_and_assemble(
         field_mapping_checks.extend(lo.get("field_mapping_checks", []))
         if lo.get("variant_matrix"):
             variant_matrix = list(lo["variant_matrix"])
-        for tp in lo.get("reading_tour_patches", []):
-            if isinstance(tp, dict) and tp.get("id"):
-                tour_patches[tp["id"]] = tp
+        for tp in lo.get("reading_tour_patches") or []:
+            sid = _tour_patch_key(tp)
+            if sid:
+                tour_patches[sid] = tp
         brp = lo.get("blast_radius_patches", {})
         if isinstance(brp, dict):
             for bk in ("codebase_memory_traces", "safety_facts"):
@@ -1312,8 +1593,9 @@ def verify_and_assemble(
     # Support reading_tour_patches & human_must_check emitted directly by rk-brief (saves 1 subagent pass)
     if isinstance(brief_data, dict):
         for tp in brief_data.get("reading_tour_patches") or []:
-            if isinstance(tp, dict) and tp.get("id") and tp["id"] not in tour_patches:
-                tour_patches[tp["id"]] = tp
+            sid = _tour_patch_key(tp)
+            if sid and sid not in tour_patches:
+                tour_patches[sid] = tp
         for mc in brief_data.get("human_must_check") or []:
             if mc and mc not in lens_must_check:
                 lens_must_check.append(mc)
