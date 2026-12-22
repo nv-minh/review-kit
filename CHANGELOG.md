@@ -16,7 +16,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **Dismiss once more:** the titles of `REV-SQL-UNSAFE-WRITE` and `INFRA-TF-PUBLIC-CIDR` have changed, so findings that you dismissed come back once.
 - **Exit codes:** 1 means that a gate failed, 2 that the command could not do its work. `rk profile` and `rk doctor` refuse arguments that they do not know.
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
-- **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`.
+- **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`. `rk eval --json` calls the share of wrong findings `false_discovery_rate`, which it always was, instead of `fpr`.
 - **Git caches of `rk triage --check-conflicts` have the owner in their path.** The old folders `cache/git/<repo>.git` in the state directory are not used any more; you can delete them.
 - **A profile can be refused.** The error names the rule or the file.
   - The severity, evidence tier, confidence and track of a custom rule must exist.
@@ -121,6 +121,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 **Triage and cockpit**
 
+- A removed SQL comment (`-- …`) shifted the line numbers of the diff below it.
 - `rk triage` lost a PR when two owners have a repository of the same name, and called a PR "clean" whose files or checks it could not read. It now lists pairs that it did not test for conflicts, and the page says when there are more open PRs than it shows.
 - One repository that GitHub did not show stopped the whole triage. It is now named, and the others are shown.
 - A PR from a deleted fork, or from a fork with the same owner, could be taken for the parent of every PR into `main`.
@@ -129,6 +130,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 **Onboarding and command line**
 
+- A line break in a title no longer breaks the table of the Markdown export.
 - `rk init --refresh` lost roles, `skip_layers` and links that you had made by hand. It now only adds, and lists what it did not find again.
 - `rk profile verify-draft` checks up to 250 files in every repository, not 250 in total.
 - A repository is linked only when its exact name is used, not a part of it.

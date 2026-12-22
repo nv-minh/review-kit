@@ -8,6 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from typing import Optional
 
 from core import render_board
 from test_multi_pr import change, finding, pr, review
@@ -30,8 +31,8 @@ class CockpitActionTests(unittest.TestCase):
         cls.html = Path(cls.tmp.name) / "cockpit.html"
         cls.html.write_text(render_board.render_html(review(entries, found))[0], encoding="utf-8")
 
-    def play(self, *scenarios: list) -> list:
-        run = subprocess.run(["node", str(PAGE), str(self.html), json.dumps(scenarios)], capture_output=True, text=True, timeout=60)
+    def play(self, *scenarios: list, html: Optional[Path] = None) -> list:
+        run = subprocess.run(["node", str(PAGE), str(html or self.html), json.dumps(scenarios)], capture_output=True, text=True, timeout=60)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         return json.loads(run.stdout)
 
@@ -63,6 +64,15 @@ class CockpitActionTests(unittest.TestCase):
         self.assertIn("app#2 · svc/a.py:201", card["shown"]["text"])
         self.assertRegex(second["shown"]["text"], r"app#2 / svc/a\.py.*k = 1")
         self.assertRegex(first["shown"]["text"], r"app#1 / svc/a\.py.*y = 1")
+
+    def test_a_removed_sql_comment_keeps_the_line_numbers(self) -> None:
+        patch = "@@ -10,3 +10,4 @@\n SELECT 1;\n--- old comment\n+-- new comment\n+++ x;\n SELECT 2;\n"
+        diff = f"diff --git a/db/q.sql b/db/q.sql\n--- a/db/q.sql\n+++ b/db/q.sql\n{patch}"
+        board = review([(pr(1), diff)], [finding("db/q.sql", 11, id="F-1", title="First", severity="HIGH")])
+        html = self.html.with_name("sql.html")
+        html.write_text(render_board.render_html(board)[0], encoding="utf-8")
+        shown = self.play([("click", "Xem trong Tour")], html=html)[0]["shown"]["text"]
+        self.assertIn("1010 SELECT 1;11--- old comment11+-- new comment12+++ x;1213 SELECT 2;", shown)
 
 
 if __name__ == "__main__":

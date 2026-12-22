@@ -796,25 +796,27 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
       return;
     }
     var oldNo = 0, newNo = 0;
+    var inHunk = false;  // from the first hunk on, `---` and `+++` are changed lines and not the names of the files
     var hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
     patchText.split("\n").forEach(function (ln) {
       var row = el("div", "diff-row");
       var m = hunkRe.exec(ln);
       if (m) {
+        inHunk = true;
         oldNo = parseInt(m[1], 10);
         newNo = parseInt(m[2], 10);
         row.className += " diff-row--hunk";
         row.appendChild(el("span", "diff-ln", "…"));
         row.appendChild(el("span", "diff-ln", "…"));
         row.appendChild(el("span", "diff-code", ln));
-      } else if (ln.indexOf("+") === 0 && ln.indexOf("+++") !== 0) {
+      } else if (ln.indexOf("+") === 0 && (inHunk || ln.indexOf("+++") !== 0)) {
         row.className += " diff-row--add";
         if (targetLine && newNo === targetLine) row.className += " diff-row--hit";
         row.appendChild(el("span", "diff-ln", ""));
         row.appendChild(el("span", "diff-ln", newNo || ""));
         row.appendChild(el("span", "diff-code", ln));
         if (newNo) newNo++;
-      } else if (ln.indexOf("-") === 0 && ln.indexOf("---") !== 0) {
+      } else if (ln.indexOf("-") === 0 && (inHunk || ln.indexOf("---") !== 0)) {
         row.className += " diff-row--del";
         row.appendChild(el("span", "diff-ln", oldNo || ""));
         row.appendChild(el("span", "diff-ln", ""));

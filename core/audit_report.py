@@ -763,7 +763,7 @@ def format_audit_markdown(report: Dict[str, Any]) -> str:
         lines.append("| Status | Rule ID | Category | Shown | Accepted | Dismissed | Dismiss % | BLOCKER/CRIT | Top Dismiss Reason |")
         lines.append("|---|---|---|---:|---:|---:|---:|---:|---|")
         for r in report["rules"][:25]:
-            reason = (r["top_dismiss_reasons"][0] if r["top_dismiss_reasons"] else "—").replace("|", "\\|")
+            reason = rk.table_cell(r["top_dismiss_reasons"][0] if r["top_dismiss_reasons"] else "—")
             lines.append(
                 f"| `{r['health_status'].upper()}` | `{r['rule_id']}` | `{r['category']}` | {r['shown']} | "
                 f"{r['accepted']} | {r['dismissed']} | {r['dismiss_rate_pct']}% | {r['blocker_crit_catches']} | {reason} |"

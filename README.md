@@ -104,7 +104,7 @@ rk prepare --prs https://github.com/org/repo/pull/42 --out-dir "$RUN" --auto-sin
 # (add --spec "$RUN/spec-contract.json" to `rk verify` when `rk prepare` wrote that file)
 rk verify --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --brief-md "$RUN/ticket-brief.md" --out "$RUN/review.json"
 rk render "$RUN/review.json" --open
-rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on critical
+rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on high
 ```
 
 When using **Claude Code**, **Antigravity**, or **Codex**, simply invoke `rk-orchestrator` with a PR URL (or `rk-triage` to rank all open PRs across your repos) — the agent executes Stage 0, runs adaptive isolated lenses (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`, `rk-judge`), verifies findings, and opens the Review Cockpit automatically.

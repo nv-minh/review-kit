@@ -277,6 +277,12 @@ _COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
+def table_cell(text: Any, limit: int = 0) -> str:
+    """`text` as one cell of a Markdown table: on one line, cut to `limit` characters, and with its pipes escaped."""
+    line = " ".join(str(text or "").split())
+    return (line[:limit] if limit else line).replace("|", "\\|")
+
+
 def hidden_tag_text(text: str) -> str:
     """What `text` says in Unicode tag characters outside of a flag."""
     return "".join(chr(ord(c) & 0x7F) for c in "".join(TAG_CHARS_RE.findall(_FLAG_RE.sub("", text))))

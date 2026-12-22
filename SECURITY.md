@@ -59,6 +59,7 @@ A profile above it (for example a workspace-level one) is reported as a warning 
 - **What is too long to read.** A line of code over 4,000 characters, and generated code over the limit, is named in the warnings. The verdict is then not LOOKS_GOOD.
 - **Settings of the scanners.** gitleaks does not get the `.gitleaks.toml` or `.gitleaksignore` of the pull request. A change of these and of similar files is reported (`SEC-REVIEW-CONFIG`).
 - **Who may supply the spec.** Tickets and requirements are taken from the PR title, body and branch, and from linked issues. Comments count only when GitHub says their author is an owner, member or collaborator of the repository, or when they come from the author of that PR or issue. Anyone else's comment is ignored.
+- **What the pull request links to.** `rk` reads the issues, tickets, pages and designs that the description names, with the accounts of the person who runs the review. The author may not be allowed to see them, for example an issue of a private repository. Their text goes to `spec-contract.json`, `llm-pack.json` and the board, and a lens can quote it in a finding. When the author is a stranger, read the comments with that in mind before you send them, or pass `--no-investigate`. In CI, use a token that can read only this repository.
 
 ## Reporting a Vulnerability
 
