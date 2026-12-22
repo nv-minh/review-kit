@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import sys
 import types
 import unittest
@@ -14,6 +15,8 @@ from unittest import mock
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
+
+from pipeline_support import PipelineTestCase  # noqa: E402
 
 from core import cli  # noqa: E402
 from core import pipeline_runner  # noqa: E402
@@ -114,6 +117,71 @@ class PrepareWarningTests(unittest.TestCase):
         code, out, err = self._main("--json")
         self.assertIn("warning: scanner semgrep failed: exit 2", err)
         self.assertEqual(json.loads(out)["warnings"], ["scanner semgrep failed: exit 2"])
+
+
+class ProfileCommandTests(PipelineTestCase):
+    def rk(self, *args):
+        """Exit code, stdout and stderr of a command."""
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = cli.main(list(args))
+            except SystemExit as stop:  # argparse
+                code = stop.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_wrong_argument_is_refused(self):
+        for args in (
+            ["profile", "validate", "acme"],
+            ["profile", "list", "--jsonn"],
+            ["profile", "apply-draft", "draft.json", "--persoanl", "--apply"],
+            ["profile", "apply-draft", "draft.json", "--out"],
+            ["profile", "verify-draft", "draft.json", "--no-dryrun"],
+            ["profile", "verify-draft"],
+            ["profile", "metrics", "--feedback", "x", "y"],
+            ["profile", "check"],
+            ["doctor", "acme"],
+        ):
+            code, out, err = self.rk(*args)
+            self.assertEqual((code, out), (2, ""), args)
+            self.assertIn("usage: rk", err, args)
+
+    def test_help_exits_with_zero(self):
+        for args in (["profile"], ["profile", "--help"], ["profile", "apply-draft", "--help"], ["doctor", "--help"]):
+            code, out, _ = self.rk(*args)
+            self.assertEqual(code, 0, args)
+            self.assertIn("usage: rk", out, args)
+
+    def test_a_draft_that_cannot_be_read_is_an_error(self):
+        self.write("bad.json", "{")
+        for command in ("verify-draft", "apply-draft"):
+            for name, reason in (("missing.json", "not found"), ("bad.json", "invalid JSON")):
+                code, _, err = self.rk("profile", command, str(self.tmp / name))
+                self.assertEqual(code, 2)
+                self.assertIn(reason, err)
+
+    def test_the_profiles_can_be_listed_shown_and_checked(self):
+        self.write_profile("acme", brand={"name": "Acme"}, repos=[{"name": "api"}])
+        code, out, _ = self.rk("profile", "list")
+        self.assertEqual(code, 0)
+        self.assertRegex(out, r"acme +\[user *\] +brand=Acme +repos=api")
+        rows = json.loads(self.rk("profile", "list", "--json")[1])
+        self.assertEqual([row["repos"] for row in rows if row["id"] == "acme"], [["api"]])
+        self.assertEqual(json.loads(self.rk("profile", "show", "--profile", "acme")[1])["id"], "acme")
+        self.assertIn("OK: profile=acme", self.rk("profile", "validate", "--profile", "acme")[1])
+        self.assertEqual(json.loads(self.rk("profile", "validate", "--profile", "acme", "--json")[1])["ok"], True)
+
+    def test_a_pull_request_selects_its_profile(self):
+        self.write_profile("acme", repos=[{"name": "api", "github": "acme/api"}])
+        pull = "https://github.com/acme/api/pull/3"
+        self.assertEqual(json.loads(self.rk("profile", "show", "--pr", pull)[1])["id"], "acme")
+
+    def test_metrics_and_doctor_report_the_profile(self):
+        self.write_profile("acme")
+        self.write("state/feedback/acme/metrics.json", "{}")
+        self.assertIn("no rule decisions recorded yet", self.rk("profile", "metrics", "--profile", "acme")[1])
+        report = json.loads(self.rk("doctor", "--profile", "acme")[1])
+        self.assertEqual((report["active_profile"]["id"], report["audit_ledger"]["enabled"]), ("acme", False))
 
 
 if __name__ == "__main__":

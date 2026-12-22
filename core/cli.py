@@ -3,12 +3,13 @@
 
 from __future__ import annotations
 
+import argparse
 import importlib
 import json
 import os
 import sys
 from pathlib import Path
-from typing import Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, Dict, Optional, Sequence, Tuple
 
 from core import profile_loader as pl
 from core import rk_common as rk
@@ -53,50 +54,25 @@ def _print_help() -> None:
     print(f"  {'doctor':14s} Check environment, transports, rule health, state dirs, and profiles")
 
 
-def _handle_profile_verify_draft(rest: Sequence[str]) -> int:
+def _read_draft(path: str) -> Dict[str, Any]:
+    p = Path(path).expanduser()
+    if not p.is_file():
+        raise rk.ReviewKitError(f"draft file not found: {p}")
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise rk.ReviewKitError(f"invalid JSON in {p}: {exc}") from exc
+
+
+def _profile_verify_draft(args: argparse.Namespace) -> int:
     from core import onboard_scanner as ob
 
-    draft_path: Optional[str] = None
-    ws_arg: Optional[str] = None
-    dry_run_rules = True
-    as_json = False
-    i = 0
-    while i < len(rest):
-        tok = rest[i]
-        if tok == "--workspace" and i + 1 < len(rest):
-            ws_arg = rest[i + 1]
-            i += 2
-        elif tok == "--no-dry-run":
-            dry_run_rules = False
-            i += 1
-        elif tok == "--json":
-            as_json = True
-            i += 1
-        elif not tok.startswith("-") and draft_path is None:
-            draft_path = tok
-            i += 1
-        else:
-            i += 1
-
-    if not draft_path:
-        sys.stderr.write("error: verify-draft requires <draft.json> path\n")
-        return 2
-    p = Path(draft_path).expanduser()
-    if not p.is_file():
-        sys.stderr.write(f"error: draft file not found: {p}\n")
-        return EXIT_TOOL_ERROR
-    try:
-        draft = json.loads(p.read_text(encoding="utf-8"))
-    except Exception as exc:
-        sys.stderr.write(f"error: invalid JSON in {p}: {exc}\n")
-        return EXIT_TOOL_ERROR
-
     report = ob.verify_profile_draft(
-        draft,
-        workspace_root=Path(ws_arg) if ws_arg else None,
-        dry_run_rules=dry_run_rules,
+        _read_draft(args.draft),
+        workspace_root=Path(args.workspace) if args.workspace else None,
+        dry_run_rules=not args.no_dry_run,
     )
-    if as_json:
+    if args.json:
         print(json.dumps(report, ensure_ascii=False, indent=2))
         return 0 if report["ok"] else 1
 
@@ -133,69 +109,15 @@ def _handle_profile_verify_draft(rest: Sequence[str]) -> int:
     return 0 if report["ok"] else 1
 
 
-def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
+def _profile_apply_draft(args: argparse.Namespace) -> int:
     from core import onboard_scanner as ob
 
-    draft_path: Optional[str] = None
-    ws_arg: Optional[str] = None
-    out_arg: Optional[str] = None
-    personal = False
-    refresh = False
-    force = False
-    apply_write = False
-    accept_all_proposed = False
-    accept_rules: List[str] = []
-
-    i = 0
-    while i < len(rest):
-        tok = rest[i]
-        if tok == "--workspace" and i + 1 < len(rest):
-            ws_arg = rest[i + 1]
-            i += 2
-        elif tok == "--out" and i + 1 < len(rest):
-            out_arg = rest[i + 1]
-            i += 2
-        elif tok == "--accept-rules" and i + 1 < len(rest):
-            accept_rules.extend(x.strip() for x in rest[i + 1].split(",") if x.strip())
-            i += 2
-        elif tok == "--accept-all-proposed":
-            accept_all_proposed = True
-            i += 1
-        elif tok == "--personal":
-            personal = True
-            i += 1
-        elif tok == "--refresh":
-            refresh = True
-            i += 1
-        elif tok == "--force":
-            force = True
-            i += 1
-        elif tok == "--apply":
-            apply_write = True
-            i += 1
-        elif not tok.startswith("-") and draft_path is None:
-            draft_path = tok
-            i += 1
-        else:
-            i += 1
-
-    if not draft_path:
-        sys.stderr.write("error: apply-draft requires <draft.json> path\n")
-        return 2
-    p = Path(draft_path).expanduser()
-    if not p.is_file():
-        sys.stderr.write(f"error: draft file not found: {p}\n")
-        return EXIT_TOOL_ERROR
-    try:
-        draft = json.loads(p.read_text(encoding="utf-8"))
-    except Exception as exc:
-        sys.stderr.write(f"error: invalid JSON in {p}: {exc}\n")
-        return EXIT_TOOL_ERROR
+    draft = _read_draft(args.draft)
 
     # Fail-closed gate before applying
     report = ob.verify_profile_draft(
         draft,
-        workspace_root=Path(ws_arg) if ws_arg else None,
+        workspace_root=Path(args.workspace) if args.workspace else None,
         dry_run_rules=False,
     )
     if not report["ok"]:
@@ -205,10 +127,10 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
         return 1
 
     pid = str(draft.get("id") or "project")
-    ws_resolved = Path(ws_arg).expanduser().resolve() if ws_arg else pl.get_workspace_root(draft)
-    if out_arg:
-        dest = Path(out_arg).expanduser()
-    elif personal:
+    ws_resolved = Path(args.workspace).expanduser().resolve() if args.workspace else pl.get_workspace_root(draft)
+    if args.out:
+        dest = Path(args.out).expanduser()
+    elif args.personal:
         dest = pl.get_user_profiles_dir() / pid / "profile.json"
     elif ws_resolved is not None:
         dest = ws_resolved / ".review-kit" / "profile.json"
@@ -217,12 +139,12 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
 
     existing = None
     if dest.is_file():
-        if not (refresh or force):
+        if not (args.refresh or args.force):
             sys.stderr.write(
                 f"error: target profile already exists at {dest} (pass --refresh to merge safely or --force to overwrite)\n"
             )
             return 1
-        if refresh:
+        if args.refresh:
             try:
                 existing = json.loads(dest.read_text(encoding="utf-8"))
             except Exception as exc:
@@ -232,15 +154,15 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
     final_prof = ob.apply_profile_draft(
         draft,
         existing=existing,
-        refresh=refresh,
-        accept_rule_ids=accept_rules,
-        accept_all_proposed=accept_all_proposed,
+        refresh=args.refresh,
+        accept_rule_ids=[rule.strip() for given in args.accept_rules for rule in given.split(",") if rule.strip()],
+        accept_all_proposed=args.accept_all_proposed,
     )
     out_text = json.dumps(final_prof, ensure_ascii=False, indent=2) + "\n"
     kept = ob.not_found_again(draft, final_prof) if existing else ""
     edges_n = len((final_prof.get("topology") or {}).get("edges") or [])
     convs_n = len(final_prof.get("coding_conventions") or [])
-    if not apply_write:
+    if not args.apply:
         print(
             f"[DRY-RUN] Would write {dest} "
             f"(mode={'refresh' if existing else 'create'}, repos={len(final_prof.get('repos') or [])}, "
@@ -285,35 +207,17 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
     return 0
 
 
-def _handle_profile_metrics(rest: Sequence[str]) -> int:
+def _profile_metrics(args: argparse.Namespace) -> int:
     from core import review_action as ra
 
-    prof_arg: Optional[str] = None
-    feedback_arg: Optional[str] = None
-    as_json = False
-    i = 0
-    while i < len(rest):
-        tok = rest[i]
-        if tok == "--profile" and i + 1 < len(rest):
-            prof_arg = rest[i + 1]
-            i += 2
-        elif tok == "--feedback-dir" and i + 1 < len(rest):
-            feedback_arg = rest[i + 1]
-            i += 2
-        elif tok == "--json":
-            as_json = True
-            i += 1
-        else:
-            i += 1
-
-    prof = rk.load_rules(profile=prof_arg)
-    fdir = Path(feedback_arg).expanduser() if feedback_arg else rk.get_profile_state_dir(prof)
+    prof = rk.load_rules(profile=args.profile, pr_refs=args.pr)
+    fdir = Path(args.feedback_dir).expanduser() if args.feedback_dir else rk.get_profile_state_dir(prof)
     metrics = ra.load_rule_metrics(fdir)
     summary = ra.summarize_rule_health(metrics, profile=prof)
     summary["profile_id"] = str(prof.get("id") or "default")
     summary["metrics_path"] = str(fdir / "metrics.json")
 
-    if as_json:
+    if args.json:
         print(json.dumps(summary, ensure_ascii=False, indent=2))
         return 0
 
@@ -340,73 +244,83 @@ def _handle_profile_metrics(rest: Sequence[str]) -> int:
     return 0
 
 
+def _profile_list(args: argparse.Namespace) -> int:
+    rows = pl.list_available_profiles()
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=2))
+        return 0
+    print(f"Profiles ({len(rows)}):")
+    for r in rows:
+        repos_str = ", ".join(r["repos"][:5]) if r["repos"] else "(zero-config / any repo)"
+        print(f"  {r['id']:18s} [{r['scope']:7s}]  brand={r['brand']}  repos={repos_str}")
+        print(f"    path: {r['path']}")
+    return 0
+
+
+def _profile_show(args: argparse.Namespace) -> int:
+    print(json.dumps(rk.load_rules(profile=args.profile, pr_refs=args.pr), ensure_ascii=False, indent=2))
+    return 0
+
+
+def _profile_validate(args: argparse.Namespace) -> int:
+    prof = rk.load_rules(profile=args.profile, pr_refs=args.pr)  # an invalid profile is an error here
+    meta = prof.get("_meta") or {}
+    facts = {
+        "profile": prof.get("id"),
+        "via": meta.get("resolved_via"),
+        "source": meta.get("source_path"),
+        "repos": len(prof.get("repos") or []),
+        "topology_edges": len((prof.get("topology") or {}).get("edges") or []),
+        "conventions": len(prof.get("coding_conventions") or []),
+        "custom_rules": len(prof.get("custom_rules") or []),
+        "custom_probes": len(prof.get("custom_probes") or []),
+    }
+    if args.json:
+        print(json.dumps({"ok": True, **facts}, ensure_ascii=False, indent=2))
+    else:
+        print("OK: " + " ".join(f"{name}={value}" for name, value in facts.items()))
+    return 0
+
+
 def _handle_profile_cmd(argv: Sequence[str]) -> int:
-    if not argv or argv[0] in ("-h", "--help"):
-        print(
-            "Usage:\n"
-            "  rk profile <list|show|validate|metrics> [--profile <name|path>] [--pr <ref>] [--json]\n"
-            "  rk profile verify-draft <draft.json> [--workspace <dir>] [--no-dry-run] [--json]\n"
-            "  rk profile apply-draft <draft.json> [--workspace <dir>] [--out <path>|--personal] "
-            "[--refresh] [--accept-rules id1,id2] [--accept-all-proposed] [--apply]"
-        )
-        return 0
-    action = argv[0]
-    rest = list(argv[1:])
-    if action == "verify-draft":
-        return _handle_profile_verify_draft(rest)
-    if action == "apply-draft":
-        return _handle_profile_apply_draft(rest)
-    if action == "metrics":
-        return _handle_profile_metrics(rest)
-    prof_arg: Optional[str] = None
-    pr_refs: List[str] = []
-    i = 0
-    while i < len(rest):
-        if rest[i] == "--profile" and i + 1 < len(rest):
-            prof_arg = rest[i + 1]
-            i += 2
-        elif rest[i] == "--pr" and i + 1 < len(rest):
-            pr_refs.append(rest[i + 1])
-            i += 2
-        else:
-            i += 1
+    ap = argparse.ArgumentParser(prog="rk profile", description="Inspect, check and apply project profiles.")
+    actions = ap.add_subparsers(metavar="<action>", required=True)
 
-    if action == "list":
-        rows = pl.list_available_profiles()
-        print(f"Profiles ({len(rows)}):")
-        for r in rows:
-            repos_str = ", ".join(r["repos"][:5]) if r["repos"] else "(zero-config / any repo)"
-            print(f"  {r['id']:18s} [{r['scope']:7s}]  brand={r['brand']}  repos={repos_str}")
-            print(f"    path: {r['path']}")
-        return 0
+    def action(name: str, run: Callable[[argparse.Namespace], int], text: str) -> argparse.ArgumentParser:
+        sub = actions.add_parser(name, help=text, description=text)
+        sub.set_defaults(run=run)
+        return sub
 
-    prof = rk.load_rules(profile=prof_arg, pr_refs=pr_refs)
-    if action == "show":
-        print(json.dumps(prof, ensure_ascii=False, indent=2))
-        return 0
-    if action == "validate":
-        errs = pl.validate_profile(prof)
-        if errs:
-            for e in errs:
-                sys.stderr.write(f"error: {e}\n")
-            return 1
-        meta = prof.get("_meta") or {}
-        edges_n = len((prof.get("topology") or {}).get("edges") or [])
-        convs_n = len(prof.get("coding_conventions") or [])
-        print(
-            f"OK: profile={prof.get('id')} via={meta.get('resolved_via')} "
-            f"source={meta.get('source_path')} repos={len(prof.get('repos') or [])} "
-            f"topology_edges={edges_n} conventions={convs_n} "
-            f"custom_rules={len(prof.get('custom_rules') or [])} "
-            f"custom_probes={len(prof.get('custom_probes') or [])}"
-        )
-        return 0
+    for name, run, text in (
+        ("list", _profile_list, "List the available profiles"),
+        ("show", _profile_show, "Print a profile with everything it inherits"),
+        ("validate", _profile_validate, "Check a profile"),
+        ("metrics", _profile_metrics, "Show how often each rule is dismissed"),
+    ):
+        sub = action(name, run, text)
+        sub.add_argument("--profile", help="Profile name or path to profile.json")
+        sub.add_argument("--pr", action="append", default=[], help="Pull request that selects the profile; repeatable")
+        sub.add_argument("--json", action="store_true", help="Print JSON")
+        if name == "metrics":
+            sub.add_argument("--feedback-dir", help="Folder of metrics.json (default: the state folder of the profile)")
 
-    sys.stderr.write(
-        f"error: unknown profile subcommand {action!r} "
-        "(expected list|show|validate|metrics|verify-draft|apply-draft)\n"
-    )
-    return 2
+    verify = action("verify-draft", _profile_verify_draft, "Check a drafted profile and try its rules on the code")
+    verify.add_argument("--no-dry-run", action="store_true", help="Do not try the rules on the code")
+    verify.add_argument("--json", action="store_true", help="Print JSON")
+    apply_draft = action("apply-draft", _profile_apply_draft, "Turn a drafted profile into the real one (prints a preview without --apply)")
+    apply_draft.add_argument("--out", help="Destination (default: <workspace>/.review-kit/profile.json)")
+    apply_draft.add_argument("--personal", action="store_true", help="Write to your own profiles folder instead")
+    apply_draft.add_argument("--refresh", action="store_true", help="Merge into the existing profile")
+    apply_draft.add_argument("--force", action="store_true", help="Overwrite the existing profile")
+    apply_draft.add_argument("--accept-rules", action="append", default=[], metavar="ID[,ID]", help="Proposed rules to activate")
+    apply_draft.add_argument("--accept-all-proposed", action="store_true", help="Activate every proposed rule")
+    apply_draft.add_argument("--apply", action="store_true", help="Write the profile")
+    for sub in (verify, apply_draft):
+        sub.add_argument("draft", help="Path to the drafted profile")
+        sub.add_argument("--workspace", help="Folder with the local clones")
+
+    args = ap.parse_args(list(argv) or ["--help"])
+    return args.run(args)
 
 
 def _handle_doctor_cmd(argv: Sequence[str]) -> int:
@@ -415,11 +329,9 @@ def _handle_doctor_cmd(argv: Sequence[str]) -> int:
     from core import review_action as ra
     from core import security_scanner as sec_mod
 
-    prof_arg: Optional[str] = None
-    for i, tok in enumerate(argv):
-        if tok == "--profile" and i + 1 < len(argv):
-            prof_arg = argv[i + 1]
-    prof = rk.load_rules(profile=prof_arg)
+    ap = argparse.ArgumentParser(prog="rk doctor", description="Check environment, transports, rule health, state dirs and profiles.")
+    ap.add_argument("--profile", help="Profile name or path to profile.json")
+    prof = rk.load_rules(profile=ap.parse_args(list(argv)).profile)
     transports = rk.detect_transports(profile=prof)
     meta = prof.get("_meta") or {}
     fdir = rk.get_profile_state_dir(prof)

@@ -12,11 +12,11 @@ from typing import Optional, Sequence
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core import findings_verifier as fv
 from core import probe_runner as pr
 from core import rk_common as rk
 
 run_probes = pr.run_probes
-synthesize_review_board = pr.synthesize_review_board
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -43,6 +43,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,
+        recorded_id=slice_data.get("profile_id"),
         pr_refs=slice_data.get("prs") or (),
     )
     probe = pr.run_probes(
@@ -62,11 +63,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         )
 
     if args.emit_review:
-        board = pr.synthesize_review_board(slice_data, probe, rules)
-        errs = rk.validate_review_payload(board, low_cap=int(rules.get("low_cap", 5)))
-        if errs:
-            sys.stderr.write("review board schema validation failed:\n- " + "\n- ".join(errs) + "\n")
-            return 2
+        board = fv.verify_and_assemble(slice_data=slice_data, probe_data=probe, rules=rules)
         rev_path = Path(args.emit_review)
         rev_path.parent.mkdir(parents=True, exist_ok=True)
         rev_path.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
