@@ -875,7 +875,7 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
         bz = dict(baseline.get("biz_summary") or {})
         base_fgs = list(bz.get("ui_figma_highlights") or [])
         for k, v in llm_brief["biz_summary"].items():
-            if v or k in ("in_scope", "out_of_scope"):  # an empty list is an answer: the ticket says nothing about its scope
+            if v or k in ("in_scope", "out_of_scope"):  # an empty list is an answer: `rk-brief` found nothing about the scope
                 bz[k] = v
         # Merge Figma highlights per (node, url) so LLM enrichment NEVER drops verified local screenshot_path
         llm_fgs = llm_brief["biz_summary"].get("ui_figma_highlights")

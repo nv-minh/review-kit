@@ -126,7 +126,7 @@ class SourceTests(unittest.TestCase):
             return verify(brief, **more)["ticket_brief"]["biz_summary"]["in_scope"]
 
         self.assertEqual(scope({"biz_summary": {"in_scope": ["Export"]}}), ["Export"])
-        self.assertEqual(scope({"biz_summary": {"in_scope": []}}), [])  # `rk-brief` has read the ticket, and it says nothing about that
+        self.assertEqual(scope({"biz_summary": {"in_scope": []}}), [])  # `rk-brief` found nothing about the scope
         self.assertEqual(scope(None), ["Refund a part", "Limit", "Says the author"])
         self.assertEqual(scope(None, spec=None), [])
 
