@@ -17,7 +17,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from pipeline_support import PipelineTestCase  # noqa: E402
+from pipeline_support import PipelineTestCase, new_file  # noqa: E402
 
 from core import audit_report  # noqa: E402
 from core import delta_tracker as dtm  # noqa: E402
@@ -54,7 +54,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual(summary["resolved_count"], 1)
 
     def test_numbered_migration_files_are_distinct_findings(self):
-        a = {"id": "P-01", "rule_id": "REV-SQL-DESTRUCTIVE", "severity": "CRITICAL", "repo": "api",
+        a = {"id": "P-01", "rule_id": "REV-SQL-DESTRUCTIVE", "severity": "CRITICAL", "repo": "api", "origin": "tool",
              "file": "migrations/0001_init.sql", "line": 3, "title": "DROP TABLE in 0001"}
         b = dict(a, file="migrations/0002_drop_users.sql", line=9, title="DROP TABLE users in 0002")
         annotated, resolved, _ = dtm.reconcile_findings_delta([b], prev_board(a))
@@ -110,7 +110,7 @@ class ReconcileTests(unittest.TestCase):
 class WhichFindingWasFixedTests(unittest.TestCase):
     def test_the_fixed_finding_is_the_one_reported_as_resolved(self):
         a = {"id": "Q-01", "rule_id": "QUAL-PY-DEBUGGER", "severity": "HIGH", "repo": "api", "file": "a.py", "line": 10,
-             "title": "Debugger left in"}
+             "title": "Debugger left in", "origin": "tool"}
         _, resolved, _ = dtm.reconcile_findings_delta([dict(a, line=20)], prev_board(a, dict(a, id="Q-02", line=20)))
         self.assertEqual([r["line"] for r in resolved], [10])
 
@@ -126,24 +126,24 @@ class RoundTwoTests(unittest.TestCase):
 
     LENS = {"schema": "review-kit.lens.v1", "lens": "audit", "findings": []}
 
-    def board(self, prior, *, changed=(), lenses=(LENS,), security=None, dismissed=None):
+    def board(self, *priors, changed=(), renamed=None, lenses=(LENS,), security=None, dismissed=None, files=("svc/user.go", "svc/other.go", "requirements.txt"), judge_data=None):
         rules = rk.load_rules(profile="default")
         diff = "".join(
             f"diff --git a/{f} b/{f}\nnew file mode 100644\n--- /dev/null\n+++ b/{f}\n@@ -0,0 +1,3 @@\n+package svc\n+\n+const N = 1\n"
-            for f in ("svc/user.go", "svc/other.go")
+            for f in files
         )
         pr = {"owner": "acme", "repo": "api", "number": 12, "id": "api#12", "sha": "b" * 40, "title": "t"}
         sliced = ds.slice_diff_texts([(pr, diff)], rules)
-        sliced["delta_context"] = {"pr_deltas": [{"pr_id": "api#12", "repo": "api"}], "delta_files": [f"api:{f}" for f in changed],
+        sliced["delta_context"] = {"pr_deltas": [{"pr_id": "api#12", "repo": "api", "renamed": renamed or {}}], "delta_files": [f"api:{f}" for f in changed],
                                    "delta_file_paths": list(changed)}
         with tempfile.TemporaryDirectory() as td:
             prev, dis = Path(td) / "review.json", Path(td) / "dismissed.jsonl"
-            prev.write_text(json.dumps({"schema": "review-kit.board.v1", "review_id": "api-12", "findings": [prior],
+            prev.write_text(json.dumps({"schema": "review-kit.board.v1", "review_id": "api-12", "findings": list(priors),
                                         "prs": [dict(pr, sha="a" * 40), dict(pr, number=99, id="api#99")]}), encoding="utf-8")
             dis.write_text(json.dumps(dismissed) + "\n" if dismissed else "", encoding="utf-8")
             return fv.verify_and_assemble(
                 slice_data=sliced, probe_data=probe_runner.run_probes(sliced, rules, enable_local_repo_grep=False), rules=rules,
-                lens_outputs=list(lenses), security_data=security, previous_review_path=prev, dismissed_path=dis,
+                lens_outputs=list(lenses), security_data=security, previous_review_path=prev, dismissed_path=dis, judge_data=judge_data,
             )
 
     def fate(self, prior, **kw):
@@ -180,10 +180,67 @@ class RoundTwoTests(unittest.TestCase):
         for status, fate in (("skipped_not_installed", "open"), ("ran", "resolved")):
             with self.subTest(status=status):
                 self.assertEqual(self.fate(prior, security={"findings": [], "scanner_status": [{"scanner": "semgrep", "status": status}]}), fate)
+        self.assertEqual(self.fate(prior, files=["svc/other.go"]), "resolved", "the file left the pull request")
+
+    def test_a_vulnerable_dependency_stays_open_until_osv_is_asked_again(self):
+        prior = llm_finding(origin="tool", source="security", scanner="osv", rule_id="SEC-DEP-VULN", category="SECURITY", file="requirements.txt",
+                            dependency="PyPI|django|2.2.0", title="Vulnerable dependency `django@2.2.0` (GHSA-1)")
+        for status, fate in (("skipped_disabled", "open"), ("skipped_offline", "open"), ("degraded_network", "open"),
+                             ("ran", "resolved"), ("skipped_no_dep_changes", "resolved"), ("skipped_private_only", "resolved")):
+            security = {"findings": [], "scanner_status": [{"scanner": "osv-api", "status": status}]}
+            self.assertEqual(self.fate(prior, security=security), fate, status)
+            self.assertEqual(self.fate(prior, security=dict(security, unchecked=["`poetry.lock` was not checked"])), "open", status)
+        self.assertEqual(self.fate(prior), "open", "no security scan")
+        # The dependency on the next line is another problem, although the rule is the same.
+        jinja = dict(prior, id="SEC-01", line=3, dependency="PyPI|jinja2|2.0", title="Vulnerable dependency `jinja2@2.0` (GHSA-2)")
+        board = self.board(prior, security={"findings": [jinja], "scanner_status": [{"scanner": "osv-api", "status": "ran"}], "unchecked": ["x"]})
+        self.assertEqual(sorted((f["dependency"], f["delta_status"]) for f in board["findings"] if f.get("dependency")),
+                         [("PyPI|django|2.2.0", "STILL_OPEN"), ("PyPI|jinja2|2.0", "NEW")])
+
+    def test_another_problem_nearby_does_not_replace_an_open_one(self):
+        for rule in ("LLM-AUDIT", "SEC-IDOR-USER"):
+            for old, new in (("Missing nil check on user lookup", "Race condition on cache refresh"),
+                             ("Missing nil check on user lookup", "Missing tenant check on user delete"),
+                             ("GetUser reads any user by id", "DeleteUser removes any user by id"),
+                             ("SQL injection in `FindUser`", "SQL injection in `ListOrders`"),
+                             ("Thiếu kiểm tra quyền khi xoá đơn hàng", "Thiếu kiểm tra nil khi đọc cấu hình")):
+                prior, other = llm_finding(rule_id=rule, title=old), llm_finding(rule_id=rule, title=new, line=3)
+                board = self.board(prior, lenses=[dict(self.LENS, findings=[other])])
+                self.assertEqual({f["title"]: f["delta_status"] for f in board["findings"] if f["file"] == "svc/user.go"}, {old: "STILL_OPEN", new: "NEW"})
+                # neither does one that the judge has dropped
+                drop = {"schema": "review-kit.judge.v1", "verdicts": [{"finding_id": "F-01", "decision": "DROP", "challenge_note": "x"}]}
+                board = self.board(prior, lenses=[dict(self.LENS, findings=[other])], judge_data=drop)
+                self.assertIn(old, [f["title"] for f in board["findings"]], new)
+
+    def test_a_finding_follows_its_file_to_another_name(self):
+        for changed, fate in (((), "open"), (["svc/account.go"], "resolved")):
+            board = self.board(llm_finding(), renamed={"svc/user.go": "svc/account.go"}, changed=changed, files=["svc/account.go"])
+            found = board["findings" if fate == "open" else "resolved_findings"]
+            self.assertIn(("Missing nil check", "svc/account.go"), [(f["title"], f["file"]) for f in found], changed)
+        board = self.board(llm_finding(), renamed={"svc/user.go": "svc/account.go"}, files=["svc/account.go"],
+                           lenses=[dict(self.LENS, findings=[llm_finding(file="svc/account.go")])])
+        self.assertEqual([f["delta_status"] for f in board["findings"] if f["title"] == "Missing nil check"], ["STILL_OPEN"])
+
+    def test_a_previous_board_can_be_written_by_hand(self):
+        prior = {"id": "F-01", "repo": "api", "file": "svc/user.go", "title": "Missing nil check"}
+        kept, = [f for f in self.board(prior)["findings"] if f["title"] == "Missing nil check"]
+        self.assertEqual((kept["severity"], kept["line"], kept["delta_status"]), ("MEDIUM", 1, "STILL_OPEN"))
+
+    def test_a_board_of_the_previous_release_keeps_its_open_findings(self):
+        """`board-v3.4.1.json` was written by Review Kit 3.4.1: it has no `origin`, and model findings have no `pr_id`."""
+        old = json.loads(Path(__file__).with_name("board-v3.4.1.json").read_text(encoding="utf-8"))
+        files = ["svc/user.go", "requirements.txt", "tools/run.py"]
+        board = self.board(*old["findings"], files=files, security={"findings": [], "scanner_status": [{"scanner": "osv-api", "status": "skipped_disabled"}]})
+        self.assertEqual(sorted((f["rule_id"], f["repo"]) for f in board["findings"] if f.get("delta_status") == "STILL_OPEN"), [
+            ("F-01", "api"), ("F-02", "api"), ("SAST-CODEQL-go/overflow", "api"), ("SEC-DEP-VULN", "api"), ("SEC-IDOR-USER", "api")])
+        self.assertEqual(sorted(f["rule_id"] for f in board["resolved_findings"]), ["QUAL-GO-DOC", "QUAL-PY-DEBUGGER"])
+        board = self.board(*old["findings"], files=files, changed=["svc/user.go"],
+                           security={"findings": [], "scanner_status": [{"scanner": "osv-api", "status": "ran"}, {"scanner": "sarif-ingest", "tools": ["codeql"], "status": "ran"}]})
+        self.assertEqual([f for f in board["findings"] if f.get("delta_status") == "STILL_OPEN"], [])
 
     def test_a_reworded_finding_is_one_finding_and_ids_stay_unique(self):
         reworded = llm_finding(title="User lookup may return nil", line=3)
-        board = self.board(llm_finding(), lenses=[dict(self.LENS, findings=[reworded])])
+        board = self.board(llm_finding(title="Missing nil check on user lookup"), lenses=[dict(self.LENS, findings=[reworded])])
         self.assertEqual([(f["title"], f["delta_status"]) for f in board["findings"] if f["file"] == "svc/user.go"], [("User lookup may return nil", "STILL_OPEN")])
         board = self.board(llm_finding(), lenses=[dict(self.LENS, findings=[llm_finding(file="svc/other.go", title="Another bug")])])
         ids = [f["id"] for f in board["findings"]]
@@ -243,6 +300,88 @@ class ReusedRunFolderTests(PipelineTestCase):
         with contextlib.redirect_stdout(io.StringIO()):
             ds.main(["--git-range", "main..HEAD", "--repo-path", str(self.repo), "--auto-since", "--out", str(out)])
         self.assertEqual(self.artifact("slice.json")["delta_context"]["prior_findings_count"], 1)
+
+
+    def test_rk_verify_finds_the_earlier_board_when_the_run_folder_has_moved(self):
+        self.review(ci_mode=False, fail_on="none")
+        moved = (self.tmp / "run").rename(self.tmp / "archive")
+        args = ["--no-audit-log", "--slice", f"{moved}/slice.json", "--probe", f"{moved}/probe.json", "--out", f"{moved}/review.json"]
+        self.assertEqual(fv.main(args), 0)
+        board = json.loads((moved / "review.json").read_text(encoding="utf-8"))
+        self.assertIn(("Missing nil check", "STILL_OPEN"), [(f["title"], f["delta_status"]) for f in board["findings"]])
+        (moved / "previous-round/review.json").unlink()
+        with self.assertRaisesRegex(rk.ReviewKitError, "previous round .*run/previous-round/review.json.*--since-run"):
+            fv.main(args)
+
+    def test_a_renamed_file_keeps_its_finding(self):
+        self.git(self.repo, "mv", "a.py", "renamed.py")
+        self.commit(self.repo, {"b.py": "x = 1\n"})
+        self.review()
+        self.assertIn(("Missing nil check", "renamed.py", "STILL_OPEN"), [(f["title"], f["file"], f["delta_status"]) for f in self.artifact("review.json")["findings"]])
+        self.assertEqual(self.artifact("slice.json")["delta_context"]["prior_open_findings"][0]["file"], "renamed.py")
+
+    def test_results_for_another_diff_are_set_aside_although_the_commit_is_the_same(self):
+        diffs = {n: self.write(f"{n}.diff", new_file("svc/a.py", f"def f{n}():\n    return {n}\n")) for n in (1, 2)}
+
+        def stage(n):
+            (self.repo / "staged.py").write_text(f"x = {n}\n", encoding="utf-8")
+            self.git(self.repo, "add", "staged.py")
+            self.prepare("staged", staged=True, repo_path=self.repo, no_investigate=True, sca="off")
+
+        def read_diff(n):
+            self.prepare("diff", local_diff=diffs[n], repo_name="api", no_investigate=True, sca="off")
+
+        for name, review in (("staged", stage), ("diff", read_diff)):
+            verdicts = self.tmp / name / "judge-verdicts.json"
+            review(1)
+            verdicts.write_text("{}", encoding="utf-8")
+            review(1)
+            self.assertTrue(verdicts.exists(), f"{name}: the same diff again")
+            review(2)
+            self.assertFalse(verdicts.exists(), f"{name}: another diff")
+            self.assertTrue((self.tmp / name / "previous-round/judge-verdicts.json").exists())
+
+
+class ChangedSinceTests(unittest.TestCase):
+    """Which files differ between the commits of two rounds."""
+
+    def delta(self, forward, backward=None):
+        """`forward` is GitHub's comparison of the old commit with the new one, `backward` that of the new one with the old one."""
+        old, new = "a" * 40, "b" * 40
+        answers = {f"/repos/acme/api/compare/{old}...{new}": forward, f"/repos/acme/api/compare/{new}...{old}": backward}
+
+        def api(path, *_):
+            if answers[path] is None:
+                raise rk.ReviewKitError("HTTP 404")
+            return answers[path]
+
+        pr = {"owner": "acme", "repo": "api", "number": 12, "id": "api#12", "sha": new}
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(rk, "gh_api_json", api):
+            prev = Path(td) / "review.json"
+            prev.write_text(json.dumps({"schema": "review-kit.board.v1", "findings": [], "prs": [dict(pr, sha=old)]}), encoding="utf-8")
+            got, = dtm.build_delta_context(prev, [pr])["pr_deltas"]
+        return got["delta_files"], got["renamed"]
+
+    @staticmethod
+    def file(name, sha="1", status="modified", **kw):
+        return {"filename": name, "sha": sha, "status": status, "changes": 2, **kw}
+
+    def test_a_file_that_was_only_renamed_has_not_changed(self):
+        files = [self.file("b.go", status="renamed", previous_filename="a.go", changes=0), self.file("d.go", status="renamed", previous_filename="c.go"), self.file("e.go")]
+        self.assertEqual(self.delta({"status": "ahead", "files": files}), (["d.go", "e.go"], {"a.go": "b.go", "c.go": "d.go"}))
+
+    def test_after_a_force_push_only_files_with_another_content_have_changed(self):
+        # GitHub compares each commit with their common ancestor, so it also lists the files that are equal in both.
+        forward = [self.file("same.go"), self.file("edited.go", "2"), self.file("added.go", status="added"), self.file("gone.go", status="removed"),
+                   self.file("moved.go", "7", status="renamed", previous_filename="old.go"), self.file("pure.go", status="renamed", previous_filename="p.go", changes=0)]
+        backward = [self.file("same.go"), self.file("edited.go", "3"), self.file("reverted.go"), self.file("gone.go", status="removed"), self.file("old.go", "7")]
+        self.assertEqual(self.delta({"status": "diverged", "files": forward}, {"status": "diverged", "files": backward}),
+                         (["added.go", "edited.go", "reverted.go"], {"old.go": "moved.go", "p.go": "pure.go"}))
+        self.assertEqual(self.delta({"status": "diverged", "files": forward})[0], [], "not known")
+        self.assertEqual(self.delta({"status": "behind", "files": []}, {"status": "ahead", "files": backward[:1]})[0], ["same.go"], "commits were taken back")
+        # GitHub lists 300 files at most: a file that is only in one list can be missing in the other.
+        many = [self.file(f"main/{n}.go") for n in range(296)]
+        self.assertEqual(self.delta({"status": "diverged", "files": forward[:4] + many}, {"status": "diverged", "files": backward})[0], ["edited.go"])
 
 
 class PrMatchKeyTests(unittest.TestCase):

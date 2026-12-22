@@ -1005,6 +1005,10 @@ class FingerprintTests(unittest.TestCase):
         self.assertNotEqual(rk.compute_finding_fingerprint(a), rk.compute_finding_fingerprint(b))
         self.assertNotEqual(rk.compute_finding_fingerprint(a), rk.compute_finding_fingerprint(c))
 
+    def test_titles_in_other_scripts_distinguish_findings(self):
+        prints = {rk.compute_finding_fingerprint({"rule_id": "LLM-AUDIT", "file": "x.go", "title": title}) for title in ("nil チェックがない", "nil 参照で落ちる", "Утечка памяти", "Гонка данных", "")}
+        self.assertEqual(len(prints), 5)
+
     def test_fingerprint_is_line_insensitive(self):
         a = {"rule_id": "R", "repo": "api", "file": "x.go", "title": "Missing check on line 10", "line": 10}
         b = {"rule_id": "R", "repo": "api", "file": "x.go", "title": "Missing check on line 99", "line": 99}

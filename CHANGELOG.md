@@ -15,7 +15,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **Gates that passed can fail.** `rk prepare --fail-on` now works without `--ci`; before, it always exited with 0. `--fail-on high` also fails on code files that could not be read, and on findings of an earlier round that nobody confirmed as fixed. `rk eval --strict` fails when one case fails.
 - **Exit codes:** 1 means that a gate failed, 2 that the command could not do its work. `rk profile` and `rk doctor` refuse arguments that they do not know.
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
-- **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round, the older round moves to `previous-round/`.
+- **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`.
 - **Git caches of `rk triage --check-conflicts` have the owner in their path.** The old folders `cache/git/<repo>.git` in the state directory are not used any more; you can delete them.
 - **Internal functions and patterns that nothing used are gone.** This matters only for a `probes.py` that imports them, for example `synthesize_review_board`, `resolve_home_path` or `extract_added_dependencies`.
 
@@ -55,6 +55,10 @@ A review now says what it did not check, and a pull request can no longer hide f
 **Second and later rounds**
 
 - A finding that a lens did not repeat was called resolved. It now stays open until its file changes, the file leaves the PR, or a lens confirms the fix.
+- A new finding near an open one could take its place, although it described another problem.
+- A finding was called resolved when its file was only renamed, after a force-push that did not change the file, or when the dependency lookup was off.
+- When a run folder is used again for another diff, also with `--staged` or `--local-diff`, the results of the older one are set aside. Before, a verdict about the old `F-01` could drop the new `F-01`.
+- `rk verify` finds the earlier board after the run folder has moved. When the board is gone, it says so instead of starting from zero.
 - `--auto-since` did not work with a reused run folder, as the README shows it.
 - Dismissing a finding could hide a different one of the same rule.
 

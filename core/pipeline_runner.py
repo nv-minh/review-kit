@@ -107,26 +107,7 @@ def run_prepare_pipeline(
     if local_diff is not None:
         if not local_diff.is_file():
             raise rk.ReviewKitError(f"local diff file not found: {local_diff}")
-        rlabel = repo_name or "repo"
-        files = ds.split_unified_diff(rk.read_diff_file(local_diff))
-        pr_meta = {
-            "owner": default_owner,
-            "repo": rlabel,
-            "number": pr_number,
-            "id": f"{rlabel}#{pr_number}" if pr_number else f"{rlabel}#local",
-            "title": title or f"Local diff ({local_diff.name})",
-            "body": "",
-            "author": "local",
-            "base": "main",
-            "head": "local",
-            "sha": "",
-            "url": rk.pr_url(default_owner, rlabel, pr_number) if pr_number else "",
-            "draft": False,
-            "state": "open",
-            "mergeable_state": "unknown",
-            "jira_keys": rk.extract_jira_keys(title or local_diff.name, profile=rules),
-        }
-        entries.append((pr_meta, files))
+        entries.append(ds.read_local_diff_entry(local_diff, owner=default_owner, repo=repo_name or "repo", number=pr_number, title=title, rules=rules))
     elif git_range or staged:
         assert resolved_repo_path is not None
         entry = ds.fetch_local_git_diff_entry(

@@ -41,7 +41,7 @@ rk prepare --prs <pr-url-1> [<pr-url-2> ...] --out-dir "$RUN" --auto-since
   rk pack --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --spec "$RUN/spec-contract.json" --out "$RUN/llm-pack.json"
   ```
 - **Early-Stop Check:** If `llm-pack.routing.stale_base_early_stop` is `true` (`BLOCKER` `RK-STALE-BASE` / `MINT-STALE-BASE`), surface it immediately so the reviewer avoids wasting time on un-rebased commits.
-- **Delta Re-Review:** When `llm-pack.delta_context` is present, instruct active lenses to focus on `delta_changed: true` files and to check `prior_open_findings[]`: report the ones that are still there, and list the ids of the ones that are fixed in `resolved_prior_findings: ["<id>"]` (top level of the lens JSON). An AI finding whose own file did not change stays `STILL_OPEN` unless a lens lists it there.
+- **Delta Re-Review:** When `llm-pack.delta_context` is present, instruct active lenses to focus on `delta_changed: true` files and to check `prior_open_findings[]`: report the ones that are still there with their old `title`, and list the ids of the ones that are fixed in `resolved_prior_findings: ["<id>"]` (top level of the lens JSON). An AI finding whose own file did not change stays `STILL_OPEN` unless a lens lists it there.
 
 ### Stage 1 & 2 — Adaptive Fan-Out (Follow `llm-pack.routing`)
 

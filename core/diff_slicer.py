@@ -401,7 +401,7 @@ def fetch_pr_with_files(
     def _get_files() -> Any:
         return rk.gh_api_json(
             f"/repos/{owner}/{repo}/pulls/{number}/files?per_page=100",
-            "map({filename, status, additions, deletions, changes, patch: (.patch // \"\")})",
+            "map({filename, status, additions, deletions, changes, patch: (.patch // \"\"), previous_filename})",
             paginate=True,
         )
 
@@ -698,6 +698,7 @@ def slice_entries(
             dels = int(f.get("deletions", 0))
             loc = adds + dels
             patch = f.get("patch", "") or ""
+            old_name = {"previous_filename": f["previous_filename"]} if f.get("previous_filename") else {}
             layer = rk.classify_file_layer(fname, rules, repo=repo, patch=patch)
             lid = layer["id"]
             hunks = parse_patch_hunks(patch)
@@ -738,6 +739,7 @@ def slice_entries(
                     "loc": loc,
                     "suspect_hand_edit": bool(suspect_reasons),
                     "suspect_reasons": suspect_reasons,
+                    **old_name,
                 }
                 generated_files.append(gen_rec)
                 if suspect_reasons:
@@ -793,6 +795,7 @@ def slice_entries(
                     "hunk_count": len(hunks),
                     "patch": patch,
                     "patch_truncated": truncated,
+                    **old_name,
                 }
             )
 
@@ -1012,6 +1015,37 @@ def git_toplevel(repo_path: Path) -> Path:
     return Path(top_proc.stdout.strip())
 
 
+def _diff_sha(diff_text: str) -> str:
+    """Tells two local diffs apart: the commit can be the same, or not known."""
+    return hashlib.sha1(diff_text.encode("utf-8", "replace")).hexdigest()
+
+
+def read_local_diff_entry(
+    path: Path, *, owner: str, repo: str, number: int = 0, title: Optional[str] = None, rules: Optional[Dict[str, Any]] = None
+) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
+    """Build a `(pr_meta, files)` entry from a diff file."""
+    diff_text = rk.read_diff_file(path)
+    pr_meta: Dict[str, Any] = {
+        "owner": owner,
+        "repo": repo,
+        "number": number,
+        "id": f"{repo}#{number}" if number else f"{repo}#local",
+        "title": title or f"Local diff ({path.name})",
+        "body": "",
+        "author": "local",
+        "base": "main",
+        "head": "local",
+        "sha": "",
+        "diff_sha": _diff_sha(diff_text),
+        "url": rk.pr_url(owner, repo, number) if number else "",
+        "draft": False,
+        "state": "open",
+        "mergeable_state": "unknown",
+        "jira_keys": rk.extract_jira_keys(title or path.name, profile=rules),
+    }
+    return pr_meta, split_unified_diff(diff_text)
+
+
 def fetch_local_git_diff_entry(
     repo_path: Path,
     *,
@@ -1085,6 +1119,7 @@ def fetch_local_git_diff_entry(
         "base": base_ref,
         "head": head_branch,
         "sha": head_sha,
+        "diff_sha": _diff_sha(diff_proc.stdout),
         "url": "",
         "draft": False,
         "state": "open",
@@ -1142,26 +1177,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         diff_path = Path(args.local_diff)
         if not diff_path.is_file():
             raise rk.ReviewKitError(f"local diff file not found: {diff_path}")
-        diff_text = rk.read_diff_file(diff_path)
-        files = split_unified_diff(diff_text)
-        pr_meta = {
-            "owner": default_owner,
-            "repo": repo_label,
-            "number": args.pr_number,
-            "id": f"{repo_label}#{args.pr_number}" if args.pr_number else f"{repo_label}#local",
-            "title": args.title or f"Local diff ({diff_path.name})",
-            "body": "",
-            "author": "local",
-            "base": "main",
-            "head": "local",
-            "sha": "",
-            "url": rk.pr_url(default_owner, repo_label, args.pr_number) if args.pr_number else "",
-            "draft": False,
-            "state": "open",
-            "mergeable_state": "unknown",
-            "jira_keys": rk.extract_jira_keys(args.title or diff_path.name, profile=rules),
-        }
-        entries.append((pr_meta, files))
+        entries.append(read_local_diff_entry(diff_path, owner=default_owner, repo=repo_label, number=args.pr_number, title=args.title, rules=rules))
     elif args.git_range or args.staged:
         assert local_repo_path is not None
         entries.append(

@@ -17,9 +17,10 @@ import shutil
 import ssl
 import subprocess
 import tempfile
+import unicodedata
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
@@ -1078,7 +1079,10 @@ def normalize_repo_path(path: Any) -> str:
 
 def _normalize_title_for_fingerprint(title: Any) -> str:
     t = re.sub(r"\d+", "#", str(title or "").lower())
-    t = re.sub(r"[^a-z0-9#]+", " ", t)
+    # Code scanning alerts are tracked by this value, so it still counts only ASCII letters. Of a Japanese or
+    # Cyrillic title that would leave nothing, and every finding of a rule in a file would be the same one.
+    latin = all(unicodedata.name(c, "").startswith("LATIN") for c in t if c.isalpha())
+    t = re.sub(r"[^a-z0-9#]+" if latin else r"[^\w#]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()[:80]
 
 
@@ -1103,6 +1107,52 @@ def compute_finding_fingerprint(finding: Dict[str, Any]) -> str:
 def compute_finding_fingerprint_coarse(finding: Dict[str, Any]) -> str:
     """Legacy `RULE|repo|path` key (no title) used to honour title-less dismissal records."""
     return compute_finding_fingerprint({k: v for k, v in finding.items() if k != "title"})
+
+
+def known_repo_label(label: str, known: Iterable[str]) -> str:
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
+    names = list(known)
+    if label in names:
+        return label
+    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((name for name in names if name.lower() == short), label)
+
+
+def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """False for vulnerable dependencies of different names. They share a rule and a CWE, often on neighbouring lines."""
+    for f, other in ((a, b), (b, a)):
+        package = (str(f.get("dependency") or "").split("|") + [""])[1]
+        text = " ".join(str(other.get(k) or "") for k in ("dependency", "title", "why"))
+        if package and not re.search(rf"(?<![\w-]){re.escape(package)}(?![\w-])", text, re.IGNORECASE):
+            return False
+    return True
+
+
+# Words that say that something is wrong, but not what: two findings can share them and be different problems.
+_GENERAL_WORDS = frozenset(
+    (
+        "a an and any are as at be been being by can could do does for from has have id if in into is it its may might no not of on or should so that the "
+        "this to was when where which will with without "
+        "call called calls check checked checks code error errors field file function handled handling incorrect invalid lack line method missing "
+        "possible potential unhandled unsafe use used uses using validate validated validation value values wrong "
+        "bị cho chưa có các của dòng dẫn gây giá gửi hoặc hàm khi không kiểm là lỗi lý một nếu những này sai thiếu thể tra trị trong và với xử đến được"
+    ).split()
+)
+_CODE_NAME_RE = re.compile(r"`([^`]+)`|\b([A-Za-z_]\w*(?:[a-z0-9][A-Z]|_)\w*|\w+(?:\.\w+)+|\w+(?=\(\)))")
+
+
+def same_subject(title_a: Any, title_b: Any) -> bool:
+    """True when two titles seem to describe one problem in different words. In doubt they do not.
+
+    They share at least two words, and half of the shorter title. Titles that name different functions, columns or
+    files are different problems, however similar the rest is.
+    """
+    titles = (str(title_a or ""), str(title_b or ""))
+    names_a, names_b = ({(quoted or name).lower() for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
+    if names_a and names_b and not names_a & names_b:
+        return False
+    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - _GENERAL_WORDS for t in titles)
+    return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:

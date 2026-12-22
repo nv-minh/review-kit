@@ -16,6 +16,7 @@
         "repo": "billing-api",
         "file": "app/service.py",
         "line": 4,
+        "source": "deterministic-probe",
         "title": "Debugger statement left in production code"
       },
       {
@@ -26,6 +27,7 @@
         "repo": "billing-api",
         "file": "app/service.py",
         "line": 7,
+        "source": "deterministic-probe",
         "title": "Bare except swallows SystemExit/KeyboardInterrupt"
       }
     ]

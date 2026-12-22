@@ -11,7 +11,7 @@ Hunt for **real production bugs and security vulnerabilities** in the changed co
 ## Input
 
 1. Read `$RUN/llm-pack.json` (`prod_diffs`, `test_index`, `languages`, `recommended_ssot_docs`, `project_conventions`, `static_findings`, `routing`, `delta_context`).
-2. Read ONLY the relevant policy/standard docs in `recommended_ssot_docs`; honor any architectural/security conventions in `project_conventions` (and on Round 2+ `delta_context`, prioritize `delta_changed: true` files, report `prior_open_findings` that are still there again, and list the ids of the fixed ones in the lens JSON as `resolved_prior_findings: ["<id>"]`).
+2. Read ONLY the relevant policy/standard docs in `recommended_ssot_docs`; honor any architectural/security conventions in `project_conventions` (and on Round 2+ `delta_context`, prioritize `delta_changed: true` files, report `prior_open_findings` that are still there again with their old `title`, and list the ids of the fixed ones in the lens JSON as `resolved_prior_findings: ["<id>"]`).
 3. Never duplicate findings already present in `static_findings` (`static_findings_omitted` counts further hits of a minor rule). When `"rk-sec"` is in `routing.active_lenses`, leave deep security/authz/taint hunting to `rk-sec` and focus exclusively on correctness, edge cases, data integrity, concurrency, and reliability.
 
 ## High-Value Bug Taxonomy

@@ -233,15 +233,6 @@ def _llm_rule_id(finding: Dict[str, Any]) -> str:
     return f"LLM-{slug}" if slug else str(finding.get("id") or "RULE")
 
 
-def _known_repo_label(label: str, known: Iterable[str]) -> str:
-    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
-    names = list(known)
-    if label in names:
-        return label
-    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
-    return next((name for name in names if name.lower() == short), label)
-
-
 def _lens_name(output: Dict[str, Any], number: int) -> str:
     return str(output.get("lens") or f"lens-{number}")
 
@@ -1078,7 +1069,7 @@ class _Firewall:
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
-            f["repo"] = _known_repo_label(f["repo"], self.files_by_repo)
+            f["repo"] = rk.known_repo_label(f["repo"], self.files_by_repo)
         known = self.files_by_repo.get(f["repo"]) or set().union(*self.files_by_repo.values())
         f["file"] = normalize_finding_path(f.get("file"), known=known)
         f["line"] = rk.coerce_line(f.get("line"), default=1 if f["origin"] == "tool" else 0)  # 0: the lens named no line
@@ -1342,7 +1333,7 @@ class _Firewall:
             if set(a["req_ids"]) & set(b["req_ids"]):
                 return True
             return not (a["req_ids"] and b["req_ids"]) and (not title_a or not title_b or title_a[:36] == title_b[:36])
-        if not _name_the_same_package(a, b):
+        if not rk.name_the_same_package(a, b):
             return False
         if title_a == title_b:
             return True
@@ -1355,16 +1346,6 @@ class _Firewall:
 def _reporter(f: Dict[str, Any]) -> str:
     """Who reports a finding: a lens, a scanner or one of the kit's own checks."""
     return str(f["source"] if f["origin"] == "llm" else f.get("scanner") or f["source"])
-
-
-def _name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-    """False for vulnerable dependencies of different names. They share a rule and a CWE, often on neighbouring lines."""
-    for f, other in ((a, b), (b, a)):
-        package = (str(f.get("dependency") or "").split("|") + [""])[1]
-        text = " ".join(str(other.get(k) or "") for k in ("dependency", "title", "why"))
-        if package and not re.search(rf"(?<![\w-]){re.escape(package)}(?![\w-])", text, re.IGNORECASE):
-            return False
-    return True
 
 
 def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
@@ -1948,6 +1929,13 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     prev_rev_path = Path(args.since_run).expanduser() if args.since_run else None
     if prev_rev_path and not prev_rev_path.is_file():
         raise rk.ReviewKitError(f"previous review board not found: {prev_rev_path}")
+    recorded = str(((slice_data or {}).get("delta_context") or {}).get("prev_review_path") or "")
+    if recorded and not prev_rev_path and not Path(recorded).is_file():
+        prev_rev_path = Path(args.slice).parent / "previous-round" / "review.json"  # the run folder may have moved
+        if not prev_rev_path.is_file():
+            raise rk.ReviewKitError(
+                f"the board of the previous round is gone: {recorded}. Name its new place with --since-run, or run `rk prepare` again."
+            )
     bot_rel = str((rules.get("ssot") or {}).get("bot_patterns") or "").strip()
     ws = Path(args.workspace) if args.workspace else None
     bot_path = (

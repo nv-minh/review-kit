@@ -43,8 +43,8 @@ class LocalGitDeltaPaths(unittest.TestCase):
 
         by_name = {f["filename"]: f["status"] for f in delta["files"]}
         self.assertEqual(by_name.get("café.py"), "added", by_name)
-        self.assertEqual(by_name.get("new name.txt"), "renamed", by_name)
-        self.assertNotIn("old name.txt", by_name)
+        self.assertEqual(delta["renamed"], {"old name.txt": "new name.txt"})
+        self.assertNotIn("new name.txt", by_name, "its content is the same")
 
 
 class ProtectedPrefixes(unittest.TestCase):
