@@ -1,125 +1,46 @@
 {
-  "title": "Review Kit v3 — 4-Stage Token-Engineered Review & Verification Pipeline",
+  "title": "Review pipeline: who does what",
   "strategy": "process-flow",
-  "caption": "Every PR runs zero-token Stage 0 slicing, 4-hop spec discovery, and llm-pack compilation before adaptive clean-context lenses, an adversarial Judge + 5-gate firewall, and Pending-Draft-only human actions.",
-  "style": "polished",
-  "palette": "ocean",
-  "colorMode": "cloud",
-  "surface": "gradient",
-  "elevation": 1,
-  "canvasBg": "dot-grid",
-  "target": "wide",
-  "header": {
-    "title": "4-Stage Token-Engineered Review & Adversarial Verification Pipeline",
-    "subtitle": "Deterministic-first Stage 0 (0 LLM tokens) -> Isolated Specialist Lenses -> Judge + 5-Gate Firewall -> Safe Pending Draft",
-    "badge": "4 Stages · Clean Context",
-    "color": "cyan"
-  },
-  "footer": {
-    "text": "GitHub reviews NEVER set `event` (Pending/Draft only) · HTTP 422 guard routes non-diff comments to review body",
-    "right": "Tricorder Feedback Loop"
-  },
+  "style": "colorful",
+  "autoLegend": false,
+  "source": "../../README.md",
+  "caption": "The engine does everything that needs no AI, before and after the AI has read one short file. Nothing is published before a person has decided.",
   "elements": [
-    { "t": "badge", "id": "s1", "x": 16, "y": 14, "n": 1, "color": "emerald" },
-    { "t": "text", "x": 52, "y": 16, "text": "Stage 0 · Deterministic (0 tok)", "size": 15, "color": "ink" },
-    {
-      "t": "node", "id": "slice", "preset": "filter", "variant": "card",
-      "x": 16, "y": 50, "w": 236,
-      "text": "rk prepare (1-Shot)", "sub": "PR · --git-range · Delta R2+",
-      "color": "emerald", "fill": "emerald", "ribbon": "PARALLEL"
-    },
-    {
-      "t": "node", "id": "spec", "preset": "mcp-server", "variant": "card",
-      "x": 16, "y": 176, "w": 236,
-      "text": "investigate + spec", "sub": "GH · Jira · Confluence · Figma",
-      "color": "emerald", "fill": "emerald"
-    },
-    {
-      "t": "node", "id": "probe", "preset": "pipeline", "variant": "card",
-      "x": 16, "y": 302, "w": 236,
-      "text": "probe + quality", "sub": "7 Stacks · 4 Rule Modes",
-      "color": "emerald", "fill": "emerald"
-    },
-    {
-      "t": "node", "id": "pack", "preset": "llm-core", "variant": "card",
-      "x": 16, "y": 428, "w": 236,
-      "text": "llm-pack.json", "sub": "Delta-1st · Conventions · L7",
-      "color": "cyan", "fill": "cyan", "glow": "cyan", "ribbon": "-96% TOK"
-    },
-
-    { "t": "badge", "id": "s2", "x": 328, "y": 14, "n": 2, "color": "cyan" },
-    { "t": "text", "x": 364, "y": 16, "text": "Stage 1-2 · Adaptive Lenses", "size": 15, "color": "ink" },
-    {
-      "t": "node", "id": "brief", "preset": "ai-agent", "variant": "card",
-      "x": 328, "y": 50, "w": 230,
-      "text": "rk-brief", "sub": "Biz/Tech Brief + Reading Tour",
-      "color": "cyan", "fill": "cyan"
-    },
-    {
-      "t": "node", "id": "biz", "preset": "ai-agent", "variant": "card",
-      "x": 328, "y": 176, "w": 230,
-      "text": "rk-biz (Isolated)", "sub": "Bidirectional RTM · Truth Table",
-      "color": "l6", "fill": "l6", "ribbon": "CLEAN CTX"
-    },
-    {
-      "t": "node", "id": "audit", "preset": "ai-agent", "variant": "card",
-      "x": 328, "y": 302, "w": 230,
-      "text": "rk-audit + rk-quality", "sub": "Security · Bugs · Design Craft",
-      "color": "cyan", "fill": "cyan"
-    },
-    {
-      "t": "node", "id": "impact", "preset": "ai-agent", "variant": "card",
-      "x": 328, "y": 428, "w": 230,
-      "text": "rk-impact", "sub": "L0/L1/L2 & Cross-Repo Callers",
-      "color": "indigo", "fill": "indigo", "subColor": "ink"
-    },
-
-    { "t": "badge", "id": "s3", "x": 646, "y": 14, "n": 3, "color": "gold" },
-    { "t": "text", "x": 682, "y": 16, "text": "Stage 3 · Verification Firewall", "size": 15, "color": "ink" },
-    {
-      "t": "node", "id": "judge", "preset": "eval-judge", "variant": "card",
-      "x": 646, "y": 112, "w": 234,
-      "text": "rk-judge (Adversarial)", "sub": "KEEP · DROP · DOWNGRADE",
-      "color": "gold", "fill": "gold", "glow": "gold", "ribbon": "FRESH CTX"
-    },
-    {
-      "t": "node", "id": "firewall", "preset": "guardrail", "variant": "card",
-      "x": 646, "y": 282, "w": 234,
-      "text": "rk verify (5-Gate + Delta)",
-      "sub": "Line · L8 · Metrics · R2 Delta",
-      "color": "err", "statusDot": "healthy",
-      "metrics": [["CQ", "A-F"], ["BIZ", "A-F / N/A"]]
-    },
-
-    { "t": "badge", "id": "s4", "x": 956, "y": 14, "n": 4, "color": "l4" },
-    { "t": "text", "x": 992, "y": 16, "text": "Stage 4 · Cockpit & Actions", "size": 15, "color": "ink" },
-    {
-      "t": "node", "id": "render", "preset": "browser", "variant": "card",
-      "x": 956, "y": 112, "w": 240,
-      "text": "rk render / export",
-      "sub": "Cockpit · Dark · MD · SARIF",
-      "color": "l4", "fill": "l4", "statusDot": "healthy"
-    },
-    {
-      "t": "node", "id": "action", "preset": "github", "variant": "card",
-      "x": 956, "y": 298, "w": 240,
-      "text": "rk action (Safe Draft)",
-      "sub": "Pending Draft · Handoff",
-      "color": "emerald", "fill": "emerald", "ribbon": "NO EVENT"
-    },
-
-    {"t": "arrow", "from": "slice", "to": "spec", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald"},
-    {"t": "arrow", "from": "spec", "to": "probe", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald"},
-    {"t": "arrow", "from": "probe", "to": "pack", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "cyan"},
-
-    {"t": "fanout", "from": "pack", "to": ["brief", "biz", "audit", "impact"], "dir": "right", "busStyle": "metro", "shift": 8, "edgeKind": "sync", "color": "cyan", "text": "Pack", "labelDy": -2},
-
-    {"t": "fanin", "from": ["brief", "biz", "audit"], "to": "judge", "dir": "right", "busStyle": "metro", "shift": -14, "edgeKind": "sync", "color": "gold", "text": "HIGH+", "labelDy": -14},
-    {"t": "arrow", "from": "impact", "to": "firewall", "fromSide": "right", "toSide": "left", "toAt": 0.72, "route": "spline", "edgeKind": "sync", "color": "err"},
-
-    {"t": "arrow", "from": "judge", "to": "firewall", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "gold", "text": "Verdicts"},
-    {"t": "arrow", "from": "firewall", "to": "render", "fromSide": "right", "toSide": "left", "route": "spline", "edgeKind": "mtls", "color": "l4", "text": "review.json"},
-    {"t": "arrow", "from": "render", "to": "action", "fromSide": "bottom", "toSide": "top", "edgeKind": "sync", "color": "emerald", "text": "Decisions"},
-    {"t": "arrow", "from": "action", "to": "firewall", "fromSide": "bottom", "toSide": "bottom", "route": "u-bottom", "edgeKind": "async", "color": "muted", "text": "dismissed.jsonl + metrics.json"}
+    {"t": "frame", "id": "lane_rk", "x": 56, "y": 0, "w": 262, "h": 936, "title": "rk: the engine, no AI", "color": "l4", "fill": "l4"},
+    {"t": "frame", "id": "lane_ai", "x": 324, "y": 0, "w": 194, "h": 936, "title": "AI", "color": "l6", "fill": "l6"},
+    {"t": "frame", "id": "lane_you", "x": 524, "y": 0, "w": 170, "h": 936, "title": "You", "color": "node", "fill": "node"},
+    {"t": "line", "points": [[0, 250], [694, 250]], "color": "muted", "weight": 1, "rough": 0},
+    {"t": "line", "points": [[0, 410], [694, 410]], "color": "muted", "weight": 1, "rough": 0},
+    {"t": "line", "points": [[0, 636], [694, 636]], "color": "muted", "weight": 1, "rough": 0},
+    {"t": "text", "x": 24, "y": 103.0, "text": "0", "size": 20, "align": "center"},
+    {"t": "text", "x": 24, "y": 308.0, "text": "1–2", "size": 20, "align": "center"},
+    {"t": "text", "x": 24, "y": 501.0, "text": "3", "size": 20, "align": "center"},
+    {"t": "text", "x": 24, "y": 764.0, "text": "4", "size": 20, "align": "center"},
+    {"t": "text", "x": 24, "y": 131.0, "text": "prepare", "size": 15, "align": "center", "color": "muted"},
+    {"t": "text", "x": 24, "y": 336.0, "text": "review", "size": 15, "align": "center", "color": "muted"},
+    {"t": "text", "x": 24, "y": 529.0, "text": "check", "size": 15, "align": "center", "color": "muted"},
+    {"t": "text", "x": 24, "y": 792.0, "text": "decide", "size": 15, "align": "center", "color": "muted"},
+    {"t": "box", "id": "start", "x": 554, "y": 48, "w": 130, "h": 78, "text": "Start", "sub": "ask your agent\nto review a PR", "size": 18, "category": "you", "color": "node", "fill": "soft"},
+    {"t": "box", "id": "prepare", "x": 100, "y": 40, "w": 190, "h": 94, "text": "rk prepare", "sub": "puts risky files first,\nreads the spec,\nruns the rules", "size": 18, "category": "script", "color": "l4", "fill": "soft"},
+    {"t": "doc", "id": "pack", "x": 152, "y": 176, "w": 138, "h": 58, "text": "llm-pack.json:\nwhat the AI reads", "size": 15, "color": "ink"},
+    {"t": "box", "id": "lenses", "x": 337, "y": 286, "w": 168, "h": 108, "text": "Up to 6 reviewers", "sub": "one skill for each job:\nsummary, spec, bugs,\nquality, security, impact", "size": 17, "category": "ai", "color": "l6", "fill": "soft"},
+    {"t": "box", "id": "judge", "x": 337, "y": 486, "w": 168, "h": 94, "text": "Judge", "sub": "a new AI that tries\nto refute the\nserious findings", "size": 18, "category": "ai", "fill": "soft"},
+    {"t": "box", "id": "verify", "x": 100, "y": 450, "w": 190, "h": 166, "text": "rk verify: 5 gates", "sub": "a finding stays only if\n1 its file is in the diff\n2 its file is not generated\n3 not yet dismissed twice\n4 the judge did not drop it\n5 then: grades for the PR", "size": 18, "category": "script", "fill": "soft"},
+    {"t": "box", "id": "render", "x": 100, "y": 680, "w": 190, "h": 62, "text": "rk render", "sub": "the review page", "size": 18, "category": "script", "fill": "soft"},
+    {"t": "box", "id": "decide", "x": 554, "y": 666, "w": 130, "h": 90, "text": "Decide", "sub": "for each finding:\ncomment, ask, fix,\nticket or dismiss", "size": 18, "category": "you", "fill": "soft"},
+    {"t": "box", "id": "action", "x": 100, "y": 826, "w": 190, "h": 96, "text": "rk action", "sub": "comments: a draft review\nfixes, tickets: files\ndismissed: remembered", "size": 18, "category": "script", "fill": "soft"},
+    {"t": "box", "id": "submit", "x": 554, "y": 835, "w": 130, "h": 78, "text": "Submit", "sub": "the draft review\non GitHub", "size": 18, "category": "you", "fill": "soft"},
+    {"t": "arrow", "from": "start", "to": "prepare", "fromSide": "left", "toSide": "right"},
+    {"t": "arrow", "from": "prepare", "to": "pack", "fromSide": "bottom", "toSide": "top", "fromAt": 0.637},
+    {"t": "arrow", "points": [[124, 140], [124, 444]], "text": "rule\nfindings", "labelAt": 0.7, "labelDx": 40},
+    {"t": "arrow", "from": "pack", "to": "lenses", "fromSide": "right", "toSide": "top", "route": "hv"},
+    {"t": "arrow", "from": "lenses", "to": "judge", "text": "findings"},
+    {"t": "arrow", "from": "judge", "to": "verify", "fromSide": "left", "toSide": "right"},
+    {"t": "arrow", "from": "verify", "to": "render"},
+    {"t": "arrow", "from": "render", "to": "decide", "fromSide": "right", "toSide": "left"},
+    {"t": "arrow", "from": "decide", "to": "action", "fromSide": "bottom", "toSide": "top", "route": "vhv", "text": "decisions.json", "labelAt": 0.86, "labelDy": -15, "labelDx": 30},
+    {"t": "arrow", "from": "action", "to": "submit", "fromSide": "right", "toSide": "left"},
+    {"t": "text", "x": 78, "y": 763, "text": "next\nreview", "size": 15},
+    {"t": "arrow", "points": [[94, 874], [70, 874], [70, 533], [94, 533]], "corner": 8, "dashed": true}
   ]
 }

@@ -29,7 +29,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-overview-dark.png">
-    <img src="docs/diagrams/architecture-overview-light.png" alt="Kiến trúc Review Kit v3 — Engine + Stack Packs + Project Profiles" width="920">
+    <img src="docs/diagrams/architecture-overview-light.png" alt="Mọi dự án dùng chung một bản Review Kit: skill cho AI, engine và 9 bộ luật. Review Kit đọc pull request và spec, trả về trang review, draft review và báo cáo CI. Mỗi dự án chỉ thêm luật riêng của mình." width="700">
   </picture>
 </p>
 
@@ -116,7 +116,7 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
-    <img src="docs/diagrams/review-pipeline-light.png" alt="Pipeline Review 4 giai đoạn tối ưu token và tường lửa kiểm chứng" width="920">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Ai làm gì trong Stage 0 đến 4: rk chuẩn bị một file mà không dùng AI, tối đa 6 AI reviewer và một judge làm việc với file đó, rk kiểm tra finding qua 5 cổng, còn bạn quyết định gửi gì vào draft review." width="700">
   </picture>
 </p>
 
@@ -134,16 +134,20 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
-    <img src="docs/diagrams/token-economy-light.png" alt="Đo đạc hiệu năng tối ưu Token và Lazy DOM" width="920">
+    <img src="docs/diagrams/token-economy-light.png" alt="Diff và spec thô của hai pull request, khoảng 1.32M và 416k token, dài hơn một context window 200k token. llm-pack.json chỉ cần 45.6k và 36.1k token, vì nó bỏ code tự sinh và rút gọn test, spec." width="700">
   </picture>
 </p>
 
 > *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
+`llm-pack.json` chứa tối đa 140 dòng diff cho mỗi file production và 1,800 dòng cho cả review, bắt đầu từ những file có finding nặng.
+Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với spec, tối đa 80 yêu cầu, 60 luật nghiệp vụ, 60 map field và 40 trạng thái UI.
+Đổi hai giới hạn đầu bằng `rk pack --max-prod-lines` và `--max-total-lines`.
+
 > Các số liệu benchmark bên dưới được đo một lần trên 2 PR nội bộ và không thể tái lập từ repo này.
 > Hãy xem chúng là ví dụ minh họa, không phải cam kết.
 
-| Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json` + Lazy DOM) | Mức cải thiện |
+| Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json`) | Mức cải thiện |
 |---|---:|---:|---:|
 | **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% token** |
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% token** |

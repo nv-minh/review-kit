@@ -29,7 +29,7 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-overview-dark.png">
-    <img src="docs/diagrams/architecture-overview-light.png" alt="Review Kit v3 — Engine + Stack Packs + Project Profiles" width="920">
+    <img src="docs/diagrams/architecture-overview-light.png" alt="All projects use one copy of Review Kit: skills for the AI, the engine and 9 rule packs. It reads a pull request and its spec, and returns a review page, a draft review and a CI report. A project adds only its own rules." width="700">
   </picture>
 </p>
 
@@ -131,7 +131,7 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
-    <img src="docs/diagrams/review-pipeline-light.png" alt="4-Stage Token-Engineered Review & Adversarial Verification Pipeline" width="920">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares one file without AI, up to 6 AI reviewers and a judge work with it, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
   </picture>
 </p>
 
@@ -161,16 +161,20 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
-    <img src="docs/diagrams/token-economy-light.png" alt="Measured Token Economy & Lazy DOM Compression" width="920">
+    <img src="docs/diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests and specs." width="700">
   </picture>
 </p>
 
 > *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
+`llm-pack.json` holds up to 140 diff lines of a production file and 1,800 in total, starting with the files that have a serious finding.
+Of tests it holds only the names, up to 20 per file; of the spec up to 80 requirements, 60 business rules, 60 field mappings and 40 UI states.
+`rk pack --max-prod-lines` and `--max-total-lines` change the first two limits.
+
 > The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
 > Treat them as an illustration, not a guarantee.
 
-| Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json` + Lazy DOM) | Improvement |
+| Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json`) | Improvement |
 |---|---:|---:|---:|
 | **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% tokens** |
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |

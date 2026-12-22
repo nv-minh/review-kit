@@ -5,7 +5,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-overview-dark.png">
-    <img src="diagrams/architecture-overview-light.png" alt="Review Kit v3 Architecture Overview" width="880">
+    <img src="diagrams/architecture-overview-light.png" alt="All projects use one copy of Review Kit: skills for the AI, the engine and 9 rule packs. It reads a pull request and its spec, and returns a review page, a draft review and a CI report. A project adds only its own rules." width="700">
   </picture>
 </p>
 
@@ -22,7 +22,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/review-pipeline-dark.png">
-    <img src="diagrams/review-pipeline-light.png" alt="4-Stage Token-Engineered Review Pipeline" width="880">
+    <img src="diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares one file without AI, up to 6 AI reviewers and a judge work with it, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
   </picture>
 </p>
 
@@ -61,7 +61,7 @@ Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/token-economy-dark.png">
-    <img src="diagrams/token-economy-light.png" alt="Token Economy and Lazy DOM Compression" width="880">
+    <img src="diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests and specs." width="700">
   </picture>
 </p>
 

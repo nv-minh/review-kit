@@ -13,6 +13,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - The Markdown copy lists every finding. Before, it stopped after 30 without saying so.
 - `#finding/<id>` at the end of the address opens that finding.
 - The page fits windows down to 720 px without scrolling as a whole. Below that, its parts stand under each other.
+- The three figures of the README and of `docs/architecture.md` are drawn again: what Review Kit is made of, who does what in each stage, and what the AI gets to read. The old ones still showed version 3.2, 7 stack packs and 12 skills.
 
 ### Fixed
 
