@@ -37,6 +37,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from core import context_pack as cp
 from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
+from core import secret_patterns
 
 
 LINTER_OWNED_RE = re.compile(
@@ -247,12 +248,10 @@ def _as_str_list(value: Any) -> List[str]:
 
 def _snippet_matches_diff(snippet: str, hunks: Sequence[Dict[str, Any]]) -> bool:
     """True when at least half of the snippet's code lines occur in the file's diff (Gate 5 content check)."""
-    known: Set[str] = set()
-    for h in hunks:
-        for raw in (h.get("raw_lines") or [])[1:]:
-            body = raw[1:] if raw[:1] in ("+", "-", " ") else raw
-            if body.strip():
-                known.add(body.strip())
+    raw_lines = [raw for h in hunks for raw in (h.get("raw_lines") or [])[1:]]
+    # Masked like the snippet itself, so a finding about a credential still matches its line.
+    code = secret_patterns.redact("\n".join(raw[1:] if raw[:1] in ("+", "-", " ") else raw for raw in raw_lines))
+    known: Set[str] = {body.strip() for body in code.split("\n") if body.strip()}
     if not known:
         return True
     total = matched = 0
@@ -1125,6 +1124,8 @@ def verify_and_assemble(
         known_files_by_repo[str(repo_name)].add(str(file_name))
 
     for cand in raw_candidates:
+        # Model lenses and imported SARIF can quote the credential they report.
+        cand.update({k: secret_patterns.redact(v) for k, v in cand.items() if isinstance(v, str)})
         cand["repo"] = str(cand.get("repo") or "")
         cand["file"] = normalize_finding_path(cand.get("file"), known=known_files_by_repo.get(cand["repo"], set()))
         cand["line"] = rk.coerce_line(cand.get("line"))
@@ -1946,7 +1947,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     brief_data = load_json_opt(args.brief, "brief")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or (slice_data or {}).get("profile_id"),
+        profile=args.profile,
+        recorded_id=(slice_data or {}).get("profile_id"),
         pr_refs=(slice_data or {}).get("prs") or (),
     )
     if judge_data:

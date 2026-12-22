@@ -30,12 +30,18 @@ def new_file(path: str, text: str) -> str:
     )
 
 
+def comment(author: str, association: str, body: str) -> Dict[str, str]:
+    """A PR or issue comment; `association` is GitHub's `author_association` (OWNER, MEMBER, NONE, ...)."""
+    return {"author": author, "association": association, "body": body}
+
+
 class FakeGitHub:
     """In-memory GitHub: answers `rk.gh_api_json` and `rk.gh_pr_diff_full`, and records every path asked for."""
 
     def __init__(self) -> None:
         self.prs: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.issues: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        self.issue_comments: Dict[Tuple[str, int], List[Dict[str, str]]] = {}
         self.calls: List[str] = []
 
     def add_pr(
@@ -47,7 +53,7 @@ class FakeGitHub:
         title: str = "Change",
         body: str = "",
         head: str = "feature",
-        comments: Sequence[Tuple[str, str]] = (),
+        comments: Sequence[Dict[str, str]] = (),
         changed_files: Optional[int] = None,
         full_diff: Optional[str] = None,
     ) -> str:
@@ -81,22 +87,22 @@ class FakeGitHub:
                 "labels": [],
             },
             "files": rows,
-            "comments": [{"author": who, "body": text} for who, text in comments],
+            "comments": list(comments),
             "full_diff": full_diff,
         }
         return url
 
-    def add_issue(self, slug: str, number: int, title: str, body: str) -> None:
+    def add_issue(self, slug: str, number: int, title: str, body: str, *, comments: Sequence[Dict[str, str]] = ()) -> None:
         self.issues[(slug, number)] = {
             "number": number,
             "title": title,
             "body": body,
             "state": "open",
             "html_url": f"https://github.com/{slug}/issues/{number}",
-            "author": "pm",
+            "user": "pm",
             "labels": [],
-            "comments": 0,
         }
+        self.issue_comments[(slug, number)] = list(comments)
 
     def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
         self.calls.append(path)
@@ -112,7 +118,7 @@ class FakeGitHub:
             return self.prs[(slug, number)]["comments"]
         if (slug, number) not in self.issues:
             raise rk.ReviewKitError(f"HTTP 404: Not Found ({path})")
-        return [] if sub else self.issues[(slug, number)]
+        return self.issue_comments[(slug, number)] if sub == "comments" else dict(self.issues[(slug, number)])
 
     def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
         diff = self.prs[(f"{owner}/{repo}", number)]["full_diff"]

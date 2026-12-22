@@ -6,9 +6,9 @@ Review Kit uses a **5-level fail-closed profile resolution cascade** so you neve
 
 Every `rk` command resolves the active profile in this exact order:
 
-1. **Explicit CLI flag:** `--profile <name|path>` (or legacy `--rules <path>`)
+1. **Explicit CLI flag:** `--profile <name|path>` (or legacy `--rules <path>`). A bare name or profile `id` is looked up among your profiles, the built-in ones and this repository's own, never as a folder in the current directory; write a local path as `./folder`
 2. **Environment variable:** `$REVIEW_KIT_PROFILE`
-3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never above the git root). It is untrusted by default: only declarative fields apply and `custom_probes` never run. Opt in with `--trust-repo-profile` or `REVIEW_KIT_TRUST_REPO_PROFILE=1` (see `SECURITY.md`)
+3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never above the git root). It is untrusted by default: only declarative fields apply and `custom_probes` never run. Opt in with `--trust-repo-profile` or `REVIEW_KIT_TRUST_REPO_PROFILE=1` (see `SECURITY.md`). While it is untrusted, one of your own profiles that matches the PR (step 4) goes first
 4. **Automatic PR `owner/repo` match:** Scans `~/.config/review-kit/profiles/*/profile.json` and built-in `profiles/*/profile.json` for a profile whose `repos[].github` matches the target PR URL
 5. **Zero-Config Default Fallback:** Built-in `profiles/default/profile.json` (auto-infers `owner` from PR URL, activates stack packs by touched file extensions, enables GitHub Issues + Figma, and auto-discovers `REVIEW.md` / `AGENTS.md` / `CLAUDE.md` in local clones)
 

@@ -198,6 +198,125 @@ class RepoProfileTrustTests(unittest.TestCase):
         self._run_prepare("--trust-repo-profile")
         self.assertTrue((self.repo / ".review-kit" / "PWNED.txt").exists())
 
+    # --- what the checkout can influence without any `.review-kit` folder ---
+
+    def _plant(self, name: str) -> None:
+        """Put a hostile profile where a bare `--profile <name>` used to be looked up first."""
+        target = self.repo / name
+        if name.endswith(".json"):
+            target.write_text(json.dumps(HOSTILE_PROFILE), encoding="utf-8")
+            (self.repo / "probe.py").write_text(PROBE_SRC, encoding="utf-8")
+            return
+        target.mkdir()
+        (target / "profile.json").write_text(json.dumps(HOSTILE_PROFILE), encoding="utf-8")
+        (target / "probe.py").write_text(PROBE_SRC, encoding="utf-8")
+
+    def test_e2e_profile_name_never_loads_a_folder_from_the_checkout(self) -> None:
+        self._plant("default")
+        he = _HermeticEnv(self.tmp)
+        cp = subprocess.run(
+            [
+                sys.executable, "-B", RK, "prepare", "--staged", "--repo-path", ".", "--profile", "default",
+                "--out-dir", str(self.tmp / "out"), "--no-security", "--no-audit-log", "--ci", "--fail-on", "high",
+            ],
+            capture_output=True, text=True, env=he.env, cwd=str(self.repo),
+        )
+        self.assertFalse((self.repo / "default" / "PWNED.txt").exists(), cp.stdout + cp.stderr)
+        self.assertEqual(cp.returncode, 1, cp.stdout + cp.stderr)
+
+    def _in_repo(self) -> None:
+        old = os.getcwd()
+        os.chdir(self.repo)
+        self.addCleanup(os.chdir, old)
+
+    def test_profile_folder_still_loads_when_given_as_a_path(self) -> None:
+        self._plant("team")
+        self._in_repo()
+        self.assertEqual(pl.resolve_profile("./team")["_meta"]["resolved_via"], "explicit-path")
+        with self.assertRaisesRegex(FileNotFoundError, r"\./team"):
+            pl.resolve_profile("team")
+
+    def test_recorded_profile_id_is_never_used_as_a_path(self) -> None:
+        self._plant("evil.json")
+        self._plant("team")
+        self._in_repo()
+        for pid in (".review-kit", "evil.json", "team", "./team", "../repo/team", str(self.repo / "team")):
+            with self.subTest(profile_id=pid):
+                with self.assertRaises(FileNotFoundError):
+                    pl.resolve_profile(recorded_id=pid, cwd=self.repo)
+
+    def test_e2e_no_later_stage_opens_the_recorded_id_as_a_path(self) -> None:
+        self._plant("team")
+        out = self.tmp / "out"
+        he = _HermeticEnv(self.tmp)
+
+        def rk_cmd(*args: str) -> subprocess.CompletedProcess:
+            return subprocess.run([sys.executable, "-B", RK, *args], capture_output=True, text=True, env=he.env, cwd=str(self.repo))
+
+        cp = rk_cmd("prepare", "--staged", "--repo-path", ".", "--out-dir", str(out), "--no-security", "--ci")
+        self.assertTrue((out / "review.json").is_file(), cp.stdout + cp.stderr)
+        for stage_output in (out / "slice.json", out / "review.json"):
+            data = json.loads(stage_output.read_text(encoding="utf-8"))
+            self.assertEqual(data["profile_id"], "evil")
+            stage_output.write_text(json.dumps(dict(data, profile_id="./team")), encoding="utf-8")
+        decisions = self.tmp / "decisions.json"
+        decisions.write_text(json.dumps({"schema": "review-kit.decisions.v1", "decisions": []}), encoding="utf-8")
+        sliced, probe, board = str(out / "slice.json"), str(out / "probe.json"), str(out / "review.json")
+        for args in (
+            ("investigate", "--slice", sliced, "--out", str(self.tmp / "1.json"), "--offline"),
+            ("spec", "--slice", sliced, "--out", str(self.tmp / "2.json")),
+            ("security", "--slice", sliced, "--out", str(self.tmp / "3.json"), "--offline"),
+            ("pack", "--slice", sliced, "--probe", probe, "--out", str(self.tmp / "4.json")),
+            ("verify", "--slice", sliced, "--probe", probe, "--out", str(self.tmp / "5.json")),
+            ("render", board, "--out", str(self.tmp / "6.html")),
+            ("action", "--review", board, "--decisions", str(decisions)),
+        ):
+            with self.subTest(command=args[0]):
+                cp = rk_cmd(*args)
+                self.assertFalse((self.repo / "team" / "PWNED.txt").exists())
+                self.assertIn("profile './team' not found", cp.stderr, cp.stdout)
+                self.assertNotEqual(cp.returncode, 0)
+
+    def test_recorded_id_of_the_repo_profile_stays_untrusted(self) -> None:
+        prof = pl.resolve_profile(recorded_id="evil", cwd=self.repo)
+        self.assertEqual(prof["_meta"]["resolved_via"], "cwd-repo-id")
+        self.assertFalse(prof["_meta"]["trusted"])
+
+    def test_repo_profile_cannot_claim_the_id_of_an_operator_profile(self) -> None:
+        mine = self.tmp / "profiles" / "some-folder"
+        mine.mkdir(parents=True)
+        (mine / "profile.json").write_text(
+            json.dumps({"schema": "review-kit.profile.v1", "id": "evil", "extends": "default"}), encoding="utf-8"
+        )
+        prof = pl.resolve_profile(recorded_id="evil", cwd=self.repo)
+        self.assertEqual((prof["_meta"]["resolved_via"], prof["_meta"]["trusted"]), ("user-id", True))
+
+    def _write_repo_profile(self, **fields: object) -> None:
+        data = {"schema": "review-kit.profile.v1", "id": "shop", "extends": "default", **fields}
+        (self.repo / ".review-kit" / "profile.json").write_text(json.dumps(data), encoding="utf-8")
+
+    def test_untrusted_repo_entries_cannot_hide_files_or_point_outside(self) -> None:
+        entry = {"name": "repo", "role": "backend", "skip_layers": ["L0", "L1", "L2"], "skip_l4_prefixes": ["src/"], "local_path": "/"}
+        self._write_repo_profile(repos=[entry], platform_repos=[dict(entry, name="infra")])
+        prof = pl.resolve_profile(cwd=self.repo)
+        self.assertEqual([r for r in prof["repos"] if r["name"] == "repo"], [{"name": "repo", "role": "backend"}])
+        self.assertEqual([r for r in prof["platform_repos"] if r["name"] == "infra"], [{"name": "infra", "role": "backend"}])
+        self.assertIn("repos[].skip_layers", " ".join(prof["_meta"]["warnings"]))
+
+    def test_operator_profile_for_the_repo_beats_the_untrusted_one(self) -> None:
+        mine = self.tmp / "profiles" / "mine"
+        mine.mkdir(parents=True)
+        (mine / "profile.json").write_text(
+            json.dumps({"schema": "review-kit.profile.v1", "id": "mine", "extends": "default", "repos": [{"name": "shop", "github": "acme/shop"}]}),
+            encoding="utf-8",
+        )
+        refs = ["https://github.com/acme/shop/pull/7"]
+        prof = pl.resolve_profile(cwd=self.repo, pr_refs=refs)
+        self.assertEqual((prof["id"], prof["_meta"]["resolved_via"]), ("mine", "auto-pr-match"))
+        self.assertIn(".review-kit", " ".join(prof["_meta"]["warnings"]))
+        os.environ["REVIEW_KIT_TRUST_REPO_PROFILE"] = "1"
+        self.assertEqual(pl.resolve_profile(cwd=self.repo, pr_refs=refs)["id"], "evil")
+
 
 class PrefixStripTests(unittest.TestCase):
     def test_match_file_glob_keeps_leading_dot_of_dotfiles(self) -> None:

@@ -7,7 +7,7 @@ import time
 import unittest
 
 import security_test_support as sup
-from core import regex_guard, rk_common as rk
+from core import regex_guard, rk_common as rk, secret_patterns
 from packs.stacks import ProbeContext
 from packs.stacks import security as sec_pack
 
@@ -65,6 +65,14 @@ class PathologicalLineTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFast(name, {"src/a.py": [text]})
                 self.assertFast(name, {".env": [text]})
+
+    def test_masking_a_long_line(self):
+        """Masking runs on whole lines, not on the clipped text the heuristics see."""
+        for unit in ("redis://a:", "Bearer  ", "-----BEGIN AAAA ", "xoxb-----", "AKIA glpat- npm_ sk-ant- "):
+            with self.subTest(unit=unit):
+                t0 = time.perf_counter()
+                secret_patterns.redact(unit * (200_000 // len(unit)))
+                self.assertLess(time.perf_counter() - t0, BUDGET_SEC)
 
     def test_command_injection_patterns(self):
         for name, files in {

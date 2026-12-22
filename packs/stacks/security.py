@@ -41,34 +41,17 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
 from core import regex_guard
+from core.secret_patterns import CONN_STRING_RE, PEM_LABEL, SECRET_PATTERNS, mask_token, redact
 from packs.stacks import ProbeContext
 
 # ---------------------------------------------------------------------------
 # 1. Secrets & Credentials
 # ---------------------------------------------------------------------------
-SECRET_PATTERNS: Tuple[Tuple[str, re.Pattern], ...] = (
-    ("AWS Access Key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("GitHub Token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b")),
-    ("Slack Token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{12,}\b")),
-    ("Stripe Live Secret Key", re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b")),
-    ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("OpenAI Project Key", re.compile(r"\bsk-proj-[A-Za-z0-9_-]{24,}\b")),
-    ("Anthropic API Key", re.compile(r"\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{24,}\b")),
-    ("SendGrid API Key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
-    ("npm Access Token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b")),
-    ("PyPI API Token", re.compile(r"\bpypi-[A-Za-z0-9_-]{36,}\b")),
-    ("Private Key PEM Block", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
-)
-
 SECRET_PLACEHOLDER_RE = re.compile(
     r"(?:EXAMPLE|YOUR_|DUMMY|FAKE|PLACEHOLDER|REDACTED|TEST_KEY|SAMPLE|CHANGEME|REPLACE_ME|XXXX|\*\*\*\*)",
     re.IGNORECASE,
 )
 
-CONN_STRING_RE = re.compile(
-    r"""\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://"""
-    r"""([A-Za-z0-9._-]+):([^@\s'"`]{4,})@([A-Za-z0-9._:-]+)"""
-)
 CONN_LOCAL_HOSTS = {
     "localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal",
     "postgres", "postgresql", "mysql", "mariadb", "redis", "mongo", "mongodb", "db", "rabbitmq",
@@ -110,6 +93,9 @@ BIDI_CONTROL_CHARS = {
     "\u2068": "U+2068 (FSI)",
     "\u2069": "U+2069 (PDI)",
 }
+# Python, JavaScript, Java and C# end a line here, but a diff or an editor shows one line.
+# (The CR of a CRLF line ending is already gone: `rk_common.split_diff_lines` drops it.)
+CARRIAGE_RETURN_LABEL = "U+000D (carriage return)"
 # LRM/RLM/ALM (U+200E, U+200F, U+061C) are ordinary marks in right-to-left text and are not reported.
 
 # Invisible characters that have no business inside source code.
@@ -430,6 +416,26 @@ def _allowed_registries(ctx: ProbeContext) -> Set[str]:
     return allowed
 
 
+# kind -> (title, why, exploit scenario)
+_HIDDEN_CHAR_TEXT = {
+    "bidi": (
+        "Trojan Source Unicode Bidi control character detected",
+        "Invisible Unicode bidirectional control characters reorder displayed code so reviewers see different logic than the compiler executes (CVE-2021-42574).",
+        "An attacker embeds hidden Bidi override chars to disguise an early return or backdoor inside what visually renders as a benign comment.",
+    ),
+    "zero-width": (
+        "Invisible zero-width character detected in source",
+        "Zero-width characters are invisible in review but change identifiers and string values, letting a lookalike name or value hide a backdoor.",
+        "An attacker adds a lookalike identifier containing a zero-width character so a check appears to guard a value it never touches.",
+    ),
+    "cr": (
+        "Hidden line break inside a source line",
+        "Python, JavaScript, Java and C# start a new line at a carriage return, but review tools show one line, so code after it can look like part of a comment.",
+        "An attacker writes a harmless comment, a carriage return and then a statement: reviewers read a comment, the interpreter runs the statement.",
+    ),
+}
+
+
 def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, str]]:
     """Return `(kind, char, label)` for the first suspicious invisible character in `text`, if any."""
     for ch, label in BIDI_CONTROL_CHARS.items():
@@ -442,6 +448,8 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
         if ch == "\ufeff" and line_no == 1 and pos == 0:
             continue  # a leading byte-order mark is ordinary
         return ("zero-width", ch, label)
+    if "\r" in text:
+        return ("cr", "\r", CARRIAGE_RETURN_LABEL)
     m = ZERO_WIDTH_IN_IDENT_RE.search(text)
     if m:
         ch = m.group(0)[1]
@@ -461,9 +469,10 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
             if hit is None:
                 continue
             kind, _ch, label = hit
-            if kind == "zero-width" and scope == SCOPE_DOC:
-                continue  # zero-width spaces are common in prose
+            if kind != "bidi" and scope == SCOPE_DOC:
+                continue  # zero-width spaces and old line endings are harmless in prose
             bidi = kind == "bidi"
+            title, why, exploit = _HIDDEN_CHAR_TEXT[kind]
             ctx.add_finding(
                 severity="BLOCKER" if bidi else "HIGH",
                 pass_name="Security (Supply Chain)",
@@ -478,22 +487,10 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
                 filename=fname,
                 line=ln,
                 pr_id=pr_id,
-                title=(
-                    f"Trojan Source Unicode Bidi control character detected ({label})"
-                    if bidi
-                    else f"Invisible zero-width character detected in source ({label})"
-                ),
-                why=(
-                    "Invisible Unicode bidirectional control characters reorder displayed code so reviewers see different logic than the compiler executes (CVE-2021-42574)."
-                    if bidi
-                    else "Zero-width characters are invisible in review but change identifiers and string values, letting a lookalike name or value hide a backdoor."
-                ),
+                title=f"{title} ({label})",
+                why=why,
                 action="Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex.",
-                exploit_scenario=(
-                    "An attacker embeds hidden Bidi override chars to disguise an early return or backdoor inside what visually renders as a benign comment."
-                    if bidi
-                    else "An attacker adds a lookalike identifier containing a zero-width character so a check appears to guard a value it never touches."
-                ),
+                exploit_scenario=exploit,
                 evidence_tier="T4",
                 snippet=ctx.slice_hunk_snippet(h, ln),
                 draft_comment=f"Hidden Unicode character ({label}) detected on this line - please remove it (Trojan Source / CWE-1007).",
@@ -501,28 +498,18 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
             return
 
 
-def _redact_token(token: str) -> str:
-    return (token[:4] + "***") if len(token) > 4 else "***"
-
-
 _BASE64_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
 def _redact_snippet(snippet: str, values: Sequence[str] = ()) -> str:
     """Mask credential values so a finding never re-publishes the secret it reports (first 4 chars + `***`)."""
-    out = snippet
-    for label, rx in SECRET_PATTERNS:
-        if label == "Private Key PEM Block":
-            continue
-        out = rx.sub(lambda m: _redact_token(m.group(0)), out)
-    for m in CONN_STRING_RE.finditer(out):
-        out = out.replace(m.group(2), _redact_token(m.group(2)))
+    out = redact(snippet)
     for rx in (HIGH_ENTROPY_ASSIGN_RE, PASSWORD_ASSIGN_RE):
         for m in rx.finditer(out):
-            out = out.replace(m.group(1), _redact_token(m.group(1)))
+            out = out.replace(m.group(1), mask_token(m.group(1)))
     for v in values:
         if v and len(v) > 4:
-            out = out.replace(v, _redact_token(v))
+            out = out.replace(v, mask_token(v))
     out = _BASE64_BODY_LINE_RE.sub("***", out) if "PRIVATE KEY" in out else out
     return "\n".join(regex_guard.clip_line(ln, 300) for ln in out.split("\n"))
 

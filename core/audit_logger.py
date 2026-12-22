@@ -31,6 +31,7 @@ from typing import Any, Dict, List, Optional, Sequence
 
 from core import profile_loader as pl
 from core import rk_common as rk
+from core import secret_patterns
 
 AUDIT_EVENT_SCHEMA = "review-kit.audit-event.v1"
 VALID_EVENT_TYPES = {
@@ -41,16 +42,6 @@ VALID_EVENT_TYPES = {
     "manual_feedback",
 }
 VALID_NOTE_KINDS = ("missed-bug", "noisy-rule", "new-rule-idea", "ux-friction")
-
-_REDACT_PATTERNS = (
-    re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
-    re.compile(r"\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b"),
-    re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{12,}\b"),
-    re.compile(r"\bsk_live_[0-9A-Za-z]{20,}\b"),
-    re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b"),
-    re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}\b", re.IGNORECASE),
-    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-)
 
 
 def is_audit_enabled() -> bool:
@@ -71,8 +62,7 @@ def get_audit_dir(override: Optional[Path] = None) -> Path:
 def redact_sensitive_text(text: Any, *, max_len: int = 200) -> str:
     """Sanitize free-text strings before persisting to monthly JSONL logs."""
     s = re.sub(r"\s+", " ", str(text or "")).strip()
-    for rx in _REDACT_PATTERNS:
-        s = rx.sub("[REDACTED]", s)
+    s = secret_patterns.redact(s, lambda _token: "[REDACTED]")
     if len(s) > max_len:
         s = s[: max_len - 1].rstrip() + "…"
     return s

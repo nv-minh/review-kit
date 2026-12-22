@@ -213,9 +213,9 @@ Activated automatically based on touched file extensions (or pinned via `profile
 
 Every `rk` command resolves the active profile deterministically without hardcoding repository paths in the core engine:
 
-1. `--profile <name|path>` *(explicit CLI override)*
+1. `--profile <name|path>` *(explicit CLI override; write a local folder as `./folder`)*
 2. `$REVIEW_KIT_PROFILE` *(environment variable)*
-3. Nearest `<git-root>/.review-kit/profile.json` *(in-repo team profile)*
+3. Nearest `<git-root>/.review-kit/profile.json` *(in-repo team profile; while it is untrusted, your own profile for that repository goes first)*
 4. Automatic PR `owner/repo` match across `~/.config/review-kit/profiles/` and built-in `profiles/`
 5. Built-in Zero-Config Default (`profiles/default/profile.json`)
 

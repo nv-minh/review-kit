@@ -156,9 +156,9 @@ rk profile validate --profile acme
 
 Mỗi lệnh `rk` tự chọn đúng profile theo thứ tự ưu tiên từ cao xuống thấp:
 
-1. `--profile <name|path>` *(cờ CLI chỉ định trực tiếp)*
+1. `--profile <name|path>` *(cờ CLI chỉ định trực tiếp; thư mục cục bộ phải viết dạng `./folder`)*
 2. `$REVIEW_KIT_PROFILE` *(biến môi trường)*
-3. File `<git-root>/.review-kit/profile.json` gần nhất *(profile dùng chung trong repo)*
+3. File `<git-root>/.review-kit/profile.json` gần nhất *(profile dùng chung trong repo; khi chưa được tin cậy thì profile của chính bạn cho repo đó được ưu tiên)*
 4. Tự động khớp `owner/repo` của PR với `~/.config/review-kit/profiles/` và `profiles/` tích hợp sẵn
 5. Profile mặc định Zero-Config (`profiles/default/profile.json`)
 

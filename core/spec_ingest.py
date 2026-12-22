@@ -1866,7 +1866,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or (slice_data or {}).get("profile_id"),
+        profile=args.profile,
+        recorded_id=(slice_data or {}).get("profile_id"),
         pr_refs=(slice_data or {}).get("prs") or (),
     )
 

@@ -101,7 +101,7 @@ def run_prepare_pipeline(
         if not local_diff.is_file():
             raise rk.ReviewKitError(f"local diff file not found: {local_diff}")
         rlabel = repo_name or "repo"
-        files = ds.split_unified_diff(local_diff.read_text(encoding="utf-8", errors="replace"))
+        files = ds.split_unified_diff(rk.read_diff_file(local_diff))
         pr_meta = {
             "owner": default_owner,
             "repo": rlabel,

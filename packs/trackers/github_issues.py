@@ -52,6 +52,7 @@ def is_valid_issue_target(owner: str, repo: str) -> bool:
     return bool(GH_OWNER_RE.fullmatch(owner) and GH_REPO_RE.fullmatch(repo))
 
 
+MAX_ISSUE_COMMENTS = 15
 MAX_TEXT_SCAN = 200_000  # characters of any one PR title/body/comment that are scanned for references
 
 
@@ -151,18 +152,16 @@ def hydrate_github_issues(
             if issue.get("pull_request"):
                 # Skip PRs referenced via `#123` (we only hydrate Issues as specs)
                 return None, "referenced number is a pull request, not an issue"
-            comments = []
             try:
                 raw_c = rk.gh_api_json(
-                    f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=15",
-                    "[.[] | {author: (.user.login // \"\"), body: (.body // \"\")}]",
+                    f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",
+                    rk.COMMENTS_JQ,
                     timeout=20,
                 )
-                if isinstance(raw_c, list):
-                    comments = raw_c
             except rk.ReviewKitError:
-                comments = []
-            issue["comments"] = comments
+                raw_c = []
+            # GitHub returns the oldest comments first; decisions are usually in the latest ones.
+            issue["comments"] = rk.trusted_comments(raw_c, str(issue.get("user") or ""))[-MAX_ISSUE_COMMENTS:]
             return issue, None
         except rk.ReviewKitError as exc:
             return None, str(exc)

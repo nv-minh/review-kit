@@ -7,14 +7,14 @@ Review Kit is designed to operate safely on sensitive production codebases:
 1. **Strictly Read-Only on Target Repositories:** Every git invocation uses `git -C <abs-path>` and read-only subcommands (`diff`, `log`, `grep`, `rev-parse`). Review Kit never edits, commits, checks out, or pushes target repositories.
 2. **GitHub Pending / Draft Reviews Only:** `rk action --apply-draft-review` intentionally omits the `event` field (`APPROVE`, `REQUEST_CHANGES`, `COMMENT`) and fails closed if `event` is ever present. Draft comments remain private until a human reviewer submits them on GitHub.
 3. **Zero External Runtime Dependencies:** Core engine, stack packs, exporters, and installer use Python 3.9+ standard library only (`dependencies = []`).
-4. **Local-Only Monthly Audit Ledger:** Monthly audit events (`$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl`) are stored strictly on the local machine with zero network telemetry, never record raw source diffs or code snippets, and automatically scrub high-confidence credential patterns (`AKIA...`, `ghp_...`, `github_pat_...`, `xox...`, `sk_live_...`, `AIza...`, `Bearer ...`, PEM blocks). Disable anytime via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`.
+4. **Local-Only Monthly Audit Ledger:** Monthly audit events (`$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl`) are stored strictly on the local machine with zero network telemetry, never record raw source diffs or code snippets, and automatically scrub every credential format the secret scanner recognises (one shared list in `core/secret_patterns.py`), `Bearer ...` tokens, passwords in connection strings and private keys. Disable anytime via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`.
 5. **Fail-Closed HTML & Regex Guards:**
    - All custom regex rules and `import_boundary` `re:` patterns pass a deterministic ReDoS guard (`check_regex_safety`).
    - The built-in probes are not covered by `check_regex_safety`.
    - Instead, the security pack never runs a heuristic regex on more than the first 4000 characters of a changed line (`core/regex_guard.py`).
    - Download-and-execute detection is written as linear steps, and `tests/test_regex_budget.py` asserts a one second budget on 20k-character hostile lines.
    - Provider-token patterns have a fixed literal prefix and no nested quantifiers, so they scan up to 256 KB of a line.
-   - Findings never re-publish a detected credential: snippets show the first four characters followed by `***`.
+   - Findings never re-publish a detected credential, whichever rule, model lens or imported SARIF reported them: the text shows the first four characters followed by `***`.
    - Board rendering escapes embedded JSON safely for `<script type="application/json">`, blocks `javascript:` / unsafe URL schemes, and validates allowed directory roots (`os.sep` safe) plus image magic bytes (`PNG`/`JPEG`/`WEBP`) before inlining local screenshots.
 
 ## Trust model for profiles
@@ -24,15 +24,18 @@ So who wrote the profile decides how much of it Review Kit honors.
 
 | Source | Trust |
 |---|---|
-| `--profile <path\|name>`, `--rules`, `$REVIEW_KIT_PROFILE` | trusted: the operator named it |
+| `--profile <path\|name>`, `--rules`, `$REVIEW_KIT_PROFILE` | trusted: the operator named it. A bare name never matches a folder in the current directory (write `./folder`) |
 | `~/.config/review-kit/profiles/`, built-in `profiles/` | trusted |
 | `<repo>/.review-kit/profile.json` found by cwd discovery | **untrusted by default** |
 
 An untrusted repo profile lives in the tree under review, so the PR author controls it.
 Only declarative fields are honored: `schema`, `id`, `extends` (named user or built-in profiles only), `brand`, `owner`, `repos`, `platform_repos`, `topology`, `consumer_map`, `coding_conventions`, `custom_rules`.
+Inside `repos` and `platform_repos`, `skip_layers`, `skip_l4_prefixes` and `local_path` are dropped as well, because they hide files or point outside the checkout.
 Every other field is dropped.
 Each drop is printed to stderr and recorded in the receipt `warnings` and in the profile `_meta.warnings`.
 `custom_probes` are never executed from an untrusted profile.
+If one of your own profiles covers the repository of the PR, it is used instead of the untrusted one.
+The `profile_id` that one stage records for the next is only compared with known profiles; it is never opened as a path.
 
 To honor the full profile for a repository you control, opt in explicitly:
 
@@ -44,6 +47,11 @@ In that setup keep the profile outside the checkout and pass `--profile <path>`.
 
 Discovery never walks above the git root.
 A profile above it (for example a workspace-level one) is reported as a warning and is not applied automatically.
+
+## Other input the PR author controls
+
+- **What is hidden from the diff.** `.gitattributes` in the branch cannot make a text file disappear (`-diff`, `binary`): such files are diffed again as text. A carriage return cannot forge a diff header, and one inside a source line is reported (`SEC-TROJAN-SOURCE`).
+- **Who may supply the spec.** Tickets and requirements are taken from the PR title, body and branch, and from linked issues. Comments count only when GitHub says their author is an owner, member or collaborator of the repository, or when they come from the author of that PR or issue. Anyone else's comment is ignored.
 
 ## Reporting a Vulnerability
 
