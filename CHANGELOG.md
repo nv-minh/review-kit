@@ -3,6 +3,12 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **TypeScript and JavaScript of a backend is reviewed as code.** In a repository with `role: backend`, files such as `src/modules/refund/refund.service.ts` were counted as "Tests & Docs": last in the reading order, with a shortened diff, and without rules such as `REV-SQL-INJECTION`. The default profile now also knows the file names of NestJS (`*.service.ts`, `*.repository.ts`, `*.entity.ts`, `*.controller.ts`, `*.resolver.ts`, `*.gateway.ts`, `*.dto.ts`, `*.guard.ts`).
+
 ## [3.5.0] - 2026-12-22
 
 A review now says what it did not check, and a pull request can no longer hide files from its review or run code in it.

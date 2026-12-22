@@ -237,7 +237,8 @@
         "(^|/)(auth|authz|middleware|security|permission|policy|rbac)[^/]*\\.(go|ts|tsx|js|py|java|kt|rs|rb)$",
         "^(?!.*(?:^|/)(?:test|tests|__tests__|fixtures|testdata)/).*(?:^|/)(?:registry|config|configs|policy|policies|rbac|security)/[^/]+\\.(?:ya?ml|json|toml)$",
         "(^|/)next\\.config\\.",
-        "(^|/)csp[^/]*\\.(ts|js)$"
+        "(^|/)csp[^/]*\\.(ts|js)$",
+        "\\.guard\\.(ts|js)$"
       ]
     },
     {
@@ -249,7 +250,8 @@
       "why": "Houses core business invariants, workflows, calculations, and state transitions.",
       "patterns": [
         "(^|/)(domain|usecase|usecases|application|service|services|business|core)/",
-        "(^|/)(validator|validation|rules|mapper|calculator|workflow)[^/]*\\.(go|ts|tsx|js|py|java|kt|rs|rb)$"
+        "(^|/)(validator|validation|rules|mapper|calculator|workflow)[^/]*\\.(go|ts|tsx|js|py|java|kt|rs|rb)$",
+        "\\.(service|usecase)\\.(ts|js)$"
       ]
     },
     {
@@ -262,7 +264,8 @@
       "patterns": [
         "(^|/)(repo|repository|repositories|infrastructure|persistence|dao|store|stores|db|queries|models)/",
         "_stub\\.go$",
-        "\\.sql$"
+        "\\.sql$",
+        "\\.(repository|entity)\\.(ts|js)$"
       ]
     },
     {
@@ -273,7 +276,8 @@
       "minutes_per_100_loc": 2.5,
       "why": "Boundary validation, authorization enforcement, error code mapping, and request/response serialization.",
       "patterns": [
-        "(^|/)(presentation|handler|handlers|grpc|server|resolver|resolvers|controller|controllers|endpoint|endpoints|router|routers|routes|api)/"
+        "(^|/)(presentation|handler|handlers|grpc|server|resolver|resolvers|controller|controllers|endpoint|endpoints|router|routers|routes|api)/",
+        "\\.(controller|resolver|gateway|dto)\\.(ts|js)$"
       ]
     },
     {
