@@ -100,3 +100,6 @@ python_version = "3.10"  # the oldest version that mypy checks; the tests also r
 [tool.coverage.run]
 branch = true
 source = ["core", "packs"]
+
+[tool.coverage.report]
+fail_under = 79  # raise it when new tests push the total up
