@@ -122,6 +122,9 @@ When extending `"default"`, you can augment lists without copying the entire def
 Add project conventions directly in JSON without writing any Python.
 A rule whose regex contains a loop that can match one text in several ways, such as `(\w+)+` or `(\w|\w\w)+`, is refused, because it could keep Review Kit busy forever (ReDoS).
 
+`severity` is `BLOCKER`, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`.
+`confidence` is a number from 0 to 100 (90 when it is missing), and findings below 50 are not shown.
+
 - **`mode: "forbid"`** *(default)* — flag added lines matching `pattern` (supports `exclude_pattern`, `allow_capture_tokens`, `require_absence_in_file`).
 - **`mode: "require_in_file"`** — enforce positive house invariants: when an added line matches `trigger_pattern` (e.g., new mutating handler), verify `must_contain_pattern` exists in the changed hunks or file on disk (e.g., `authz.Check(`).
 - **`mode: "import_boundary"`** — enforce architectural layering (`forbidden_imports[]` or `allowed_imports[]`, e.g., handlers must not directly import repositories).
@@ -201,5 +204,7 @@ Any built-in or stack rule can be selectively turned off at the profile level or
 ## 8. Structural Python Probes (`custom_probes[]`)
 
 For cross-file or multi-line structural invariants (like tenant authorization checks, SQL-vs-stub parity, or cross-repo Helm chart verification), place a `probes.py` next to `profile.json` and list `"custom_probes": ["probes.py"]`.
+
+When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).

@@ -14,6 +14,7 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import re
+import traceback
 from collections import defaultdict
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
@@ -226,11 +227,13 @@ class ProbeContext:
     ) -> None:
         if self.is_rule_disabled(rule_id):
             return
+        if str(severity).upper() not in rk.SEVERITY_ORDER:
+            raise ValueError(f"unknown severity {severity!r}: use {', '.join(rk.SEVERITY_ORDER)}")
         self._seq += 1
         final_rule_id = self.alias_rule_id(rule_id)
         rec: Dict[str, Any] = {
             "id": f"{self._id_prefix}-{self._seq:02d}",
-            "severity": severity,
+            "severity": str(severity).upper(),
             "pass_name": pass_name,
             "rule_id": final_rule_id,
             "evidence_tier": evidence_tier,
@@ -257,9 +260,8 @@ class ProbeContext:
         rec["category"] = category or rk.infer_finding_category(rec)
         if rec["category"] == "SECURITY":
             cwe_cat.enrich_security_finding(rec)
-        if confidence is not None:
-            rec["confidence"] = int(confidence)
-        else:
+        rec["confidence"] = rk.percent(confidence)
+        if rec["confidence"] is None:
             rec["confidence"] = 90 if evidence_tier in ("T4", "T5") else (80 if evidence_tier == "T3" else 70)
         if verification_status:
             rec["verification_status"] = verification_status
@@ -418,12 +420,12 @@ def _add_custom_finding(
     action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
     draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
     ctx.add_finding(
-        severity=str(rule.get("severity") or "MEDIUM").upper(),
+        severity=str(rule.get("severity") or "MEDIUM"),
         pass_name=str(rule.get("pass_name") or "Project Conventions"),
         rule_id=str(rule["id"]),
         category=str(rule.get("category") or "QUALITY").upper(),
         evidence_tier=str(rule.get("evidence_tier") or "T3"),
-        confidence=int(rule.get("confidence", 90)),
+        confidence=90 if rule.get("confidence") is None else rule["confidence"],
         repo=str(fentry.get("repo") or ""),
         filename=str(fentry.get("filename") or ""),
         line=int(line_no or 1),
@@ -630,17 +632,20 @@ def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> No
         return
     if not isinstance(probes, list):
         return
-    for idx, probe_path_str in enumerate(probes):
-        pp = Path(str(probe_path_str))
-        if not pp.is_file():
-            continue
-        mod_name = f"rk_project_probe_{idx}_{pp.stem}"
-        spec = importlib.util.spec_from_file_location(mod_name, pp)
-        if not spec or not spec.loader:
-            continue
+    for idx, name in enumerate(probes):
+        path = Path(str(name))
+        spec = importlib.util.spec_from_file_location(f"rk_project_probe_{idx}_{path.stem}", path)
+        if not path.is_file() or not spec or not spec.loader:
+            raise rk.ReviewKitError(f"custom probe {path} is not a Python file; the profile names it in `custom_probes`")
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        fn_name = "run_project_probes" if track == "impact" else "run_project_quality_probes"
-        fn: Optional[Callable[[ProbeContext], None]] = getattr(mod, fn_name, None)
-        if callable(fn):
-            fn(ctx)
+        try:
+            spec.loader.exec_module(mod)
+            by_track = {t: getattr(mod, fn, None) for t, fn in (("impact", "run_project_probes"), ("quality", "run_project_quality_probes"))}
+            if not any(by_track.values()):
+                raise ValueError("it defines neither `run_project_probes` nor `run_project_quality_probes`")
+            if by_track[track]:
+                by_track[track](ctx)
+        except Exception as exc:
+            lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]
+            line = lines[-1] if lines else getattr(exc, "lineno", None)
+            raise rk.ReviewKitError(f"custom probe {path}{f':{line}' if line else ''} failed: {type(exc).__name__}: {exc}") from exc

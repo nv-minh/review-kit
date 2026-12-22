@@ -875,6 +875,8 @@ def get_downstream_repos(
     return matches
 
 
+SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
+EVIDENCE_TIERS = ["T1", "T2", "T3", "T4", "T5"]
 VALID_RULE_MODES = {"forbid", "require_in_file", "import_boundary", "naming"}
 
 
@@ -890,6 +892,15 @@ def validate_custom_rule(cr: Any, label: str = "custom_rule") -> List[str]:
     for req_f in ("id", "severity", "title"):
         if not cr.get(req_f):
             errors.append(f"{label} missing required field {req_f!r}")
+    severity, tier, confidence = cr.get("severity"), cr.get("evidence_tier"), cr.get("confidence")
+    if severity and str(severity).upper() not in SEVERITY_ORDER:
+        errors.append(f"{label}.severity={severity!r} not in {SEVERITY_ORDER}")
+    if tier and tier not in EVIDENCE_TIERS:
+        errors.append(f"{label}.evidence_tier={tier!r} not in {EVIDENCE_TIERS}")
+    if confidence is not None and not (isinstance(confidence, (int, float)) and 0 <= confidence <= 100):
+        errors.append(f"{label}.confidence={confidence!r} is not a number from 0 to 100")
+    if str(cr.get("track") or "quality").strip().lower() not in ("quality", "impact"):
+        errors.append(f"{label}.track={cr['track']!r} must be 'quality' or 'impact'")
 
     if mode == "forbid":
         if not cr.get("pattern"):

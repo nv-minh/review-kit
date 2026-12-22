@@ -18,7 +18,10 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
 - **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`.
 - **Git caches of `rk triage --check-conflicts` have the owner in their path.** The old folders `cache/git/<repo>.git` in the state directory are not used any more; you can delete them.
-- **A custom rule can be refused** because its regex contains a loop that can match one text in several ways, for example `(\d{1,3})+` or `(.|\s)*`. Write `\d+` or `[\s\S]*` instead. The example profile had such an expression, too.
+- **A profile can be refused.** The error names the rule or the file.
+  - The severity, evidence tier, confidence and track of a custom rule must exist.
+  - Its regex must not contain a loop that can match one text in several ways, for example `(\d{1,3})+` or `(.|\s)*`. Write `\d+` or `[\s\S]*` instead. The rule `ACME-FE-DS-BARREL` of the example profile had such a loop: if you copied it, copy it again.
+  - A file in `custom_probes` must exist and run without an error.
 - **Internal functions and patterns that nothing used are gone.** This matters only for a `probes.py` that imports them, for example `synthesize_review_board`, `resolve_home_path` or `extract_added_dependencies`.
 
 ### Added
@@ -98,6 +101,11 @@ A review now says what it did not check, and a pull request can no longer hide f
 - Code after a closed comment on the same line was not checked. `unquote` and `unescape` counted as protection against injection.
 - Every `UPDATE` or `DELETE` without `WHERE` is reported under its own title. Before, only the first one of a file was, and dismissing it hid the others.
 - No longer reported: funding links in npm lockfiles, `sh -c` with a constant script, `LIMIT 1`, `rel="noreferrer"`, constant table names, methods that are only called `eval` or `exec`, `yaml.load` with a safe loader, `egress` rules, workflow values passed through `env`, migrations in test folders, and the merge conflict of a pull request that is already merged or closed.
+
+**Rules of your project**
+
+- A custom rule with `"confidence": 0.9` never reported anything, and one with the severity "Major" became MEDIUM. Fractions are now read as percentages, and unknown values are refused.
+- An error in `probes.py` was called a bug in Review Kit. The message now names its file and line. A probe file that does not exist was skipped without a word.
 
 **Several pull requests**
 

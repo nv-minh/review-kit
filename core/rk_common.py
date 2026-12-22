@@ -35,9 +35,9 @@ from core import secret_patterns
 
 KIT_ROOT = pl.KIT_ROOT
 
-SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
+SEVERITY_ORDER = pl.SEVERITY_ORDER
 SEVERITY_RANK = {name: idx for idx, name in enumerate(SEVERITY_ORDER)}
-EVIDENCE_TIERS = ["T1", "T2", "T3", "T4", "T5"]
+EVIDENCE_TIERS = pl.EVIDENCE_TIERS
 FINDING_TEXTS = ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action")  # a lens must fill them in
 EVIDENCE_RANK = {name: idx for idx, name in enumerate(EVIDENCE_TIERS)}
 FINDING_CATEGORIES = ["BIZ", "QUALITY", "IMPACT", "SECURITY", "CORRECTNESS", "TEST"]

@@ -115,7 +115,6 @@ MAKEFILE_TARGET_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]{0,48})\s*:(?!=)")
 GO_MODULE_RE = re.compile(r"^\s*module\s+(\S+)")
 GO_REQ_LINE_RE = re.compile(r"^\s*(?:require\s+)?([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)+)\s+(v[0-9][^\s]*)")
 PY_DEP_RE = re.compile(r"([A-Za-z0-9_.-]+)\s*(?:@|==|>=|<=|~=|!=|>|<|$)")
-VALID_SEVERITIES = set(rk.SEVERITY_ORDER)
 
 
 def discover_repo_dirs(target_path: Path) -> List[Path]:
@@ -1335,20 +1334,8 @@ def verify_profile_draft(
 
     # Gate 1: Core schema + regex + ReDoS validation for `custom_rules`, `proposed_rules`, and `coding_conventions`
     errors.extend(pl.validate_profile(merged))
-    for sec in ("custom_rules", "proposed_rules"):
-        for idx, cr in enumerate(draft.get(sec) or []):
-            if not isinstance(cr, dict):
-                if sec == "proposed_rules":
-                    errors.append(f"{sec}[{idx}] must be an object")
-                continue
-            if sec == "proposed_rules":
-                errors.extend(pl.validate_custom_rule(cr, label=f"proposed_rules[{idx}]"))
-            sev = str(cr.get("severity") or "").upper()
-            if sev and sev not in VALID_SEVERITIES:
-                errors.append(f"{sec}[{idx}].severity={sev!r} not in {list(rk.SEVERITY_ORDER)}")
-            trk = str(cr.get("track") or "quality").lower()
-            if trk not in ("quality", "impact"):
-                errors.append(f"{sec}[{idx}].track={trk!r} must be 'quality' or 'impact'")
+    for idx, cr in enumerate(draft.get("proposed_rules") or []):
+        errors.extend(pl.validate_custom_rule(cr, label=f"proposed_rules[{idx}]"))
 
     # Gate 2: Grounding of repos, SSOT docs, coding_conventions exemplars, and topology edge evidence on disk
     repos_cfg = [r for r in (merged.get("repos") or []) if isinstance(r, dict)]
