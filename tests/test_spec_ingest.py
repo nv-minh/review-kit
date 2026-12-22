@@ -367,6 +367,7 @@ class NothingIsLostTests(unittest.TestCase):
         p = ingest("## Requirements\n<!-- Example:\n- The API must return 200 for everyone\n-->\n- Every order has a receipt\n")
         self.assertEqual(texts(p), ["Every order has a receipt"])
         self.assertEqual(p["requirements"][0]["source_ref"], "inline:1#L5")
+        self.assertEqual(texts(ingest("## Requirements\n- Every order has a receipt\n\n<!-- Template:\n- The API must return 200 for everyone\n")), ["Every order has a receipt"])
         self.assertEqual(texts(ingest("The tag is `<!--`.\n\n## Requirements\n- Every order has a receipt\n")), ["Every order has a receipt"])
 
     def test_criteria_over_the_limit_are_reported(self):
@@ -458,6 +459,38 @@ class SpreadsheetTests(unittest.TestCase):
                 p = ingest(doc_paths=[path])
                 self.assertEqual(p["summary"]["sources_parsed"], 0)
                 self.assertTrue(any(path.name in w for w in rk.spec_warnings(p)), p)
+
+
+class VisibleTextTests(unittest.TestCase):
+    """What GitHub shows of a text with HTML comments. Each case was checked with its Markdown renderer."""
+
+    def test_only_what_github_hides_is_removed(self) -> None:
+        for source, shown in (
+            ("a <!-- b\nc --> d", "a \n d"),
+            ("<!-- a --> AC1 <!-- b --> AC2", " AC1  AC2"),
+            ("Text\n<!-- a\n\n- AC1: b", "Text\n\n\n"),
+            ("- one\n- <!-- a\n\n- AC1: b", "- one\n- \n\n"),
+            ("> <!-- a\n\nAC1: b", "> \n\n"),
+            ("1. <!-- a\n\nAC1: b", "1. \n\n"),
+            ("<!--> AC1", " AC1"),
+            ("total\U000e0041\U000e0042 1", "total 1"),
+        ):
+            self.assertEqual(rk.strip_html_comments(source), shown, source)
+        for source in (
+            "Text <!-- a\n\nAC1: b\n\nc --> d",
+            "Text <!-- a\n\nAC1: b",
+            "```\n<!-- a\n```\n\nAC1: b",
+            "~~~html\n<!-- a -->\n~~~\n\nAC1: b",
+            "    <!-- a\n\nAC1: b",
+            "Use `<!--` here.\n\nAC1: b",
+        ):
+            self.assertEqual(rk.strip_html_comments(source), source)
+
+    def test_a_hostile_text_takes_no_time(self) -> None:
+        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000):
+            started = time.process_time()
+            rk.strip_html_comments(source)
+            self.assertLess(time.process_time() - started, 0.5, source[:12])
 
 
 if __name__ == "__main__":

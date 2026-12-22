@@ -91,7 +91,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - `rk prepare` crashed whenever it found a spec, and a PR whose only spec was a Jira ticket got `NO_SPEC`.
 - A ticket or page that cannot be read is named with the reason. Before, it looked as if no spec was linked. The second round reads tickets again instead of using the text of the first.
 - Criteria were lost or cut: wrapped list items, items below a sub-heading or a bold heading, long documents, table columns, Given/When/Then, task lists of Jira and Confluence.
-- Template comments and "Out of scope" items became requirements.
+- Template comments and "Out of scope" items became requirements, also those after a `<!--` that is never closed. GitHub shows nothing after it.
 
 **Rules**
 
@@ -141,6 +141,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 - **Code from a pull request.** The profile of the checkout (`.review-kit/profile.json`, or a folder called `default`) could run its own probes and hide files from the gate.
 - **Hidden changes.** `-diff` in `.gitattributes`, or a lone carriage return, could make code disappear from the diff. Findings in a folder that is named like an access token were dropped.
+- **Text that people do not see.** `SEC-TROJAN-SOURCE` also finds Unicode tag characters, in documents too, and variables whose name is a blank letter. Tag characters can carry instructions to an AI assistant, so they are left out of `llm-pack.json` and of the description of the PR.
 - **Requirements from strangers.** Anyone could link a spec with a comment on a public PR. Comments count only from owners, members, collaborators, and the author of the PR or issue.
 - **Credentials in local files.** The audit ledger kept several token formats, and a finding next to a token showed it. The scanner, findings, snippets and ledger now share one list. Every value that a rule recognises as a credential is masked.
 - **Long lines.** One line of about 20,000 characters could keep `rk` busy for more than 25 seconds. It now takes a fraction of a second.

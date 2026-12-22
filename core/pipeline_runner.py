@@ -304,7 +304,7 @@ def run_prepare_pipeline(
         spec_data=spec_data,
         investigation_data=inv_data,
     )
-    pack_text = json.dumps(pack, ensure_ascii=False, separators=(",", ":"))
+    pack_text = cp.pack_text(pack)
     pack_path = out_dir / "llm-pack.json"
     pack_path.write_text(pack_text + "\n", encoding="utf-8")
     artifacts["llm_pack"] = str(pack_path)

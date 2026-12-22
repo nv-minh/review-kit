@@ -101,6 +101,9 @@ BIDI_CONTROL_CHARS = {
 CARRIAGE_RETURN_LABEL = "U+000D (carriage return)"
 # LRM/RLM/ALM (U+200E, U+200F, U+061C) are ordinary marks in right-to-left text and are not reported.
 
+# A letter in JavaScript, Java and Python that is shown as white space, so a variable can have a name that nobody sees.
+BLANK_LETTER_RE = re.compile("[\u3164\uffa0]")
+
 # Invisible characters that have no business inside source code.
 ZERO_WIDTH_ALWAYS = {
     "\u200b": "U+200B (ZWSP)",
@@ -432,6 +435,11 @@ _HIDDEN_CHAR_TEXT = {
         "Invisible Unicode bidirectional control characters reorder displayed code so reviewers see different logic than the compiler executes (CVE-2021-42574).",
         "An attacker embeds hidden Bidi override chars to disguise an early return or backdoor inside what visually renders as a benign comment.",
     ),
+    "tags": (
+        "Hidden text in Unicode tag characters",
+        "People do not see these characters, but a language model that reviews the file or works in the repository reads them.",
+        "An attacker hides instructions for an AI assistant in a comment or a document, and nobody notices them in the review.",
+    ),
     "zero-width": (
         "Invisible zero-width character detected in source",
         "Zero-width characters are invisible in review but change identifiers and string values, letting a lookalike name or value hide a backdoor.",
@@ -456,6 +464,8 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
     for ch, label in BIDI_CONTROL_CHARS.items():
         if ch in text:
             return ("bidi", ch, label)
+    if rk.hidden_tag_text(text):
+        return ("tags", "", "U+E0000 to U+E007F")
     for ch, label in ZERO_WIDTH_ALWAYS.items():
         pos = text.find(ch)
         if pos < 0:
@@ -469,6 +479,9 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
     if m:
         ch = m.group(0)[1]
         return ("zero-width", ch, "U+200C (ZWNJ)" if ch == "\u200c" else "U+200D (ZWJ)")
+    m = BLANK_LETTER_RE.search(text) and BLANK_LETTER_RE.search(_QUOTED_RE.sub("", text))
+    if m:
+        return ("zero-width", m.group(), f"U+{ord(m.group()):04X} (HANGUL FILLER)")
     return None
 
 
@@ -498,7 +511,7 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
             if hit is None:
                 continue
             kind, _ch, label = hit
-            if kind != "bidi" and scope == SCOPE_DOC:
+            if kind not in ("bidi", "tags") and scope == SCOPE_DOC:
                 continue  # zero-width spaces and old line endings are harmless in prose
             bidi = kind == "bidi"
             action = "Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex."
@@ -509,6 +522,8 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
                 snippet = _redact_snippet(f"+{_GAP_RE.sub(' [...] ', txt.expandtabs(4))}")
                 comment = "There is code far to the right on this line, after a long run of white space. Could you put it on a line of its own?"
             title, why, exploit = _HIDDEN_CHAR_TEXT[kind]
+            if kind == "tags":
+                why = f"{why} It says: {regex_guard.clip_line(rk.hidden_tag_text(txt), 200)!r}."
             ctx.add_finding(
                 severity="BLOCKER" if bidi else "HIGH",
                 pass_name="Security (Supply Chain)",

@@ -270,20 +270,47 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_association // \"\"), body: (.body // \"\")}]"
 
 
-def strip_html_comments(text: Any) -> str:
-    """`text` without `<!-- ... -->`, which nobody sees on GitHub; PR templates put example ticket numbers there.
+# Unicode "tag" characters: people do not see them, but a language model reads them as text. Some flags end with them.
+TAG_CHARS_RE = re.compile("[\U000e0000-\U000e007f]+")
+_FLAG_RE = re.compile("\U0001f3f4[\U000e0030-\U000e0039\U000e0061-\U000e007a]{3,6}\U000e007f")
+_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--")
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
+
+def hidden_tag_text(text: str) -> str:
+    """What `text` says in Unicode tag characters outside of a flag."""
+    return "".join(chr(ord(c) & 0x7F) for c in "".join(TAG_CHARS_RE.findall(_FLAG_RE.sub("", text))))
+
+
+def strip_html_comments(text: Any) -> str:
+    """`text` as GitHub shows it, without HTML comments; PR templates put example ticket numbers there.
+
+    A comment that starts a line ends at `-->` or never. Inside a line, it must end in the same paragraph.
     Line breaks stay, so that line numbers do not change.
     """
-    src, pos = str(text or ""), 0
+    src = TAG_CHARS_RE.sub("", str(text or ""))
     out: List[str] = []
+    shown = pos = 0
+    end = blank = -1  # the next `-->` and the next blank line; the length of the text when there is none
     while True:
-        start = src.find("<!--", pos)
-        end = src.find("-->", start + 4) if start >= 0 else -1
-        if end < 0:
-            return "".join([*out, src[pos:]])
-        out.append(src[pos:start] + "\n" * src.count("\n", start, end))
-        pos = end + 3
+        m = _COMMENT_OR_FENCE_RE.search(src, pos)
+        if not m:
+            return "".join([*out, src[shown:]])
+        start, pos = m.end() - 4, m.end()
+        if m.group("fence"):
+            close = re.compile(rf"^[ >]*{m.group('fence')}", re.MULTILINE).search(src, pos)
+            pos = close.end() if close else len(src)
+            continue
+        if end < start + 2:  # `<!-->` is a whole comment
+            end = src.find("-->", start + 2)
+            end = end if end >= 0 else len(src)
+        if blank < pos:
+            blank_line = _BLANK_LINE_RE.search(src, pos)
+            blank = blank_line.start() if blank_line else len(src)
+        if not m.group("block") and (end == len(src) or blank < end):
+            continue
+        out.append(src[shown:start] + "\n" * src.count("\n", start, end))
+        shown = pos = end + 3
 
 
 def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:

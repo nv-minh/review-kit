@@ -875,6 +875,11 @@ def build_llm_pack(
     return pack
 
 
+def pack_text(pack: Dict[str, Any]) -> str:
+    """The pack as a lens reads it, without text that people cannot see: that could be an instruction to the lens."""
+    return rk.TAG_CHARS_RE.sub("", json.dumps(pack, ensure_ascii=False, separators=(",", ":")))
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description="Compile a compact, token-budgeted review-kit.llm-pack.v1 JSON for LLM review lenses."
@@ -917,7 +922,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_prod_lines_per_file=args.max_prod_lines,
         max_total_diff_lines=args.max_total_lines,
     )
-    out_text = json.dumps(pack, ensure_ascii=False, separators=(",", ":"))
+    out_text = pack_text(pack)
     est_tok = round(len(out_text) / 3.8)
     if args.out:
         out_path = Path(args.out)
