@@ -68,6 +68,12 @@
     "HOUSE-HANDLER-NO-REPO-IMPORT",
     "HOUSE-HOOK-NAMING"
   ],
+  "expected_findings": [
+    "HIGH HOUSE-HANDLER-AUTHZ store-app:internal/handler/bad_order.go:9",
+    "HIGH HOUSE-HANDLER-NO-REPO-IMPORT store-app:internal/handler/bad_order.go:5",
+    "LOW HOUSE-HOOK-NAMING store-app:src/hooks/orderHelper.ts:1",
+    "MEDIUM HOUSE-NO-RAW-PRINT store-app:internal/handler/bad_order.go:10"
+  ],
   "forbidden_rules": [],
   "expect_verdict": "NEEDS_CHANGES"
 }

@@ -24,6 +24,13 @@
     "INFRA-TF-PUBLIC-CIDR",
     "INFRA-GHA-INJECTION"
   ],
+  "expected_findings": [
+    "BLOCKER INFRA-K8S-PRIVILEGED cloud-infra:deploy/k8s/deployment.yaml:5",
+    "HIGH INFRA-DOCKER-ROOT cloud-infra:Dockerfile:4",
+    "HIGH INFRA-GHA-INJECTION cloud-infra:.github/workflows/pr-label.yml:6",
+    "HIGH INFRA-TF-PUBLIC-CIDR cloud-infra:terraform/security_group.tf:6",
+    "MEDIUM INFRA-DOCKER-LATEST cloud-infra:Dockerfile:1"
+  ],
   "forbidden_rules": [
     "SEC-HARDCODED-SECRET"
   ],

@@ -18,6 +18,7 @@
     }
   ],
   "expected_rules": [],
+  "expected_findings": [],
   "forbidden_rules": [
     "PY-UNSAFE-EXEC",
     "PY-TEST-SKIP",

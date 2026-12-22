@@ -26,6 +26,7 @@
     }
   ],
   "expected_rules": [],
+  "expected_findings": [],
   "forbidden_rules": [
     "ACME-TENANT-AUTHZ",
     "ACME-GO-LAYER-BOUNDARY",

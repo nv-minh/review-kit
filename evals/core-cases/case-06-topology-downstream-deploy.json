@@ -36,6 +36,7 @@
     }
   ],
   "expected_rules": [],
+  "expected_findings": [],
   "forbidden_rules": ["REV-SQL-DESTRUCTIVE"],
   "expect_platform_check_planes": ["deploy/deploy_helm"],
   "expect_verdict": "LOOKS_GOOD"

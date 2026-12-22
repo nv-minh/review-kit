@@ -25,6 +25,13 @@
     "FE-TYPE-ESCAPE",
     "FE-CONSOLE-DEBUG"
   ],
+  "expected_findings": [
+    "BLOCKER RK-STALE-BASE web-dashboard:src/components/Banner.tsx:1",
+    "HIGH FE-TEST-SKIP web-dashboard:src/components/Banner.test.tsx:1",
+    "HIGH FE-UNSAFE-HTML web-dashboard:src/components/Banner.tsx:4",
+    "MEDIUM FE-CONSOLE-DEBUG web-dashboard:src/components/Banner.tsx:3",
+    "MEDIUM FE-TYPE-ESCAPE web-dashboard:src/components/Banner.tsx:2"
+  ],
   "forbidden_rules": [
     "MINT-STALE-BASE",
     "QUAL-FE-NEXT-NAV",

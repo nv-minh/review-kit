@@ -17,6 +17,7 @@ import argparse
 import json
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set
 
@@ -24,6 +25,11 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from core import context_pack, diff_slicer, findings_verifier, probe_runner, profile_loader as pl, rk_common as rk, spec_ingest
+
+
+def finding_signature(f: Dict[str, Any]) -> str:
+    """One readable line per finding, as listed in a case's `expected_findings`."""
+    return f"{f.get('severity')} {f.get('rule_id')} {f.get('repo')}:{f.get('file')}:{f.get('line')}"
 
 
 def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, Any]:
@@ -96,6 +102,15 @@ def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, A
 
     extra_checks_ok = True
     extra_errors: List[str] = []
+    if isinstance(case.get("expected_findings"), list):
+        got_findings = Counter(finding_signature(f) for f in board["findings"])
+        want_findings = Counter(str(s) for s in case["expected_findings"])
+        for sig in sorted((want_findings - got_findings).elements()):
+            extra_checks_ok = False
+            extra_errors.append(f"missing finding: {sig}")
+        for sig in sorted((got_findings - want_findings).elements()):
+            extra_checks_ok = False
+            extra_errors.append(f"unexpected finding: {sig}")
     if case.get("expect_verdict") and board["verdict"]["status"] != case["expect_verdict"]:
         extra_checks_ok = False
         extra_errors.append(

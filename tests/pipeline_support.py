@@ -1,0 +1,180 @@
+#!/usr/bin/env python3
+"""Helpers for driving the real `rk prepare` pipeline end to end without touching the network or the user's home."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from unittest import mock
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+if str(KIT_ROOT) not in sys.path:
+    sys.path.insert(0, str(KIT_ROOT))
+
+from core import pipeline_runner, rk_common as rk  # noqa: E402
+
+
+def new_file(path: str, text: str) -> str:
+    """Unified diff that adds `path` with the content `text`."""
+    lines = text.split("\n")
+    return (
+        f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
+        f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
+    )
+
+
+class FakeGitHub:
+    """In-memory GitHub: answers `rk.gh_api_json` and `rk.gh_pr_diff_full`, and records every path asked for."""
+
+    def __init__(self) -> None:
+        self.prs: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        self.issues: Dict[Tuple[str, int], Dict[str, Any]] = {}
+        self.calls: List[str] = []
+
+    def add_pr(
+        self,
+        slug: str,
+        number: int,
+        files: Sequence[Dict[str, Any]],
+        *,
+        title: str = "Change",
+        body: str = "",
+        head: str = "feature",
+        comments: Sequence[Tuple[str, str]] = (),
+        changed_files: Optional[int] = None,
+        full_diff: Optional[str] = None,
+    ) -> str:
+        """Register a pull request and return its URL. Each file needs `filename` and `patch`."""
+        url = f"https://github.com/{slug}/pull/{number}"
+        rows = []
+        for f in files:
+            patch = str(f.get("patch") or "")
+            added = sum(1 for ln in patch.split("\n") if ln.startswith("+"))
+            removed = sum(1 for ln in patch.split("\n") if ln.startswith("-"))
+            rows.append(
+                {"status": "modified", "additions": added, "deletions": removed, "changes": added + removed, "patch": "", **f}
+            )
+        self.prs[(slug, number)] = {
+            "meta": {
+                "number": number,
+                "title": title,
+                "body": body,
+                "draft": False,
+                "state": "open",
+                "merged": False,
+                "html_url": url,
+                "author": "dev",
+                "base": "main",
+                "head": head,
+                "sha": f"{number:040d}",
+                "mergeable_state": "clean",
+                "additions": sum(int(r["additions"]) for r in rows),
+                "deletions": sum(int(r["deletions"]) for r in rows),
+                "changed_files": len(rows) if changed_files is None else changed_files,
+                "labels": [],
+            },
+            "files": rows,
+            "comments": [{"author": who, "body": text} for who, text in comments],
+            "full_diff": full_diff,
+        }
+        return url
+
+    def add_issue(self, slug: str, number: int, title: str, body: str) -> None:
+        self.issues[(slug, number)] = {
+            "number": number,
+            "title": title,
+            "body": body,
+            "state": "open",
+            "html_url": f"https://github.com/{slug}/issues/{number}",
+            "author": "pm",
+            "labels": [],
+            "comments": 0,
+        }
+
+    def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
+        self.calls.append(path)
+        parts = path.split("?", 1)[0].strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
+        if len(parts) < 5:
+            raise rk.ReviewKitError(f"HTTP 401: Requires authentication ({path})")
+        slug, kind, number = f"{parts[1]}/{parts[2]}", parts[3], int(parts[4])
+        sub = parts[5] if len(parts) > 5 else ""
+        if kind == "pulls":
+            pr = self.prs[(slug, number)]
+            return {"": pr["meta"], "files": pr["files"], "commits": []}.get(sub, [])
+        if (slug, number) in self.prs and sub == "comments":
+            return self.prs[(slug, number)]["comments"]
+        if (slug, number) not in self.issues:
+            raise rk.ReviewKitError(f"HTTP 404: Not Found ({path})")
+        return [] if sub else self.issues[(slug, number)]
+
+    def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
+        diff = self.prs[(f"{owner}/{repo}", number)]["full_diff"]
+        if diff is None:
+            raise rk.ReviewKitError("HTTP 406: diff exceeded the maximum number of lines")
+        return diff
+
+    @contextlib.contextmanager
+    def installed(self) -> Iterator["FakeGitHub"]:
+        with mock.patch.object(rk, "gh_api_json", self.api), mock.patch.object(rk, "gh_pr_diff_full", self.pr_diff_full):
+            yield self
+
+
+class PipelineTestCase(unittest.TestCase):
+    """Gives every test a temp dir plus its own HOME, state dir and profiles dir."""
+
+    def setUp(self) -> None:
+        td = tempfile.TemporaryDirectory(prefix="rk-pipeline-")
+        self.addCleanup(td.cleanup)
+        self.tmp = Path(td.name).resolve()
+        (self.tmp / "home").mkdir()
+        env = {
+            "HOME": str(self.tmp / "home"),
+            "REVIEW_KIT_STATE_DIR": str(self.tmp / "state"),
+            "REVIEW_KIT_PROFILES_DIR": str(self.tmp / "profiles"),
+            "REVIEW_KIT_AUDIT_LOG": "0",
+            "GIT_CONFIG_GLOBAL": "/dev/null",
+            "GIT_CONFIG_SYSTEM": "/dev/null",
+        }
+        patcher = mock.patch.dict(os.environ, env)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def prepare(self, out: str = "run", **kwargs: Any) -> Tuple[Dict[str, Any], int]:
+        kwargs.setdefault("audit_log", False)
+        return pipeline_runner.run_prepare_pipeline(out_dir=self.tmp / out, **kwargs)
+
+    def artifact(self, name: str, out: str = "run") -> Dict[str, Any]:
+        return json.loads((self.tmp / out / name).read_text(encoding="utf-8"))
+
+    def write(self, name: str, text: str) -> Path:
+        path = self.tmp / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def git(self, repo: Path, *args: str) -> str:
+        cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
+        return subprocess.run(cmd, check=True, capture_output=True, text=True).stdout
+
+    def make_repo(self, name: str, files: Dict[str, str]) -> Path:
+        """Create a git repo whose `main` branch holds `files`."""
+        repo = self.tmp / name
+        repo.mkdir(parents=True)
+        self.git(repo, "init", "-q", "-b", "main")
+        self.commit(repo, files)
+        return repo
+
+    def commit(self, repo: Path, files: Dict[str, Any], message: str = "change") -> None:
+        for rel, content in files.items():
+            path = repo / rel
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(content if isinstance(content, bytes) else content.encode("utf-8"))
+        self.git(repo, "add", "-A")
+        self.git(repo, "commit", "-q", "-m", message)

@@ -1722,7 +1722,7 @@ def ingest_specs(
     *,
     spec_id: str,
     doc_paths: Sequence[Path],
-    inline_texts: Sequence[str],
+    inline_texts: Sequence[str] = (),
     slice_data: Optional[Dict[str, Any]],
     rules: Dict[str, Any],
     discover_external: bool = True,

@@ -50,6 +50,10 @@
     "QUAL-PY-MUTABLE-DEFAULT",
     "QUAL-PY-BARE-EXCEPT"
   ],
+  "expected_findings": [
+    "HIGH QUAL-PY-MUTABLE-DEFAULT billing-api:app/service.py:1",
+    "MEDIUM QUAL-PY-BARE-EXCEPT billing-api:app/service.py:4"
+  ],
   "forbidden_rules": [
     "QUAL-PY-DEBUGGER"
   ],

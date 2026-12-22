@@ -26,6 +26,15 @@
     "SEC-XXE-UNSAFE",
     "SEC-LLM-PROMPT-INJECTION"
   ],
+  "expected_findings": [
+    "BLOCKER SEC-CMD-INJECTION gateway-api:internal/handler/export.go:12",
+    "CRITICAL SEC-CORS-WILDCARD-CREDS gateway-api:server/cors_and_log.ts:2",
+    "HIGH SEC-LLM-PROMPT-INJECTION gateway-api:ai/assistant.py:11",
+    "HIGH SEC-PATH-TRAVERSAL gateway-api:internal/handler/export.go:14",
+    "HIGH SEC-PII-IN-LOGS gateway-api:server/cors_and_log.ts:7",
+    "HIGH SEC-SSRF-RISK gateway-api:ai/assistant.py:5",
+    "HIGH SEC-XXE-UNSAFE gateway-api:ai/assistant.py:6"
+  ],
   "forbidden_rules": [
     "PY-REQUESTS-NO-TIMEOUT"
   ],

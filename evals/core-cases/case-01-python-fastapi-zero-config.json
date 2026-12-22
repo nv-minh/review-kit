@@ -27,6 +27,15 @@
     "QUAL-PY-DEBUGGER",
     "QUAL-SLOP-COMMENT"
   ],
+  "expected_findings": [
+    "HIGH PY-TEST-SKIP billing-api:tests/test_exporter.py:3",
+    "HIGH PY-UNSAFE-EXEC billing-api:app/services/exporter.py:7",
+    "HIGH QUAL-PY-DEBUGGER billing-api:app/services/exporter.py:5",
+    "HIGH QUAL-PY-MUTABLE-DEFAULT billing-api:app/services/exporter.py:4",
+    "HIGH REV-SQL-DESTRUCTIVE billing-api:migrations/004_drop_legacy_col.sql:1",
+    "MEDIUM QUAL-PY-BARE-EXCEPT billing-api:app/services/exporter.py:10",
+    "MEDIUM QUAL-SLOP-COMMENT billing-api:app/services/exporter.py:3"
+  ],
   "forbidden_rules": [
     "MINT-L3",
     "MINT-L4",
