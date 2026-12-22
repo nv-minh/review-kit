@@ -91,6 +91,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - `rk prepare` crashed whenever it found a spec, and a PR whose only spec was a Jira ticket got `NO_SPEC`.
 - A ticket or page that cannot be read is named with the reason. Before, it looked as if no spec was linked. The second round reads tickets again instead of using the text of the first.
 - Criteria were lost or cut: wrapped list items, items below a sub-heading or a bold heading, long documents, table columns, Given/When/Then (also in a `gherkin` code block), task lists of Jira and Confluence, and lines that start with `AC1:` or `AC 1` instead of `AC-1`.
+- Headings in Vietnamese, such as "Yêu cầu" and "Tiêu chí nghiệm thu", count like those in English and Japanese.
 - Template comments and "Out of scope" items became requirements, also those after a `<!--` that is never closed. GitHub shows nothing after it.
 
 **Rules**

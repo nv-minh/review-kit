@@ -89,7 +89,7 @@ rk prepare --prs https://github.com/org/repo/pull/42 --out-dir "$RUN" --auto-sin
 # (thêm --spec "$RUN/spec-contract.json" cho `rk verify` khi `rk prepare` đã tạo file đó)
 rk verify --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --brief-md "$RUN/ticket-brief.md" --out "$RUN/review.json"
 rk render "$RUN/review.json" --open
-rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on critical
+rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on high
 ```
 
 Khi dùng trong **Claude Code**, **Antigravity**, hoặc **Codex**, chỉ cần gọi skill `rk-orchestrator` kèm đường dẫn PR (hoặc `rk-triage` để quét & xếp hạng thứ tự review tất cả PR đang mở).

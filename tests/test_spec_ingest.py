@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 import zipfile
 from pathlib import Path
@@ -355,6 +356,20 @@ class NothingIsLostTests(unittest.TestCase):
         }.items():
             with self.subTest(text):
                 self.assertEqual(bool(texts(ingest(text))), kept)
+
+    def test_vietnamese_headings(self):
+        """The default language of the board is Vietnamese, so its readers write such tickets."""
+        item = "- Đơn hàng nào cũng có hoá đơn"
+        for heading, kept in {
+            "Yêu cầu": True, "Tiêu chí chấp nhận": True, "TIÊU CHÍ NGHIỆM THU": True, "Quy tắc nghiệp vụ": True, "Điều kiện": True, "Đặc tả": True,
+            "Ngoài phạm vi": False, "Không thuộc phạm vi": False, "Ảnh chụp màn hình": False, "Kết quả kiểm thử": False, "Lời cảm ơn": False,
+        }.items():
+            for form in ("NFC", "NFD"):
+                with self.subTest(heading=heading, form=form):
+                    self.assertEqual(bool(ingest(unicodedata.normalize(form, f"## {heading}\n\n{item}\n"))["requirements"]), kept)
+        self.assertEqual(texts(ingest(f"## Yêu cầu\n{item}\n### Bối cảnh\n- Khách hàng hay hỏi về hoá đơn\n### Ngoài phạm vi\n- Hoá đơn phải có mã QR\n")), [item[2:]])
+        rules = ingest("- Mật khẩu phải có ít nhất 8 ký tự\n- Không được xoá đơn đã thanh toán\n- Nút Lưu nằm ở bên phải màn hình\n")["business_rules"]
+        self.assertEqual([r["expected_outcome"] for r in rules], ["Mật khẩu phải có ít nhất 8 ký tự", "Không được xoá đơn đã thanh toán"])
 
     def test_lines_that_people_use_as_headings(self):
         for heading in ("**Acceptance Criteria**", "**Acceptance criteria:**", "__Acceptance Criteria__:", "Acceptance criteria:", "受入条件："):

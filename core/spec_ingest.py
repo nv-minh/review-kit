@@ -25,6 +25,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from pathlib import Path
@@ -49,17 +50,20 @@ CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 COUNT_ONLY_RE = re.compile(r"^\d+(?:\s*[×xX*]\s*\d+)?$")
 NON_SPEC_HEADING_RE = re.compile(
     r"(?<![A-Za-z])(?:how\s+has\s+this\s+been\s+tested|test\s+results?|test\s+configuration|type\s+of\s+change|checklist|screenshots?|local\s+test|deploy(?:ment|ments|ing|ed)?|changelog|revision\s+history|change\s+history|table\s+of\s+contents|related\s+(?:pages|docs|links)|references|(?:out\s+of|not\s+in)\s+scope|non[- ]?goals?)(?![A-Za-z])"
-    r"|更新履歴|変更履歴|関連リンク|目次|対象外|範囲外",
+    r"|更新履歴|変更履歴|関連リンク|目次|対象外|範囲外"
+    r"|ngoài phạm vi|không (?:thuộc|nằm trong) phạm vi|kết quả (?:kiểm thử|test)|cách (?:kiểm thử|test)|ảnh chụp|lịch sử thay đổi|mục lục|tài liệu (?:liên quan|tham khảo)",
     re.IGNORECASE,
 )
 SPEC_HEADING_RE = re.compile(
     r"\b(?:acceptance|criteri(?:a|on)|requirements?|specs?|specifications?|logic|behaviou?rs?|validations?|business\s+rules?|constraints?|edge\s+cases?)\b"
-    r"|要件|仕様|受入|ルール|制約",
+    r"|要件|仕様|受入|ルール|制約"
+    r"|yêu cầu|tiêu chí|điều kiện|quy tắc|nghiệp vụ|ràng buộc|đặc tả",
     re.IGNORECASE,
 )
 # Sub-headings of a spec section that do not state requirements themselves.
 ASIDE_HEADING_RE = re.compile(
-    r"\b(?:background|context|motivation|notes?|open\s+questions?|examples?|links?|resources|appendix|glossary|faq|history)\b|背景|補足|参考|備考",
+    r"\b(?:background|context|motivation|notes?|open\s+questions?|examples?|links?|resources|appendix|glossary|faq|history)\b|背景|補足|参考|備考"
+    r"|bối cảnh|ghi chú|lưu ý|ví dụ|câu hỏi|phụ lục|thuật ngữ",
     re.IGNORECASE,
 )
 BOLD_LEVEL, LEAD_IN_LEVEL = 7, 8  # a bold line and `Some words:` rank below the six levels of real headings
@@ -108,7 +112,8 @@ def _is_metadata_table(headers: Sequence[str], role_to_idx: Optional[Dict[str, i
     return (meta_hits / len(normed)) >= 0.5
 RULE_SIGNAL_RE = re.compile(
     r"(\b(?:MUST(?:\s+NOT)?|SHALL(?:\s+NOT)?|REQUIRED|FORBIDDEN|MAX(?:IMUM)?|MIN(?:IMUM)?|ONLY|EXACTLY|AT\s+LEAST|AT\s+MOST)\b"
-    r"|<=|>=|!=|必須|不可|禁止|上限|下限|最大|最小|以上|以下|未満|以外|のみ|同一案件|削除済|非活性|無効|エラー|ex\d{3}|ex###|include_deleted)",
+    r"|<=|>=|!=|必須|不可|禁止|上限|下限|最大|最小|以上|以下|未満|以外|のみ|同一案件|削除済|非活性|無効|エラー|ex\d{3}|ex###|include_deleted"
+    r"|\b(?:(?<!bên )phải|bắt buộc|không được|tối đa|tối thiểu|ít nhất|nhiều nhất)\b)",
     re.IGNORECASE,
 )
 
@@ -1107,7 +1112,7 @@ def _heading_at(lines: Sequence[str], i: int) -> Optional[Tuple[int, str]]:
 def _section_kind(headings: Sequence[str]) -> str:
     """What the closest telling heading makes of the lines below it: "spec", "skip", or "" when none tells."""
     for h in reversed(headings):
-        if NON_SPEC_HEADING_RE.search(h) and not re.search(r"acceptance|criteria|requirement|受入|要件", h, re.IGNORECASE):
+        if NON_SPEC_HEADING_RE.search(h) and not re.search(r"acceptance|criteria|requirement|受入|要件|yêu cầu|tiêu chí", h, re.IGNORECASE):
             return "skip"
         if SPEC_HEADING_RE.search(h) or _criterion_id(h):
             return "spec"
@@ -1178,7 +1183,7 @@ def parse_markdown_text(
     source_prefix: str,
     harvest_jira_keys: bool = True,
 ) -> None:
-    text = rk.strip_html_comments(text)
+    text = unicodedata.normalize("NFC", rk.strip_html_comments(text))
     if acc.mark_content_seen(text):
         return
     if harvest_jira_keys:
