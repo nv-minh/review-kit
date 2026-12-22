@@ -41,6 +41,7 @@ p { white-space: pre-line; overflow-wrap: anywhere; }
 code { font: 0.9em var(--mono); background: var(--rail); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
 kbd { font: 11px var(--mono); color: inherit; opacity: 0.7; margin-left: 5px; }
 summary { cursor: pointer; font-weight: 600; }
+summary .muted { font-weight: 400; margin-left: 8px; }
 .muted { color: var(--ink-2); }
 .sev { color: var(--sev); font-weight: 650; }
 .btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--page); font-weight: 600; white-space: nowrap; text-align: center; }
@@ -113,7 +114,8 @@ summary { cursor: pointer; font-weight: 600; }
 .note__kind > :last-child { margin-left: auto; }
 .note .row { padding: 6px 0; }
 .note .row.is-done .row__title { color: inherit; }
-ul { padding-left: 18px; }
+ul, ol { margin: 0; padding-left: 20px; }
+li { overflow-wrap: anywhere; }
 .note details { font-size: 13px; border-top: 1px solid var(--line); padding-top: 9px; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; margin-top: 7px; }
 .facts dt { color: var(--ink-2); }
@@ -128,7 +130,21 @@ ul { padding-left: 18px; }
 .decide .btn.is-chosen { background: var(--pen); border-color: var(--pen); color: var(--pen-ink); }
 .decide .text-btn.is-chosen { color: var(--pen); font-weight: 650; }
 
+/* The overview */
 .home { grid-column: 1 / -1; overflow: auto; padding: 30px 40px 60px; }
+.home h2 { font-size: 23px; margin-bottom: 8px; }
+.home h3 { font-size: 14px; }
+.home__grid { display: grid; grid-template-columns: minmax(0, 64ch) minmax(260px, 320px); gap: 30px 64px; }
+.home__grid > div { display: grid; gap: 22px; align-content: start; }
+.home__grid .side { gap: 16px; font-size: 13.5px; }
+.side .sev { font-size: 17px; }
+.side .btn { justify-self: start; }
+.ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line); }
+.ask .btn { padding: 2px 9px; font-size: 13px; }
+.more { margin-top: 28px; border-top: 1px solid var(--line); }
+.more details { border-bottom: 1px solid var(--line); padding: 9px 0; }
+.section { max-width: 100ch; padding: 10px 0 8px 14px; display: grid; gap: 14px; font-size: 13.5px; }
+.section img { display: block; max-width: min(100%, 720px); margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; }
 
 .send { width: min(520px, 100vw); height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0 0 0 auto; padding: 22px 26px; border: 0; background: var(--page); color: inherit; overflow: auto; }
 .send[open] { display: flex; flex-direction: column; gap: 14px; }
@@ -153,6 +169,7 @@ ul { padding-left: 18px; }
       "theme": "Sáng / tối (t)",
       "search": "Tìm (phím /)",
       "no_match": "Không có mục nào khớp.",
+      "no_rows": "Danh sách này trống.",
       "list.finding": "Finding",
       "list.check": "Yêu cầu",
       "list.file": "File",
@@ -220,6 +237,91 @@ ul { padding-left: 18px; }
       "label.followup": "Ghi chú cho ticket",
       "label.fix": "Hướng dẫn sửa",
       "optional": "Không bắt buộc",
+      "must_check": "Bạn cần tự kiểm tra",
+      "copy_question": "Copy bản tiếng Anh",
+      "copied": "Đã copy",
+      "not_copied": "Trình duyệt chặn copy",
+      "see_findings": "Xem {0} finding",
+      "see_files": "Đọc {0} file",
+      "side.spec": "Spec",
+      "spec": "{0}/{1} khớp, {2} cần xem",
+      "side.intent": "PR làm khác mô tả",
+      "intent.claimed": "Mô tả",
+      "intent.actual": "Thực tế",
+      "side.size": "Phạm vi",
+      "size.files": "{0} file",
+      "size.lines": "{0} dòng",
+      "size.minutes": "đọc khoảng {0} phút",
+      "side.round": "So với vòng trước",
+      "round": "{0} đã hết, {1} còn lại, {2} mới",
+      "round.commits": "{0} commit mới, {1} → {2}",
+      "side.sources": "Tài liệu đã đọc",
+      "side.unread": "Không đọc được",
+      "flow": "Luồng nghiệp vụ và quy tắc",
+      "flow.epic": "Epic",
+      "flow.screens": "Màn hình",
+      "flow.actor": "Người dùng",
+      "flow.steps": "Luồng",
+      "flow.rules": "Quy tắc",
+      "flow.in": "Trong phạm vi",
+      "flow.out": "Ngoài phạm vi",
+      "figma": "Giao diện Figma",
+      "figma.states": "Trạng thái đã so",
+      "figma.labels": "Số nhãn đã so",
+      "tech": "Thay đổi kỹ thuật",
+      "tech.flow": "Luồng dữ liệu",
+      "tech.surfaces": "Chỗ thay đổi",
+      "tech.risks": "Rủi ro",
+      "tech.layers": "Tầng có thay đổi",
+      "tech.untouched": "Tầng không đổi",
+      "impact": "Ảnh hưởng ngoài PR",
+      "impact.open": "{0} mục cần kiểm tra",
+      "impact.consumers": "Nơi khác đang dùng",
+      "impact.platform": "Repo khác cần xem",
+      "impact.traces": "Lời gọi liên quan",
+      "impact.stubs": "Stub và fixture",
+      "impact.variants": "Biến thể dữ liệu",
+      "impact.safe": "Đã kiểm là an toàn",
+      "impact.map": "Quan hệ giữa các repo",
+      "outcome.impacted": "bị ảnh hưởng",
+      "outcome.unconfirmed": "chưa xác nhận được",
+      "outcome.check_needed": "cần kiểm tra",
+      "outcome.check_downstream": "cần kiểm tra repo này",
+      "outcome.checked_additive": "chỉ thêm, không phá vỡ",
+      "outcome.missing_counterpart": "thiếu thay đổi tương ứng",
+      "outcome.stub_not_updated": "stub chưa cập nhật",
+      "outcome.both_touched_verify_parity": "cả hai đều đổi, cần so lại",
+      "outcome.verify": "cần kiểm tra",
+      "outcome.pass": "đạt",
+      "outcome.gap": "thiếu",
+      "outcome.ran": "đã chạy",
+      "outcome.ran_in_probe": "đã chạy",
+      "outcome.not_run": "chưa chạy",
+      "outcome.failed": "lỗi",
+      "outcome.disabled_by_profile": "tắt trong profile",
+      "outcome.skipped_not_installed": "bỏ qua, máy chưa cài",
+      "outcome.skipped_no_local_repo": "bỏ qua, máy không có repo",
+      "scores": "Điểm số và lớp quét",
+      "scores.code": "Chất lượng code",
+      "scores.business": "Đúng nghiệp vụ",
+      "scores.merge": "Vệ sinh nhánh",
+      "scores.parts": "Từng phần",
+      "scores.risk": "Vùng rủi ro",
+      "scores.scanners": "Lớp quét bảo mật",
+      "scores.lens": "AI đọc phần bảo mật",
+      "scores.judge": "AI kiểm lại cách khai thác",
+      "scores.triggers": "Lý do phải soi bảo mật",
+      "filtered": "Finding không hiện",
+      "filtered.low": "{0} finding mức Low không có trên trang này.",
+      "filtered.dropped": "Bị loại khi kiểm chứng",
+      "filtered.resolved": "Đã hết từ vòng trước",
+      "keys": "Phím tắt",
+      "keys.move": "Mục kế tiếp, mục trước",
+      "keys.decide": "Quyết định finding đang mở",
+      "keys.edit": "Sửa comment",
+      "keys.search": "Tìm",
+      "keys.lists": "Đổi danh sách",
+      "keys.leave": "Rời ô nhập, đóng panel",
       "verdict.DO_NOT_MERGE": "Chặn merge",
       "verdict.NEEDS_CHANGES": "Cần sửa",
       "verdict.APPROVE_WITH_NOTES": "Merge được, có góp ý",
@@ -247,6 +349,7 @@ ul { padding-left: 18px; }
       "theme": "Light / dark (t)",
       "search": "Search (press /)",
       "no_match": "Nothing matches.",
+      "no_rows": "This list is empty.",
       "list.finding": "Findings",
       "list.check": "Requirements",
       "list.file": "Files",
@@ -314,6 +417,91 @@ ul { padding-left: 18px; }
       "label.followup": "Note for the ticket",
       "label.fix": "How to fix it",
       "optional": "Optional",
+      "must_check": "Check these yourself",
+      "copy_question": "Copy",
+      "copied": "Copied",
+      "not_copied": "The browser blocked it",
+      "see_findings": "See {0} finding(s)",
+      "see_files": "Read {0} file(s)",
+      "side.spec": "Spec",
+      "spec": "{0}/{1} match, {2} to look at",
+      "side.intent": "Not what the description says",
+      "intent.claimed": "Described",
+      "intent.actual": "Done",
+      "side.size": "Size",
+      "size.files": "{0} file(s)",
+      "size.lines": "{0} line(s)",
+      "size.minutes": "about {0} min to read",
+      "side.round": "Since the last round",
+      "round": "{0} gone, {1} still open, {2} new",
+      "round.commits": "{0} new commit(s), {1} → {2}",
+      "side.sources": "Documents that were read",
+      "side.unread": "Could not be read",
+      "flow": "Business flow and rules",
+      "flow.epic": "Epic",
+      "flow.screens": "Screens",
+      "flow.actor": "Users",
+      "flow.steps": "Flow",
+      "flow.rules": "Rules",
+      "flow.in": "In scope",
+      "flow.out": "Out of scope",
+      "figma": "Figma designs",
+      "figma.states": "States compared",
+      "figma.labels": "Labels compared",
+      "tech": "Technical changes",
+      "tech.flow": "Data flow",
+      "tech.surfaces": "What changes",
+      "tech.risks": "Risks",
+      "tech.layers": "Layers with changes",
+      "tech.untouched": "Layers without changes",
+      "impact": "Impact outside the pull request",
+      "impact.open": "{0} to check",
+      "impact.consumers": "Used elsewhere",
+      "impact.platform": "Other repos to look at",
+      "impact.traces": "Related calls",
+      "impact.stubs": "Stubs and fixtures",
+      "impact.variants": "Kinds of data",
+      "impact.safe": "Checked and safe",
+      "impact.map": "How the repos are connected",
+      "outcome.impacted": "affected",
+      "outcome.unconfirmed": "not confirmed",
+      "outcome.check_needed": "to check",
+      "outcome.check_downstream": "check this repo",
+      "outcome.checked_additive": "only adds, breaks nothing",
+      "outcome.missing_counterpart": "its counterpart is missing",
+      "outcome.stub_not_updated": "stub not updated",
+      "outcome.both_touched_verify_parity": "both changed, compare them",
+      "outcome.verify": "to check",
+      "outcome.pass": "passes",
+      "outcome.gap": "missing",
+      "outcome.ran": "ran",
+      "outcome.ran_in_probe": "ran",
+      "outcome.not_run": "did not run",
+      "outcome.failed": "failed",
+      "outcome.disabled_by_profile": "off in the profile",
+      "outcome.skipped_not_installed": "skipped, not installed",
+      "outcome.skipped_no_local_repo": "skipped, no local repo",
+      "scores": "Scores and scanners",
+      "scores.code": "Code quality",
+      "scores.business": "Business accuracy",
+      "scores.merge": "Branch hygiene",
+      "scores.parts": "Part by part",
+      "scores.risk": "Where the risk is",
+      "scores.scanners": "Security scanners",
+      "scores.lens": "AI security review",
+      "scores.judge": "AI check of the exploits",
+      "scores.triggers": "Why security needs a look",
+      "filtered": "Findings that are not shown",
+      "filtered.low": "{0} Low finding(s) are not on this page.",
+      "filtered.dropped": "Dropped when they were checked",
+      "filtered.resolved": "Gone since the last round",
+      "keys": "Keys",
+      "keys.move": "Next item, previous item",
+      "keys.decide": "Decide on the open finding",
+      "keys.edit": "Edit the comment",
+      "keys.search": "Search",
+      "keys.lists": "Change the list",
+      "keys.leave": "Leave a field, close the panel",
       "verdict.DO_NOT_MERGE": "Do not merge",
       "verdict.NEEDS_CHANGES": "Needs changes",
       "verdict.APPROVE_WITH_NOTES": "OK to merge, with notes",
@@ -390,7 +578,7 @@ ul { padding-left: 18px; }
   const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
   const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, text: "" }]));
   const isDone = (f) => decisions.get(f.id).done;
-  const state = { list: "finding", kind: "home", id: "", query: "", overall: "draft_pending_review", read: new Set() };
+  const state = { list: findings.length ? "finding" : "file", kind: "home", id: "", line: 0, help: false, query: "", overall: "draft_pending_review", read: new Set() };
 
   // The text that goes with a decision. Without one, `rk action` uses its own for a dismissal, a ticket and a fix.
   const draftOf = (f, act) => (["comment", "question"].includes(act) ? f.draft_comment || f.action || "" : "");
@@ -528,10 +716,20 @@ ul { padding-left: 18px; }
       () => go(list, row.key), { title: row.tip, "aria-current": isOpen && "true" });
   };
 
+  /* ---- Pieces of text. Each of them is null when the board has nothing for it. */
+  const present = (nodes) => { const kids = [nodes].flat(Infinity).filter(Boolean); return kids.length ? kids : null; };
+  const withLinks = (text) => text.split(/(https?:\/\/[^\s<>"')\]]*[^\s<>"')\].,;:])/).map((part, i) => (i % 2 ? link(part, part) : part));
+  const say = (text) => (typeof text === "object" ? text : rich(text).map((part) => (typeof part === "string" ? withLinks(part) : part)));
+  const para = (text) => (text ? h("p", {}, say(text)) : null);
+  const block = (title, ...body) => { const kids = present(body); return kids && h("div", {}, h("h3", {}, title), kids); };
+  const section = (title, ...body) => { const kids = present(body); return kids && h("details", {}, h("summary", {}, title), h("div", { className: "section" }, kids)); };
+  const bullets = (texts, tag = "ul") => { const lines = present(texts); return lines && h(tag, {}, lines.map((line) => h("li", {}, say(line)))); };
+  const facts = (pairs) => {
+    const known = pairs.filter(([, value]) => value && value !== "—");
+    return known.length ? h("dl", { className: "facts" }, known.map(([name, value]) => [h("dt", {}, name), h("dd", {}, say(value))])) : null;
+  };
+
   /* ---- The right column: why it matters, and what to do with it */
-  const facts = (pairs) => h("dl", { className: "facts" }, pairs.filter(([, value]) => value && value !== "—").map(([name, value]) => [h("dt", {}, name), h("dd", {}, rich(value))]));
-  const block = (title, ...body) => h("div", {}, h("h3", {}, title), ...body);
-  const bullets = (texts) => h("ul", {}, texts.map((text) => h("li", {}, rich(text))));
   const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: nameOf(f.severity), sev: f.severity }));
   const note = (sev, kind, title, body, footer) => h("aside", { className: "note" }, sev && h("i", { className: "leader", sev }),
     h("div", { className: "note__text" }, kind.length > 0 && h("div", { className: "note__kind" }, kind), h("h2", { tabIndex: -1 }, rich(title)), body),
@@ -548,9 +746,9 @@ ul { padding-left: 18px; }
         h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)],
       f.title,
       [
-        h("p", {}, rich(f.why)),
-        f.exploit_scenario && block(t("exploit"), h("p", {}, rich(f.exploit_scenario))),
-        f.action && block(t("action"), h("p", {}, rich(f.action))),
+        para(f.why),
+        block(t("exploit"), para(f.exploit_scenario)),
+        block(t("action"), para(f.action)),
         h("details", {}, h("summary", {}, checked), facts([
           [t("proof.judge"), f.challenge_note],
           [t("proof.tier"), f.evidence_tier],
@@ -572,7 +770,7 @@ ul { padding-left: 18px; }
     const some = findings.filter((f) => isAbout(f, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
     return note(sev, [h("span", { className: "sev", sev }, word("status", check.status)), h("span", {}, check.id)], check.title, [
       facts(Object.entries(check.facts).map(([name, value]) => [t(`fact.${name}`), value])),
-      some.length > 0 && block(t("related"), linkedFindings(some)),
+      block(t("related"), linkedFindings(some)),
       !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
     ]);
   }
@@ -582,9 +780,9 @@ ul { padding-left: 18px; }
     const hints = [...new Set([file.stop.why_read, ...(file.stop.focus_checks || [])])].filter((hint) => hint && !findings.some((f) => hint.includes(f.title)));
     return note(null, [], inside.length ? t("in_file", inside.length) : t("clean_file"), [
       inside.length > 0 && h("div", {}, linkedFindings(inside)),
-      file.suspect_hand_edit && block(t("hand_edit"), bullets(file.suspect_reasons || [])),
-      questions.length > 0 && block(t("ask"), questions.map((q) => h("p", {}, rich(questionOf(q))))),
-      hints.length > 0 && block(t("look_at"), bullets(hints)),
+      block(t("hand_edit"), file.suspect_hand_edit && bullets(file.suspect_reasons)),
+      block(t("ask"), questions.map((q) => para(questionOf(q)))),
+      block(t("look_at"), bullets(hints)),
     ], button("btn" + (done ? " is-chosen" : ""), [t(done ? "read" : "mark_read"), h("kbd", {}, "r")], toggleRead, { "aria-pressed": done ? "true" : "false" }));
   }
 
@@ -600,8 +798,110 @@ ul { padding-left: 18px; }
     bar.style.height = `${Math.max(line, head.bottom) - Math.min(line, head.top)}px`;
   }
 
-  /* ---- The overview */
-  const home = () => h("section", { className: "home" }, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)));
+  /* ---- The overview: what the pull request does and what to check, then all that the board knows, in closed sections */
+  const list = (items) => (Array.isArray(items) ? items : []);
+  const outcome = (status) => word("outcome", String(status || "").toLowerCase());
+  // A place such as `order.service.ts:89` opens the code; anything else is only text
+  function reference(text) {
+    const place = placeIn(String(text || ""));
+    return place ? button("text-btn", text, () => go("file", place.file.key, place.line)) : text ? h("span", { className: "muted" }, rich(text)) : null;
+  }
+  function copyButton(className, label, text, props) {
+    const copy = button(className, label, () => {
+      const say = (key) => () => { copy.textContent = t(key); };
+      Promise.resolve().then(() => navigator.clipboard.writeText(text())).then(say("copied"), say("not_copied"));
+    }, props);
+    return copy;
+  }
+
+  function flowSection() {
+    const biz = brief.biz_summary || {}, epic = brief.epic || {};
+    return section(t("flow"),
+      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), biz.user_actor]]),
+      block(t("flow.steps"), bullets(list(biz.user_flow), "ol")),
+      block(t("flow.rules"), bullets(list(biz.key_business_rules).map((rule) => (typeof rule === "string" ? rule : rule.rule + (rule.source_ref ? ` (${rule.source_ref})` : ""))))),
+      block(t("flow.in"), bullets(list(biz.in_scope))),
+      block(t("flow.out"), bullets(list(biz.out_of_scope))));
+  }
+  function figmaSection() {
+    return section(t("figma"), list((brief.biz_summary || {}).ui_figma_highlights).map((design) => {
+      const image = /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(String(design.screenshot_data_uri || "")) && h("img", { src: design.screenshot_data_uri, alt: String(design.screen || "") });
+      return h("div", {}, h("h3", {}, link(design.screen || design.node || "Figma", design.url)), para(design.note), facts([[t("figma.states"), list(design.states_checked).join(", ")], [t("figma.labels"), design.labels_checked && String(design.labels_checked)]]), image);
+    }));
+  }
+  function techSection() {
+    const tech = brief.tech_summary || {}, intent = tech.author_intent_vs_diff || {}, layers = list(data.architecture_flow), idle = layers.filter((layer) => !layer.touched);
+    return section(t("tech"),
+      para(tech.what_changed),
+      intent.status !== "DRIFT_DETECTED" && facts([[t("intent.claimed"), intent.pr_claimed], [t("intent.actual"), intent.diff_actual]]),
+      block(t("tech.risks"), bullets(list(intent.risk_callouts))),
+      block(t("tech.flow"), bullets(list(tech.data_flow).map((step) => [step.step, step.detail].filter(Boolean).join(": ")), "ol")),
+      block(t("tech.surfaces"), bullets(list(tech.key_surfaces).map((surface) => [surface.kind, surface.detail].filter(Boolean).join(": ")))),
+      block(t("tech.layers"), bullets(layers.filter((layer) => layer.touched).map((layer) => `${layer.label}: ${layer.sub}`))),
+      block(t("tech.untouched"), idle.length > 0 && h("p", {}, idle.map((layer, i) => [i > 0 && ", ", h("span", { title: layer.sub }, layer.label)]))));
+  }
+  function impactSection() {
+    const impact = data.blast_radius || {}, code = (text) => (text ? `\`${text}\`` : "");
+    const open = [...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...list(data.variant_matrix)].filter((check) => !/^(pass|checked_additive)$/i.test(check.status || check.parity_status)).length;
+    return section([t("impact"), open > 0 && h("span", { className: "muted" }, ` ${t("impact.open", open)}`)],
+      block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
+      block(t("impact.consumers"), bullets(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${list(use.sample_hits).join(", ")}`))),
+      block(t("impact.traces"), bullets(list(impact.codebase_memory_traces).map((trace) => `${code(trace.symbol)} (${trace.direction || "callers"}): ${list(trace.paths).join(", ")}`))),
+      block(t("impact.stubs"), bullets(list(impact.sql_stub_pairs).map((pair) => `${pair.sql_or_repo_file}: ${outcome(pair.parity_status)}. ${list(pair.stubs).join(", ")}`))),
+      block(t("impact.variants"), bullets(list(data.variant_matrix).map((row) => `${row.variant}${row.scope ? ` (${row.scope})` : ""}: ${outcome(row.status)}. ${row.check || ""}`))),
+      block(t("impact.safe"), bullets(list(impact.safety_facts).map((fact) => [fact.fact, fact.proof && code(fact.proof)].filter(Boolean).join(" ")))),
+      block(t("impact.map"), bullets(list((impact.workspace_topology || {}).edges).map((edge) => `${edge.from} → ${edge.to} (${edge.kind || edge.mechanism})`))));
+  }
+  function scoreSection() {
+    const { code_quality: quality = {}, business_accuracy: business = {}, merge_hygiene: hygiene = {} } = data.scorecards || {}, security = data.security_posture || {};
+    const ran = (flag) => flag !== undefined && t(flag ? "outcome.ran" : "outcome.not_run");
+    return section(t("scores"),
+      facts([[t("scores.code"), quality.summary], [t("scores.business"), business.summary], [t("scores.merge"), hygiene.summary]]),
+      block(t("scores.parts"), bullets(list(quality.dimensions).map((part) => `${part.name}: ${part.score}/100. ${part.detail || ""}`))),
+      block(t("scores.risk"), bullets(list(data.impact_vector).map((risk) => `${risk.label}: ${word("level", risk.level)}. ${risk.detail || ""}`))),
+      block(t("scores.scanners"), facts([...list(security.scanners).map((scanner) => [scanner.scanner, outcome(scanner.status)]), [t("scores.lens"), ran(security.ai_sec_lens_ran)], [t("scores.judge"), ran(security.exploit_judge_ran)], [t("scores.triggers"), list(security.triggers).join(", ")]])));
+  }
+  function filteredSection() {
+    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``;
+    return section(t("filtered"),
+      data.low_omitted_count > 0 && para(t("filtered.low", data.low_omitted_count)),
+      block(t("filtered.dropped"), bullets(list(data.suppressed_findings).map((f) => `${f.title} ${where(f)}: ${f.challenge_note || word("", f.drop_reason)}`))),
+      block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))));
+  }
+  function keySection() {
+    const keys = section(t("keys"), facts([["j k", t("keys.move")], [Object.values(KEY_OF).join(" "), t("keys.decide")], ["e", t("keys.edit")], ["/", t("keys.search")], ["1 2 3", t("keys.lists")], ["r", t("mark_read")], ["o", t("overview")], ["s", t("send")], ["t", t("theme")], ["?", t("keys")], ["Esc", t("keys.leave")]]));
+    keys.open = state.help;
+    return keys;
+  }
+
+  function side() {
+    const intent = (brief.tech_summary || {}).author_intent_vs_diff || {}, summary = data.summary || {}, delta = data.delta_summary, toRead = files.filter((file) => file.stop !== generated).length;
+    const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter((check) => check.status === "MATCH").length;
+    const sources = new Map([...list(brief.context_lineage), ...list(data.spec_sources)].map((source) => [source.ref || source.title, source]).reverse());
+    const documents = (isRead) => [...sources.values()].reverse().filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": "))]);
+    const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
+    return h("div", { className: "side" },
+      h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), String(verdict.headline || "").replace(/^.*? — /, "")),
+      start,
+      block(t("side.round"), delta && [para(t("round", delta.resolved_count || 0, delta.still_open_count || 0, delta.new_count || 0)), delta.prev_sha && delta.curr_sha && para(t("round.commits", delta.new_commits || 0, delta.prev_sha.slice(0, 7), delta.curr_sha.slice(0, 7)))]),
+      block(t("side.spec"), reqs.length > 0 && button("text-btn", t("spec", matched, reqs.length, reqs.length - matched), () => go("check", reqs[0].key))),
+      block(t("side.intent"), intent.status === "DRIFT_DETECTED" && facts([[t("intent.claimed"), intent.pr_claimed], [t("intent.actual"), intent.diff_actual]])),
+      block(t("side.size"), para([toRead > 0 && t("size.files", toRead), summary.real_loc > 0 && t("size.lines", summary.real_loc), summary.est_review_minutes > 0 && t("size.minutes", Math.max(1, Math.round(summary.est_review_minutes)))].filter(Boolean).join(", "))),
+      block(t("side.sources"), documents(true)),
+      block(t("side.unread"), documents(false)));
+  }
+  function home() {
+    const biz = brief.biz_summary || {}, toCheck = list(verdict.human_must_check).filter((text) => !findings.some((f) => text.includes(f.title)));
+    const ask = (q) => h("div", { className: "ask" }, h("p", {}, rich(questionOf(q)), " ", reference(q.source_ref)), q.draft_en && copyButton("btn", t("copy_question"), () => q.draft_en, { title: [q.topic, q.draft_en].filter(Boolean).join("\n") }));
+    return h("section", { className: "home" },
+      h("div", { className: "home__grid" },
+        h("div", {},
+          h("div", {}, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)), para(biz.problem_and_goal)),
+          block(t("must_check"), bullets(toCheck)),
+          block(t("ask"), list(brief.reviewer_questions).map(ask))),
+        side()),
+      h("div", { className: "more" }, flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
+  }
 
   /* ---- What will be sent */
   function openSend() {
@@ -639,19 +939,20 @@ ul { padding-left: 18px; }
 
   function renderTop() {
     const title = brief.ticket_title || (brief.ticket_key ? "" : data.title), author = brief.pr_author || (prs[0] || {}).author;
-    ui.top.replaceChildren(
+    ui.top.replaceChildren(...present([
       h("span", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)),
       h("h1", {}, brief.ticket_key && [link(brief.ticket_key, brief.ticket_url), " "], title),
       h("div", { className: "top__prs" }, prs.map((p) => link(p.id, p.url, [p.title, p.base && p.head && `${p.base} ← ${p.head}`].filter(Boolean).join("\n"))), author && h("span", {}, `@${author}`)),
       h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: f.severity, title: `${nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
-      h("span", { className: "muted" }, t("decided", findings.filter(isDone).length, findings.length)),
+      findings.length > 0 && h("span", { className: "muted" }, t("decided", findings.filter(isDone).length, findings.length)),
       button("btn btn--pen", t("send"), openSend, { "data-k": "send" }),
-      button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }));
+      button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }),
+    ]));
   }
   function renderRows() {
     const groups = LISTS[state.list].groups().filter((group) => group.rows.length);
     rows = groups.flatMap((group) => group.rows);
-    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map((row) => drawRow(state.list, row))]) : [h("p", { className: "muted" }, t("no_match"))]));
+    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map((row) => drawRow(state.list, row))]) : [h("p", { className: "muted" }, t(state.query ? "no_match" : "no_rows"))]));
   }
   function renderList() {
     const lists = Object.keys(LISTS).filter((list) => list !== "check" || checks.length);
@@ -672,7 +973,7 @@ ul { padding-left: 18px; }
       const place = placeIn(Object.values(check.facts).join("\n")), f = findings.find((some) => isAbout(some, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
       return [place ? stage(place.file, place, sev) : f ? stage(fileOf(f), f, sev, f.snippet) : stage(), checkNote(check)];
     },
-    file: (file) => [stage(file), fileNote(file)],
+    file: (file) => [stage(file, state.line && { line: state.line }, "ink-2"), fileNote(file)],
   };
   function renderMain() {
     ui.main.replaceChildren(...VIEWS[state.kind](state.kind === "home" ? null : openItem(state.kind)));
@@ -681,8 +982,9 @@ ul { padding-left: 18px; }
     leader();
   }
 
-  function go(kind, id = "") {
-    Object.assign(state, { kind, id });
+  function go(kind, id = "", line = 0) {
+    Object.assign(state, { kind, id, line, help: kind === "help" });
+    if (kind === "help") state.kind = kind = "home";
     if (kind !== "home") state.list = kind;
     renderTop();
     renderList();
@@ -733,7 +1035,7 @@ ul { padding-left: 18px; }
   const KEYS = {
     j: () => step(1), k: () => step(-1), o: () => go("home"), s: openSend, t: toggleTheme, r: toggleRead,
     1: () => showList("finding"), 2: () => showList("check"), 3: () => showList("file"),
-    "/": () => ui.search.focus(),
+    "/": () => ui.search.focus(), "?": () => go("help"),
     e: () => { const draft = ui.main.querySelector("textarea"); if (draft) draft.focus(); },
     ...Object.fromEntries(Object.entries(KEY_OF).map(([act, key]) => [key, () => decide(act)])),
   };

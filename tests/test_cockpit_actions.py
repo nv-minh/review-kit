@@ -5,10 +5,10 @@ from __future__ import annotations
 import json
 import shutil
 import subprocess
-import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from typing import Optional, Union
+from typing import Iterator, Optional, Union
 
 from core import render_board
 from test_multi_pr import change, finding, pr, review
@@ -32,14 +32,10 @@ class CockpitTestCase(unittest.TestCase):
         ])
         cls.full = json.loads((HERE / "board-full.json").read_text(encoding="utf-8"))  # every section has something in it
         cls.old = json.loads((HERE / "board-v3.4.1.json").read_text(encoding="utf-8"))
-        cls.tmp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(cls.tmp.cleanup)
 
     def play(self, *scenarios: list, board: Optional[dict] = None, lavish: bool = True, storage: Union[dict, str, None] = None, hash: str = "", timeout: int = 60) -> list:
         """What the page shows and sends after the steps of each scenario; `cockpit_page.js` lists the steps."""
-        html = Path(self.tmp.name) / "cockpit.html"
-        html.write_text(render_board.render_html(board or self.board)[0], encoding="utf-8")
-        job = {"html": str(html), "scenarios": scenarios, "lavish": lavish, "storage": storage or {}, "hash": hash}
+        job = {"html": render_board.render_html(board or self.board)[0], "scenarios": scenarios, "lavish": lavish, "storage": storage or {}, "hash": hash}
         run = subprocess.run(["node", str(HERE / "cockpit_page.js")], input=json.dumps(job), capture_output=True, encoding="utf-8", timeout=timeout)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         return json.loads(run.stdout)
@@ -123,10 +119,21 @@ class CodeTests(CockpitTestCase):
         self.assertIn(evil, result["note"])
         self.assertNotIn("IMG", result["tags"])
 
+    def test_only_web_addresses_become_links(self) -> None:
+        advisory = "https://osv.dev/vulnerability/GHSA-dj"
+        finding = {**self.board["findings"][0], "why": f"SQL injection. Advisory: {advisory}. See javascript:alert(1)"}
+        brief = {"ticket_key": "T-1", "ticket_url": "javascript:alert(2)", "epic": {"key": "E", "url": "data:text/html,x"}, "context_lineage": [{"title": "Doc", "ref": "file:///etc/passwd", "status": "parsed"}]}
+        links = self.play([("key", "j")], [], board={**self.board, "findings": [finding], "ticket_brief": brief})
+        self.assertIn(advisory, links[0]["links"])
+        for link in links[0]["links"] + links[1]["links"]:
+            self.assertRegex(link, "^https://")
+
     def test_a_finding_tells_how_sure_it_is(self) -> None:
-        note = self.play([("key", "j")], board=self.full)[0]["note"]
+        first, noisy = self.play([("key", "j")], [("search", "sql injection"), ("key", "j")], board=self.full)
         for text in ("96%", "CWE-862", "A01:2021"):
-            self.assertIn(text, note)
+            self.assertIn(text, first["note"])
+        self.assertNotIn("Hay báo sai", first["note"])
+        self.assertIn("Hay báo sai62% trong 13 lần quyết trước", noisy["note"])
 
 
 class ListTests(CockpitTestCase):
@@ -154,19 +161,95 @@ class ListTests(CockpitTestCase):
                     "suspect_hand_edit": suspect, "suspect_reasons": ["line 3: TODO"] if suspect else []}
 
         board = {**self.board, "generated_files": [generated("a.lock", False), generated("api.gen.ts", True)]}
-        result, last = self.play([("key", "3"), ("key", "j"), ("key", "r")], [("key", "3"), ("key", "k"), ("key", "k")], board=board)
+        r = ("key", "r")
+        result, last, done = self.play([("key", "3"), ("key", "j"), r], [("key", "3"), ("key", "k"), ("key", "k")], [("key", "3"), ("key", "j"), r, r, r, r], board=board)
         self.assertEqual(result["rows"], ["a.py", "a.py", "b.py", "api.gen.ts", "a.lock"])
         for text in ("app#1", "Đã đọc", "Có thể đã sửa tay"):
             self.assertIn(text, result["list"])
         self.assertIn("app#2", result["code"])  # a file that is read opens the next one
         self.assertIn("line 3: TODO", last["note"])
         self.assertIn("Mở trên GitHub", last["code"])  # the board has no diff of a generated file
+        self.assertIn("api.gen.ts", done["code"])  # nobody has to read a.lock
 
     def test_files_with_the_same_name_show_their_folder(self) -> None:
         board = review([(pr(1), change("web/cart/index.ts", 1, "a") + change("web/user/index.ts", 1, "b") + change("web/user/id.ts", 1, "c"))], [])
         result = self.play([("key", "3")], board=board)[0]
         self.assertCountEqual(result["rows"], ["cart/index.ts", "user/index.ts", "id.ts"])
         self.assertNotIn("app#1", result["list"])  # the only pull request
+
+
+# The ticket and its pull requests; the verdict and its reason; the title of the Markdown copy
+SAID_ANOTHER_WAY = {"title", "verdict.headline", "project_brand.name"}
+
+
+def texts(node: object, path: str = "") -> Iterator[tuple]:
+    """Every text of a board with more than one word, and where it stands there."""
+    if isinstance(node, dict):
+        for key, value in node.items():
+            if key not in ("patch_preview", "snippet"):
+                yield from texts(value, f"{path}.{key}" if path else key)
+    elif isinstance(node, list):
+        for value in node:
+            yield from texts(value, path)
+    elif isinstance(node, str) and len(node.split()) > 1:
+        yield path, " ".join(node.replace("`", "").split())
+
+
+class OverviewTests(CockpitTestCase):
+    def test_every_text_on_the_board_can_be_read(self) -> None:
+        for board in (self.full, self.old):
+            shown = self.play([("walk",)], board=board)[0]["walked"].replace("`", "")
+            titles = [f["title"].replace("`", "") for f in board["findings"]]
+            missing = {(path, text) for path, text in texts(board) if path not in SAID_ANOTHER_WAY and text not in shown and not any(t in text for t in titles)}
+            self.assertEqual(sorted(missing), [])
+
+    def test_the_overview_leaves_findings_to_the_list(self) -> None:
+        home = self.play([], board=self.full)[0]["home"]
+        self.assertIn("Tổng nhiều lần hoàn", home)
+        self.assertNotIn("API hoàn tiền không kiểm tra quyền", home)
+
+    def test_the_next_round_says_what_changed(self) -> None:
+        home, new, old = self.play([], [("key", "j")], [("key", "j"), ("key", "j")], board=self.full)
+        self.assertIn("1 đã hết, 3 còn lại, 9 mới", home["home"])
+        self.assertIn("Không kiểm tra đơn có tồn tại", home["home"])
+        self.assertIn("Mới ở vòng này", new["note"])
+        self.assertIn("Còn từ vòng trước", old["note"])
+
+    def test_only_an_embedded_picture_is_shown(self) -> None:
+        def tags(uri: str) -> list:
+            design = {"screen": "Dialog", "screenshot_data_uri": uri}
+            return self.play([], board={**self.board, "ticket_brief": {"biz_summary": {"ui_figma_highlights": [design]}}})[0]["tags"]
+
+        self.assertIn("IMG", tags("data:image/png;base64,iVBORw0KGgo="))
+        for uri in ("https://example.com/x.png", "data:image/svg+xml;base64,PHN2Zz4=", "javascript:alert(1)"):
+            self.assertNotIn("IMG", tags(uri))
+
+    def test_a_closed_section_tells_that_something_in_it_needs_a_check(self) -> None:
+        checked = {**self.full["blast_radius"], "platform_checks": [{"repo": "data", "status": "checked_additive"}], "sql_stub_pairs": []}
+        to_check, clean = (self.play([], board=b)[0]["home"] for b in (self.full, {**self.full, "blast_radius": checked, "variant_matrix": []}))
+        self.assertIn("4 mục cần kiểm tra", to_check)  # two repos, a stub and a kind of data
+        self.assertNotIn("mục cần kiểm tra", clean)
+
+    def test_a_question_opens_the_code_it_is_about(self) -> None:
+        result = self.play([("click", "order.service.ts:89")], board=self.full)[0]
+        self.assertIn("order.status === 'REFUNDED'", result["hit"])
+        self.assertIn("Vì sao canCancel cho phép", result["note"])
+
+    def test_a_board_with_little_data_opens(self) -> None:
+        required = {"schema", "review_id", "generated_at", "title", "verdict", "prs", "summary", "impact_vector", "reading_tour", "findings"}
+        boards = [self.board, {k: v for k, v in self.full.items() if k in required}, {**self.full, "reading_tour": [], "impact_vector": [], "summary": {}}]
+        boards += [{k: v for k, v in self.full.items() if k != key} for key in self.full.keys() - required]
+        with ThreadPoolExecutor(6) as pool:
+            for result in pool.map(lambda board: self.play([("walk",)], board=board)[0], boards):
+                self.assertEqual(result["empty"], [])
+
+    def test_without_findings_the_overview_leads_to_the_files(self) -> None:
+        opened, start, empty = self.play([("click", "Đọc 3 file")], [("key", "j")], [("click", "Finding 0")], board={**self.board, "findings": []})
+        for result in (opened, start):
+            self.assertIn("svc/a.py", result["code"])
+            self.assertEqual(result["items"], [])
+        self.assertNotIn("0/0", opened["header"])
+        self.assertIn("Danh sách này trống", empty["list"])
 
 
 if __name__ == "__main__":

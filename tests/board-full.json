@@ -72,7 +72,8 @@
       "error",
       "loading"
      ],
-     "note": "Thiết kế có trạng thái lỗi và loading; code chưa có."
+     "note": "Thiết kế có trạng thái lỗi và loading; code chưa có.",
+     "screenshot_data_uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
     }
    ]
   },
@@ -907,7 +908,8 @@
    "scanner": "sec",
    "verification_status": "PROVEN",
    "challenge_note": "Các controller khác có `@UseGuards(RolesGuard)`, và `app.module.ts` không đăng ký guard toàn cục.",
-   "snippet": "@@ -0 +7 @@\n+@Controller('orders/:orderId/refunds')\n+export class RefundController {\n+  constructor(private readonly service: RefundService) {}\n+\n+  @Post()\n+  create(@Param('orderId') orderId: string, @Body() dto: CreateRefundDto) {\n+    return this.service.createRefund(orderId, dto);\n+  }\n+"
+   "snippet": "@@ -0 +7 @@\n+@Controller('orders/:orderId/refunds')\n+export class RefundController {\n+  constructor(private readonly service: RefundService) {}\n+\n+  @Post()\n+  create(@Param('orderId') orderId: string, @Body() dto: CreateRefundDto) {\n+    return this.service.createRefund(orderId, dto);\n+  }\n+",
+   "delta_status": "NEW"
   },
   {
    "id": "B-01",
@@ -933,7 +935,8 @@
    "confidence": 95,
    "verification_status": "PROVEN",
    "challenge_note": "Không có chỗ nào trong service hay repository đọc tổng đã hoàn; `refunded_total` cũng không được cập nhật.",
-   "snippet": "@@ -0 +21 @@\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({"
+   "snippet": "@@ -0 +21 @@\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({",
+   "delta_status": "STILL_OPEN"
   },
   {
    "id": "B-02",
@@ -958,7 +961,8 @@
    "pr_id": "orders-api#482",
    "confidence": 92,
    "verification_status": "PROVEN",
-   "snippet": "@@ -0 +33 @@\n+      gatewayId: payment.id,\n+      status: 'SUCCEEDED',\n+    });\n+\n+    await this.orders.updateStatus(orderId, 'REFUNDED');\n+    return refund;\n+  };\n+\n+  listRefunds = async (orderId: string) => {"
+   "snippet": "@@ -0 +33 @@\n+      gatewayId: payment.id,\n+      status: 'SUCCEEDED',\n+    });\n+\n+    await this.orders.updateStatus(orderId, 'REFUNDED');\n+    return refund;\n+  };\n+\n+  listRefunds = async (orderId: string) => {",
+   "delta_status": "NEW"
   },
   {
    "id": "I-01",
@@ -981,7 +985,8 @@
    "req_ids": [],
    "confidence": 97,
    "verification_status": "PROVEN",
-   "snippet": "@@ -0 +7 @@\n+  status text NOT NULL,\n+  created_at timestamptz NOT NULL DEFAULT now()\n+);\n+\n+ALTER TABLE orders ADD COLUMN refunded_total numeric(12, 2) NOT NULL;"
+   "snippet": "@@ -0 +7 @@\n+  status text NOT NULL,\n+  created_at timestamptz NOT NULL DEFAULT now()\n+);\n+\n+ALTER TABLE orders ADD COLUMN refunded_total numeric(12, 2) NOT NULL;",
+   "delta_status": "NEW"
   },
   {
    "id": "A-01",
@@ -1005,7 +1010,8 @@
    "confidence": 88,
    "verification_status": "PROVEN",
    "challenge_note": "`dataSource` được inject nhưng không dùng, nên không có transaction.",
-   "snippet": "@@ -0 +19 @@\n+    if (!order) {\n+      throwStandardError('ORDER_NOT_FOUND');\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });"
+   "snippet": "@@ -0 +19 @@\n+    if (!order) {\n+      throwStandardError('ORDER_NOT_FOUND');\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });",
+   "delta_status": "NEW"
   },
   {
    "id": "A-02",
@@ -1030,7 +1036,8 @@
    "pr_id": "orders-api#482",
    "confidence": 86,
    "verification_status": "PROVEN",
-   "snippet": "@@ -0 +25 @@\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({\n+      orderId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+      gatewayId: payment.id,"
+   "snippet": "@@ -0 +25 @@\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({\n+      orderId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+      gatewayId: payment.id,",
+   "delta_status": "NEW"
   },
   {
    "id": "P-01",
@@ -1055,7 +1062,13 @@
    "scanner": "builtin",
    "verification_status": "LIKELY",
    "origin": "tool",
-   "confidence": 75
+   "confidence": 75,
+   "delta_status": "STILL_OPEN",
+   "rule_health": {
+    "status": "noisy",
+    "dismiss_rate": 0.62,
+    "decided": 13
+   }
   },
   {
    "id": "P-02",
@@ -1077,7 +1090,8 @@
    "category": "CORRECTNESS",
    "verification_status": "LIKELY",
    "origin": "tool",
-   "confidence": 70
+   "confidence": 70,
+   "delta_status": "NEW"
   },
   {
    "id": "B-03",
@@ -1102,7 +1116,8 @@
    "pr_id": "orders-web#219",
    "confidence": 88,
    "verification_status": "PROVEN",
-   "snippet": "@@ -0 +1 @@\n+import { Button, InputNumber, Modal, Select } from 'antd';\n+import { useState } from 'react';\n+import { useCreateRefund } from '../../hooks/useCreateRefund';\n+\n+const REASONS = ['Damaged', 'Wrong item', 'Other'];\n+\n+export const RefundDialog = ({ order, open, onClose }: Props) => {\n+  const [amount, setAmount] = useState(order.total);\n+  const [reason, setReason] = useState<string>();"
+   "snippet": "@@ -0 +1 @@\n+import { Button, InputNumber, Modal, Select } from 'antd';\n+import { useState } from 'react';\n+import { useCreateRefund } from '../../hooks/useCreateRefund';\n+\n+const REASONS = ['Damaged', 'Wrong item', 'Other'];\n+\n+export const RefundDialog = ({ order, open, onClose }: Props) => {\n+  const [amount, setAmount] = useState(order.total);\n+  const [reason, setReason] = useState<string>();",
+   "delta_status": "NEW"
   },
   {
    "id": "A-03",
@@ -1125,7 +1140,8 @@
    "req_ids": [],
    "confidence": 80,
    "verification_status": "LIKELY",
-   "snippet": "@@ -0 +9 @@\n+  const [reason, setReason] = useState<string>();\n+  const { mutateAsync } = useCreateRefund(order.id);\n+\n+  const submit = async () => {\n+    await mutateAsync({ amount, reason });\n+    onClose();\n+  };\n+\n+  return ("
+   "snippet": "@@ -0 +9 @@\n+  const [reason, setReason] = useState<string>();\n+  const { mutateAsync } = useCreateRefund(order.id);\n+\n+  const submit = async () => {\n+    await mutateAsync({ amount, reason });\n+    onClose();\n+  };\n+\n+  return (",
+   "delta_status": "STILL_OPEN"
   },
   {
    "id": "A-04",
@@ -1148,7 +1164,8 @@
    "req_ids": [],
    "confidence": 78,
    "verification_status": "LIKELY",
-   "snippet": "@@ -0 +1 @@\n+describe('RefundService', () => {\n+  it('creates a refund for a paid order', async () => {\n+    const refund = await service.createRefund('o-1', { amount: 50 });\n+    expect(refund.status).toBe('SUCCEEDED');\n+  });\n+"
+   "snippet": "@@ -0 +1 @@\n+describe('RefundService', () => {\n+  it('creates a refund for a paid order', async () => {\n+    const refund = await service.createRefund('o-1', { amount: 50 });\n+    expect(refund.status).toBe('SUCCEEDED');\n+  });\n+",
+   "delta_status": "NEW"
   },
   {
    "id": "A-05",
@@ -1171,7 +1188,8 @@
    "req_ids": [],
    "confidence": 75,
    "verification_status": "LIKELY",
-   "snippet": "@@ -0 +16 @@\n+\n+  return (\n+    <Modal open={open} onCancel={onClose} title=\"Refund order\" footer={null}>\n+      <InputNumber value={amount} onChange={(v) => setAmount(Number(v))} />\n+      <Select options={REASONS.map((value) => ({ value }))} onChange={setReason} />\n+      <Button type=\"primary\" onClick={submit}>Refund</Button>\n+    </Modal>\n+  );\n+};"
+   "snippet": "@@ -0 +16 @@\n+\n+  return (\n+    <Modal open={open} onCancel={onClose} title=\"Refund order\" footer={null}>\n+      <InputNumber value={amount} onChange={(v) => setAmount(Number(v))} />\n+      <Select options={REASONS.map((value) => ({ value }))} onChange={setReason} />\n+      <Button type=\"primary\" onClick={submit}>Refund</Button>\n+    </Modal>\n+  );\n+};",
+   "delta_status": "NEW"
   }
  ],
  "suppressed_findings": [
@@ -1512,6 +1530,32 @@
    "code_mapping": "không được cập nhật",
    "note": "",
    "status": "MISSING"
+  }
+ ],
+ "delta_summary": {
+  "previous_review_id": "ord-412-2prs-09c1d2e",
+  "previous_generated_at": "2026-12-18T03:10:00Z",
+  "prev_sha": "09c1d2e4aa10",
+  "curr_sha": "b62551a07f3c",
+  "new_commits": 2,
+  "delta_files_count": 5,
+  "prior_total": 4,
+  "resolved_count": 1,
+  "still_open_count": 3,
+  "new_count": 9
+ },
+ "resolved_findings": [
+  {
+   "id": "R-01",
+   "severity": "HIGH",
+   "repo": "orders-api",
+   "pr_id": "orders-api#482",
+   "file": "src/modules/refund/refund.service.ts",
+   "line": 19,
+   "title": "Không kiểm tra đơn có tồn tại",
+   "delta_status": "RESOLVED",
+   "resolution_hint": "file_modified_in_delta",
+   "first_seen_review_id": "ord-412-2prs-09c1d2e"
   }
  ]
 }

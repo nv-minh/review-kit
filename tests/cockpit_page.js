@@ -1,5 +1,5 @@
 // Runs the script of a rendered cockpit in a small page and plays what a person does there. Reads one JSON job from stdin:
-//   {"html": path, "scenarios": [[step, ...], ...], "lavish": true, "storage": {key: text} or "blocked", "hash": "#finding/A-01"}
+//   {"html": text, "scenarios": [[step, ...], ...], "lavish": true, "storage": {key: text} or "blocked", "hash": "#finding/A-01"}
 // Every scenario gets a page of its own. The steps:
 //   ["key", key]              press a key; ["key", key, "TEXTAREA"] presses it in a field
 //   ["search", text]          type into the search field; ["note", text] types into the comment
@@ -22,6 +22,7 @@ class Element {
   set innerHTML(html) { throw new Error("the page must not write HTML"); }
   append(...nodes) {
     for (const node of nodes) {
+      if (!(node instanceof Element) && !["string", "number"].includes(typeof node)) throw new Error(`the page would show "${node}"`);
       const kid = node instanceof Element ? node : new Element("#text", String(node));
       if (kid.parentNode) kid.parentNode.kids.splice(kid.parentNode.kids.indexOf(kid), 1);
       kid.parentNode = this;
@@ -58,7 +59,7 @@ class Element {
 }
 
 const job = JSON.parse(fs.readFileSync(0, "utf8"));
-const [, json, script] = /<script id="rk-data" type="application\/json">([\s\S]*?)<\/script>\s*<script>([\s\S]*?)<\/script>/.exec(fs.readFileSync(job.html, "utf8"));
+const [, json, script] = /<script id="rk-data" type="application\/json">([\s\S]*?)<\/script>\s*<script>([\s\S]*?)<\/script>/.exec(job.html);
 const run = new Function("document", "window", "location", "history", "localStorage", "navigator", "Blob", "URL", script);
 let page;
 
@@ -131,7 +132,7 @@ function play(steps) {
     rows: document.querySelectorAll(".row__title").filter((e) => document.querySelector(".rows").contains(e)).map((e) => e.textContent),
     lines: document.querySelectorAll(".ln").filter((row) => row.kids.length > 1).map(cells),
     hit: document.querySelectorAll(".ln--hit").map((row) => cells(row).pop()).join("\n"),
-    tags: [...new Set([...document.all()].map((e) => e.tagName))],
+    tags: [...new Set([...document.all()].map((e) => e.tagName))], links: document.querySelectorAll("a").map((e) => e.href),
     empty: [...hollow], focus: document.activeElement.tagName, saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked,
   };
   const keyed = (key) => document.querySelectorAll("[data-k]").find((e) => e.attributes["data-k"] === key);
