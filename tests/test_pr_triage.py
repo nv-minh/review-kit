@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -16,6 +17,9 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
+from pipeline_support import PipelineTestCase  # noqa: E402
+
+from core import cli  # noqa: E402
 from core import pr_triage as tri  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
@@ -165,6 +169,79 @@ class ListingTests(unittest.TestCase):
         shown, err = self.listing(120, limit=60, author="dev")
         self.assertEqual(shown, 50)
         self.assertIn("only the 100 most recently updated pull requests of acme/api were searched", err)
+
+
+class TriageCommandTests(PipelineTestCase):
+    """`rk triage` from the list of open pull requests to the HTML page."""
+
+    def setUp(self):
+        super().setUp()
+        self.pulls = {}
+        self.answers = {}
+        self.add(1, "feat-a", files=[("migrations/001.sql", 20), ("svc/a.py", 30), ("tests/test_a.py", 40), ("package-lock.json", 500)])
+        self.add(2, "feat-b", base="feat-a", files=[("svc/a.py", 10)])
+        self.add(3, "fix", files=[("svc/b.py", 5)])
+
+    def add(self, number, head, *, base="main", files=(), checks=("success",), reviews=(), state="clean"):
+        sha = f"{number:040d}"
+        self.pulls[number] = {"number": number, "title": f"PAY-{number} change", "draft": False, "state": "open", "html_url": f"https://github.com/acme/api/pull/{number}",
+                              "author": "dev", "base": base, "head": head, "head_owner": "acme", "sha": sha, "requested_reviewers": [], "labels": []}
+        rows = [{"filename": name, "status": "modified", "additions": loc, "deletions": 0, "changes": loc} for name, loc in files]
+        self.answers[f"pulls/{number}"] = {**self.pulls[number], "mergeable_state": state, "additions": sum(loc for _, loc in files), "deletions": 0, "changed_files": len(rows)}
+        self.answers[f"pulls/{number}/files"] = rows
+        self.answers[f"pulls/{number}/reviews"] = [{"login": login, "state": st} for login, st in reviews]
+        self.answers[f"commits/{sha}/check-runs"] = [{"name": f"check {n}", "conclusion": c} for n, c in enumerate(checks)]
+
+    def api(self, path, jq=None, **kw):
+        endpoint = path.split("?")[0].replace("/repos/acme/api/", "", 1)
+        if endpoint == "pulls":
+            return [dict(p) for p in self.pulls.values()]
+        answer = self.answers[endpoint]
+        if isinstance(answer, Exception):
+            raise answer
+        return dict(answer) if isinstance(answer, dict) else answer
+
+    def triage(self, *args):
+        out = self.tmp / "triage.json"
+        with mock.patch.object(rk, "gh_api_json", self.api), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["triage", *(args or ("--repos", "acme/api")), "--out", str(out)]), 0)
+        board = json.loads(out.read_text(encoding="utf-8"))
+        return board, {p["number"]: p for p in board["prs"]}
+
+    def test_a_stack_is_ranked_from_its_root(self):
+        board, by_number = self.triage()
+        self.assertEqual([p["number"] for p in board["prs"]], [1, 2, 3])
+        root = by_number[1]
+        self.assertEqual((root["risk_level"], root["dependents_count"], root["prod_loc"], root["test_loc"], root["generated_loc"]), ("CRITICAL", 1, 50, 40, 500))
+        self.assertEqual((by_number[2]["depends_on"], by_number[3]["risk_level"]), (["api#1"], "LOW"))
+        self.assertEqual((board["summary"]["total_prs"], board["summary"]["total_generated_loc"], board["conflicts"]), (3, 500, []))
+        page = self.tmp / "triage.html"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["render", str(self.tmp / "triage.json"), "--out", str(page)]), 0)
+        self.assertIn("PAY-1 change", page.read_text(encoding="utf-8"))
+
+    def test_single_pull_requests_can_be_named(self):
+        _, by_number = self.triage("--prs", "https://github.com/acme/api/pull/3", "acme/api#2")
+        self.assertEqual(sorted(by_number), [2, 3])
+
+    def test_what_could_not_be_read_is_not_called_clean(self):
+        failed = rk.ReviewKitError("HTTP 502")
+        self.answers["pulls/3/files"] = self.answers[f"commits/{3:040d}/check-runs"] = failed
+        self.answers["pulls/3"]["additions"] = 900
+        pr = self.triage()[1][3]
+        self.assertEqual((pr["prod_loc"], pr["risk_level"]), (900, "MEDIUM"))
+        self.assertIn("could not be read", " ".join(pr["risk_reasons"]))
+        self.assertNotIn("clean checks", " ".join(pr["risk_reasons"]))
+
+    def test_checks_are_clean_only_when_they_have_passed(self):
+        for checks, clean in ((["success", "skipped", "neutral"], True), (["success", "pending"], False), (["cancelled"], False), ([], False)):
+            self.add(3, "fix", files=[("svc/b.py", 5)], checks=checks)
+            pr = self.triage()[1][3]
+            self.assertEqual(("clean checks" in pr["risk_reasons"][0], pr["risk_level"]), (clean, "LOW"), checks)
+
+    def test_a_comment_does_not_replace_an_approval(self):
+        self.add(3, "fix", files=[("svc/b.py", 5)], reviews=[("ann", "APPROVED"), ("ann", "COMMENTED"), ("bob", "COMMENTED"), ("cy", "APPROVED"), ("cy", "CHANGES_REQUESTED")])
+        self.assertEqual(self.triage()[1][3]["human_reviews"], "APPROVED:1,CHANGES_REQUESTED:1,COMMENTED:1")
 
 
 if __name__ == "__main__":

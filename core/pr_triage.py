@@ -127,6 +127,7 @@ def enrich_pr_live_details(
         if isinstance(det, dict):
             pr.update(det)
 
+    unread: List[str] = []
     checks_summary = "unknown"
     checks_failed: List[str] = []
     if with_checks and sha:
@@ -149,6 +150,7 @@ def enrich_pr_live_details(
                 )
         except rk.ReviewKitError:
             checks_summary = "unavailable"
+            unread.append("CI checks")
 
     human_reviews = "none"
     try:
@@ -159,9 +161,9 @@ def enrich_pr_live_details(
         if isinstance(revs, list):
             latest_by_user: Dict[str, str] = {}
             for r in revs:
-                login = r.get("login", "")
-                if login and login != pr.get("author"):
-                    latest_by_user[login] = r.get("state", "")
+                login, state = r.get("login", ""), r.get("state", "")
+                if login and login != pr.get("author") and (state != "COMMENTED" or login not in latest_by_user):
+                    latest_by_user[login] = state
             if latest_by_user:
                 rc: Dict[str, int] = defaultdict(int)
                 for st in latest_by_user.values():
@@ -169,6 +171,7 @@ def enrich_pr_live_details(
                 human_reviews = ",".join(f"{k}:{v}" for k, v in sorted(rc.items()))
     except rk.ReviewKitError:
         human_reviews = "unavailable"
+        unread.append("reviews")
 
     real_loc = 0
     prod_loc = 0
@@ -230,10 +233,9 @@ def enrich_pr_live_details(
                         except rk.ReviewKitError:
                             pass
         except rk.ReviewKitError:
-            real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
-            est_minutes = round(max(1.0, real_loc / 50.0), 1)
-    else:
-        real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
+            unread.append("changed files")
+    if not with_files or "changed files" in unread:
+        prod_loc = real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
         est_minutes = round(max(1.0, real_loc / 50.0), 1)
 
     total_loc = real_loc + gen_loc
@@ -242,7 +244,8 @@ def enrich_pr_live_details(
     pr["checks_summary"] = checks_summary
     pr["checks_failed"] = checks_failed
     pr["human_reviews"] = human_reviews
-    pr["prod_loc"] = prod_loc if with_files else real_loc
+    pr["unread"] = unread
+    pr["prod_loc"] = prod_loc
     pr["test_loc"] = test_loc
     pr["real_loc"] = real_loc
     pr["generated_loc"] = gen_loc
@@ -328,6 +331,7 @@ def build_stack_graph_and_rank(
         pr.setdefault("layer_counts", {})
         pr.setdefault("checks_summary", "unknown")
         pr.setdefault("checks_failed", [])
+        pr.setdefault("unread", [])
         pr.setdefault("human_reviews", "none")
         pr.setdefault("mergeable_state", "unknown")
         pr.setdefault("proto_pins", {})
@@ -532,8 +536,11 @@ def build_stack_graph_and_rank(
 
         if not levels:
             levels.append("LOW" if pr["real_loc"] > 0 else "CLEAN")
-            if not reasons:
-                reasons.append("Leaf PR, clean checks, bounded diff")
+            conclusions = {part.split(":")[0] for part in str(pr["checks_summary"]).split(",")}
+            passed = "success" in conclusions and conclusions <= {"success", "neutral", "skipped"}
+            reasons.append("Leaf PR, clean checks, bounded diff" if passed else "Leaf PR, bounded diff")
+        if pr["unread"]:
+            reasons.append(f"{', '.join(pr['unread'])} could not be read")
 
         pr["risk_level"] = rk.severity_max(levels)
         pr["risk_score"] = score
