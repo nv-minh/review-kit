@@ -696,7 +696,7 @@ def slice_entries(
             dels = int(f.get("deletions", 0))
             loc = adds + dels
             patch = f.get("patch", "") or ""
-            layer = rk.classify_file_layer(fname, rules, repo=repo)
+            layer = rk.classify_file_layer(fname, rules, repo=repo, patch=patch)
             lid = layer["id"]
             hunks = parse_patch_hunks(patch)
 
