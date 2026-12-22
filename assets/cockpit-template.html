@@ -991,7 +991,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     [step.actor || step.step, step.action || step.detail].filter(Boolean).join(": ") + (step.response ? ` → ${step.response}` : ""),
     step.before && t("before", step.before),
   ]);
-  const toCheck = (title, rows) => [title, rows.length > 0 && h("span", { className: "muted" }, ` ${t("to_check", rows.length)}`)];
+  const counted = (title, rows) => [title, rows.length > 0 && h("span", { className: "muted" }, ` ${t("to_check", rows.length)}`)];
   const isDoubtful = (row) => !!row.doubt;
   function copyButton(className, label, text, props) {
     // A page in a frame, as in Lavish, may not write to the clipboard. The old command does it there, from a field that nobody sees.
@@ -1013,7 +1013,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
 
   function flowSection() {
     const biz = brief.biz_summary || {}, epic = brief.epic || {}, steps = list(biz.user_flow), rules = list(biz.key_business_rules), ruleOf = (rule) => [rule.rule || rule];
-    return section(toCheck(t("flow"), [...steps, ...rules].filter(isDoubtful)),
+    return section(counted(t("flow"), [...steps, ...rules].filter(isDoubtful)),
       facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
       claims(t("flow.steps"), steps, stepOf, "ol"),
       claims(t("flow.rules"), rules.filter((rule) => !isDoubtful(rule)), ruleOf),
@@ -1029,7 +1029,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   }
   function techSection() {
     const tech = brief.tech_summary || {}, intent = tech.author_intent_vs_diff || {}, layers = list(data.architecture_flow), idle = layers.filter((layer) => !layer.touched);
-    return section(toCheck(t("tech"), list(tech.data_flow).filter(isDoubtful)),
+    return section(counted(t("tech"), list(tech.data_flow).filter(isDoubtful)),
       para(tech.what_changed),
       intent.status !== "DRIFT_DETECTED" && facts([[t("intent.claimed"), intent.pr_claimed], [t("intent.actual"), intent.diff_actual]]),
       block(t("tech.risks"), bullets(list(intent.risk_callouts))),
@@ -1042,7 +1042,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const impact = data.blast_radius || {}, code = (text) => (text ? `\`${text}\`` : "");
     const variants = list(data.variant_matrix), known = list(impact.safety_facts), rollout = list(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
     const isOpen = (check) => isDoubtful(check) || !/^(pass|checked_additive)$/i.test(check.status || check.parity_status);
-    return section(toCheck(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
+    return section(counted(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
       block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
       block(t("impact.consumers"), bullets(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${list(use.sample_hits).join(", ")}`))),
       block(t("impact.traces"), bullets(list(impact.codebase_memory_traces).map((trace) => `${code(trace.symbol)} (${trace.direction || "callers"}): ${list(trace.paths).join(", ")}`))),
