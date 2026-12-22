@@ -107,7 +107,9 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 **Triage and cockpit**
 
-- `rk triage` lost a PR when two owners have a repository of the same name, and called a PR "clean" whose files or checks it could not read. It now lists pairs that it did not test for conflicts, and says when there are more open PRs than it shows.
+- `rk triage` lost a PR when two owners have a repository of the same name, and called a PR "clean" whose files or checks it could not read. It now lists pairs that it did not test for conflicts, and the page says when there are more open PRs than it shows.
+- One repository that GitHub did not show stopped the whole triage. It is now named, and the others are shown.
+- A PR from a deleted fork, or from a fork with the same owner, could be taken for the parent of every PR into `main`.
 - The keys `c`, `q`, `d` and `f` could change another finding than the one in focus.
 - In the monthly audit, the second round of a review replaced the first.
 

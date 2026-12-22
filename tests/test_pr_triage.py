@@ -55,6 +55,17 @@ class StackEdgeTests(unittest.TestCase):
         child = _pr(2, "feature", base="main")
         self.assertEqual(_branch_edges([fork, child]), set())
 
+    def test_a_fork_that_was_deleted_is_not_the_stack_root(self):
+        """GitHub names no repository for it, only the branch."""
+        deleted, sibling = _pr(1, "main", head_owner=None), _pr(3, "main", base="release")
+        deleted.update(head_repo=None, base_repo="acme/api")
+        sibling.update(head_repo="acme/api-fork", base_repo="acme/api")  # a fork can also have the same owner
+        child = _pr(2, "feature", base="main")
+        child.update(head_repo="acme/api", base_repo="acme/api")
+        self.assertEqual(_branch_edges([deleted, sibling, child]), set())
+        child.update(number=4, head="main")
+        self.assertEqual(_branch_edges([child, _pr(5, "x", base="main")]), {("api#5", "api#4")})
+
     def test_missing_head_owner_keeps_previous_behaviour(self):
         parent = _pr(3, "feat-a")
         child = _pr(4, "feat-b", base="feat-a")
@@ -149,16 +160,16 @@ class ConflictCheckTests(unittest.TestCase):
 
 class ListingTests(unittest.TestCase):
     def listing(self, count, **kw):
-        found = [{"number": n, "title": f"pr {n}", "author": "dev" if n % 2 else "bot", "head": f"b{n}", "base": "main", "labels": []} for n in range(count)]
-        err = io.StringIO()
-        with mock.patch.object(rk, "gh_api_json", side_effect=lambda path, jq: found[: int(path.split("per_page=")[1].split("&")[0])]), contextlib.redirect_stderr(err):
-            return len(tri.fetch_open_prs_for_repo("acme", "api", **kw)), err.getvalue()
+        found = [{"number": n, "title": f"pr {n}", "author": "dev" if n % 2 else None, "head": f"b{n}", "base": "main", "labels": []} for n in range(count)]
+        with mock.patch.object(rk, "gh_api_json", side_effect=lambda path, jq: found[: int(path.split("per_page=")[1].split("&")[0])]):
+            prs, notes = tri.fetch_open_prs_for_repo("acme", "api", **kw)
+        return len(prs), "".join(notes)
 
     def test_pull_requests_over_the_limit_are_mentioned(self):
         self.assertEqual(self.listing(15, limit=15), (15, ""))
         shown, err = self.listing(16, limit=15)
         self.assertEqual(shown, 15)
-        self.assertIn("warning: acme/api has more open pull requests than the 15 shown", err)
+        self.assertIn("acme/api has more open pull requests than the 15 shown", err)
         self.assertIn("--limit", err)
 
     def test_the_limit_counts_after_the_filter(self):
@@ -193,6 +204,8 @@ class TriageCommandTests(PipelineTestCase):
         self.answers[f"commits/{sha}/check-runs"] = [{"name": f"check {n}", "conclusion": c} for n, c in enumerate(checks)]
 
     def api(self, path, jq=None, **kw):
+        if not path.startswith("/repos/acme/api/"):
+            raise rk.ReviewKitError('command failed (exit 1): gh-axi api /repos/acme/web/pulls\nerror: "gh: Not Found (HTTP 404)"\ncode: NOT_FOUND')
         endpoint = path.split("?")[0].replace("/repos/acme/api/", "", 1)
         if endpoint == "pulls":
             return [dict(p) for p in self.pulls.values()]
@@ -201,11 +214,12 @@ class TriageCommandTests(PipelineTestCase):
             raise answer
         return dict(answer) if isinstance(answer, dict) else answer
 
-    def triage(self, *args):
+    def triage(self, *args, code=0):
         out = self.tmp / "triage.json"
-        with mock.patch.object(rk, "gh_api_json", self.api), contextlib.redirect_stdout(io.StringIO()):
-            self.assertEqual(cli.main(["triage", *(args or ("--repos", "acme/api")), "--out", str(out)]), 0)
-        board = json.loads(out.read_text(encoding="utf-8"))
+        self.printed = io.StringIO()
+        with mock.patch.object(rk, "gh_api_json", self.api), contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(self.printed):
+            self.assertEqual(cli.main(["triage", *(args or ("--repos", "acme/api")), "--out", str(out)]), code)
+        board = json.loads(out.read_text(encoding="utf-8")) if code == 0 else {"prs": []}
         return board, {p["number"]: p for p in board["prs"]}
 
     def test_a_stack_is_ranked_from_its_root(self):
@@ -223,6 +237,29 @@ class TriageCommandTests(PipelineTestCase):
     def test_single_pull_requests_can_be_named(self):
         _, by_number = self.triage("--prs", "https://github.com/acme/api/pull/3", "acme/api#2")
         self.assertEqual(sorted(by_number), [2, 3])
+
+    def test_what_github_does_not_show_is_named_and_the_rest_is_shown(self):
+        for args, number in ((("--repos", "acme/web,acme/api"), 3), (("--prs", "acme/web#7", "acme/api#2", "acme/api#3"), 2)):
+            board, by_number = self.triage(*args)
+            self.assertEqual(len(by_number), number)
+            (note,) = board["warnings"]
+            self.assertRegex(note, r"^acme/web.* is not shown: .*HTTP 404")
+            self.assertNotIn("\n", note)
+            self.assertIn(f"warning: {note}", self.printed.getvalue())
+        page = self.tmp / "triage.html"
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(cli.main(["render", str(self.tmp / "triage.json"), "--out", str(page)]), 0)
+        self.assertIn("acme/web#7 is not shown", page.read_text(encoding="utf-8"))
+
+    def test_it_is_an_error_when_github_shows_nothing(self):
+        for args in (("--repos", "acme/web"), ("--repos", "acme/web,acme/shop"), ("--prs", "acme/web#7", "acme/web#8")):
+            self.triage(*args, code=2)
+            self.assertIn("HTTP 404", self.printed.getvalue())
+
+    def test_a_pull_request_without_its_details_stays_on_the_board(self):
+        self.answers["pulls/3"] = rk.ReviewKitError("HTTP 502")
+        pr = self.triage()[1][3]
+        self.assertIn("size and merge state could not be read", " ".join(pr["risk_reasons"]))
 
     def test_a_merged_pull_request_has_no_merge_conflict(self):
         self.answers["pulls/3"].update(state="closed", merged=True, mergeable_state="dirty")
