@@ -633,6 +633,18 @@ class LensResultTests(unittest.TestCase):
     def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
         self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
 
+    def test_only_a_brief_says_that_the_description_matches_the_diff(self):
+        def intent(body="Implements an export limit for the billing page.", **kw):
+            board = verify(*make_slice(body=body), **kw)
+            status = board["ticket_brief"]["tech_summary"]["author_intent_vs_diff"]["status"]
+            self.assertIn(f"Author Intent vs Diff (`{status}`)", fv.render_ticket_brief_md(board))
+            return status
+
+        self.assertEqual(intent(), "NOT_COMPARED")
+        self.assertEqual(intent(brief_data={"tech_summary": {"author_intent_vs_diff": {"status": "ALIGNED"}}}), "ALIGNED")
+        self.assertEqual(intent(lens_outputs=[lens(finding(category="BIZ"))]), "DRIFT_DETECTED")
+        self.assertEqual(intent(body="export limit"), "SPARSE_PR_DESC")
+
     def test_only_a_few_low_findings_are_shown(self):
         lows = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"t{n}") for n in range(8)]
         board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])

@@ -29,7 +29,7 @@ Write valid JSON with:
   - `what_changed`: architectural summary (layers touched, prod vs test LOC).
   - `data_flow`: `[{"step":"...", "detail":"..."}]` across touched layers.
   - `key_surfaces`: `[{"kind":"...", "detail":"..."}]` (API, DB tables, services, UI modules).
-  - `author_intent_vs_diff`: `{"status":"ALIGNED|DRIFT_DETECTED|SPARSE_PR_DESC", "pr_claimed":"...", "diff_actual":"...", "risk_callouts":[...]}`.
+  - `author_intent_vs_diff`: `{"status":"ALIGNED|DRIFT_DETECTED|SPARSE_PR_DESC", "pr_claimed":"...", "diff_actual":"...", "risk_callouts":[...]}`. Without your `status` the board says `NOT_COMPARED`.
 - `reviewer_questions`: top 3–5 clarifying questions for the author:
   - `{"priority":"HIGH|MEDIUM|LOW", "topic":"...", "question_vi":"...", "draft_en":"Polite 1–2 sentence English question citing file/spec.", "source_ref":"...", "file":"...", "line":1}`
 - `reading_tour_patches`: optional concise title/focus_checks upgrades per `STOP-XX` (`[{"stop_id":"STOP-01","title":"...","focus_checks":["..."]}]`).

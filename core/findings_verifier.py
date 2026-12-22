@@ -698,7 +698,8 @@ def build_baseline_ticket_brief(
     elif len(pr_body) < 40:
         intent_status = "SPARSE_PR_DESC"
     else:
-        intent_status = "ALIGNED"
+        # Only `rk-brief` compares the description with the diff.
+        intent_status = "NOT_COMPARED"
 
     risk_callouts = [
         f"[{f['severity']}] {f['title']} (`{f['file']}:{f.get('line', 1)}`)"
@@ -998,7 +999,7 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
     if aid:
         lines.extend([
             "",
-            f"### Author Intent vs Diff (`{aid.get('status', 'ALIGNED')}`)",
+            f"### Author Intent vs Diff (`{aid.get('status', 'NOT_COMPARED')}`)",
             f"- **PR mô tả:** {aid.get('pr_claimed', '')}",
             f"- **Diff thực tế:** {aid.get('diff_actual', '')}",
         ])

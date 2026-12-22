@@ -46,6 +46,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - Skipped lookups, scanners that failed or are missing, and files that a scanner cannot read turn LOOKS_GOOD into APPROVE_WITH_NOTES.
 - Files such as `.env`, `appsettings.json`, `.npmrc` and `*.php` were not scanned for credentials, because their layer was skipped. Security findings in generated files were dropped.
 - On macOS, every OSV.dev and Figma request failed with the Python from python.org until its certificates were installed. Those of the system are used then.
+- The brief said "ALIGNED" although nothing had compared the description of the PR with its diff. It now says "NOT COMPARED" until `rk-brief` has done so.
 
 **Diffs**
 
@@ -72,7 +73,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 **Rules**
 
 - Rules read whole statements instead of single lines. They find SQL that is built over several lines, `TRUNCATE` and other drops in migrations (also Alembic, Django, TypeORM, Knex, Sequelize and Rails), credentials without quotes in `.env`, YAML and Dockerfiles, open CORS in FastAPI and Go, and pull request code that a `pull_request_target` workflow checks out.
-- No longer reported: funding links in npm lockfiles, `sh -c` with a constant script, `LIMIT 1`, `rel="noreferrer"`, constant table names, methods that are only called `eval` or `exec`, `yaml.load` with a safe loader, `egress` rules, and workflow values passed through `env`.
+- No longer reported: funding links in npm lockfiles, `sh -c` with a constant script, `LIMIT 1`, `rel="noreferrer"`, constant table names, methods that are only called `eval` or `exec`, `yaml.load` with a safe loader, `egress` rules, workflow values passed through `env`, migrations in test folders, and the merge conflict of a pull request that is already merged or closed.
 
 **Several pull requests**
 
