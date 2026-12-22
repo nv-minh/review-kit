@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 import unittest
@@ -250,6 +251,10 @@ class ListTests(CockpitTestCase):
         self.assertIn("Mở trên GitHub", last["code"])  # the board has no diff of a generated file
         self.assertIn("api.gen.ts", done["code"])  # nobody has to read a.lock
 
+    def test_a_name_in_the_title_of_a_stop_is_code(self) -> None:
+        tour = [{**self.board["reading_tour"][0], "title": "The `refunds` table"}]
+        self.assertIn("The refunds table", self.play([("key", "3")], board={**self.board, "reading_tour": tour})[0]["list"])
+
     def test_files_with_the_same_name_show_their_folder(self) -> None:
         board = review([(pr(1), change("web/cart/index.ts", 1, "a") + change("web/user/index.ts", 1, "b") + change("web/user/id.ts", 1, "c"))], [])
         result = self.play([("key", "3")], board=board)[0]
@@ -323,9 +328,10 @@ class OverviewTests(CockpitTestCase):
             self.assertNotIn("IMG", tags(uri))
 
     def test_a_closed_section_tells_that_something_in_it_needs_a_check(self) -> None:
-        checked = {**self.full["blast_radius"], "platform_checks": [{"repo": "data", "status": "checked_additive"}], "sql_stub_pairs": []}
-        to_check, clean = (self.play([], board=b)[0]["home"] for b in (self.full, {**self.full, "blast_radius": checked, "variant_matrix": []}))
-        self.assertIn("4 mục cần kiểm tra", to_check)  # two repos, a stub and a kind of data
+        checked = {**self.full["blast_radius"], "platform_checks": [{"repo": "data", "status": "checked_additive"}], "sql_stub_pairs": [], "safety_facts": [], "rollout": []}
+        to_check, clean = (self.play([], board=b)[0]["home"] for b in (self.full, {**self.full, "blast_radius": checked, "variant_matrix": [], "ticket_brief": {}}))
+        self.assertIn("Luồng nghiệp vụ và quy tắc 2 mục cần kiểm tra", to_check)  # a mail that the code does not send, and a rule that no spec confirms
+        self.assertIn("Ảnh hưởng ngoài PR 6 mục cần kiểm tra", to_check)  # two repos, a stub, a kind of data, a fact without proof and a step that cannot be undone
         self.assertNotIn("mục cần kiểm tra", clean)
 
     def test_a_question_opens_the_code_it_is_about(self) -> None:
@@ -348,6 +354,94 @@ class OverviewTests(CockpitTestCase):
             self.assertEqual(result["items"], [])
         self.assertNotIn("0/0", opened["header"])
         self.assertIn("Danh sách này trống", empty["list"])
+
+
+class SourceTests(CockpitTestCase):
+    """What an AI says about the change, with the sources and the doubts that `rk verify` has looked up."""
+
+    MAIL = "diff --git a/svc/mail.py b/svc/mail.py\n--- a/svc/mail.py\n+++ b/svc/mail.py\n@@ -20,4 +30,3 @@\n a = 1\n-send(mail)\n-log(mail)\n+log(id)\n b = 2\n"
+    GONE = "diff --git a/svc/gone.py b/svc/gone.py\ndeleted file mode 100644\n--- a/svc/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-old = 1\n-old = 2\n"
+    STEP = {"actor": "The customer", "action": "waits for `mail`", "response": "gets none", "change": "removed", "before": "a mail with the sum",
+            "source_ref": "AC5, svc/mail.py:-21, svc/mail.py:31, svc/a.py:11-12, docs/mail.md:4"}
+
+    def said(self, flow: tuple = (), rules: tuple = (), data: tuple = (), variants: tuple = (), **impact: object) -> dict:
+        """The board of a small pull request about which an AI has written this."""
+        board = review([(pr(1), change("svc/a.py", 10, "y = 1", "z = 2") + self.MAIL + self.GONE)], [])
+        brief = {"biz_summary": {"user_flow": list(flow), "key_business_rules": list(rules)}, "tech_summary": {"data_flow": list(data)}}
+        coverage = [{"req_id": "AC5", "requirement": "The customer gets a mail", "status": "MISSING"}]
+        return {**board, "ticket_brief": brief, "blast_radius": impact, "variant_matrix": list(variants), "spec_coverage": coverage}
+
+    def home(self, **said: object) -> str:
+        return self.play([], board=self.said(**said))[0]["home"]
+
+    def check_order(self, home: str, *texts: str) -> None:
+        self.assertRegex(home, ".*".join(map(re.escape, texts)))
+
+    def test_a_source_opens_its_line(self) -> None:
+        steps = [self.STEP, *({"action": ref, "source_ref": ref} for ref in ("svc/gone.py:2", "svc/gone.py:-1", "svc/mail.py:-300", "svc/a.py#L12"))]
+        lines = {"mail.py:-21": "send(mail)", ":31": "log(id)", "a.py:11-12": "y = 1", "gone.py:2": "old = 2", "gone.py:-1": "old = 1", "a.py#L12": "z = 2", "mail.py:-300": ""}
+        *results, lost = self.play(*([("click", label)] for label in lines), board=self.said(flow=steps))
+        self.assertEqual([r["hit"] for r in results], [line for line in lines.values() if line])
+        self.assertIn("không có dòng 300", lost["code"])
+
+    def test_a_source_opens_its_requirement(self) -> None:
+        opened, asked = self.play([("click", "AC5")], [("click", "mail.py:-22")], board={**self.said(flow=[self.STEP]), "ticket_brief": {
+            "biz_summary": {"user_flow": [self.STEP]}, "reviewer_questions": [{"question_vi": "Ai gửi mail?", "source_ref": "AC5, svc/mail.py:-22"}]}})
+        self.assertIn("The customer gets a mail", opened["note"])
+        self.assertEqual(asked["hit"], "log(mail)")
+        self.assertIn("Ai gửi mail?", asked["note"])
+
+    def test_the_overview_waits_while_a_source_is_open(self) -> None:
+        back = self.play([("open", "Luồng nghiệp vụ"), ("scroll", 420), ("click", "mail.py:-21"), ("key", "j"), ("key", "o")], board=self.said(flow=[self.STEP]))[0]
+        self.assertEqual((back["open"], back["top"]), (["Luồng nghiệp vụ và quy tắc"], 420))
+
+    def test_a_step_says_who_does_what_and_how_it_was(self) -> None:
+        home = self.home(flow=[self.STEP, {"action": "calls us", "change": "same", "source_ref": "AC5"}])
+        for text in ("The customer: waits for mail → gets none", "Trước đây: a mail with the sum", "bỏ", "calls us", self.STEP["source_ref"]):
+            self.assertIn(text, home)
+        self.assertNotIn("same", home)
+        self.assertIn("`refund()`: writes a row".replace("`", ""), self.home(data=[{"step": "`refund()`", "detail": "writes a row"}]))
+
+    def test_only_a_row_with_a_problem_has_a_mark(self) -> None:
+        rows = [{"action": "a", "source_ref": "svc/a.py:11"}, {"action": "b", "source_ref": "AC9", "doubt": "not_found"}, {"action": "c", "doubt": "guess"}, {"action": "d", "change": "new", "source_ref": "AC5", "doubt": "not_in_code"}]
+        home = self.home(flow=rows, data=[{**row, "step": "s"} for row in rows[:2]])
+        self.assertEqual([home.count(mark) for mark in ("không tìm thấy nguồn", "suy đoán", "chưa thấy trong code")], [2, 1, 1])
+        self.assertIn("Luồng nghiệp vụ và quy tắc 3 mục cần kiểm tra", home)
+        self.assertIn("Thay đổi kỹ thuật 1 mục cần kiểm tra", home)
+
+    def test_what_all_rows_have_in_common_is_said_once(self) -> None:
+        home = self.home(flow=[{"action": action, "change": "removed", "doubt": "guess"} for action in ("a", "b", "c")])
+        self.check_order(home, "Luồng", "bỏ suy đoán", "abc")
+        self.assertEqual(home.count("suy đoán"), 1)
+
+    def test_a_rule_that_no_spec_confirms_stands_apart(self) -> None:
+        home = self.home(rules=[{"rule": "rule B", "source_ref": "svc/a.py:11", "doubt": "no_spec"}, {"rule": "rule A", "source_ref": "AC5"}, {"rule": "rule C", "doubt": "guess"}])
+        self.check_order(home, "Quy tắc", "rule A", "Quy tắc chưa có spec xác nhận", "rule B", "rule C suy đoán")
+        self.assertNotIn("no spec", home)
+
+    def test_a_fact_without_proof_is_not_called_safe(self) -> None:
+        home = self.home(safety_facts=[{"fact": "Nobody reads it.", "tier": "T4", "proof": "git grep lang: 0 hits"}, {"fact": "The app ignores it.", "tier": "T1", "proof": "", "doubt": "guess"}])
+        self.check_order(home, "Chưa chứng minh", "The app ignores it.", "Đã kiểm là an toàn", "Nobody reads it.", "git grep lang: 0 hits")
+        self.assertIn("Ảnh hưởng ngoài PR 1 mục cần kiểm tra", home)
+
+    def test_the_release_tells_what_cannot_be_undone(self) -> None:
+        drop = {"step": "Drop `total`", "why": "The old version reads it.", "undo": "Restore the backup.", "one_way": True, "source_ref": "svc/a.py:11"}
+        deploy = {"step": "Deploy the API", "why": "", "undo": "", "one_way": False, "source_ref": "svc/a.py:12"}
+        home = self.home(rollout=[drop, deploy])
+        self.check_order(home, "Ảnh hưởng ngoài PR 1 mục cần kiểm tra", "Deploy và quay lại", "Drop total không hoàn tác được", "The old version reads it.", "Hoàn tác: Restore the backup.", "Deploy the API")
+        self.assertEqual(home.count("không hoàn tác được"), 1)
+        self.assertNotIn("Deploy và quay lại", self.home(safety_facts=[{"fact": "Nobody reads it.", "proof": "x"}]))
+
+    def test_data_that_needs_a_look_comes_first(self) -> None:
+        home = self.home(variants=[{"variant": "App", "status": "pass", "check": "ok"}, {"variant": "Old rows", "status": "impacted", "check": "NULL"}])
+        self.check_order(home, "Old rows: bị ảnh hưởng. NULL", "App: đạt. ok")
+
+    def test_a_board_without_sources_has_no_marks(self) -> None:
+        old, baseline = (self.play([], board=board)[0]["home"] for board in (self.old, self.board))
+        for text in ("mục cần kiểm tra", "suy đoán", "Trước đây"):
+            self.assertNotIn(text, old)
+        for text in ("rk-brief", "Luồng"):  # without `rk-brief` nobody has written a flow, and the layers have their own list
+            self.assertNotIn(text, baseline)
 
 
 class FocusTests(CockpitTestCase):

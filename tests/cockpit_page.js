@@ -5,6 +5,7 @@
 //   ["hold", key, times]      hold a key down: the browser repeats it, also in a field that the first press has opened
 //   ["search", text]          type into the search field; ["note", text] types into the comment
 //   ["click", text]           click the first button whose text starts with `text`; ["choose", value] picks it in the panel
+//   ["open", text]            open the closed section whose title starts with `text`; ["scroll", top] scrolls the overview
 //   ["reload"]                open the page again with the same storage and address; ["address", hash] changes the address of the open page
 //   ["tab", number]           go on in another tab of the same browser; after ["asleep"] a tab does not hear what another one saves
 //   ["full"]                  the storage takes nothing more; ["wait", seconds]
@@ -33,7 +34,7 @@ class Element {
     }
   }
   replaceChildren(...nodes) {
-    this.kids.forEach((kid) => { kid.parentNode = null; });
+    this.kids.forEach((kid) => Object.assign(kid, { parentNode: null, scrollTop: 0 }));  // a browser forgets how far it was scrolled
     this.kids = [];
     this.append(...nodes);
   }
@@ -133,6 +134,8 @@ const STEPS = {
     field.value = value;
     field.fire("change");
   },
+  open(text) { page.document.querySelectorAll("details").find((e) => flat(e.textContent).startsWith(text)).open = true; },
+  scroll(top) { page.document.querySelector(".home").scrollTop = top; },
   reload: () => open(),
   tab: (at) => (page.tabs[at] ? show(at) : open(at)),
   asleep() { page.asleep = true; },
@@ -179,6 +182,7 @@ async function play(steps) {
     lines: document.querySelectorAll(".ln").filter((row) => row.kids.length > 1).map(cells),
     hit: document.querySelectorAll(".ln--hit").map((row) => cells(row).pop()).join("\n"),
     tags: [...new Set([...document.all()].map((e) => e.tagName))], links: document.querySelectorAll("a").map((e) => e.href),
+    open: document.querySelectorAll("details").filter((e) => e.open).map((e) => flat(e.kids[0].textContent)), top: (document.querySelector(".home") || {}).scrollTop,
     empty: [...hollow], focus: focused.tagName + (["H2", "BUTTON"].includes(focused.tagName) ? ` ${flat(focused.textContent)}` : ""), saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked, scrolled: page.scrolled,
     typing: document.contains(page.typed),  // the field is still the one that the person types into
   };

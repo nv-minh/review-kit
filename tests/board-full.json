@@ -34,10 +34,36 @@
    "problem_and_goal": "Hiện CS phải nhờ kế toán hoàn tiền thủ công. Ticket cho phép CS tự hoàn toàn bộ hoặc một phần, có giới hạn quyền và lưu lịch sử.",
    "user_actor": "Nhân viên CS, CS Manager",
    "user_flow": [
-    "CS mở chi tiết đơn đã thanh toán",
-    "Bấm Refund, nhập số tiền và lý do",
-    "Hệ thống gọi cổng thanh toán",
-    "Đơn đổi trạng thái và khách nhận email"
+    {
+     "actor": "CS",
+     "action": "mở chi tiết đơn đã thanh toán và bấm Refund",
+     "response": "hộp thoại hoàn tiền mở ra",
+     "change": "new",
+     "source_ref": "REQ-001, src/pages/orders/OrderDetail.tsx:55"
+    },
+    {
+     "actor": "CS",
+     "action": "nhập số tiền và chọn lý do",
+     "response": "cổng thanh toán trả tiền cho khách",
+     "change": "new",
+     "source_ref": "REQ-001, src/pages/orders/RefundDialog.tsx:13, src/modules/refund/refund.service.ts:24, src/modules/refund/refund.service.ts:38"
+    },
+    {
+     "actor": "CS",
+     "action": "huỷ đơn đã hoàn tiền",
+     "response": "đơn bị huỷ",
+     "change": "changed",
+     "before": "chỉ huỷ được đơn `PAID`",
+     "source_ref": "src/modules/order/order.service.ts:89, src/modules/order/order.service.ts:-89"
+    },
+    {
+     "actor": "Khách",
+     "action": "chờ tin về khoản hoàn",
+     "response": "nhận email có số tiền",
+     "change": "new",
+     "source_ref": "REQ-005",
+     "doubt": "not_in_code"
+    }
    ],
    "key_business_rules": [
     {
@@ -51,6 +77,11 @@
     {
      "rule": "Hoàn một phần → PARTIALLY_REFUNDED",
      "source_ref": "§2.1"
+    },
+    {
+     "rule": "Khi đơn đã hoàn tiền, CS vẫn huỷ được đơn",
+     "source_ref": "src/modules/order/order.service.ts:89",
+     "doubt": "no_spec"
     }
    ],
    "in_scope": [
@@ -82,23 +113,33 @@
    "data_flow": [
     {
      "step": "RefundDialog",
-     "detail": "nhập số tiền"
+     "detail": "nhập số tiền",
+     "change": "new",
+     "source_ref": "src/pages/orders/RefundDialog.tsx:13"
     },
     {
      "step": "useCreateRefund",
-     "detail": "gọi SDK"
+     "detail": "gọi SDK",
+     "change": "new",
+     "source_ref": "src/hooks/useCreateRefund.ts:7"
     },
     {
      "step": "RefundController",
-     "detail": "POST /orders/:id/refunds"
+     "detail": "POST /orders/:id/refunds",
+     "change": "new",
+     "source_ref": "src/modules/refund/refund.controller.ts:11"
     },
     {
      "step": "RefundService",
-     "detail": "gọi cổng, lưu DB"
+     "detail": "gọi cổng, lưu DB",
+     "change": "new",
+     "source_ref": "src/modules/refund/refund.service.ts:24"
     },
     {
      "step": "refunds",
-     "detail": "bảng mới"
+     "detail": "bảng mới",
+     "change": "new",
+     "source_ref": "db/migrations/20261218_create_refunds.sql:1"
     }
    ],
    "key_surfaces": [
@@ -1297,6 +1338,12 @@
     "fact": "Endpoint mới, không đổi hợp đồng cũ của orders-api.",
     "tier": "T3",
     "proof": "git grep '/refunds' orders-web → 0"
+   },
+   {
+    "fact": "Không job nào khác ghi vào bảng `orders`.",
+    "tier": "T1",
+    "proof": "",
+    "doubt": "guess"
    }
   ],
   "workspace_topology": {
@@ -1344,9 +1391,32 @@
      "touched": true
     }
    ]
-  }
+  },
+  "rollout": [
+   {
+    "step": "Migration thêm bảng `refunds` và cột `orders.refunded_total`",
+    "why": "Cột NOT NULL không có giá trị mặc định, nên lỗi khi `orders` đã có dữ liệu.",
+    "undo": "Xoá bảng và cột, lịch sử hoàn tiền mất theo.",
+    "one_way": true,
+    "source_ref": "db/migrations/20261218_create_refunds.sql:11"
+   },
+   {
+    "step": "Deploy orders-api, rồi orders-web",
+    "why": "Hộp thoại gọi endpoint mới.",
+    "undo": "Đưa bản cũ của orders-web lên trước.",
+    "one_way": false,
+    "source_ref": "src/hooks/useCreateRefund.ts:7"
+   }
+  ]
  },
  "variant_matrix": [
+  {
+   "variant": "Đơn trả bằng ví",
+   "scope": "payments",
+   "status": "pass",
+   "check": "Cổng thanh toán nhận cùng một lệnh hoàn.",
+   "source_ref": "src/modules/refund/refund.service.ts:24"
+  },
   {
    "variant": "Đơn trả góp",
    "scope": "orders",
