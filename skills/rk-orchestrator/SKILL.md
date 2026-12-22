@@ -67,7 +67,9 @@ rk verify \
   --tier auto --out "$RUN/review.json"
 ```
 
-3. If `rk verify` prints `warning: Judge verdict ... was not applied`, correct the `lens` / `finding_id` in `judge-verdicts.json` and run it again.
+3. When `rk verify` prints one of these warnings, correct the file and run it again:
+   - `Judge verdict ... was not applied`: the `lens` / `finding_id` in `judge-verdicts.json`.
+   - `... names a source that does not exist`: the `source_ref` of that row, in `ticket-brief.json` for `Brief:` or in `lens-impact.json` for `Lens impact:`. Look the place up again in `llm-pack.json`. When there is none, write `""`; the page then marks the row as a guess.
 
 ### Stage 4 — Render Cockpit & Handle Decisions
 
