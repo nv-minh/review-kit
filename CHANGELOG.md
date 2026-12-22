@@ -8,7 +8,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 ### Added
 
 - **The business flow, the rules, the technical change and the impact show where each line comes from.** `rk-brief` and `rk-impact` name a source for every step and rule: a requirement, a line of the diff, or a pull request. A click on it opens the code, also code that was removed, or the requirement.
-- `rk verify` looks these sources up. It prints a warning for one that does not exist, so that the agent can correct it. It cannot tell whether a source says the same as the line: that is for you to read.
+- `rk verify` looks these sources up. It prints a warning for one that does not exist, so that the agent can correct it. It cannot tell whether a source says the same as the line: that is for you to read. A place outside the diff, which `rk-impact` can name, is not looked up; the page says so when you point at it.
 - Only a line that needs a check carries a mark: a guess without a source, a change that the diff does not show, or a rule that only the code has. The title of the section counts them. `ticket-brief.md` has the same marks.
 - A step says who does what, what they get, whether that is new, changed, removed or the same, and how it was before.
 - `rk-impact` reports the kinds of existing data that the change treats differently, such as old rows with `NULL`, and what happens at the release: the order, how to undo each step, and what cannot be undone.

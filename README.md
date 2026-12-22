@@ -148,7 +148,7 @@ rk profile validate --profile acme
 3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
    - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
-   - It also looks up the source of every step and rule that `rk-brief` names, and of what `rk-impact` says about data and the release. A source that does not exist is a warning; a row without one is marked as a guess.
+   - It also looks up the source of every step and rule of `rk-brief`. A source that does not exist is a warning; a row without one is marked as a guess. `rk-impact` also names places outside the diff: `rk verify` cannot look those up, and the page says so.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
    - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar). The page loads nothing from the network; a Content-Security-Policy enforces that.
    - The Cockpit opens with an overview: what the PR does, what to check yourself, what to ask the author. Then it shows one finding at a time: the code at its line, why it matters, and the decision. A decision opens the next finding.

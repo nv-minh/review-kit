@@ -76,13 +76,13 @@ Each skill has an example. A plain text instead of a row still works: it becomes
 | A step of the release | `rollout[]` | `step`, `why`, `undo`, `one_way`, `source_ref` |
 | A reason why nothing else breaks | `safety_facts[]` | `fact`, `tier`, `proof` |
 
-- `change` is `new`, `changed`, `removed` or `same`, compared with the code before. `before` says how it was.
-- `status` is `pass`, `impacted` or `verify`. `one_way` is `true` when the step cannot be undone without losing data.
+- `change` is `new`, `changed`, `removed` or `same`, compared with the code before. `rk verify` prints a warning for another word. `before` says how it was.
+- `status` is `pass`, `impacted` or `verify`. `one_way` is `true` when the step cannot be undone without losing data. Every text but a plain no counts as `true`.
 
 A `source_ref` is one of these, or several with a comma between them:
 
 - the id of something in the spec: `AC2`
-- a line that the diff shows: `src/cart/cart.service.ts:42`. `src/cart/cart.service.ts:-42` is line 42 of the old file, for code that is gone.
+- a line that the diff shows: `src/cart/cart.service.ts:42`. `src/cart/cart.service.ts:-42` is line 42 of the old file, for code that is gone. In a review of several pull requests, the id of the pull request comes first: `shop-api#31:src/cart/cart.service.ts:42`.
 - the id of a pull request, for what only its description says: `shop-api#31`
 - in `lens-impact.json` also a place outside the diff: `shop-web/src/api/me.ts:4`. `rk verify` does not look that up.
 
@@ -90,7 +90,7 @@ A `source_ref` is one of these, or several with a comma between them:
 
 | `doubt` | Meaning |
 |---|---|
-| `not_found` | It names a source that does not exist. `rk verify` prints a warning that says why, so that the agent can correct it. |
+| `not_found` | It names a source that does not exist. `rk verify` prints a warning that says why, so that the agent can correct it. In `lens-impact.json` that can only be an id that the spec does not have. |
 | `guess` | It names no source. A safety fact is a guess without a `proof`, or with tier `T1` or `T2`. |
 | `not_in_code` | The step is `new`, `changed` or `removed`, and names no line of the diff. |
 | `no_spec` | Only the code or the author says this rule; no spec confirms it. |
