@@ -1498,16 +1498,18 @@ def verify_and_assemble(
     all_verified = deduped
     for f in all_verified:
         _hydrate_finding_snippet(f, hunks_by_file)
-    all_verified.sort(
-        key=lambda x: (
+
+    def importance(x: Dict[str, Any]) -> Tuple[Any, ...]:
+        return (
             rk.SEVERITY_RANK.get(x["severity"], 9),
             0 if x["category"] == "BIZ" else 1,
             -int(x.get("confidence", 0)),
             x["repo"],
             x["file"],
-            int(x.get("line", 0)),
+            rk.coerce_line(x.get("line")),
         )
-    )
+
+    all_verified.sort(key=importance)
 
     # Re-assign stable unique IDs if collisions exist across lenses
     used_ids: Set[str] = set()
@@ -1534,14 +1536,20 @@ def verify_and_assemble(
     if resolved_prev_path is not None and resolved_prev_path.is_file():
         try:
             prev_board = json.loads(resolved_prev_path.read_text(encoding="utf-8"))
-            if isinstance(prev_board, dict):
-                all_verified, resolved_findings, delta_summary = dt_mod.reconcile_findings_delta(
-                    all_verified,
-                    prev_board,
-                    delta_context=delta_ctx,
-                )
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            raise rk.ReviewKitError(f"could not read the previous review {resolved_prev_path}: {exc}") from exc
+        if isinstance(prev_board, dict):
+            all_verified, resolved_findings, delta_summary = dt_mod.reconcile_findings_delta(
+                all_verified,
+                prev_board,
+                delta_context=delta_ctx,
+                slice_data=slice_data,
+                lens_outputs=lens_outputs,
+                security_data=security_data,
+                is_closed=lambda pf: bool(by_fp.get(rk.compute_finding_fingerprint(pf)))
+                or any(dt_mod._findings_match(pf, s) for s in suppressed),
+            )
+            all_verified.sort(key=importance)
 
     # Enforce LOW cap
     kept_findings: List[Dict[str, Any]] = []

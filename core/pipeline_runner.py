@@ -157,9 +157,12 @@ def run_prepare_pipeline(
     if title:
         slice_data["title"] = title
 
+    earlier_round = dt_mod.set_aside_earlier_round(out_dir, slice_data.get("prs") or [])
     prev_rev_path = since_run.expanduser() if since_run else None
+    if earlier_round and prev_rev_path and prev_rev_path.resolve() == (out_dir / "review.json").resolve():
+        prev_rev_path = earlier_round
     if prev_rev_path is None and auto_since:
-        prev_rev_path = dt_mod.find_previous_review(
+        prev_rev_path = earlier_round or dt_mod.find_previous_review(
             slice_data.get("prs") or [],
             pl.get_state_dir(),
             exclude_run_dir=out_dir,
