@@ -689,6 +689,8 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
   var genFiles = data.generated_files || [];
   var sevCounts = summary.severity_counts || {};
   var storageKey = "review-kit-progress::" + (data.review_id || "default");
+  /* Where a finding or a file is from: its PR when the review has several, else its repository */
+  function origin(rec) { return (data.prs || []).length > 1 && rec.pr_id ? rec.pr_id : rec.repo; }
 
   var state = {
     sevFilter: "IMPORTANT_PLUS",
@@ -1487,11 +1489,11 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
     }
   });
 
-  function jumpToFileInTour(repo, filename) {
+  function jumpToFileInTour(repo, filename, prId) {
     switchTab("tour");
     var folds = document.querySelectorAll("details.file-fold");
     for (var i = 0; i < folds.length; i++) {
-      if (folds[i].dataset.repo === repo && folds[i].dataset.file === filename) {
+      if (folds[i].dataset.repo === repo && folds[i].dataset.file === filename && (!prId || !folds[i].dataset.pr || folds[i].dataset.pr === prId)) {
         folds[i].open = true;
         if (typeof folds[i]._ensureRendered === "function") folds[i]._ensureRendered();
         folds[i].scrollIntoView({ behavior: "smooth", block: "start" });
@@ -1575,12 +1577,14 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
   function jumpToFinding(fid) {
     state.sevFilter = "ALL";
     state.catFilter = "ALL";
+    state.searchQuery = "";
+    if (searchInput) searchInput.value = "";
     renderSevPills();
     renderCatPills();
     renderFindings();
     switchTab("findings");
-    var target = document.getElementById("finding-" + fid);
-    if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
+    var idx = state.visibleFindingIds.indexOf(fid);
+    if (idx >= 0) focusFindingAt(idx);
   }
 
   function renderCatPills() {
@@ -1649,7 +1653,6 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
   if (searchInput) {
     searchInput.addEventListener("input", function () {
       state.searchQuery = String(searchInput.value || "").trim().toLowerCase();
-      state.activeFindingIdx = -1;
       renderFindings();
     });
   }
@@ -1675,7 +1678,10 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
       );
       return sevOk && catOk && qOk;
     });
+    /* The keys c/q/d/f act on the finding in focus: keep it when the list changes, or drop it with the finding */
+    var focusedId = state.visibleFindingIds[state.activeFindingIdx];
     state.visibleFindingIds = visible.map(function (f) { return f.id; });
+    state.activeFindingIdx = state.visibleFindingIds.indexOf(focusedId);
     var cntEl = document.getElementById("c-search-count");
     if (cntEl) cntEl.textContent = visible.length + "/" + findings.length + " hiển thị";
     if (!visible.length) {
@@ -1683,7 +1689,7 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
       return;
     }
     visible.forEach(function (f) {
-      var card = el("article", "finding finding--" + f.severity);
+      var card = el("article", "finding finding--" + f.severity + (f.id === focusedId ? " is-focused" : ""));
       card.id = "finding-" + f.id;
       var head = el("div", "finding__head");
       var badges = el("div", "finding__badges");
@@ -1730,10 +1736,10 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
 
       var right = el("div");
       right.style.display = "flex"; right.style.alignItems = "center"; right.style.gap = "8px";
-      right.appendChild(el("span", "finding__loc", f.repo + " · " + f.file + (f.line ? ":" + f.line : "")));
+      right.appendChild(el("span", "finding__loc", origin(f) + " · " + f.file + (f.line ? ":" + f.line : "")));
       var jmp = el("button", "jump-btn", "Xem trong Tour →");
       jmp.type = "button";
-      jmp.addEventListener("click", function () { jumpToFileInTour(f.repo, f.file); });
+      jmp.addEventListener("click", function () { jumpToFileInTour(f.repo, f.file, f.pr_id); });
       right.appendChild(jmp);
       head.appendChild(right);
       card.appendChild(head);
@@ -2156,10 +2162,11 @@ th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase
         det.className = "file-fold";
         det.dataset.repo = f.repo;
         det.dataset.file = f.filename;
+        det.dataset.pr = f.pr_id || "";
         var shouldOpen = (stop.stop_no <= 2 && idx === 0);
         if (shouldOpen) det.open = true;
         var sm = el("summary");
-        sm.appendChild(el("span", "", f.repo + " / " + f.filename + " [" + f.status + "]"));
+        sm.appendChild(el("span", "", origin(f) + " / " + f.filename + " [" + f.status + "]"));
         sm.appendChild(el("span", "", "+" + f.additions + " / -" + f.deletions));
         det.appendChild(sm);
         var inner = el("div");
