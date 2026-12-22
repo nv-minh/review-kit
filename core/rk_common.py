@@ -14,8 +14,10 @@ import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
+import urllib.request
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qs, unquote
@@ -344,6 +346,20 @@ def parse_figma_url(url: str) -> Optional[Dict[str, Any]]:
         "normalized_node_id": norm_node,
         "supported_mcp_tools": supported,
     }
+
+
+# Where macOS and Linux keep their CA certificates.
+SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
+
+
+def open_url(request: urllib.request.Request, timeout: float) -> Any:
+    """`urlopen` that also works with the Python from python.org, which comes without CA certificates on macOS."""
+    context = ssl.create_default_context()
+    own = ssl.get_default_verify_paths()
+    system = next(filter(os.path.isfile, SYSTEM_CA_FILES), None)
+    if system and not (own.cafile or own.capath):
+        context.load_verify_locations(system)
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
 def run_cmd(

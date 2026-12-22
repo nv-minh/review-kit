@@ -21,11 +21,12 @@ import math
 import os
 import re
 import time
-import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core import __version__ as RK_VERSION
 from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
 from core import rk_common as rk
@@ -36,6 +37,7 @@ DEFAULT_CACHE_TTL_SEC = 86400  # 24 hours
 MAX_DEPENDENCIES = 1000         # dependencies queried per run; the remainder is reported, never dropped silently
 MAX_ADVISORIES_PER_DEP = 10     # findings emitted per dependency
 MAX_HYDRATED_ADVISORIES = 100   # advisory detail lookups per run
+MAX_PARALLEL_REQUESTS = 8
 
 # Lockfiles `extract_all_added_dependencies` can read; a change to any other one is reported as unchecked.
 PARSED_LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum"}
@@ -329,7 +331,7 @@ def _save_osv_cache(path: Path, data: Dict[str, Any]) -> None:
 
 
 def _default_http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Any:
-    headers = {"User-Agent": "review-kit/3.4", "Accept": "application/json"}
+    headers = {"User-Agent": f"review-kit/{RK_VERSION}", "Accept": "application/json"}
     data_bytes = None
     method = "GET"
     if payload is not None:
@@ -337,8 +339,24 @@ def _default_http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeo
         headers["Content-Type"] = "application/json"
         data_bytes = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with rk.open_url(req, timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _fetch_all(fetch_json: Callable[..., Any], requests: Sequence[Tuple[str, Optional[Dict[str, Any]]]], timeout: float) -> List[Any]:
+    """The answer to each request, or the exception. What has not started after three time-outs is given up."""
+    deadline = time.monotonic() + 3 * timeout
+
+    def run(request: Tuple[str, Optional[Dict[str, Any]]]) -> Any:
+        if time.monotonic() >= deadline:
+            return TimeoutError("timed out")
+        try:
+            return fetch_json(*request, timeout=timeout)
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REQUESTS) as pool:
+        return list(pool.map(run, requests))
 
 
 # ---------------------------------------------------------------------------
@@ -618,47 +636,37 @@ def run_diff_sca(
         else:
             uncached_indices.append(idx)
 
-    # Batch query OSV.dev in chunks of 100
-    unchecked = 0
-    for chunk_start in range(0, len(uncached_indices), 100):
-        chunk_idxs = uncached_indices[chunk_start : chunk_start + 100]
-        queries = [
-            {
-                "version": deps[i]["version"],
-                "package": {"name": deps[i]["name"], "ecosystem": deps[i]["ecosystem"]},
-            }
-            for i in chunk_idxs
-        ]
-        try:
-            resp = fetch_json(OSV_QUERYBATCH_URL, {"queries": queries}, timeout=timeout)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            result["status"] = "degraded_network"
-            not_checked(f"OSV.dev SCA lookup skipped (network/timeout: {exc})")
-            unchecked += len(uncached_indices) - chunk_start
-            break
-        rows = resp.get("results") if isinstance(resp, dict) else None
+    # Ask OSV.dev about 100 dependencies per request. Only a complete answer is cached.
+    chunks = [uncached_indices[start : start + 100] for start in range(0, len(uncached_indices), 100)]
+    queries = [
+        {"queries": [{"version": deps[i]["version"], "package": {"name": deps[i]["name"], "ecosystem": deps[i]["ecosystem"]}} for i in chunk]}
+        for chunk in chunks
+    ]
+    failed = incomplete = 0
+    reason = ""
+    for chunk, answer in zip(chunks, _fetch_all(fetch_json, [(OSV_QUERYBATCH_URL, query) for query in queries], timeout)):
+        rows = answer.get("results") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
-            # A response without a `results` list says nothing about the dependencies: never cache it as "clean".
-            result["status"] = "degraded_network"
-            not_checked("OSV.dev returned a malformed batch response; the dependencies in it were not checked.")
-            unchecked += len(chunk_idxs)
+            failed += len(chunk)
+            reason = reason or (f"network/timeout: {answer}" if isinstance(answer, Exception) else "malformed response")
             continue
-        incomplete = 0
-        for pos, orig_idx in enumerate(chunk_idxs):
+        for pos, orig_idx in enumerate(chunk):
             row = rows[pos] if pos < len(rows) else None
-            if not isinstance(row, dict):
+            if isinstance(row, dict):
+                vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
+                vuln_ids_by_dep[orig_idx] = vids
+            if not isinstance(row, dict) or row.get("next_page_token"):  # more than a thousand advisories come in pages
                 incomplete += 1
                 continue
-            vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
-            vuln_ids_by_dep[orig_idx] = vids
             cache["queries"][_query_key(deps[orig_idx])] = {"ts": now, "vuln_ids": vids}
             cache_dirty = True
-        if incomplete:
-            result["status"] = "degraded_network"
-            not_checked(f"OSV.dev returned an incomplete batch response ({incomplete} of {len(chunk_idxs)} dependencies not checked).")
-            unchecked += incomplete
-    if unchecked:
-        result["dependencies_unchecked"] = unchecked
+    if failed:
+        not_checked(f"OSV.dev did not answer for {failed} of {len(uncached_indices)} dependencies ({reason}); they were not checked.")
+    if incomplete:
+        not_checked(f"OSV.dev returned an incomplete answer for {incomplete} of {len(uncached_indices)} dependencies.")
+    if failed or incomplete:
+        result["status"] = "degraded_network"
+        result["dependencies_unchecked"] = failed + incomplete
 
     # Which advisories become findings: all of them per dependency, up to MAX_ADVISORIES_PER_DEP.
     emit_vids: Dict[int, List[str]] = {}
@@ -687,16 +695,21 @@ def run_diff_sca(
         vcached = cache["vulns"].get(vid)
         if _entry_fresh(vcached, now) and isinstance(vcached.get("detail"), dict):
             vuln_details[vid] = dict(vcached["detail"])
-            continue
-        try:
-            detail = fetch_json(OSV_VULN_URL_TMPL.format(vuln_id=vid), None, timeout=timeout)
-            if isinstance(detail, dict):
-                vuln_details[vid] = detail
-                cache["vulns"][vid] = {"ts": now, "detail": detail}
-                cache_dirty = True
-        except Exception as exc:
+    wanted = [vid for vid in hydrate if vid not in vuln_details]
+    not_found: List[str] = []
+    for vid, answer in zip(wanted, _fetch_all(fetch_json, [(OSV_VULN_URL_TMPL.format(vuln_id=vid), None) for vid in wanted], timeout)):
+        if isinstance(answer, dict):
+            vuln_details[vid] = answer
+            cache["vulns"][vid] = {"ts": now, "detail": answer}
+            cache_dirty = True
+        else:
             vuln_details[vid] = {"id": vid, "summary": f"Known advisory {vid}"}
-            result["warnings"].append(f"Advisory {vid} could not be looked up ({exc}); its severity is unknown.")
+            not_found.append(vid)
+            reason = str(answer) if isinstance(answer, Exception) else "malformed response"
+    if len(not_found) == 1:
+        result["warnings"].append(f"Advisory {not_found[0]} could not be looked up ({reason}); its severity is unknown.")
+    elif not_found:
+        result["warnings"].append(f"{len(not_found)} advisories could not be looked up ({reason}); their severity is unknown.")
 
     if cache_dirty:
         _save_osv_cache(cpath, cache)

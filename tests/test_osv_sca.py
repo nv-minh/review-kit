@@ -3,13 +3,33 @@
 
 from __future__ import annotations
 
+import http.client
+import io
 import json
+import os
+import ssl
 import tempfile
+import threading
+import time
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
 import security_test_support as sup
-from core import sca_checker, security_scanner
+from core import __version__, rk_common as rk, sca_checker, security_scanner
+
+TEST_CA = """-----BEGIN CERTIFICATE-----
+MIIBbzCCARagAwIBAgIUP1YPV1IAvOIcryp8e2fqF3wGLE4wCgYIKoZIzj0EAwIw
+HTEbMBkGA1UEAwwSUmV2aWV3IEtpdCB0ZXN0IENBMCAXDTI2MTIyMjA5MjQzOFoY
+DzIxMjYxMTI4MDkyNDM4WjAdMRswGQYDVQQDDBJSZXZpZXcgS2l0IHRlc3QgQ0Ew
+WTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAAQGWziYMBTSMFstWwT0H948nHIsWN/R
+rp1OyVH2ky5Y6EkTQzyr3vBRYqpbgpaXGs0ia2azlZ8/4mLTF4Ow133cozIwMDAd
+BgNVHQ4EFgQUXXxAppfVrbR/Nm2IOHNicTD0I8YwDwYDVR0TAQH/BAUwAwEB/zAK
+BggqhkjOPQQDAgNHADBEAiBAZDbLmxDd/9feMex6RhqdFy96wWRBas670MtFW6Xf
+PgIgKTLtJSQQa+QXJKQ8/K1k6yMVqzfXIYSAHVRhxO3DRuo=
+-----END CERTIFICATE-----
+"""
 
 
 def lock_slice(filename, lines, repo="api"):
@@ -211,6 +231,106 @@ class OsvCacheTests(unittest.TestCase):
         self.assertEqual(len(json.loads(self.cache.read_text())["queries"]), 2)
 
 
+class RequestTests(unittest.TestCase):
+    """How the requests are sent, and what happens when OSV.dev is slow or answers only in part."""
+
+    def scan(self, fetch, packages=1, **kw):
+        sliced = sup.make_slice({"requirements.txt": [f"pkg{i}==1.0.0" for i in range(packages)]})
+        with tempfile.TemporaryDirectory() as td:
+            cache = Path(td) / "osv.json"
+            result = sca_checker.run_diff_sca(sliced, http_fn=fetch, cache_path=cache, **kw)
+            return result, json.loads(cache.read_text()) if cache.exists() else {"queries": {}, "vulns": {}}
+
+    def test_requests_are_sent_at_the_same_time(self):
+        two_at_once = threading.Barrier(2, timeout=5)
+        osv = FakeOsv(vulns={("pkg0", "1.0.0"): ["GHSA-1"], ("pkg150", "1.0.0"): ["GHSA-2"]})
+
+        def fetch(url, payload=None, timeout=8.0):
+            two_at_once.wait()
+            return osv(url, payload, timeout)
+
+        result, _ = self.scan(fetch, packages=200)
+        self.assertEqual((result["status"], result["warnings"]), ("ran", []))
+        self.assertEqual([f["advisory"] for f in result["findings"]], ["GHSA-1", "GHSA-2"])
+
+    def test_a_service_that_does_not_answer_is_given_up_in_time(self):
+        ids = [f"GHSA-{n}" for n in range(100)]
+        osv = FakeOsv(vulns={(f"pkg{n}", "1.0.0"): ids[n * 10 : n * 10 + 10] for n in range(10)})
+        lookups = []
+
+        def fetch(url, payload=None, timeout=8.0):
+            if payload is None:
+                lookups.append(url)
+                time.sleep(timeout)
+                raise TimeoutError("timed out")
+            return osv(url, payload, timeout)
+
+        result, cached = self.scan(fetch, packages=10, timeout=0.05)
+        self.assertLess(len(lookups), 60, "after a few rounds without an answer nothing more is asked")
+        self.assertEqual((len(result["findings"]), cached["vulns"]), (100, {}))
+        self.assertEqual(len(result["warnings"]), 1, "one line says it for all of them")
+        self.assertIn("100 advisories could not be looked up (timed out)", result["warnings"][0])
+
+    def test_a_connection_that_breaks_off_is_reported(self):
+        def fetch(url, payload=None, timeout=8.0):
+            raise http.client.IncompleteRead(b"")
+
+        result, cached = self.scan(fetch, packages=3)
+        self.assertEqual((result["status"], result["dependencies_unchecked"], cached["queries"]), ("degraded_network", 3, {}))
+        self.assertTrue(result["unchecked"])
+
+    def test_the_answers_of_the_other_requests_still_count(self):
+        osv = FakeOsv(vulns={("pkg150", "1.0.0"): ["GHSA-2"]})
+
+        def fetch(url, payload=None, timeout=8.0):
+            if payload and payload["queries"][0]["package"]["name"] == "pkg0":
+                raise OSError("connection reset")
+            return osv(url, payload, timeout)
+
+        result, cached = self.scan(fetch, packages=250)
+        self.assertEqual((result["status"], result["dependencies_unchecked"]), ("degraded_network", 100))
+        self.assertEqual(([f["advisory"] for f in result["findings"]], len(cached["queries"])), (["GHSA-2"], 150))
+
+    def test_an_answer_in_several_pages_is_not_taken_for_the_whole(self):
+        def fetch(url, payload=None, timeout=8.0):
+            if payload is None:
+                return {"id": "GHSA-1"}
+            return {"results": [{"vulns": [{"id": "GHSA-1"}], "next_page_token": "x"}, {"next_page_token": "y"}, {}]}
+
+        result, cached = self.scan(fetch, packages=3)
+        self.assertEqual([f["advisory"] for f in result["findings"]], ["GHSA-1"])
+        self.assertEqual((result["status"], result["dependencies_unchecked"], list(cached["queries"])), ("degraded_network", 2, ["PyPI|pkg2|1.0.0"]))
+
+
+class ConnectionTests(unittest.TestCase):
+    def open(self, cafile):
+        """What `urlopen` gets on a system with a CA file, for a Python that has its own CA file or none."""
+        with tempfile.TemporaryDirectory() as td:
+            system = Path(td) / "ca.pem"
+            system.write_text(TEST_CA)
+            paths = types.SimpleNamespace(cafile=cafile, capath=None)
+            with mock.patch.object(rk, "SYSTEM_CA_FILES", (f"{td}/missing.pem", str(system))), mock.patch("ssl.get_default_verify_paths", return_value=paths):
+                with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b'{"results": [{}]}')) as opened:
+                    answer = sca_checker._default_http_json(sca_checker.OSV_QUERYBATCH_URL, {"queries": [{"version": "1.0"}]}, timeout=3)
+        self.assertEqual(answer, {"results": [{}]})
+        return opened.call_args
+
+    @staticmethod
+    def trusts_test_ca(call):
+        return "Review Kit test CA" in str(call.kwargs["context"].get_ca_certs())
+
+    def test_a_python_without_certificates_uses_those_of_the_system(self):
+        call = self.open(cafile=None)
+        self.assertTrue(self.trusts_test_ca(call))
+        self.assertEqual((call.kwargs["context"].verify_mode, call.kwargs["context"].check_hostname), (ssl.CERT_REQUIRED, True))
+        self.assertFalse(self.trusts_test_ca(self.open(cafile="/its/own.pem")))
+
+    def test_the_request_names_the_tool_and_nothing_else(self):
+        request = self.open(cafile=None).args[0]
+        self.assertEqual((request.get_method(), json.loads(request.data)), ("POST", {"queries": [{"version": "1.0"}]}))
+        self.assertEqual(dict(request.header_items()), {"User-agent": f"review-kit/{__version__}", "Accept": "application/json", "Content-type": "application/json"})
+
+
 class SilentCapTests(unittest.TestCase):
     def test_dependency_cap_is_reported(self):
         lines = [f"pkg{i}==1.0.{i}" for i in range(sca_checker.MAX_DEPENDENCIES + 5)]
@@ -260,9 +380,6 @@ class PrivatePackageTests(unittest.TestCase):
 
     def test_glob_prefixes_and_goprivate(self):
         self.assertTrue(sca_checker._is_private_package({"name": "acme-billing", "ecosystem": "PyPI"}, ("acme-*",)))
-        import os
-        from unittest import mock
-
         with mock.patch.dict(os.environ, {"GOPRIVATE": "git.acme.io/*,example.com/priv"}):
             self.assertTrue(sca_checker._is_private_package({"name": "git.acme.io/team/lib", "ecosystem": "Go"}, ()))
             self.assertTrue(sca_checker._is_private_package({"name": "example.com/priv/x", "ecosystem": "Go"}, ()))

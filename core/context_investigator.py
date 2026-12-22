@@ -450,7 +450,7 @@ def _default_figma_rest_fetch(
     url = f"https://api.figma.com/v1/{endpoint.lstrip('/')}"
     req = urllib.request.Request(url, headers={"X-Figma-Token": token, "Accept": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with rk.open_url(req, timeout) as resp:
             raw = resp.read().decode("utf-8", errors="replace")
             return json.loads(raw), None
     except urllib.error.HTTPError as exc:
@@ -462,7 +462,7 @@ def _default_figma_rest_fetch(
 def _default_download_binary(url: str, dest: Path, timeout: int = 30) -> bool:
     try:
         req = urllib.request.Request(url, headers={"Accept": "image/png,*/*"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with rk.open_url(req, timeout) as resp:
             dest.parent.mkdir(parents=True, exist_ok=True)
             dest.write_bytes(resp.read())
         return dest.is_file() and dest.stat().st_size > 0
