@@ -11,10 +11,10 @@ from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Set, 
 from core import rk_common as rk
 from core.file_changes import FileChange
 
-# `svc/user.go:39`, `svc/user.go#L39-L41`, `svc/user.go:39,45 (create)`
-_PLACE_RE = re.compile(r"(.+?)(?::|#L)(\d{1,9})(?:\s*[-–]\s*L?(\d{1,9}))?(?:\s*[:,]\s*L?\d+(?:\s*[-–]\s*L?\d+)?)*(?=$|\s)")
+# `svc/user.go:39`, `svc/user.go#L39-L41`, `svc/user.go:39,45 (create)`; `svc/user.go:-39` is line 39 of the old file
+_PLACE_RE = re.compile(r"(.+?)(?::|#L)(-?\d{1,9})(?:\s*[-–]\s*L?(\d{1,9}))?(?:\s*[:,]\s*L?-?\d+(?:\s*[-–]\s*L?\d+)?)*(?=$|\s)")
 # A comma in parentheses separates nothing, and neither does the one before another line number.
-_SEPARATOR_RE = re.compile(r"[,;\n](?![^()]*\))(?!\s*L?\d+(?:\s*[-–]\s*L?\d+)?\s*(?:[,;\n]|$))")
+_SEPARATOR_RE = re.compile(r"[,;\n](?![^()]*\))(?!\s*L?-?\d+(?:\s*[-–]\s*L?\d+)?\s*(?:[,;\n]|$))")
 _REQUIREMENT_ID_RE = re.compile(r"(?:REQ|AC|BIZ|FR|NFR|MAP|UI|RULE)[- #_]?\d[\w.]*", re.IGNORECASE)
 
 
@@ -35,14 +35,15 @@ class Sources:
         for pr in slice_data.get("prs") or []:
             for name in (pr.get("id"), pr.get("url"), f"#{pr.get('number')}", f"PR #{pr.get('number')}"):
                 self._add(name, "pr")
-        # The lines that the diff shows, before and after the change. None when it has no lines of the file.
+        # The lines that the diff shows; those of the old file with a minus. None when it has no lines of the file.
         self.lines: Dict[Tuple[str, str], Set[int]] = {}
         for name in ("generated_files", "suspect_generated", "lockfile_security_diffs", "unread_files"):
             for f in slice_data.get(name) or []:
                 self.lines[(str(f.get("repo") or ""), str(f.get("filename") or ""))] = set()
         for key, versions in changes.items():
             old = {n for c in versions for h in c.hunks for n in range(int(h.get("old_start") or 0), int(h.get("old_start") or 0) + int(h.get("old_count") or 0))}
-            self.lines[key] = old.union(*(c.shown for c in versions))
+            shown = set().union(*(c.shown for c in versions))
+            self.lines[key] = shown.union({-n for n in old}, () if shown else old)  # a deleted file has only old lines
         self.repos = {repo for repo, _path in self.lines}
 
     def _add(self, name: Any, kind: str) -> None:
@@ -92,8 +93,9 @@ class Sources:
         if plain in self.names:
             return self.names[plain]
         place = _PLACE_RE.match(ref)
-        path, first, last = (place[1], int(place[2]), int(place[3] or place[2])) if place else (re.sub(r"\s+\(.*", "", ref), 0, 0)
-        if any(not first or not lines or any(first <= n <= last for n in lines) for lines in self._files(path)):
+        path, first = (place[1], int(place[2])) if place else (re.sub(r"\s+\(.*", "", ref), 0)
+        last = int(place[3]) * (-1 if first < 0 else 1) if place and place[3] else first
+        if any(not first or not lines or any(min(first, last) <= n <= max(first, last) for n in lines) for lines in self._files(path)):
             return "code"
         for name, kind in self.names.items():  # `AC5 (md:spec.md#L11)`: a name and something more
             if plain.startswith(name) and not re.match(r"[\w-]|\.\d", plain[len(name):]) and not (place and kind == "pr"):
@@ -113,8 +115,11 @@ class Sources:
 
     def _why_missing(self, ref: str) -> str:
         place = _PLACE_RE.match(ref)
-        if place and self._files(place[1]):
-            return f"the diff does not show line {place[2]}"
+        files = self._files(place[1]) if place else []
+        if place and files:
+            line = int(place[2])
+            hint = f"; a removed line is written `{place[1]}:-{line}`" if line > 0 and any(-line in lines for lines in files) else ""
+            return f"the diff does not show line {abs(line)}{' of the old file' if line < 0 else ''}{hint}"
         if place or re.search(r"\w/\w", ref):
             return "no such file in the diff"
         return "not in the spec" if self.spec_given else "`rk verify` got no spec; pass it with `--spec`"

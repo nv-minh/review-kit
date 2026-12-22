@@ -29,9 +29,11 @@ SPEC = {
     "ui_states": [{"id": "UI-01", "screen": "Refund", "label": "Amount", "figma_node": "12:480", "source_ref": "figma:Refund:12:480"}],
 }
 GONE = "diff --git a/svc/gone.py b/svc/gone.py\n--- a/svc/gone.py\n+++ /dev/null\n@@ -1,2 +0,0 @@\n-x = 1\n-y = 2\n"
-DIFF = change("svc/a.py", 10, "y = 1") + change("web/app/(shop)/page.py", 40, "k = 1") + GONE  # shows the lines 10-11 and 40-41
+MAIL = "diff --git a/svc/mail.py b/svc/mail.py\n--- a/svc/mail.py\n+++ b/svc/mail.py\n@@ -20,4 +30,2 @@\n a = 1\n-send(mail)\n-log(mail)\n b = 2\n"
+DIFF = change("svc/a.py", 10, "y = 1") + change("web/app/(shop)/page.py", 40, "k = 1") + GONE + MAIL  # shows the lines 10-11, 40-41, and 30-31 that were 20-23
 
-CODE = ("svc/a.py:11", "./svc/a.py:10", "app/svc/a.py:11", "app#1:svc/a.py:11", "a.py:11", "svc/a.py#L11", "svc/a.py:10-11", "svc/a.py:10,11", "svc/a.py", "web/app/(shop)/page.py:41", "svc/gone.py:2")
+CODE = ("svc/a.py:11", "./svc/a.py:10", "app/svc/a.py:11", "app#1:svc/a.py:11", "a.py:11", "svc/a.py#L11", "svc/a.py:10-11", "svc/a.py:10,11", "svc/a.py", "web/app/(shop)/page.py:41", "svc/gone.py:2",
+        "svc/mail.py:-21", "mail.py:-21-22", "svc/mail.py:-21,-22", "svc/mail.py#L-22", "svc/mail.py:31", "svc/gone.py:-2")  # a minus: the number that the line had in the old file
 IN_THE_SPEC = ("REQ-01", "req-1", "AC2", "RULE-01", "UI-01", "12:480", "md:ORD-412.md#L7", "xlsx:Rules, 2026.xlsx:Sheet (1)!R3", "ORD-412.md", "REQ-01 (a part, not all)")
 FROM_THE_AUTHOR = ("app#1", "#1", "https://github.com/acme/app/pull/1", "REQ-02")
 INVENTED = ("REQ-9", "AC22", "svc/nope.py:3", "svc/a.py:99", "b.py:11", "app#9", "Price list", "Refund spec §2.3")
@@ -82,6 +84,9 @@ class SourceTests(unittest.TestCase):
 
         self.assertIn('"refunds the money"', warning("REQ-9"))
         self.assertIn("does not show line 99", warning("svc/a.py:99"))
+        self.assertNotIn("-99", warning("svc/a.py:99"))
+        self.assertIn("a removed line is written `svc/mail.py:-21`", warning("svc/mail.py:21"))
+        self.assertIn("does not show line 30 of the old file", warning("svc/mail.py:-30"))
         self.assertIn("--spec", warning("REQ-01", spec=None))
 
     def test_no_source_is_a_guess_and_no_warning(self) -> None:
