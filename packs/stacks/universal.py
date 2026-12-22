@@ -5,6 +5,7 @@ Runs on every PR regardless of language or project profile:
   - Impact track:
       * RK-STALE-BASE (alias MINT-STALE-BASE): merge conflicts or foreign-ticket commit pollution
       * REV-GENERATED-EDIT: suspect manual edit inside generated file paths
+      * REV-UNREAD-FILE: changed files GitHub sent without a patch, so no rule could look at them
   - Quality track:
       * QUAL-SLOP-COMMENT: AI self-references, narration comments, emojis, commented-out code
         across ALL common comment syntaxes (//, /*, #, --)
@@ -130,6 +131,37 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             why="; ".join(gen.get("suspect_reasons", ["Suspicious manual change in generated path"])),
             action="Regenerate using the project code generator instead of editing generated files directly.",
             draft_comment="This generated file looks manually edited. Can we regenerate it with the repo generator instead?",
+        )
+
+    # 3. Changed files nothing could be checked in
+    for pr in ctx.slice_data.get("prs", []):
+        unread = [u for u in ctx.slice_data.get("unread_files") or [] if u.get("pr_id") == pr.get("id")]
+        not_listed = int(pr.get("files_not_listed") or 0)
+        total = len(unread) + not_listed
+        if not total:
+            continue
+        names = [f"`{u['filename']}` ({u['loc']} lines)" for u in unread[:10]]
+        if len(unread) > 10:
+            names.append(f"{len(unread) - 10} more")
+        if not_listed:
+            names.append(f"{not_listed} file(s) beyond the 3,000 GitHub lists")
+        code_unread = not_listed or any(u.get("layer_id") not in ("L7", "L8") for u in unread)
+        ctx.add_finding(
+            severity="HIGH" if code_unread else "MEDIUM",
+            pass_name="Cross-repo mechanical",
+            rule_id="REV-UNREAD-FILE",
+            category="IMPACT",
+            confidence=98,
+            verification_status="PROVEN",
+            repo=str(pr.get("repo", "")),
+            filename=str(unread[0]["filename"]) if unread else "(slice)",
+            line=1,
+            pr_id=str(pr.get("id", "")),
+            title=f"{total} changed file(s) could not be read, so nothing in them was checked",
+            why=f"GitHub sends no patch for very large changes. Not read: {', '.join(names)}.",
+            action="Review these files by hand, or run `rk prepare --git-range <base>..<head> --repo-path <clone>`, which reads every file.",
+            evidence_tier="T4",
+            draft_comment="This PR is too large to be reviewed completely. Could it be split, or the large files be moved to a separate PR?",
         )
 
 

@@ -243,6 +243,102 @@ class SarifMessageRedactionTests(unittest.TestCase):
         self.assertNotIn(sup.GH_TOKEN, blob)
         self.assertIn("ghp_***", blob)
 
+    def test_a_token_at_the_length_limit_is_not_shown_in_half(self):
+        text = "x" * 125 + " " + sup.GH_TOKEN + " leaked"
+        sarif = {"runs": [{"tool": {"driver": {"name": "gitleaks"}}, "results": [{"ruleId": "github-pat", "message": {"text": text}, "locations": [{"physicalLocation": {"artifactLocation": {"uri": ".env.prod"}, "region": {"startLine": 1}}}]}]}]}
+        findings, _, _ = ss.ingest_sarif_payload(sarif, dot_slice())
+        self.assertNotIn(sup.GH_TOKEN[:12], findings[0]["title"])
+
+
+class SarifSemanticsTests(unittest.TestCase):
+    """SARIF 2.1.0 as CodeQL, Semgrep and others really write it."""
+
+    RULE = {"id": "js/command-line-injection", "properties": {"security-severity": "9.8", "tags": ["external/cwe/cwe-078"]}}
+
+    def ingest(self, result, files=("src/run.js",), tool=None, **kw):
+        result = {"ruleId": self.RULE["id"], "level": "warning", "message": {"text": "m"}, **result}
+        result.setdefault("locations", [{"physicalLocation": {"artifactLocation": {"uri": "src/run.js"}, "region": {"startLine": 1}}}])
+        run = {"tool": tool or {"driver": {"name": "CodeQL", "rules": [self.RULE]}}, "results": [result]}
+        findings, _, _ = ss.ingest_sarif_payload({"runs": [run]}, sup.make_slice({f: ["exec(x)"] for f in files}), **kw)
+        return [(f["severity"], f["cwe"], f["file"]) for f in findings]
+
+    def at(self, uri):
+        return {"locations": [{"physicalLocation": {"artifactLocation": {"uri": uri}, "region": {"startLine": 1}}}]}
+
+    CRITICAL = [("CRITICAL", "CWE-78", "src/run.js")]
+
+    def test_severity_comes_from_rules_in_a_tool_extension(self):
+        ext = {"driver": {"name": "CodeQL"}, "extensions": [{"name": "codeql/javascript-queries", "rules": [self.RULE]}]}
+        self.assertEqual(self.ingest({}, tool=ext), self.CRITICAL)
+
+    def test_a_result_may_name_its_rule_by_index(self):
+        self.assertEqual(self.ingest({"ruleId": None, "ruleIndex": 0}), self.CRITICAL)
+        ext = {"driver": {"name": "CodeQL"}, "extensions": [{"name": "pack", "rules": [self.RULE]}]}
+        self.assertEqual(self.ingest({"ruleId": None, "rule": {"index": 0, "toolComponent": {"index": 0}}}, tool=ext), self.CRITICAL)
+
+    def test_suppressed_and_passing_results_are_not_findings(self):
+        for result in (
+            {"suppressions": [{"kind": "external"}]},
+            {"suppressions": [{"kind": "external", "status": "accepted"}]},
+            {"kind": "pass"},
+            {"kind": "notApplicable"},
+            {"baselineState": "absent"},
+        ):
+            with self.subTest(result=result):
+                self.assertEqual(self.ingest(result), [])
+        for result in ({"suppressions": []}, {"suppressions": [{"kind": "external", "status": "rejected"}]}, {"kind": "fail"}):
+            with self.subTest(result=result):
+                self.assertEqual(self.ingest(result), self.CRITICAL)
+
+    def test_a_comment_in_the_code_lowers_a_finding_but_cannot_hide_it(self):
+        """The pull request may have added that `nosemgrep` itself."""
+        self.assertEqual(self.ingest({"suppressions": [{"kind": "inSource"}]}), [("LOW", "CWE-78", "src/run.js")])
+
+    def test_a_result_is_never_moved_to_another_file_with_a_similar_path(self):
+        self.assertEqual(self.ingest(self.at("src/index.ts"), files=["packages/web/src/index.ts"]), [])
+        for uri in ("packages/web/src/index.ts", "/home/runner/work/api/api/packages/web/src/index.ts"):
+            with self.subTest(uri=uri):
+                self.assertEqual(self.ingest(self.at(uri), files=["src/index.ts"]), [])
+        both = ["src/index.ts", "packages/web/src/index.ts"]
+        for uri in ("/home/runner/work/api/api/packages/web/src/index.ts", "file:///w/packages/web/src/index.ts", "packages/web/src/index.ts"):
+            with self.subTest(uri=uri):
+                self.assertEqual([f for _, _, f in self.ingest(self.at(uri), files=both)], ["packages/web/src/index.ts"])
+
+    def test_gosec_paths_are_relative_to_the_scanned_folder(self):
+        files = ["internal/auth/token.go", "cmd/main.go"]
+        got = self.ingest(self.at("token.go"), files=files, scanner_override="gosec", repo_override="api")
+        self.assertEqual([f for _, _, f in got], ["internal/auth/token.go"])
+
+    def test_paths_inside_a_snapshot_folder_named_like_the_repo(self):
+        with tempfile.TemporaryDirectory() as td:
+            uri = str(Path(td) / "snap/cmd/api/main.go")
+            got = self.ingest(self.at(uri), files=["main.go", "cmd/api/main.go"], repo_override="api", scan_root=Path(td) / "snap")
+        self.assertEqual([f for _, _, f in got], ["cmd/api/main.go"])
+
+
+class RequestedScannerTests(unittest.TestCase):
+    def test_a_requested_scanner_that_cannot_run_is_reported(self):
+        for installed in ({}, ALL_INSTALLED):
+            with self.subTest(installed=bool(installed)), mock.patch.object(ss, "detect_security_scanners", return_value=installed):
+                res = ss.run_security_scan(dot_slice(), dict(sup.RULES), scanners="gitleaks", sca="off")
+                self.assertIn("gitleaks", " ".join(res["warnings"]))
+                self.assertIn("gitleaks", " ".join(res["unchecked"]))
+        with mock.patch.object(ss, "detect_security_scanners", return_value={}):
+            self.assertEqual(ss.run_security_scan(dot_slice(), dict(sup.RULES), scanners="auto", sca="off")["warnings"], [])
+
+    def test_files_beyond_an_adapter_limit_are_reported(self):
+        with tempfile.TemporaryDirectory() as td:
+            names = [f"src/f{i}.py" for i in range(75)]
+            (Path(td) / "api/src").mkdir(parents=True)
+            for n in names:
+                (Path(td) / "api" / n).write_text("x = 1\n")
+            with mock.patch.object(ss, "detect_security_scanners", return_value={"bandit": {"installed": True}}):
+                res = ss.run_security_scan(
+                    sup.make_slice({n: ["x = 1"] for n in names}), dict(sup.RULES), scanners="bandit", sca="off", workspace_root=Path(td),
+                    cmd_runner=RecordingRunner(lambda cmd: proc(stdout='{"runs": []}')),
+                )
+        self.assertIn("15 changed file(s)", " ".join(res["unchecked"]))
+
 
 if __name__ == "__main__":
     unittest.main()

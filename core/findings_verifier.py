@@ -206,6 +206,7 @@ MERGE_HYGIENE_RULES = {
     "MINT-L1",
     "MINT-L1-DRIFT",
     "REV-GENERATED-EDIT",
+    "REV-UNREAD-FILE",
 }
 
 
@@ -1227,7 +1228,7 @@ def verify_and_assemble(
         if (
             key in all_gen
             and key not in suspect_gen
-            and rid != "REV-GENERATED-EDIT"
+            and rid not in ("REV-GENERATED-EDIT", "REV-UNREAD-FILE")
             and not is_lockfile_sec
             and f["category"] != "SECURITY"
         ):
@@ -1649,6 +1650,7 @@ def verify_and_assemble(
         cat_counts[f["category"]] = cat_counts.get(f["category"], 0) + 1
 
     prod_loc = int(slice_data.get("stats", {}).get("prod_loc", slice_data.get("stats", {}).get("real_loc", 0)))
+    unchecked = [str(x) for x in (security_data or {}).get("unchecked") or []]
     highest = rk.severity_max([f["severity"] for f in all_verified]) if all_verified else "CLEAN"
     biz_card = scorecards["business_accuracy"]
     has_biz_blocker = (
@@ -1697,6 +1699,13 @@ def verify_and_assemble(
             f"Clean static baseline — walk the Reading Tour or run AI lenses for {prod_loc:,} prod LOC"
             if is_en
             else f"Sạch probe tĩnh — cần đọc Reading Tour / chạy full lens cho {prod_loc:,} prod LOC"
+        )
+    elif unchecked:
+        v_status = "APPROVE_WITH_NOTES"
+        v_headline = (
+            f"Nothing found, but not everything was checked — {unchecked[0]}"
+            if is_en
+            else f"Không thấy lỗi, nhưng chưa kiểm tra hết — {unchecked[0]}"
         )
     else:
         v_status = "LOOKS_GOOD"

@@ -92,7 +92,10 @@ def run_prepare_pipeline(
         cwd=resolved_repo_path,
     )
     default_owner = str(rules.get("owner") or "")
+    # Local reviews do not fetch tickets. They do look up changed dependencies, like a PR review does,
+    # because `--git-range ... --fail-on high` is a documented CI gate; a diff file stays offline unless `--sca` asks.
     is_offline = bool(offline or local_diff or git_range or staged)
+    sca_offline = offline or (local_diff is not None and sca != "osv-api")
 
     # 1. Slice
     t0 = time.monotonic()
@@ -122,16 +125,16 @@ def run_prepare_pipeline(
         entries.append((pr_meta, files))
     elif git_range or staged:
         assert resolved_repo_path is not None
-        entries.append(
-            ds.fetch_local_git_diff_entry(
-                resolved_repo_path,
-                git_range=git_range,
-                staged=staged,
-                repo_override=repo_name or None,
-                title=title,
-                rules=rules,
-            )
+        entry = ds.fetch_local_git_diff_entry(
+            resolved_repo_path,
+            git_range=git_range,
+            staged=staged,
+            repo_override=repo_name or None,
+            title=title,
+            rules=rules,
         )
+        entries.append(entry)
+        rules.setdefault("_meta", {})["checkouts"] = {entry[0]["repo"]: str(ds.git_toplevel(resolved_repo_path))}
     elif prs:
         parsed_refs = [rk.parse_pr_ref(ref, default_owner=default_owner) for ref in prs]
         if len(parsed_refs) == 1:
@@ -235,6 +238,7 @@ def run_prepare_pipeline(
             scanners=scanners,
             sca=sca,
             offline=is_offline,
+            sca_offline=sca_offline,
             workspace_root=ws,
         )
         return res, int((time.monotonic() - st) * 1000)

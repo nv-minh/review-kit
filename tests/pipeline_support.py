@@ -18,7 +18,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import pipeline_runner, rk_common as rk  # noqa: E402
+from core import pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
 
 
 def new_file(path: str, text: str) -> str:
@@ -129,6 +129,30 @@ class FakeGitHub:
     @contextlib.contextmanager
     def installed(self) -> Iterator["FakeGitHub"]:
         with mock.patch.object(rk, "gh_api_json", self.api), mock.patch.object(rk, "gh_pr_diff_full", self.pr_diff_full):
+            yield self
+
+
+class FakeOSV:
+    """Answers `api.osv.dev`. `vulnerable` maps `name@version` to the advisory details OSV would return."""
+
+    def __init__(self, vulnerable: Optional[Dict[str, Dict[str, Any]]] = None, *, error: Optional[Exception] = None) -> None:
+        self.vulnerable = vulnerable or {}
+        self.error = error
+        self.queried: List[str] = []
+
+    def http(self, url: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Any:
+        if self.error is not None:
+            raise self.error
+        if payload is None:
+            vuln_id = url.rsplit("/", 1)[-1]
+            return next(adv for adv in self.vulnerable.values() if adv["id"] == vuln_id)
+        names = [f"{q['package']['name']}@{q['version']}" for q in payload["queries"]]
+        self.queried += names
+        return {"results": [{"vulns": [{"id": self.vulnerable[n]["id"]}]} if n in self.vulnerable else {} for n in names]}
+
+    @contextlib.contextmanager
+    def installed(self) -> Iterator["FakeOSV"]:
+        with mock.patch.object(sca_checker, "_default_http_json", self.http):
             yield self
 
 
