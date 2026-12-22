@@ -25,7 +25,8 @@ rk init /path/to/my-repo
 # (keeps client or upstream repos completely untouched)
 rk init /path/to/my-workspace --personal --brand "Acme Payments"
 
-# Safely refresh repos/topology/ssot later without overwriting trackers or custom_rules
+# Refresh later: adds new repos, links and docs, and updates where they are. Nothing that you wrote is reset or removed;
+# repos and links that this scan did not find are kept and listed, so that you can delete what is really gone.
 rk init /path/to/my-workspace --personal --refresh
 
 # Validate and inspect active profiles
@@ -42,8 +43,8 @@ For multi-repo workspaces with implicit links (GraphQL codegen, BFF→gRPC wrapp
    ```sh
    rk profile verify-draft "$RUN/profile-draft.json" --workspace /path/to/my-workspace
    ```
-   Flags nonexistent paths/evidence, invalid regexes, and noisy rules (`NOISY_WARNING` when >15 files match) before anything is enabled.
-4. Applies safely after your review (non-destructive `--refresh` preserves existing trackers & rules):
+   Flags nonexistent paths/evidence, invalid or slow regexes (`NOT_RUN`), and noisy rules (`NOISY_WARNING` when >15 files match) before anything is enabled.
+4. Applies safely after your review (`--refresh` keeps everything in the existing profile and adds to it):
    ```sh
    rk profile apply-draft "$RUN/profile-draft.json" --workspace /path/to/my-workspace \
      --personal --refresh --accept-rules RULE-1,RULE-2 --apply

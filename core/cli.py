@@ -237,6 +237,7 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
         accept_all_proposed=accept_all_proposed,
     )
     out_text = json.dumps(final_prof, ensure_ascii=False, indent=2) + "\n"
+    kept = ob.not_found_again(draft, final_prof) if existing else ""
     edges_n = len((final_prof.get("topology") or {}).get("edges") or [])
     convs_n = len(final_prof.get("coding_conventions") or [])
     if not apply_write:
@@ -246,6 +247,8 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
             f"topology_edges={edges_n}, conventions={convs_n}, custom_rules={len(final_prof.get('custom_rules') or [])}). "
             "Pass --apply to persist."
         )
+        if kept:
+            print(f"  {kept}")
         return 0
 
     # Validate a staged copy first: an invalid profile must never replace (or become) the real one.
@@ -277,6 +280,8 @@ def _handle_profile_apply_draft(rest: Sequence[str]) -> int:
         f"(id={final_prof.get('id')}, repos={len(final_prof.get('repos') or [])}, "
         f"topology_edges={edges_n}, conventions={convs_n}, custom_rules={len(final_prof.get('custom_rules') or [])})"
     )
+    if kept:
+        print(f"  {kept}")
     return 0
 
 

@@ -1070,7 +1070,7 @@ def _dry_run_single_rule(
     profile_merged: Dict[str, Any],
     workspace_root: Optional[Path],
     section: str,
-    max_files_per_rule: int = 250,
+    max_files_per_repo: int = 250,
 ) -> Dict[str, Any]:
     from packs.stacks import _import_matches_spec, extract_import_targets
 
@@ -1088,18 +1088,19 @@ def _dry_run_single_rule(
         "status": "CLEAN",
         "samples": [],
     }
-    try:
-        rx = re.compile(str(rule["pattern"])) if rule.get("pattern") else None
-        trig_rx = re.compile(str(rule["trigger_pattern"])) if rule.get("trigger_pattern") else None
-        must_rx = re.compile(str(rule["must_contain_pattern"])) if rule.get("must_contain_pattern") else None
-        fn_rx = re.compile(str(rule["filename_regex"])) if rule.get("filename_regex") else None
-        ex_rx = re.compile(str(rule["exclude_pattern"])) if rule.get("exclude_pattern") else None
-        file_rx = re.compile(str(rule["file_regex"])) if rule.get("file_regex") else None
-        req_abs_rx = re.compile(str(rule["require_absence_in_file"])) if rule.get("require_absence_in_file") else None
-    except re.error as exc:
-        res["status"] = "INVALID_REGEX"
-        res["error"] = str(exc)
+    # Gate 1 reports these errors. A pattern that the ReDoS guard rejects may never finish.
+    rule_errors = pl.validate_custom_rule(rule, label=rid)
+    if rule_errors:
+        res["status"] = "NOT_RUN"
+        res["error"] = "; ".join(rule_errors)
         return res
+    rx = re.compile(str(rule["pattern"])) if rule.get("pattern") else None
+    trig_rx = re.compile(str(rule["trigger_pattern"])) if rule.get("trigger_pattern") else None
+    must_rx = re.compile(str(rule["must_contain_pattern"])) if rule.get("must_contain_pattern") else None
+    fn_rx = re.compile(str(rule["filename_regex"])) if rule.get("filename_regex") else None
+    ex_rx = re.compile(str(rule["exclude_pattern"])) if rule.get("exclude_pattern") else None
+    file_rx = re.compile(str(rule["file_regex"])) if rule.get("file_regex") else None
+    req_abs_rx = re.compile(str(rule["require_absence_in_file"])) if rule.get("require_absence_in_file") else None
 
     file_glob = str(rule.get("file_glob") or "")
     repo_filter = [str(r).lower() for r in (rule.get("repos") or [])]
@@ -1125,8 +1126,9 @@ def _dry_run_single_rule(
         if rpath is None or not rpath.is_dir():
             continue
 
+        repo_end = scanned + max_files_per_repo
         for rel_f in _list_repo_files_read_only(rpath):
-            if scanned >= max_files_per_rule:
+            if scanned >= repo_end:
                 break
             if file_glob and not match_file_glob(rel_f, file_glob):
                 continue
@@ -1234,8 +1236,6 @@ def _dry_run_single_rule(
                     res["hit_files"] += 1
                     if len(res["samples"]) < 4:
                         res["samples"].append(f"{rname}:{rel_f}:{lno}: {stripped[:90]}")
-            if scanned >= max_files_per_rule:
-                break
 
     res["files_scanned"] = scanned
     if res["hit_files"] > 15:
@@ -1457,7 +1457,7 @@ def verify_profile_draft(
                     profile_merged=merged,
                     workspace_root=ws,
                     section=sec,
-                    max_files_per_rule=max_dry_run_files,
+                    max_files_per_repo=max_dry_run_files,
                 )
                 dry_run_results.append(res)
                 if res["status"] == "NOISY_WARNING":
@@ -1511,6 +1511,56 @@ def _derive_consumer_map_from_topology(edges: Sequence[Dict[str, Any]]) -> Dict[
     return cmap
 
 
+def _dicts(items: Any) -> List[Dict[str, Any]]:
+    return [x for x in items or [] if isinstance(x, dict)]
+
+
+def _edge_key(edge: Dict[str, Any]) -> Tuple[str, ...]:
+    return tuple(str(edge.get(k) or "").strip().lower() for k in ("from", "to", "kind"))
+
+
+def _refresh_repos(mine: Sequence[Dict[str, Any]], found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The repos of the existing profile plus the new ones; the scan only knows better where a repo is and what is in it."""
+    left = list(found)
+    merged: List[Dict[str, Any]] = []
+    for repo in mine:
+        same: Dict[str, Any] = {}
+        for key in ("name", "github"):
+            value = str(repo.get(key) or "").lower()
+            same = same or next((f for f in left if value and str(f.get(key) or "").lower() == value), {})
+        left = [f for f in left if f is not same]
+        merged.append({**same, **repo, **{k: same[k] for k in ("local_path", "languages") if same.get(k)}})
+    last = max((int(r.get("stack_order") or 0) for r in merged), default=0)
+    return merged + [{**f, "stack_order": last + n} for n, f in enumerate(left, start=1)]
+
+
+def _refresh_edges(mine: Sequence[Dict[str, Any]], found: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    by_key = {_edge_key(e): e for e in found}
+    merged: List[Dict[str, Any]] = []
+    for edge in mine:
+        same = by_key.pop(_edge_key(edge), {})
+        merged.append({**same, **edge, **{k: same[k] for k in ("evidence",) if same.get(k)}})
+    return merged + list(by_key.values())
+
+
+def not_found_again(draft: Dict[str, Any], refreshed: Dict[str, Any]) -> str:
+    """What a refresh kept although the draft does not have it, so that somebody can delete what is really gone."""
+    def edges(profile: Dict[str, Any]) -> List[Dict[str, Any]]:
+        return _dicts((profile.get("topology") or {}).get("edges"))
+
+    def names(repo: Dict[str, Any]) -> Set[str]:
+        return {str(repo.get(k) or "").lower() for k in ("name", "github")} - {""}
+
+    found_repos = {n for r in _dicts(draft.get("repos")) for n in names(r)}
+    found_edges = {_edge_key(e) for e in edges(draft)}
+    gone = {
+        "repo": [str(r.get("name")) for r in _dicts(refreshed.get("repos")) if not names(r) & found_repos],
+        "topology": [f"{e.get('from')} -> {e.get('to')} ({e.get('kind')})" for e in edges(refreshed) if _edge_key(e) not in found_edges],
+    }
+    parts = [f"{label} {', '.join(items)}" for label, items in gone.items() if items]
+    return f"kept, but not found by this scan: {'; '.join(parts)}" if parts else ""
+
+
 def apply_profile_draft(
     draft: Dict[str, Any],
     *,
@@ -1521,10 +1571,9 @@ def apply_profile_draft(
 ) -> Dict[str, Any]:
     """Assemble final clean `review-kit.profile.v1` JSON from a verified draft.
 
-    When `refresh=True` and `existing` is supplied, preserves user-curated `brand`,
-    `trackers`, `custom_probes`, `protected_suppression`, `rule_aliases`, `signals`,
-    and already-approved `custom_rules`, while updating `repos`, `topology`,
-    `stacks_config`, `consumer_map`, and union-merging `ssot`.
+    When `refresh=True` and `existing` is supplied, everything in `existing` is kept and the draft adds to it:
+    new `repos` and `topology` edges (and where they are now), `stacks_config`, `consumer_map`, `ssot`,
+    `coding_conventions` and accepted rules. `brand`, `trackers` and the like are not touched.
     """
     clean = copy.deepcopy(draft)
     proposed = list(clean.pop("proposed_rules", None) or [])
@@ -1551,6 +1600,14 @@ def apply_profile_draft(
             active_ids.add(pid)
     clean["custom_rules"] = active_rules
 
+    mine = existing if refresh and isinstance(existing, dict) else None
+    if mine is not None:
+        if mine.get("repos") and clean.get("repos"):
+            clean["repos"] = _refresh_repos(_dicts(mine["repos"]), _dicts(clean["repos"]))
+        if mine.get("topology") and clean.get("topology"):
+            edges = _refresh_edges(_dicts(mine["topology"].get("edges")), _dicts(clean["topology"].get("edges")))
+            clean["topology"] = {**mine["topology"], **clean["topology"], "edges": edges}
+
     # Normalize stack_order from topology.edges if present
     topo = clean.get("topology") if isinstance(clean.get("topology"), dict) else {}
     edges = [e for e in (topo.get("edges") or []) if isinstance(e, dict)]
@@ -1565,13 +1622,13 @@ def apply_profile_draft(
             if derived_cm:
                 clean["consumer_map"] = derived_cm
 
-    if not (refresh and isinstance(existing, dict)):
+    if mine is None:
         return clean
 
     # Non-destructive --refresh merge
-    out = copy.deepcopy(existing)
+    out = copy.deepcopy(mine)
     out.pop("_meta", None)
-    for k in ("schema", "extends", "id", "workspace_root", "owner"):
+    for k in ("schema", "extends", "id", "workspace_root", "owner", "layers", "generated_patterns_append"):
         if clean.get(k) and not out.get(k):
             out[k] = copy.deepcopy(clean[k])
     if clean.get("workspace_root"):
@@ -1594,19 +1651,13 @@ def apply_profile_draft(
             merged_cm[k] = cur_list
         out["consumer_map"] = merged_cm
     if clean.get("stacks_config"):
-        out["stacks_config"] = pl._deep_merge(
-            copy.deepcopy(out.get("stacks_config") or {}),
-            clean["stacks_config"],
-        )
+        out["stacks_config"] = pl._deep_merge(clean["stacks_config"], out.get("stacks_config") or {})
 
     # Union-merge SSOT so user-curated docs are never dropped
     if isinstance(clean.get("ssot"), dict):
         cur_ssot = copy.deepcopy(out.get("ssot") or {"always": [], "by_language": {}, "local_spec_dirs": []})
-        always = list(cur_ssot.get("always") or [])
-        for d in clean["ssot"].get("always") or []:
-            if d not in always:
-                always.append(d)
-        cur_ssot["always"] = always
+        for key in ("always", "local_spec_dirs"):
+            cur_ssot[key] = list(dict.fromkeys([*(cur_ssot.get(key) or []), *(clean["ssot"].get(key) or [])]))
         by_lang = copy.deepcopy(cur_ssot.get("by_language") or {})
         for lang, dlist in (clean["ssot"].get("by_language") or {}).items():
             cur_l = list(by_lang.get(lang) or [])

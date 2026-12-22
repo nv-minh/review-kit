@@ -215,9 +215,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     else:
         dest = target / ".review-kit" / "profile.json"
 
+    kept = ""
     if args.refresh and dest.is_file():
         existing = json.loads(dest.read_text(encoding="utf-8"))
-        profile = ob.apply_profile_draft(profile, existing=existing, refresh=True)
+        found, profile = profile, ob.apply_profile_draft(profile, existing=existing, refresh=True)
+        kept = ob.not_found_again(found, profile)
 
     out_text = json.dumps(profile, ensure_ascii=False, indent=2) + "\n"
     if args.dry_run:
@@ -234,8 +236,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     print(
         f"profile {'refreshed' if args.refresh else 'created'}: {dest} "
         f"(id={profile['id']}, repos={len(profile['repos'])}, topology_edges={edges_n}, "
-        f"owner={profile['owner'] or 'auto'}, ssot={len(profile['ssot']['always'])})"
+        f"owner={profile.get('owner') or 'auto'}, ssot={len(profile['ssot']['always'])})"
     )
+    if kept:
+        print(f"  {kept}")
     return 0
 
 
