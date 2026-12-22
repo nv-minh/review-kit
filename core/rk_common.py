@@ -194,6 +194,16 @@ def parse_pr_ref(ref: str, default_owner: str = "") -> Tuple[str, str, int]:
     )
 
 
+def pr_owner(pr: Dict[str, Any], default: str = "") -> str:
+    """The owner of a PR record: boards keep only the URL."""
+    if pr.get("owner"):
+        return str(pr["owner"])
+    try:
+        return parse_pr_ref(str(pr.get("url") or ""))[0]
+    except ReviewKitError:
+        return default
+
+
 def pr_url(owner: str, repo: str, number: int) -> str:
     return f"https://github.com/{owner}/{repo}/pull/{number}"
 
@@ -726,7 +736,7 @@ def git_run(repo_dir: Path, *args: str, check: bool = True, timeout: int = 90) -
 
 
 def ensure_bare_cache(cache_dir: Path, owner: str, repo: str) -> Path:
-    bare_dir = cache_dir / f"{repo}.git"
+    bare_dir = cache_dir / owner / f"{repo}.git"
     bare_dir.parent.mkdir(parents=True, exist_ok=True)
     if not bare_dir.is_dir():
         run_cmd(["git", "init", "-q", "--bare", str(bare_dir)], check=True)

@@ -194,7 +194,7 @@ def record_prepare_event(
         "investigate_degraded": bool((inv_data or {}).get("degraded_error")),
         "timings_ms": dict(receipt.get("timings_ms") or {}),
     }
-    rkey = compute_round_key(prs)
+    rkey = compute_round_key(prs, str((slice_data.get("delta_context") or {}).get("prev_review_id") or ""))
     if rkey:
         payload["round_key"] = rkey
     return record_audit_event(

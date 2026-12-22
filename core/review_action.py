@@ -118,14 +118,8 @@ def build_action_plan(
                 continue
             pr_id = pr["id"]
             if pr_id not in draft_reviews_by_pr:
-                owner = default_owner
-                if pr.get("url"):
-                    try:
-                        owner, _, _ = rk.parse_pr_ref(pr["url"], default_owner=default_owner)
-                    except rk.ReviewKitError:
-                        pass
                 draft_reviews_by_pr[pr_id] = {
-                    "owner": owner,
+                    "owner": rk.pr_owner(pr, default_owner),
                     "repo": pr["repo"],
                     "number": int(pr["number"]),
                     "url": pr.get("url", ""),

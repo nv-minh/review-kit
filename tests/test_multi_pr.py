@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+import tempfile
 import unittest
+from pathlib import Path
+from typing import Optional
+from unittest import mock
 
-from core import diff_slicer, findings_verifier as fv, probe_runner, review_action as ra, security_scanner
+from core import delta_tracker, diff_slicer, findings_verifier as fv, probe_runner, review_action as ra, security_scanner
 from security_test_support import RULES
 
 
@@ -31,11 +36,21 @@ def finding(path: str, line: int, **fields) -> dict:
     }
 
 
-def review(entries: list, findings: list, tool_findings: list = ()) -> dict:
+def review(entries: list, findings: list, tool_findings: Optional[list] = (), previous: Optional[dict] = None) -> dict:
+    """The board of these diffs. `tool_findings=None` keeps what the built-in rules find; `previous` is the board of the last round."""
     sliced = diff_slicer.slice_diff_texts(entries, RULES)
-    probes = {**probe_runner.run_probes(sliced, RULES, enable_local_repo_grep=False), "findings": list(tool_findings)}
+    probes = probe_runner.run_probes(sliced, RULES, enable_local_repo_grep=False)
+    if tool_findings is not None:
+        probes["findings"] = list(tool_findings)
     lens = {"schema": "review-kit.lens.v1", "lens": "audit", "findings": findings}
-    return fv.verify_and_assemble(slice_data=sliced, probe_data=probes, rules=RULES, lens_outputs=[lens])
+    with tempfile.TemporaryDirectory() as td:
+        path = Path(td) / "review.json"
+        if previous:
+            path.write_text(json.dumps(previous), encoding="utf-8")
+            sliced["delta_context"] = delta_tracker.build_delta_context(path, sliced["prs"])
+        return fv.verify_and_assemble(
+            slice_data=sliced, probe_data=probes, rules=RULES, lens_outputs=[lens], previous_review_path=path if previous else None
+        )
 
 
 def comment_on_all(board: dict, **fields) -> dict:
@@ -123,6 +138,12 @@ class CommentToPullRequestTests(unittest.TestCase):
             self.assertEqual(comments(plan), {1: [(path, line)] if inline else []}, path)
             self.assertEqual("please check" in plan["draft_reviews"][0]["payload"]["body"], not inline, path)
 
+    def test_a_hand_edit_in_a_generated_file_gets_a_comment_at_its_line(self) -> None:
+        marked = "diff --git a/api/x.pb.go b/api/x.pb.go\n--- a/api/x.pb.go\n+++ b/api/x.pb.go\n@@ -50,1 +50,2 @@\n x\n+// TODO: fixed by hand\n"
+        board = review([(pr(1), marked)], [], tool_findings=None)
+        self.assertEqual([(f["rule_id"], f["line"]) for f in board["findings"]], [("REV-GENERATED-EDIT", 51)])
+        self.assertEqual(comments(comment_on_all(board)), {1: [("api/x.pb.go", 51)]})
+
     def test_a_comment_without_a_pr_says_what_to_do(self) -> None:
         entries = [(pr(1), change("svc/a.py", 10, "y = 1")), (pr(2), change("svc/b.py", 10, "k = 1"))]
         board = review(entries, [])
@@ -131,6 +152,37 @@ class CommentToPullRequestTests(unittest.TestCase):
         self.assertEqual(plan["draft_reviews"], [])
         self.assertIn("`pr_id`", plan["receipt"][0]["detail"])
         self.assertEqual([d["number"] for d in comment_on_all(board, pr_id="app#2")["draft_reviews"]], [2])
+
+
+class SecondRoundTests(unittest.TestCase):
+    """Two PRs of one repository change the same file, and each has an open finding of the same rule there."""
+
+    FIRST = [(pr(1), change("svc/a.py", 10, "y = 1")), (pr(2), change("svc/a.py", 20, "k = 1"))]
+
+    def second_round(self, entries: list, found: list, changed: dict) -> dict:
+        """The PR ids of the open and of the resolved findings. `changed`: PR number -> files with new commits."""
+        first = review(self.FIRST, [finding("svc/a.py", 11), finding("svc/a.py", 21, id="A-02")])
+        self.assertEqual([f["pr_id"] for f in first["findings"]], ["app#1", "app#2"])
+
+        def compare(owner: str, repo: str, old: str, new: str) -> dict:
+            return {"status": "ahead", "commits": [], "files": [{"filename": name} for name in changed.get(int(new[0]), [])]}
+
+        now = [(dict(p, sha=f"{p['number']}b" * 8), diff) for p, diff in entries]
+        with mock.patch.object(delta_tracker, "fetch_pr_compare_delta", side_effect=compare):
+            board = review(now, found, previous=first)
+        self.assertEqual({f["delta_status"] for f in board["findings"]}, {"STILL_OPEN"})
+        return {"open": [f["pr_id"] for f in board["findings"]], "resolved": [f["pr_id"] for f in board["resolved_findings"]]}
+
+    def test_a_finding_that_moved_to_the_line_of_the_other_pr_is_not_taken_for_it(self) -> None:
+        now = [(pr(1), change("svc/a.py", 40, "z = 1")), (pr(2), change("svc/a.py", 10, "k = 1"))]
+        self.assertEqual(self.second_round(now, [finding("svc/a.py", 11)], {1: ["svc/a.py"], 2: ["svc/a.py"]}), {"open": ["app#2"], "resolved": ["app#1"]})
+
+    def test_a_new_commit_in_one_pr_does_not_resolve_the_finding_of_the_other(self) -> None:
+        self.assertEqual(self.second_round(self.FIRST, [], {2: ["svc/a.py"]}), {"open": ["app#1"], "resolved": ["app#2"]})
+
+    def test_a_finding_is_resolved_when_its_pr_no_longer_changes_the_file(self) -> None:
+        now = [(pr(1), change("svc/b.py", 10, "y = 1")), self.FIRST[1]]
+        self.assertEqual(self.second_round(now, [], {}), {"open": ["app#2"], "resolved": ["app#1"]})
 
 
 class ReviewIdTests(unittest.TestCase):

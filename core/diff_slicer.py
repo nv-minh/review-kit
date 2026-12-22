@@ -715,9 +715,11 @@ def slice_entries(
                 pr_gen += loc
                 # Mechanical check for possible hand-edits in generated code
                 suspect_reasons: List[str] = []
+                suspect_line = 0
                 for h in hunks:
                     for a in h["added"]:
                         if HAND_EDIT_SUSPECT_RE.search(a["text"]):
+                            suspect_line = suspect_line or a["line"]
                             suspect_reasons.append(
                                 f"line {a['line']}: suspicious manual marker ({a['text'].strip()[:60]})"
                             )
@@ -739,7 +741,7 @@ def slice_entries(
                 }
                 generated_files.append(gen_rec)
                 if suspect_reasons:
-                    suspect_generated.append(gen_rec)
+                    suspect_generated.append({**gen_rec, "suspect_line": suspect_line or 1})
                 if Path(fname).name.lower() in LOCKFILE_BASENAMES and hunks:
                     sec_lines = [
                         {"line": int(a["line"]), "text": str(a["text"])[:260]}
