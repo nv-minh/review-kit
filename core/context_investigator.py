@@ -1801,7 +1801,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         slice_data = json.loads(sp.read_text(encoding="utf-8"))
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or (slice_data or {}).get("profile_id"),
+        profile=args.profile,
+        recorded_id=(slice_data or {}).get("profile_id"),
         pr_refs=(slice_data or {}).get("prs") or (),
     )
 

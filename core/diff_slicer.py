@@ -380,8 +380,8 @@ def fetch_pr_with_files(
     def _get_comments() -> Any:
         try:
             return rk.gh_api_json(
-                f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=30",
-                "[.[] | {author: (.user.login // \"\"), body: (.body // \"\")}]",
+                f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",
+                rk.COMMENTS_JQ,
             )
         except rk.ReviewKitError:
             return []
@@ -431,16 +431,10 @@ def fetch_pr_with_files(
     )
     pr_meta["foreign_jira_keys"] = foreign_keys
 
-    comments: List[Dict[str, str]] = []
-    if isinstance(raw_comments, list):
-        for c in raw_comments[:15]:
-            if not isinstance(c, dict):
-                continue
-            body = str(c.get("body") or "").strip()
-            if body:
-                comments.append(
-                    {"author": str(c.get("author") or ""), "body": body[:1200]}
-                )
+    comments = [
+        {"author": c["author"], "body": c["body"][:1200]}
+        for c in rk.trusted_comments(raw_comments, str(pr_meta.get("author") or ""))[:15]
+    ]
     pr_meta["comments"] = comments
     for c in comments:
         for k in rk.extract_jira_keys(c["body"]):
@@ -958,6 +952,36 @@ def _validate_git_range(git_range: str) -> None:
         )
 
 
+def _is_text_file(path: Path) -> bool:
+    """Git's own test for content: no NUL byte in the first 8000 bytes."""
+    if path.is_symlink() or not path.is_file():
+        return False
+    with path.open("rb") as fh:
+        return b"\0" not in fh.read(8000)
+
+
+def _restore_hidden_patches(git_root: Path, diff_cmd: Sequence[str], files: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Give text files their patch back when `.gitattributes` (`-diff`, `binary`) made git print none.
+
+    Git reads the attributes from the working tree. When the branch under review is checked out they are its own,
+    so without this a change could hide its code; the new content is then on disk too, which is where we look.
+    """
+    blank = [f["filename"] for f in files if not f["patch"] and f["status"] != "removed"]
+    if not blank:
+        return files
+    attrs = rk.run_cmd(
+        ["git", "-C", str(git_root), "check-attr", "-z", "--stdin", "diff"], input_text="\0".join(blank), check=False, timeout=30
+    )
+    fields = attrs.stdout.split("\0")  # path, attribute, value, path, attribute, value, ...
+    hidden = [path for path, value in zip(fields[0::3], fields[2::3]) if value == "unset" and _is_text_file(git_root / path)]
+    if not hidden:
+        return files
+    options = [a for a in diff_cmd if a != "--"]
+    forced = rk.run_cmd([*options, "--text", "--", *hidden], check=False, timeout=60)
+    restored = {f["filename"]: f for f in split_unified_diff(forced.stdout)}
+    return [restored.get(f["filename"], f) for f in files]
+
+
 def fetch_local_git_diff_entry(
     repo_path: Path,
     *,
@@ -1014,7 +1038,7 @@ def fetch_local_git_diff_entry(
     diff_proc = rk.run_cmd(diff_cmd, check=False, timeout=60)
     if diff_proc.returncode != 0:
         raise rk.ReviewKitError(f"git diff failed ({range_label}): {diff_proc.stderr.strip()}")
-    files = split_unified_diff(diff_proc.stdout)
+    files = _restore_hidden_patches(git_root, diff_cmd, split_unified_diff(diff_proc.stdout))
 
     commit_msgs: List[str] = []
     if git_range:
@@ -1094,7 +1118,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         diff_path = Path(args.local_diff)
         if not diff_path.is_file():
             raise rk.ReviewKitError(f"local diff file not found: {diff_path}")
-        diff_text = diff_path.read_text(encoding="utf-8", errors="replace")
+        diff_text = rk.read_diff_file(diff_path)
         files = split_unified_diff(diff_text)
         pr_meta = {
             "owner": default_owner,

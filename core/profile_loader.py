@@ -266,6 +266,9 @@ UNTRUSTED_ALLOWED_KEYS = frozenset(
     }
 )
 
+# Fields of a `repos[]` / `platform_repos[]` entry that hide files from review or read outside the checkout.
+UNTRUSTED_REPO_FIELDS = ("skip_layers", "skip_l4_prefixes", "local_path")
+
 _WARNED: set = set()
 
 
@@ -282,7 +285,14 @@ def warn_once(message: str) -> None:
 
 def _sanitize_untrusted(raw: Dict[str, Any], source: Path) -> Tuple[Dict[str, Any], List[str]]:
     clean = {k: v for k, v in raw.items() if k in UNTRUSTED_ALLOWED_KEYS}
-    dropped = sorted(k for k in raw if k not in UNTRUSTED_ALLOWED_KEYS)
+    dropped = [k for k in raw if k not in UNTRUSTED_ALLOWED_KEYS]
+    for key in ("repos", "platform_repos"):
+        if not isinstance(clean.get(key), list):
+            continue
+        entries = [r for r in clean[key] if isinstance(r, dict)]
+        dropped += [f"{key}[].{field}" for field in UNTRUSTED_REPO_FIELDS if any(field in r for r in entries)]
+        clean[key] = [{k: v for k, v in r.items() if k not in UNTRUSTED_REPO_FIELDS} for r in entries]
+    dropped.sort()
     warnings: List[str] = []
     if dropped:
         warnings.append(
@@ -428,22 +438,29 @@ def _find_ignored_outer_profile(cwd: Optional[Path] = None) -> Optional[Path]:
     return None
 
 
+def _looks_like_path(value: str) -> bool:
+    return value.startswith(("~", ".")) or value.endswith(".json") or any(s and s in value for s in ("/", os.sep, os.altsep))
+
+
 def _find_profile_by_id(profile_id: str, cwd: Optional[Path]) -> Optional[Tuple[Path, str, bool]]:
-    """Resolve a recorded profile `id` back to a file: (path, resolved_via, untrusted)."""
+    """Resolve a profile `id` to a file: (path, resolved_via, untrusted).
+
+    The operator's own profiles win over an untrusted repo profile that claims the same id.
+    """
     pid = str(profile_id or "").strip()
     if not pid:
         return None
+    found = [(Path(row["path"]), f"{row['scope']}-id", False) for row in list_available_profiles() if row["id"] == pid]
     cwd_prof = _discover_cwd_profile(cwd)
     if cwd_prof is not None:
         try:
-            if str(_load_raw_json(cwd_prof).get("id") or "") == pid:
-                return cwd_prof, "cwd-repo-id", not repo_profile_trusted()
+            claimed = str(_load_raw_json(cwd_prof).get("id") or "")
         except Exception:
-            pass
-    for row in list_available_profiles():
-        if row["id"] == pid:
-            return Path(row["path"]), f"{row['scope']}-id", False
-    return None
+            claimed = ""
+        if claimed == pid:
+            trusted = repo_profile_trusted()
+            found.insert(0 if trusted else len(found), (cwd_prof, "cwd-repo-id", not trusted))
+    return found[0] if found else None
 
 
 def _extract_owner_repo_pairs(pr_refs: Sequence[Any]) -> List[Tuple[str, str]]:
@@ -553,8 +570,12 @@ def resolve_profile(
     rules_path: Optional[Path] = None,
     pr_refs: Sequence[Any] = (),
     cwd: Optional[Path] = None,
+    recorded_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Resolve and load the active Review Kit profile using the 5-level cascade."""
+    """Resolve and load the active Review Kit profile using the 5-level cascade.
+
+    `profile_arg` is the operator's choice; `recorded_id` is the id an earlier stage wrote to its output.
+    """
     # Level 1a: legacy --rules path
     if rules_path is not None:
         rp = Path(rules_path).expanduser()
@@ -564,33 +585,38 @@ def resolve_profile(
         prof["_meta"]["resolved_via"] = "explicit-rules"
         return prof
 
-    # Level 1b: explicit --profile <path|name>
+    # Level 1b: explicit --profile <path|name|id>, else the id an earlier stage recorded
     explicit = str(profile_arg or "").strip()
-    if explicit:
-        ep = Path(explicit).expanduser()
-        if ep.is_dir():
-            ep = ep / "profile.json"
-        if ep.is_file():
-            prof = _load_profile_file(ep)
+    wanted = explicit or str(recorded_id or "").strip()
+    if wanted:
+        is_path = _looks_like_path(wanted)
+        local = Path(wanted).expanduser()
+        if local.is_dir():
+            local = local / "profile.json"
+        # The current directory is usually the checkout under review, where a pull request could plant a folder
+        # called `default` and have its probes executed. So a bare name is never looked up there, and a recorded id
+        # (which that checkout may have chosen) is never opened as a path at all.
+        if explicit and is_path and local.is_file():
+            prof = _load_profile_file(local)
             prof["_meta"]["resolved_via"] = "explicit-path"
             return prof
-        named = _find_named_profile(explicit)
+        named = _find_named_profile(wanted) if explicit or not is_path else None
         if named is not None:
             prof = _load_profile_file(named)
             prof["_meta"]["resolved_via"] = "explicit-name"
             return prof
-        # A `profile_id` recorded in a prior stage output (slice.json, receipt) is not a file name:
-        # resolve it back to the profile it came from (repo profile under the same trust rules).
-        by_id = _find_profile_by_id(explicit, cwd)
+        by_id = _find_profile_by_id(wanted, cwd)
         if by_id is not None:
             id_path, via, id_untrusted = by_id
             prof = _load_profile_file(id_path, untrusted=id_untrusted)
             prof["_meta"]["resolved_via"] = via
             _announce_untrusted(prof)
             return prof
+        hint = "If it is a repo profile (<repo>/.review-kit/profile.json), run from inside that repo or pass --profile <path>"
+        if explicit and local.is_file():
+            hint = f"To load the local folder, pass it as a path: --profile ./{explicit}"
         raise FileNotFoundError(
-            f"profile {explicit!r} not found (checked path, profile id, {get_user_profiles_dir()}, and {BUILTIN_PROFILES_DIR}). "
-            "If it is a repo profile (<repo>/.review-kit/profile.json), run from inside that repo or pass --profile <path>"
+            f"profile {wanted!r} not found (checked profile names and ids in {get_user_profiles_dir()} and {BUILTIN_PROFILES_DIR}). {hint}"
         )
 
     # Level 2: $REVIEW_KIT_PROFILE
@@ -600,9 +626,11 @@ def resolve_profile(
         prof["_meta"]["resolved_via"] = "env"
         return prof
 
-    # Level 3: <git-root>/.review-kit/profile.json
+    # Level 3: <git-root>/.review-kit/profile.json, unless it is untrusted and the operator has a profile for this repo
+    pairs = _extract_owner_repo_pairs(pr_refs)
+    matched = _match_profile_by_repos(pairs)
     cwd_prof = _discover_cwd_profile(cwd)
-    if cwd_prof is not None:
+    if cwd_prof is not None and (matched is None or repo_profile_trusted()):
         prof = _load_profile_file(cwd_prof, untrusted=not repo_profile_trusted())
         prof["_meta"]["resolved_via"] = "cwd-repo"
         _announce_untrusted(prof)
@@ -618,11 +646,15 @@ def resolve_profile(
         warn_once(outer_warning)
 
     # Level 4: Auto-match by PR owner/repo
-    pairs = _extract_owner_repo_pairs(pr_refs)
-    matched = _match_profile_by_repos(pairs)
     if matched is not None:
         prof = _load_profile_file(matched)
         prof["_meta"]["resolved_via"] = "auto-pr-match"
+        if cwd_prof is not None:
+            prof["_meta"]["warnings"].append(
+                f"ignored the untrusted repo profile {cwd_prof} because {matched} covers this repository; "
+                f"set {TRUST_ENV}=1 to use the repo profile instead"
+            )
+            _announce_untrusted(prof)
         if outer_warning:
             prof["_meta"]["warnings"].append(outer_warning)
         return prof

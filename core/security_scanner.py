@@ -881,7 +881,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     slice_data = json.loads(spath.read_text(encoding="utf-8"))
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or slice_data.get("profile_id"),
+        profile=args.profile,
+        recorded_id=slice_data.get("profile_id"),
         pr_refs=slice_data.get("prs") or (),
     )
     res = run_security_scan(

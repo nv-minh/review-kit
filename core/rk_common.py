@@ -26,6 +26,8 @@ except ImportError:
     fcntl = None  # Windows fallback
 
 from core import profile_loader as pl
+from core import regex_guard
+from core import secret_patterns
 
 KIT_ROOT = pl.KIT_ROOT
 DEFAULT_RULES_PATH = pl.BUILTIN_PROFILES_DIR / "default" / "profile.json"
@@ -110,11 +112,16 @@ def load_rules(
     profile: Optional[str] = None,
     pr_refs: Sequence[Any] = (),
     cwd: Optional[Path] = None,
+    recorded_id: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Load the active Review Kit profile (supports `--profile`, `--rules`, env, cwd, PR auto-match, default)."""
+    """Load the active Review Kit profile (supports `--profile`, `--rules`, env, cwd, PR auto-match, default).
+
+    `recorded_id` is the `profile_id` found in an earlier stage's output; `profile` (the operator's choice) wins.
+    """
     try:
         prof = pl.resolve_profile(
             profile_arg=profile,
+            recorded_id=recorded_id,
             rules_path=path,
             pr_refs=pr_refs,
             cwd=cwd,
@@ -216,6 +223,27 @@ def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] =
     return seen
 
 
+# GitHub's `author_association` values that mean "has access to this repository".
+TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_association // \"\"), body: (.body // \"\")}]"
+
+
+def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
+    """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`.
+
+    Whatever a comment links to becomes the spec, and on a public repository anyone can comment.
+    So only people with access to the repository count, plus whoever wrote the PR or issue itself.
+    """
+    out: List[Dict[str, str]] = []
+    for c in raw if isinstance(raw, list) else []:
+        if not isinstance(c, dict):
+            continue
+        author, body = str(c.get("author") or ""), str(c.get("body") or "").strip()
+        if body and (c.get("association") in TRUSTED_ASSOCIATIONS or (author and author == thread_author)):
+            out.append({"author": author, "body": body})
+    return out
+
+
 def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     """Extract screen IDs using profile `signals.screen_id_patterns` (or generic defaults)."""
     patterns = list(((profile or {}).get("signals") or {}).get("screen_id_patterns") or [])
@@ -298,12 +326,9 @@ def run_cmd(
     check: bool = True,
 ) -> subprocess.CompletedProcess:
     try:
-        proc = subprocess.run(
+        raw = subprocess.run(
             list(argv),
-            input=input_text,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
+            input=None if input_text is None else input_text.encode("utf-8"),
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -314,6 +339,11 @@ def run_cmd(
         raise ReviewKitError(
             f"command timed out after {timeout}s: {' '.join(argv[:4])}"
         ) from exc
+    # Decoded here, not by subprocess: text mode turns a lone "\r" into a line break, which lets a changed file
+    # forge diff headers and move its own code into another file.
+    proc = subprocess.CompletedProcess(
+        raw.args, raw.returncode, raw.stdout.decode("utf-8", "replace"), raw.stderr.decode("utf-8", "replace")
+    )
 
     if check and proc.returncode != 0:
         stderr = (proc.stderr or proc.stdout or "").strip()
@@ -542,7 +572,7 @@ def gh_pr_diff_full(owner: str, repo: str, number: int, timeout: int = 120) -> s
             timeout=timeout,
             check=True,
         )
-        for raw_line in proc.stdout.splitlines():
+        for raw_line in proc.stdout.split("\n"):
             stripped = raw_line.strip()
             if stripped.startswith("diff:"):
                 val = stripped[len("diff:") :].strip()
@@ -604,7 +634,10 @@ def twg_run_json(
 
 
 def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) -> str:
-    """Extract a unified-diff snippet around `target_line` with exact `@@ -old +new @@` header."""
+    """Extract a unified-diff snippet around `target_line` with exact `@@ -old +new @@` header.
+
+    Credentials in the excerpt are masked and overlong lines are cut, whichever rule asked for it.
+    """
     raw = hunk.get("raw_lines", [])
     if not raw:
         return ""
@@ -635,7 +668,9 @@ def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) 
     s_old, s_new, _ = coords[lo]
     ctx = hunk.get("context", "")
     header = f"@@ -{s_old} +{s_new} @@" + (f" {ctx}" if ctx else "")
-    return "\n".join([header] + [c[2] for c in coords[lo:hi]])
+    # Mask before the final cut, so a token at the cut is recognised whole instead of being shown in half.
+    body = "\n".join(regex_guard.clip_line(c[2], 2 * regex_guard.MAX_LINE_LEN) for c in coords[lo:hi])
+    return "\n".join([header] + [regex_guard.clip_line(ln) for ln in secret_patterns.redact(body).split("\n")])
 
 
 def git_run(repo_dir: Path, *args: str, check: bool = True, timeout: int = 90) -> subprocess.CompletedProcess:
@@ -657,6 +692,11 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 @functools.lru_cache(maxsize=512)
 def _compile_regex(pattern: str) -> re.Pattern:
     return re.compile(pattern)
+
+
+def read_diff_file(path: Path) -> str:
+    """Read a diff without newline translation, for the same reason `run_cmd` decodes its own output."""
+    return path.read_bytes().decode("utf-8", "replace")
 
 
 def split_diff_lines(text: str) -> List[str]:

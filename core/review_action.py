@@ -792,7 +792,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     dec_data = json.loads(dec_path.read_text(encoding="utf-8"))
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or review_data.get("profile_id"),
+        profile=args.profile,
+        recorded_id=review_data.get("profile_id"),
         pr_refs=review_data.get("prs") or (),
     )
 

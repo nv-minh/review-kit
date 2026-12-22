@@ -251,7 +251,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
-        profile=args.profile or payload.get("profile_id"),
+        profile=args.profile,
+        recorded_id=payload.get("profile_id"),
         pr_refs=payload.get("prs") or (),
     )
 
