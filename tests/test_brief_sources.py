@@ -45,7 +45,7 @@ LINE, FILE, PART, LIMIT = ("a = 1",), ("Không có finding trong file này",), (
 RIGHT = {
     **dict.fromkeys(("svc/a.py:11", "./svc/a.py:11", "/svc/a.py:11", "b/svc/a.py:11", "a.py:11", "svc/a.py#L11", "svc/a.py:L11", "svc/a.py\uff1a11", "svc/a.py:11.", "(svc/a.py:11)", "[svc/a.py:11]", '"svc/a.py:11"', "`svc/a.py:11`"), LINE),
     **dict.fromkeys(("svc/a.py:11-12", "svc/a.py:11,12", "svc/a.py:11, 12 (create)", "svc/a.py:11 (create, update)", "svc/a.py:11:5", "diff: svc/a.py:11"), LINE),
-    **dict.fromkeys(("api/svc/a.py:11", "api:svc/a.py:11", "api:a.py:11", "api#1:svc/a.py:11", "acme/api#1:svc/a.py:11", "/home/dev/api/svc/a.py:11", "https://github.com/acme/api/blob/main/svc/a.py#L11"), LINE),
+    **dict.fromkeys(("api/svc/a.py:11", "api:svc/a.py:11", "api:a.py:11", "api#1:svc/a.py:11", "acme/api#1:svc/a.py:11", "/srv/api/svc/a.py:11", "https://github.com/acme/api/blob/main/svc/a.py#L11"), LINE),
     **dict.fromkeys(("svc/a.py", "diff: svc/a.py", "api#1:svc/a.py", "svc/a.py (create)"), FILE),
     **dict.fromkeys(("svc/mail.py:-21", "mail.py:-21-22", "svc/mail.py:-21,-22", "svc/mail.py#L-21"), ("send(mail)",)),
     **dict.fromkeys(("svc/gone.py:2", "svc/gone.py:-2"), ("y = 2",)),
