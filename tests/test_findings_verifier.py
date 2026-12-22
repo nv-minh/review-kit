@@ -219,6 +219,44 @@ class JudgeVerdictTests(unittest.TestCase):
         self.assertEqual(len(board["findings"]), 2)
 
 
+    def judged(self, verdict, **finding_fields):
+        """The finding after the judge's verdict on it."""
+        verdicts = judge({"finding_id": "A-01", "decision": "KEEP", **verdict})
+        return verify(self.s, self.p, lens_outputs=[lens(finding(**finding_fields))], judge_data=verdicts)
+
+    def test_the_judge_can_lower_severity_and_evidence_but_not_raise_them(self):
+        fields = {"severity": "HIGH", "evidence_tier": "T3"}
+        for verdict, expected in (
+            ({"new_severity": "CRITICAL", "new_evidence_tier": "T5"}, ("HIGH", "T3")),
+            ({"new_severity": "MEDIUM", "new_evidence_tier": "T1"}, ("MEDIUM", "T1")),
+            ({"new_severity": "urgent", "new_evidence_tier": "T9"}, ("HIGH", "T3")),
+        ):
+            got = by_id(self.judged(verdict, **fields), "A-01")
+            self.assertEqual((got["severity"], got["evidence_tier"]), expected)
+
+    def test_a_finding_that_the_judge_doubts_is_dropped(self):
+        for confidence, kept in ((30, False), (49.9, False), (50, True), ("unsure", True)):
+            board = self.judged({"confidence": confidence, "challenge_note": "weak"})
+            self.assertEqual(bool(by_id(board, "A-01")), kept, confidence)
+            self.assertEqual([s["drop_reason"] for s in board["suppressed_findings"]], [] if kept else ["low_confidence"])
+
+    def test_the_judge_sets_the_verification_status(self):
+        got = by_id(self.judged({"verification_status": "PROVEN", "challenge_note": "reproduced"}), "A-01")
+        self.assertEqual((got["verification_status"], got["challenge_note"]), ("PROVEN", "reproduced"))
+
+    def test_the_judge_can_only_ask_for_a_human_check_of_a_protected_finding(self):
+        fields = {"severity": "BLOCKER", "confidence": 90, "evidence_tier": "T5"}
+        for verdict, status, confidence in (
+            ({"verification_status": "LIKELY"}, "LIKELY", 90),
+            ({"verification_status": "DROPPED"}, "NEEDS_HUMAN_CHECK", 90),
+            ({"decision": "DOWNGRADE", "new_severity": "LOW"}, "NEEDS_HUMAN_CHECK", 90),
+            ({"confidence": 10}, "PROVEN", 50),
+            ({"confidence": 99}, "PROVEN", 90),
+        ):
+            got = by_id(self.judged(verdict, **fields), "A-01")
+            self.assertEqual((got["severity"], got["verification_status"], got["confidence"]), ("BLOCKER", status, confidence), verdict)
+
+
 class JudgeLensNameTests(unittest.TestCase):
     """The judge names a lens after its skill (`rk-audit`), the lens calls itself `audit`."""
 
@@ -323,6 +361,11 @@ class LineGroundingTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[lens(f)])
         self.assertEqual(by_id(board, "A-01")["verification_status"], "PROVEN")
 
+    def test_a_line_just_beside_the_change_is_corrected(self):
+        for line, expected in ((38, 40), (51, 48), (42, 42)):
+            got = by_id(verify(self.s, self.p, lens_outputs=[lens(finding(line=line))]), "A-01")
+            self.assertEqual((got["line"], got["severity"]), (expected, "HIGH"))
+
     def test_fabricated_snippet_is_replaced_and_flagged(self):
         fake = "@@ -40 +40 @@\n+    os.system(request.args['cmd'])"
         f = finding(snippet=fake)
@@ -399,7 +442,60 @@ class GeneratedFileTests(unittest.TestCase):
         self.assertEqual(board["suppressed_findings"][0]["drop_reason"], "generated_or_linter")
 
 
+    def test_formatting_remarks_are_left_to_the_linter(self):
+        s, p = make_slice()
+        for fields, kept in (
+            ({"title": "Trailing space"}, False),
+            ({"why": "run gofmt"}, False),
+            ({"title": "Trailing space", "severity": "HIGH"}, True),
+            ({"title": "Trailing space", "rule_id": "QUAL-X"}, True),
+            ({"title": "Unclear name"}, True),
+        ):
+            f = finding(**{"category": "QUALITY", "severity": "MEDIUM", **fields})
+            self.assertEqual(bool(verify(s, p, lens_outputs=[lens(f)])["findings"]), kept, fields)
+
+
 class DedupTraceTests(unittest.TestCase):
+    def merged(self, *findings, **data):
+        s, p = make_slice()
+        return verify(s, p, lens_outputs=[lens(*findings)] if findings else [], **data)["findings"]
+
+    def test_the_worse_finding_wins_and_keeps_the_requirements_of_both(self):
+        low = finding(id="A-01", rule_id="R", severity="MEDIUM", req_ids=["REQ-1", "REQ-2"], title="a")
+        high = finding(id="A-02", rule_id="R", severity="HIGH", req_ids=["REQ-2", "REQ-3"], title="b", line=43)
+        for pair in ((low, high), (high, low)):
+            only, = self.merged(*pair)
+            self.assertEqual((only["id"], sorted(only["req_ids"])), ("A-02", ["REQ-1", "REQ-2", "REQ-3"]))
+            self.assertEqual([m["id"] for m in only["merged_from"]], ["A-01"])
+
+    def test_findings_more_than_five_lines_apart_stay_apart(self):
+        pair = [finding(id="A-01", rule_id="R", line=40, title="a"), finding(id="A-02", rule_id="R", line=46, title="b")]
+        self.assertEqual(len(self.merged(*pair)), 2)
+        pair[1]["line"] = 45
+        self.assertEqual(len(self.merged(*pair)), 1)
+
+    def test_business_findings_about_different_requirements_stay_apart(self):
+        def biz(fid, title, *reqs):
+            return finding(id=fid, rule_id="BIZ", category="BIZ", title=title, req_ids=list(reqs))
+
+        for first, second, count in (
+            (biz("B-1", "Limit is missing", "REQ-1"), biz("B-2", "Limit is missing", "REQ-2"), 2),
+            (biz("B-1", "Limit is missing", "REQ-1"), biz("B-2", "Limit not applied", "REQ-1"), 1),
+            (biz("B-1", "Limit is missing"), biz("B-2", "Wrong currency"), 2),
+            (biz("B-1", "Limit is missing"), biz("B-2", "Limit is missing"), 1),
+        ):
+            self.assertEqual(len(self.merged(first, second)), count, (first["title"], second["title"]))
+
+    def test_two_scanners_that_see_the_same_weakness_confirm_each_other(self):
+        def hit(fid, scanner, **kw):
+            return finding(id=fid, category="SECURITY", rule_id=f"RULE-{scanner}", scanner=scanner, cwe="CWE-89", severity="HIGH", **kw)
+
+        scan = {"findings": [hit("S-1", "semgrep", confidence=80), hit("S-2", "builtin", confidence=70, exploit_scenario="x")]}
+        only, = self.merged(security_data=scan)
+        self.assertEqual((only["id"], only["confidence"], only["corroborated_by"], only["exploit_scenario"]), ("S-1", 95, ["semgrep", "builtin"], "x"))
+        scan["findings"][1]["cwe"] = "CWE-79"
+        self.assertEqual(len(self.merged(security_data=scan)), 2)
+
     def test_dedup_loser_is_recorded_on_winner(self):
         s, p = make_slice()
         sec = {
@@ -431,6 +527,11 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         g = finding(id="A-02", line=None, title="Other issue", rule_id="LLM-B")
         board = verify(self.s, self.p, lens_outputs=[lens(f, g)])
         self.assertEqual(len(board["findings"]) + len(board["suppressed_findings"]), 2)
+
+    def test_unknown_values_become_the_defaults(self):
+        f = finding(severity="urgent", evidence_tier="T9", confidence="high", rule_id=" ")
+        got = by_id(verify(self.s, self.p, lens_outputs=[lens(f)]), "A-01")
+        self.assertEqual([got[k] for k in ("severity", "evidence_tier", "confidence", "rule_id")], ["MEDIUM", "T3", 75, "LLM-AUDIT"])
 
     def test_null_req_ids_does_not_crash(self):
         board = verify(self.s, self.p, lens_outputs=[lens(finding(req_ids=None))])
@@ -473,6 +574,94 @@ class TourPatchTests(unittest.TestCase):
         self.assertEqual(board["reading_tour"][0]["title"], "From brief")
         board = verify(self.s, self.p, brief_data={"reading_tour_patches": [{"id": stop["id"], "title": "Legacy"}]})
         self.assertEqual(board["reading_tour"][0]["title"], "Legacy")
+
+
+    def test_a_patch_of_a_lens_wins_over_one_of_the_brief(self):
+        stop = self.s["reading_tour"][0]["id"]
+        lens_result = lens(reading_tour_patches=[{"stop_id": stop, "title": "Lens"}, {"title": "for no stop"}, "x"])
+        board = verify(self.s, self.p, lens_outputs=[lens_result], brief_data={"reading_tour_patches": [{"stop_id": stop, "title": "Brief"}]})
+        self.assertEqual(board["reading_tour"][0]["title"], "Lens")
+
+    def test_a_stop_names_its_findings(self):
+        board = verify(self.s, self.p, lens_outputs=[lens(finding())])
+        stop = board["reading_tour"][0]
+        self.assertEqual((stop["finding_ids"], stop["highest_severity"]), (["A-01"], "HIGH"))
+        self.assertIn("[HIGH · CORRECTNESS] Integer overflow in total (export.py:42)", stop["focus_checks"])
+
+
+class LensResultTests(unittest.TestCase):
+    """What lenses and the brief report besides findings."""
+
+    def setUp(self):
+        self.s, self.p = make_slice()
+
+    def test_the_results_of_all_lenses_are_collected(self):
+        row = {"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}
+        first = lens(spec_coverage=[row], human_must_check=["check A"], blast_radius_patches={"safety_facts": ["no other caller"]}, variant_matrix=[{"field": "f"}])
+        second = lens(name="rk-biz", spec_coverage=[{**row, "req_id": "REQ-2"}], human_must_check=["check A", "check B"], blast_radius_patches="x", business_truth_table=[{"case": "c"}])
+        board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
+        self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
+        self.assertEqual(board["blast_radius"]["safety_facts"], ["no other caller"])
+        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"field": "f"}], [{"case": "c"}]))
+        self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_without_the_business_lens_requirements_and_fields_are_unverified(self):
+        spec = {
+            "sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}],
+            "requirements": [{"id": "REQ-1", "title": "Limit", "statement": "Reject more than 500", "category": "functional", "source_ref": "x"}],
+            "field_mappings": [{"screen_item": "Total", "db_table": "orders", "db_column": "total", "required": required} for required in (True, False, None)],
+        }
+        board = verify(self.s, self.p, spec_data=spec)
+        self.assertEqual([(r["requirement"], r["status"]) for r in board["spec_coverage"]], [("Limit — Reject more than 500", "UNVERIFIABLE")])
+        self.assertEqual([(m["db_target"], m["required_spec"], m["status"]) for m in board["field_mapping_checks"]],
+                         [("orders.total", spec_word, "UNVERIFIABLE") for spec_word in ("MUST", "OPTIONAL", "—")])
+
+    def test_only_a_few_low_findings_are_shown(self):
+        lows = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"t{n}") for n in range(8)]
+        board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
+        self.assertEqual([f["severity"] for f in board["findings"]], ["MEDIUM"] + ["LOW"] * RULES["low_cap"])
+        self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (8 - RULES["low_cap"], 8))
+
+    def test_findings_get_their_own_ids(self):
+        pair = [finding(id="A-01", rule_id="R1", title="a"), finding(id="A-01", rule_id="R2", title="b"), finding(id="", rule_id="R3", title="c")]
+        self.assertEqual(sorted(f["id"] for f in verify(self.s, self.p, lens_outputs=[lens(*pair)])["findings"]), ["A-01", "F-01", "F-02"])
+
+
+class VerdictTests(unittest.TestCase):
+    def verdict(self, *severities, lang="en", loc=3, unchecked=(), lenses=True, category="CORRECTNESS"):
+        s, p = make_slice()
+        s["stats"]["prod_loc"] = loc
+        found = [finding(id=f"A-{n}", severity=sev, rule_id=f"R{n}", title=f"t{n}", category=category) for n, sev in enumerate(severities)]
+        rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+        return fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, security_data={"findings": [], "unchecked": list(unchecked)},
+                                      lens_outputs=[lens(*found)] if lenses else [])["verdict"]
+
+    def test_the_verdict_follows_the_worst_findings(self):
+        for severities, status, highest, words in (
+            (["BLOCKER", "HIGH"], "DO_NOT_MERGE", "BLOCKER", ("1 BLOCKER", "1 BLOCKER")),
+            (["CRITICAL"], "NEEDS_CHANGES", "CRITICAL", ("1 CRITICAL", "1 CRITICAL")),
+            (["HIGH", "HIGH"], "NEEDS_CHANGES", "HIGH", ("2 HIGH", "2 HIGH")),
+            (["HIGH", "MEDIUM"], "APPROVE_WITH_NOTES", "HIGH", ("1 HIGH, 1 MEDIUM", "1 HIGH, 1 MEDIUM")),
+            (["LOW"], "LOOKS_GOOD", "LOW", ("ready to approve", "sẵn sàng duyệt")),
+            ([], "LOOKS_GOOD", "CLEAN", ("ready to approve", "sẵn sàng duyệt")),
+        ):
+            for lang, text in zip(("en", "vi"), words):
+                got = self.verdict(*severities, lang=lang)
+                self.assertEqual((got["status"], got["highest_severity"]), (status, highest))
+                self.assertIn(text, got["headline"])
+
+    def test_nothing_found_is_not_a_clean_result_when_something_was_not_checked(self):
+        for lang, text in (("en", "not everything was checked — 3 files"), ("vi", "chưa kiểm tra hết — 3 files")):
+            got = self.verdict(lang=lang, unchecked=["3 files"])
+            self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
+            self.assertIn(text, got["headline"])
+
+    def test_a_large_change_needs_more_than_the_static_checks(self):
+        self.assertEqual(self.verdict(loc=300, lenses=False)["status"], "APPROVE_WITH_NOTES")
+        self.assertEqual(self.verdict(loc=300)["status"], "LOOKS_GOOD")
+
+    def test_a_critical_business_finding_needs_changes(self):
+        self.assertEqual(self.verdict("CRITICAL", category="BIZ")["status"], "NEEDS_CHANGES")
 
 
 class ScorecardTests(unittest.TestCase):
@@ -540,6 +729,32 @@ class DismissalTests(unittest.TestCase):
             path = self._dismissed(Path(td), rec, rec)
             board = verify(s, p, lens_outputs=[lens(finding(severity="MEDIUM"))], dismissed_path=path)
         self.assertEqual(board["findings"], [])
+
+
+    def test_patterns_that_the_team_wrote_down_are_suppressed(self):
+        s, p = make_slice()
+        text = "# Patterns\n### Overflow\n- confidence: strong\n- example signal: OVERFLOW in total\n- repository: {}\n### Weak one\n- confidence: weak\n- example signal: other\n"
+        with tempfile.TemporaryDirectory() as td:
+            path = Path(td) / "review-bot-patterns.md"
+            for repo, fields, kept in (("svc", {}, 0), ("all", {}, 0), ("other", {}, 1), ("all", {"severity": "BLOCKER"}, 1), ("all", {"title": "other"}, 1)):
+                path.write_text(text.format(repo), encoding="utf-8")
+                board = verify(s, p, lens_outputs=[lens(finding(**fields))], bot_patterns_path=path)
+                self.assertEqual(len(board["findings"]), kept, (repo, fields))
+
+    def test_the_health_of_a_rule_is_shown_and_can_lower_the_severity(self):
+        s, p = make_slice()
+        with tempfile.TemporaryDirectory() as td:
+            dismissed = self._dismissed(Path(td))
+            metrics = {"by_rule": {"llm-audit": {"health_status": "noisy", "dismiss_rate": 0.8, "decided": 10}}}
+            (Path(td) / "metrics.json").write_text(json.dumps(metrics), encoding="utf-8")
+            for downgrade, severity in ((False, "HIGH"), (True, "LOW")):
+                rules = {**RULES, "quality_thresholds": {**RULES["quality_thresholds"], "auto_downgrade_noisy_rules": downgrade}}
+                board = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, lens_outputs=[lens(finding())], dismissed_path=dismissed)
+                got = by_id(board, "A-01")
+                self.assertEqual(got["rule_health"], {"status": "noisy", "dismiss_rate": 0.8, "decided": 10})
+                self.assertEqual((got["severity"], "80% dismiss" in got.get("challenge_note", "")), (severity, downgrade))
+            (Path(td) / "metrics.json").write_text("{", encoding="utf-8")
+            self.assertNotIn("rule_health", by_id(verify(s, p, lens_outputs=[lens(finding())], dismissed_path=dismissed), "A-01"))
 
 
 class FingerprintTests(unittest.TestCase):
