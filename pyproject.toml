@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "review-kit"
-version = "3.4.1"
+version = "3.5.0"
 description = "Portable multi-project Code Review, Layered Hybrid Security, Peer-PR Onboarding, Business-Accuracy Verification & Monthly Audit Ecosystem"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -31,6 +31,8 @@ classifiers = [
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = []
@@ -81,3 +83,25 @@ include = ["core*", "packs*"]
 "share/review-kit/skills/rk-sec" = ["skills/rk-sec/SKILL.md"]
 "share/review-kit/skills/rk-judge" = ["skills/rk-judge/SKILL.md"]
 "share/review-kit/skills/rk-cockpit" = ["skills/rk-cockpit/SKILL.md"]
+
+# Checks for contributors: pip install -r requirements-dev.txt
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "PLE"]
+ignore = ["B904"]  # the `__main__` blocks print the error and exit
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]  # the tests put the repository on the path before they import it
+
+[tool.mypy]
+files = ["core", "packs", "install.py"]
+python_version = "3.10"  # the oldest version that mypy checks; the tests also run on 3.9
+
+[tool.coverage.run]
+branch = true
+source = ["core", "packs"]
+
+[tool.coverage.report]
+fail_under = 79  # raise it when new tests push the total up

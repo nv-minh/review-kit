@@ -8,7 +8,7 @@ Every `rk` command resolves the active profile in this exact order:
 
 1. **Explicit CLI flag:** `--profile <name|path>` (or legacy `--rules <path>`). A bare name or profile `id` is looked up among your profiles, the built-in ones and this repository's own, never as a folder in the current directory; write a local path as `./folder`
 2. **Environment variable:** `$REVIEW_KIT_PROFILE`
-3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never above the git root). It is untrusted by default: only declarative fields apply and `custom_probes` never run. Opt in with `--trust-repo-profile` or `REVIEW_KIT_TRUST_REPO_PROFILE=1` (see `SECURITY.md`). While it is untrusted, one of your own profiles that matches the PR (step 4) goes first
+3. **In-repo shared profile:** Nearest `<git-root>/.review-kit/profile.json` walking up from `cwd` (never above the git root). It is untrusted by default: only declarative fields apply and `custom_probes` never run. A pull request that changes it gets the finding `SEC-REVIEW-CONFIG`. Opt in with `--trust-repo-profile` or `REVIEW_KIT_TRUST_REPO_PROFILE=1` (see `SECURITY.md`). While it is untrusted, one of your own profiles that matches the PR (step 4) goes first
 4. **Automatic PR `owner/repo` match:** Scans `~/.config/review-kit/profiles/*/profile.json` and built-in `profiles/*/profile.json` for a profile whose `repos[].github` matches the target PR URL
 5. **Zero-Config Default Fallback:** Built-in `profiles/default/profile.json` (auto-infers `owner` from PR URL, activates stack packs by touched file extensions, enables GitHub Issues + Figma, and auto-discovers `REVIEW.md` / `AGENTS.md` / `CLAUDE.md` in local clones)
 
@@ -119,7 +119,11 @@ When extending `"default"`, you can augment lists without copying the entire def
 
 ## 4. Zero-Code Declarative Rules (`custom_rules[]`) — 4 Modes
 
-Add project conventions directly in JSON without writing any Python (all regexes are protected by a built-in ReDoS safety guard):
+Add project conventions directly in JSON without writing any Python.
+A rule whose regex contains a loop that can match one text in several ways, such as `(\w+)+` or `(\w|\w\w)+`, is refused, because it could keep Review Kit busy forever (ReDoS).
+
+`severity` is `BLOCKER`, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`.
+`confidence` is a number from 0 to 100 (90 when it is missing), and findings below 50 are not shown.
 
 - **`mode: "forbid"`** *(default)* — flag added lines matching `pattern` (supports `exclude_pattern`, `allow_capture_tokens`, `require_absence_in_file`).
 - **`mode: "require_in_file"`** — enforce positive house invariants: when an added line matches `trigger_pattern` (e.g., new mutating handler), verify `must_contain_pattern` exists in the changed hunks or file on disk (e.g., `authz.Check(`).
@@ -200,5 +204,7 @@ Any built-in or stack rule can be selectively turned off at the profile level or
 ## 8. Structural Python Probes (`custom_probes[]`)
 
 For cross-file or multi-line structural invariants (like tenant authorization checks, SQL-vs-stub parity, or cross-repo Helm chart verification), place a `probes.py` next to `profile.json` and list `"custom_probes": ["probes.py"]`.
+
+When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).

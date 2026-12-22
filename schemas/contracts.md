@@ -25,3 +25,39 @@ for full backward compatibility.
 | `review-kit.rule-metrics.v1` | `mint-rule-metrics.v1` | `rk action` | Idempotent per-rule dismiss-rate health telemetry (Tricorder pattern) |
 | `review-kit.audit-event.v1` | *(new in v3.3)* | `rk prepare`, `verify`, `action`, `audit note` | Privacy-safe append-only monthly ledger event (`audit/events-YYYY-MM.jsonl`) |
 | `review-kit.audit-report.v1` | *(new in v3.3)* | `rk audit summary` | Monthly retrospective KPIs, MoM deltas, rule precision leaderboard, hotspots & action plan |
+
+## A complete lens file
+
+`rk verify --lens` refuses a file with an empty `id`, `severity`, `pass_name`, `evidence_tier`, `repo`, `file`, `title`, `why` or `action`.
+The other fields of a finding are optional.
+`repo`, `file` and `line` name the place as the slice does; `line` is a line of the new file inside the diff.
+
+```json
+{
+  "schema": "review-kit.lens.v1",
+  "lens": "audit",
+  "findings": [
+    {
+      "id": "A-01",
+      "severity": "HIGH",
+      "category": "CORRECTNESS",
+      "pass_name": "Correctness",
+      "rule_id": "AUDIT-REFUND-LIMIT",
+      "evidence_tier": "T3",
+      "confidence": 85,
+      "repo": "orders",
+      "file": "internal/order/refund.go",
+      "line": 4,
+      "title": "A refund can be higher than the order",
+      "why": "`amount` comes from the request and is passed on without a comparison with `o.Total`.",
+      "action": "Refuse an amount above `o.Total` before the call of `pay.Refund`.",
+      "comment_kind": "blocking",
+      "draft_comment": "Could we compare `amount` with `o.Total` here? At the moment a refund can be higher than the order."
+    }
+  ]
+}
+```
+
+- `severity` is `BLOCKER`, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`; `category` is `BIZ`, `CORRECTNESS`, `SECURITY`, `IMPACT`, `QUALITY` or `TEST`.
+- `evidence_tier` goes from `T1` (only claimed) to `T5` (a test or command that ran shows it). `T3` means that the code in the diff shows it, and `T4` that a rule found it.
+- `confidence` is a number from 0 to 100, and `comment_kind` is `blocking`, `question`, `suggestion` or `nit`.

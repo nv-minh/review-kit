@@ -24,11 +24,11 @@ import json
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core import rk_common as rk
+from core import profile_loader as pl, rk_common as rk
 
 
 TEST_FN_RE = re.compile(
@@ -42,6 +42,14 @@ TEST_FN_RE = re.compile(
 # Byte budgets: line counts alone let one minified/huge line balloon the pack.
 MAX_PATCH_LINE_CHARS = 2000
 MAX_TOTAL_DIFF_BYTES = 400_000
+# Shown of every file in L0-L3 and of every file with a serious finding, however large the review is.
+MIN_DIFF_LINES = 24
+# With less than this around each finding, a long file shows fewer findings instead.
+MIN_EXCERPT_LINES = 9
+SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
+# A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
+MAX_MINOR_FINDINGS_PER_RULE = 5
+SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40}
 
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
 
@@ -431,6 +439,283 @@ def _requirements_by_priority(requirements: Any) -> List[Dict[str, Any]]:
     return sorted(reqs, key=lambda r: 1 if str(r.get("source_ref") or "").startswith("pr:") else 0)
 
 
+def _patch_positions(lines: Sequence[str]) -> List[Tuple[int, int]]:
+    """The old and new line number at each line of a patch."""
+    positions: List[Tuple[int, int]] = []
+    old = new = 0
+    for line in lines:
+        header = rk.HUNK_HEADER_RE.match(line)
+        if header:
+            old, new = int(header.group(1)), int(header.group(3))
+        positions.append((old, new))
+        if header or line.startswith("\\"):
+            continue
+        if not line.startswith("+"):
+            old += 1
+        if not line.startswith("-"):
+            new += 1
+    return positions
+
+
+def _choose_excerpts(lines: Sequence[str], positions: Sequence[Tuple[int, int]], marks: Sequence[int], budget: int) -> List[range]:
+    """The parts of a patch to show: around the marked lines of the new file, or else its beginning."""
+    if len(lines) <= budget:
+        return [range(len(lines))]
+    index_of = {
+        position[1]: i for i, position in enumerate(positions) if lines[i][:1] not in ("-", "\\") and not rk.HUNK_HEADER_RE.match(lines[i])
+    }
+    centers = sorted([index_of[mark] for mark in marks if mark in index_of][: max(1, budget // MIN_EXCERPT_LINES)])
+    if not centers:
+        return [range(budget)]
+    excerpts: List[range] = []
+    for radius in range(budget):
+        wider: List[range] = []
+        for center in centers:
+            first, end = max(0, center - radius), min(len(lines), center + radius + 1)
+            if wider and first <= wider[-1].stop:
+                wider[-1] = range(wider[-1].start, end)
+            else:
+                wider.append(range(first, end))
+        if sum(map(len, wider)) > budget:
+            break
+        excerpts = wider
+    return excerpts
+
+
+class _DiffSection:
+    """The changed files as the lenses see them: patches within the line budget, and an index of the tests."""
+
+    def __init__(
+        self,
+        logic_files: Iterable[Dict[str, Any]],
+        delta: Dict[str, Any],
+        findings: Iterable[Dict[str, Any]],
+        max_lines_per_file: int,
+        max_lines: int,
+    ) -> None:
+        self.max_lines_per_file = max_lines_per_file
+        self.max_lines = max_lines
+        self.used_lines = self.used_bytes = self.truncated = self.unchanged = 0
+        self.files: List[Dict[str, Any]] = []
+        self.test_index: List[Dict[str, Any]] = []
+        self.layers: Set[str] = set()
+        self.delta_files = {str(name) for key in ("delta_file_paths", "delta_files") for name in delta.get(key) or []}
+        self.open_files = {str(f["file"]) for f in delta.get("prior_open_findings") or [] if isinstance(f, dict) and f.get("file")}
+        # The lines with a serious finding, for each file, the worst finding first.
+        self.serious: Dict[Tuple[str, str], List[int]] = {}
+        for f in sorted((f for f in findings if f.get("severity") in SERIOUS), key=lambda f: rk.SEVERITY_RANK[f["severity"]]):
+            self.serious.setdefault((str(f.get("repo") or ""), str(f.get("file") or "")), []).append(int(f.get("line") or 0))
+
+        waiting: List[Tuple[int, bool, Dict[str, Any], Dict[str, Any]]] = []
+        # A new round starts with the files that changed, so that the others cannot use up the budget.
+        for lf in sorted(logic_files, key=self._round):
+            layer = str(lf.get("layer_id") or "L6")
+            if layer == "L7":
+                self.test_index.append(_extract_test_index_entry(lf))
+                continue
+            self.layers.add(layer)
+            entry = {
+                "pr": lf.get("pr_id", ""),
+                "repo": lf.get("repo", ""),
+                "layer": layer,
+                "file": lf.get("filename", ""),
+                "status": lf.get("status", "modified"),
+                "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
+            }
+            self.files.append(entry)
+            serious = bool(self._marks(lf))
+            if self._round(lf) == 2 and not serious:
+                self.unchanged += 1
+                entry["unchanged_since_prev_round"] = True
+                entry["patch_omitted"] = f"unchanged since prior review {delta.get('prev_review_id', '')}"
+            elif self._is_deleted(lf) and layer not in ("L0", "L1", "L2"):
+                entry["patch_omitted"] = "file fully deleted (inspect slice.json if full removed body is needed)"
+            else:
+                waiting.append((self._round(lf), not serious, entry, lf))
+        # Files with a serious finding get their lines first; the reading order stays as it is.
+        for _, _, entry, lf in sorted(waiting, key=lambda item: item[:2]):
+            self._add_patch(entry, lf)
+
+    def _round(self, lf: Dict[str, Any]) -> int:
+        """0: new or changed since the last round, 1: has an open finding of the last round, 2: neither."""
+        name = str(lf.get("filename") or "")
+        if not self.delta_files or name in self.delta_files or f"{lf.get('repo') or ''}:{name}" in self.delta_files:
+            return 0
+        return 1 if name in self.open_files else 2
+
+    def _marks(self, lf: Dict[str, Any]) -> List[int]:
+        return self.serious.get((str(lf.get("repo") or ""), str(lf.get("filename") or "")), [])
+
+    @staticmethod
+    def _is_deleted(lf: Dict[str, Any]) -> bool:
+        return str(lf.get("status") or "").lower() == "removed" and int(lf.get("additions", 0)) == 0
+
+    def _add_patch(self, entry: Dict[str, Any], lf: Dict[str, Any]) -> None:
+        marks = self._marks(lf)
+        floor = MIN_DIFF_LINES if marks or entry["layer"] in ("L0", "L1", "L2", "L3") else 0
+        most = MIN_DIFF_LINES if self._is_deleted(lf) else self.max_lines_per_file
+        budget = min(most, max(self.max_lines - self.used_lines, floor))
+        if budget <= 0:
+            self.truncated += 1
+            entry["patch_omitted"] = f"total diff budget ({self.max_lines}L) reached; inspect via slice.json if needed"
+            return
+        hunk_lines = (line for hunk in lf.get("hunks") or [] for line in hunk.get("raw_lines", []))
+        lines = rk.split_diff_lines(str(lf.get("patch") or "\n".join(hunk_lines) or lf.get("patch_preview") or ""))
+        positions = _patch_positions(lines)
+        out: List[str] = []
+        seen = 0
+        for excerpt in _choose_excerpts(lines, positions, marks, budget):
+            shown = self._take(lines[excerpt.start : excerpt.stop])
+            if not shown:
+                break
+            if excerpt.start > seen:
+                out.append(f"... (+{excerpt.start - seen}L omitted)")
+            if excerpt.start and not rk.HUNK_HEADER_RE.match(shown[0]):
+                out.append("@@ -%d +%d @@" % positions[excerpt.start])
+            out.extend(shown)
+            seen = excerpt.start + len(shown)
+        if seen < len(lines):
+            out.append(f"... (+{len(lines) - seen}L omitted)")
+        if any(line.startswith("... (+") for line in out):
+            self.truncated += 1
+        entry["patch"] = "\n".join(out)
+        if self.delta_files and self._round(lf) == 0:
+            entry["delta_changed"] = True
+
+    def _take(self, lines: Sequence[str]) -> List[str]:
+        """The first of `lines` that still fit into the byte budget; overlong lines are cut."""
+        taken: List[str] = []
+        for line in lines:
+            if len(line) > MAX_PATCH_LINE_CHARS:
+                line = line[:MAX_PATCH_LINE_CHARS] + f" ...[+{len(line) - MAX_PATCH_LINE_CHARS} chars truncated]"
+            size = len(line.encode("utf-8", errors="replace")) + 1
+            if self.used_bytes + size > MAX_TOTAL_DIFF_BYTES:
+                break
+            self.used_bytes += size
+            taken.append(line)
+        self.used_lines += len(taken)
+        return taken
+
+    def usage(self) -> Dict[str, Any]:
+        usage = {
+            "prod_files": len(self.files),
+            "test_files_indexed": len(self.test_index),
+            "diff_lines_included": self.used_lines,
+            "files_truncated": self.truncated,
+        }
+        if self.unchanged:
+            usage["delta_unchanged_omitted"] = self.unchanged
+        return usage
+
+
+def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], Dict[str, int]]:
+    """The findings of the probes for the lenses, and how many of each minor rule are left out."""
+    listed: List[Dict[str, Any]] = []
+    minor: Dict[str, int] = {}
+    for f in findings:
+        if f.get("severity") not in SERIOUS:
+            rule = str(f.get("rule_id") or "")
+            minor[rule] = minor.get(rule, 0) + 1
+            if minor[rule] > MAX_MINOR_FINDINGS_PER_RULE:
+                continue
+        listed.append(
+            _prune_empty(
+                {
+                    "id": f.get("id"),
+                    "rule_id": f.get("rule_id"),
+                    "category": f.get("category") or rk.infer_finding_category(f),
+                    "severity": f.get("severity"),
+                    "cwe": f.get("cwe"),
+                    "owasp": f.get("owasp"),
+                    "scanner": f.get("scanner"),
+                    "tier": f.get("evidence_tier"),
+                    "confidence": f.get("confidence"),
+                    "repo": f.get("repo"),
+                    "file": f.get("file"),
+                    "line": f.get("line"),
+                    "title": f.get("title"),
+                    "why": str(f.get("why") or "")[:240],
+                }
+            )
+        )
+    return listed, {rule: count - MAX_MINOR_FINDINGS_PER_RULE for rule, count in minor.items() if count > MAX_MINOR_FINDINGS_PER_RULE}
+
+
+def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
+    """The spec without empty fields; `omitted` counts what is over the limit of each list."""
+    rows = {name: list(spec_data.get(name) or [])[:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
+    rows["requirements"] = _requirements_by_priority(spec_data.get("requirements"))[: SPEC_DIGEST_LIMITS["requirements"]]
+    return _prune_empty(
+        {
+            "spec_id": spec_data.get("spec_id"),
+            "jira_keys": spec_data.get("jira_keys", [])[:8],
+            "jira_context": spec_data.get("jira_context"),
+            "sources": [
+                {"type": s.get("type"), "title": s.get("title"), "status": s.get("status")}
+                for s in spec_data.get("sources", [])
+            ],
+            "figma_targets": [
+                {
+                    "screen": fg.get("screen_hint") or fg.get("file_name"),
+                    "node": fg.get("normalized_node_id") or fg.get("node_id"),
+                    "status": fg.get("status"),
+                    "url": fg.get("url"),
+                    "screenshot_path": fg.get("screenshot_path"),
+                    "reason": fg.get("reason"),
+                }
+                for fg in spec_data.get("figma_targets", [])
+            ],
+            "requirements": [
+                {
+                    "id": r.get("id"),
+                    "cat": r.get("category"),
+                    "pri": r.get("priority"),
+                    "title": r.get("title"),
+                    "stmt": r.get("statement") if r.get("statement") != r.get("title") else "",
+                    "src": r.get("source_ref"),
+                }
+                for r in rows["requirements"]
+            ],
+            "business_rules": [
+                {
+                    "id": b.get("id"),
+                    "name": b.get("rule_name"),
+                    "cond": b.get("condition"),
+                    "expect": b.get("expected_outcome"),
+                    "src": b.get("source_ref"),
+                }
+                for b in rows["business_rules"]
+            ],
+            "field_mappings": [
+                {
+                    "id": m.get("id"),
+                    "item": m.get("screen_item"),
+                    "io": m.get("io"),
+                    "req": m.get("required"),
+                    "db": m.get("db_path") or f"{m.get('db_table', '')}.{m.get('db_column', '')}".strip("."),
+                    "note": m.get("note"),
+                    "src": m.get("source_ref"),
+                }
+                for m in rows["field_mappings"]
+            ],
+            "ui_states": [
+                {
+                    "id": u.get("id"),
+                    "screen": u.get("screen"),
+                    "label": u.get("label"),
+                    "state": u.get("state_name"),
+                    "expect": u.get("expected_behavior"),
+                    "node": u.get("figma_node"),
+                }
+                for u in rows["ui_states"]
+            ],
+            "omitted": {name: len(spec_data.get(name) or []) - len(kept) for name, kept in rows.items() if len(spec_data.get(name) or []) > len(kept)},
+            "unavailable_count": len(spec_data.get("unavailable_sources", [])),
+            "unavailable": rk.describe_unread_specs(spec_data),
+        }
+    )
+
+
 def build_llm_pack(
     *,
     slice_data: Dict[str, Any],
@@ -444,148 +729,10 @@ def build_llm_pack(
     max_total_diff_lines: int = 1800,
 ) -> Dict[str, Any]:
     """Build a compact, token-budgeted `review-kit.llm-pack.v1` JSON for specialist LLM lenses."""
-    logic_files = list(slice_data.get("logic_files", []))
-    delta_ctx = slice_data.get("delta_context") if isinstance(slice_data.get("delta_context"), dict) else None
-    delta_file_paths: Set[str] = set()
-    delta_file_qual: Set[str] = set()
-    prior_open_files: Set[str] = set()
-    if delta_ctx:
-        for fn in delta_ctx.get("delta_file_paths") or []:
-            delta_file_paths.add(str(fn))
-        for q in delta_ctx.get("delta_files") or []:
-            delta_file_qual.add(str(q))
-        for pf in delta_ctx.get("prior_open_findings") or []:
-            if isinstance(pf, dict) and pf.get("file"):
-                prior_open_files.add(str(pf["file"]))
-
-    def _is_delta_file(lf: Dict[str, Any]) -> bool:
-        if not delta_ctx or not (delta_file_paths or delta_file_qual):
-            return False
-        fn = str(lf.get("filename") or "")
-        rp = str(lf.get("repo") or "")
-        return fn in delta_file_paths or f"{rp}:{fn}" in delta_file_qual
-
-    # On Round 2+ delta reviews, prioritize newly changed files first so unchanged files never starve delta hunks
-    if delta_ctx and (delta_file_paths or delta_file_qual):
-        logic_files.sort(
-            key=lambda lf: (
-                0 if _is_delta_file(lf) else (1 if str(lf.get("filename") or "") in prior_open_files else 2)
-            )
-        )
-
-    prod_diffs: List[Dict[str, Any]] = []
-    test_index: List[Dict[str, Any]] = []
-    touched_layers: Set[str] = set()
-
-    used_diff_lines = 0
-    used_diff_bytes = 0
-    truncated_files = 0
-    delta_omitted_unchanged = 0
-    for lf in logic_files:
-        lid = str(lf.get("layer_id") or "L6")
-        if lid == "L7":
-            test_index.append(_extract_test_index_entry(lf))
-            continue
-        touched_layers.add(lid)
-
-        # On Round 2+ delta runs, skip raw patch bodies for files unchanged since previous reviewed SHA
-        # (unless the file still carries a prior open finding that lenses should verify).
-        if delta_ctx and (delta_file_paths or delta_file_qual):
-            is_d = _is_delta_file(lf)
-            fn = str(lf.get("filename") or "")
-            if not is_d and fn not in prior_open_files:
-                delta_omitted_unchanged += 1
-                prod_diffs.append(
-                    {
-                        "pr": lf.get("pr_id", ""),
-                        "repo": lf.get("repo", ""),
-                        "layer": lid,
-                        "file": fn,
-                        "status": lf.get("status", "modified"),
-                        "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
-                        "unchanged_since_prev_round": True,
-                        "patch_omitted": f"unchanged since prior review {delta_ctx.get('prev_review_id', '')}",
-                    }
-                )
-                continue
-
-        # Compact fully deleted files (`status == "removed"` and 0 additions) to avoid burning LLM context on `-` walls.
-        # Keep a 24-line preview for high-risk L0/L1/L2 deletions (migrations, contracts, auth/infra); tombstone L3..L6.
-        is_pure_removed = (
-            str(lf.get("status") or "").lower() == "removed"
-            and int(lf.get("additions", 0)) == 0
-        )
-        if is_pure_removed and lid not in ("L0", "L1", "L2"):
-            prod_diffs.append(
-                {
-                    "pr": lf.get("pr_id", ""),
-                    "repo": lf.get("repo", ""),
-                    "layer": lid,
-                    "file": lf.get("filename", ""),
-                    "status": "removed",
-                    "loc": f"+0/-{lf.get('deletions', 0)}",
-                    "patch_omitted": "file fully deleted (inspect slice.json if full removed body is needed)",
-                }
-            )
-            continue
-
-        # Reconstruct unified patch from either compact `patch` or legacy `hunks`
-        raw_patch = str(lf.get("patch") or "")
-        if not raw_patch and lf.get("hunks"):
-            raw_patch = "\n".join(
-                ln for h in lf.get("hunks", []) for ln in h.get("raw_lines", [])
-            )
-        if not raw_patch:
-            raw_patch = str(lf.get("patch_preview") or "")
-
-        lines = rk.split_diff_lines(raw_patch)
-        remaining = max(0, max_total_diff_lines - used_diff_lines)
-        # Always reserve at least 24 lines for L0/L1/L2/L3 even on giant PRs
-        floor_budget = 24 if lid in ("L0", "L1", "L2", "L3") else 0
-        file_cap = 24 if is_pure_removed else max_prod_lines_per_file
-        budget = min(file_cap, max(remaining, floor_budget))
-
-        if budget <= 0:
-            truncated_files += 1
-            prod_diffs.append(
-                {
-                    "pr": lf.get("pr_id", ""),
-                    "repo": lf.get("repo", ""),
-                    "layer": lid,
-                    "file": lf.get("filename", ""),
-                    "status": lf.get("status", "modified"),
-                    "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
-                    "patch_omitted": f"total diff budget ({max_total_diff_lines}L) reached; inspect via slice.json if needed",
-                }
-            )
-            continue
-
-        kept = []
-        for raw_ln in lines[:budget]:
-            if len(raw_ln) > MAX_PATCH_LINE_CHARS:
-                raw_ln = raw_ln[:MAX_PATCH_LINE_CHARS] + f" ...[+{len(raw_ln) - MAX_PATCH_LINE_CHARS} chars truncated]"
-            ln_bytes = len(raw_ln.encode("utf-8", errors="replace")) + 1
-            if used_diff_bytes + ln_bytes > MAX_TOTAL_DIFF_BYTES:
-                break
-            used_diff_bytes += ln_bytes
-            kept.append(raw_ln)
-        omitted = max(0, len(lines) - len(kept))
-        used_diff_lines += len(kept)
-        if omitted:
-            truncated_files += 1
-        patch_out = "\n".join(kept) + (f"\n... (+{omitted}L omitted)" if omitted else "")
-        diff_item: Dict[str, Any] = {
-            "pr": lf.get("pr_id", ""),
-            "repo": lf.get("repo", ""),
-            "layer": lid,
-            "file": lf.get("filename", ""),
-            "status": lf.get("status", "modified"),
-            "loc": f"+{lf.get('additions', 0)}/-{lf.get('deletions', 0)}",
-            "patch": patch_out,
-        }
-        if delta_ctx and _is_delta_file(lf):
-            diff_item["delta_changed"] = True
-        prod_diffs.append(diff_item)
+    delta_ctx = slice_data["delta_context"] if isinstance(slice_data.get("delta_context"), dict) else None
+    static = [f for report in (probe_data, quality_data, security_data) for f in (report or {}).get("findings", [])]
+    diffs = _DiffSection(slice_data.get("logic_files", []), delta_ctx or {}, static, max_prod_lines_per_file, max_total_diff_lines)
+    static_findings, static_findings_omitted = _list_findings(static)
 
     compact_prs = [
         _prune_empty(
@@ -628,110 +775,7 @@ def build_llm_pack(
         for st in slice_data.get("reading_tour", [])
     ]
 
-    static_findings = [
-        _prune_empty(
-            {
-                "id": f.get("id"),
-                "rule_id": f.get("rule_id"),
-                "category": f.get("category") or rk.infer_finding_category(f),
-                "severity": f.get("severity"),
-                "cwe": f.get("cwe"),
-                "owasp": f.get("owasp"),
-                "scanner": f.get("scanner"),
-                "tier": f.get("evidence_tier"),
-                "confidence": f.get("confidence"),
-                "repo": f.get("repo"),
-                "file": f.get("file"),
-                "line": f.get("line"),
-                "title": f.get("title"),
-                "why": str(f.get("why") or "")[:240],
-            }
-        )
-        for f in (
-            list((probe_data or {}).get("findings", []))
-            + list((quality_data or {}).get("findings", []))
-            + list((security_data or {}).get("findings", []))
-        )
-    ]
-
-    spec_digest: Optional[Dict[str, Any]] = None
-    if spec_data:
-        spec_digest = _prune_empty(
-            {
-                "spec_id": spec_data.get("spec_id"),
-                "jira_keys": spec_data.get("jira_keys", [])[:8],
-                "jira_context": spec_data.get("jira_context"),
-                "sources": [
-                    {"type": s.get("type"), "title": s.get("title"), "status": s.get("status")}
-                    for s in spec_data.get("sources", [])
-                ],
-                "figma_targets": [
-                    {
-                        "screen": fg.get("screen_hint") or fg.get("file_name"),
-                        "node": fg.get("normalized_node_id") or fg.get("node_id"),
-                        "status": fg.get("status"),
-                        "url": fg.get("url"),
-                        "screenshot_path": fg.get("screenshot_path"),
-                        "reason": fg.get("reason"),
-                    }
-                    for fg in spec_data.get("figma_targets", [])
-                ],
-                "requirements": [
-                    _prune_empty(
-                        {
-                            "id": r.get("id"),
-                            "cat": r.get("category"),
-                            "pri": r.get("priority"),
-                            "title": r.get("title"),
-                            "stmt": r.get("statement") if r.get("statement") != r.get("title") else "",
-                            "src": r.get("source_ref"),
-                        }
-                    )
-                    for r in _requirements_by_priority(spec_data.get("requirements", []))[:80]
-                ],
-                "business_rules": [
-                    _prune_empty(
-                        {
-                            "id": b.get("id"),
-                            "name": b.get("rule_name"),
-                            "cond": b.get("condition"),
-                            "expect": b.get("expected_outcome"),
-                            "src": b.get("source_ref"),
-                        }
-                    )
-                    for b in spec_data.get("business_rules", [])[:60]
-                ],
-                "field_mappings": [
-                    _prune_empty(
-                        {
-                            "id": m.get("id"),
-                            "item": m.get("screen_item"),
-                            "io": m.get("io"),
-                            "req": m.get("required"),
-                            "db": m.get("db_path") or f"{m.get('db_table', '')}.{m.get('db_column', '')}".strip("."),
-                            "note": m.get("note"),
-                            "src": m.get("source_ref"),
-                        }
-                    )
-                    for m in spec_data.get("field_mappings", [])[:60]
-                ],
-                "ui_states": [
-                    _prune_empty(
-                        {
-                            "id": u.get("id"),
-                            "screen": u.get("screen"),
-                            "label": u.get("label"),
-                            "state": u.get("state_name"),
-                            "expect": u.get("expected_behavior"),
-                            "node": u.get("figma_node"),
-                        }
-                    )
-                    for u in spec_data.get("ui_states", [])[:40]
-                ],
-                "unavailable_count": len(spec_data.get("unavailable_sources", [])),
-                "unavailable": rk.describe_unread_specs(spec_data),
-            }
-        )
+    spec_digest = _digest_spec(spec_data) if spec_data else None
 
     lang_info = detect_languages_and_ssot(slice_data, rules=rules)
     security_surface = compute_security_surface(slice_data, probe_data, security_data)
@@ -769,22 +813,15 @@ def build_llm_pack(
         )
     ][:12]
 
-    project_conventions = filter_project_conventions(
+    # What the author of the pull request writes about the house style must not guide the review of that pull request.
+    own_rules = not (rules.get("_meta") or {}).get("trusted", True) and pl.changed_review_profile(slice_data)
+    project_conventions = [] if own_rules else filter_project_conventions(
         rules,
         touched_languages=lang_info["languages"],
         touched_repos=sorted(pr_repo_names),
-        touched_layers=sorted(touched_layers),
+        touched_layers=sorted(diffs.layers),
         max_items=10,
     )
-
-    pack_budget: Dict[str, Any] = {
-        "prod_files": len(prod_diffs),
-        "test_files_indexed": len(test_index),
-        "diff_lines_included": used_diff_lines,
-        "files_truncated": truncated_files,
-    }
-    if delta_omitted_unchanged:
-        pack_budget["delta_unchanged_omitted"] = delta_omitted_unchanged
 
     pack: Dict[str, Any] = {
         "schema": "review-kit.llm-pack.v1",
@@ -814,10 +851,12 @@ def build_llm_pack(
             }
         ),
         "spec_digest": spec_digest,
-        "prod_diffs": prod_diffs,
-        "test_index": test_index,
-        "pack_budget": pack_budget,
+        "prod_diffs": diffs.files,
+        "test_index": diffs.test_index,
+        "pack_budget": diffs.usage(),
     }
+    if static_findings_omitted:
+        pack["static_findings_omitted"] = static_findings_omitted
     if project_conventions:
         pack["project_conventions"] = project_conventions
     if rel_topo_edges:
@@ -834,6 +873,11 @@ def build_llm_pack(
     if investigation_data and not spec_digest:
         pack["investigation_summary"] = investigation_data.get("summary", {})
     return pack
+
+
+def pack_text(pack: Dict[str, Any]) -> str:
+    """The pack as a lens reads it, without text that people cannot see: that could be an instruction to the lens."""
+    return rk.TAG_CHARS_RE.sub("", json.dumps(pack, ensure_ascii=False, separators=(",", ":")))
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -857,16 +901,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
 
-    def _load_opt(p: Optional[str], label: str) -> Optional[Dict[str, Any]]:
-        if not p:
-            return None
-        path = Path(p)
-        if not path.is_file():
-            raise rk.ReviewKitError(f"{label} JSON not found: {path}")
-        return json.loads(path.read_text(encoding="utf-8"))
+    def _load_opt(path: Optional[str], label: str) -> Optional[Dict[str, Any]]:
+        return rk.load_json_object(path, f"{label} JSON") if path else None
 
-    slice_data = _load_opt(args.slice, "slice")
-    assert slice_data is not None
+    slice_data = rk.load_json_object(args.slice, "slice JSON")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,
@@ -884,7 +922,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_prod_lines_per_file=args.max_prod_lines,
         max_total_diff_lines=args.max_total_lines,
     )
-    out_text = json.dumps(pack, ensure_ascii=False, separators=(",", ":"))
+    out_text = pack_text(pack)
     est_tok = round(len(out_text) / 3.8)
     if args.out:
         out_path = Path(args.out)

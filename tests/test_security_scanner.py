@@ -39,13 +39,14 @@ def dot_repo(td):
     (repo / "src").mkdir()
     (repo / ".github/workflows/ci.yml").write_text("on: push\npermissions: write-all\n")
     (repo / ".env.prod").write_text("TOKEN=abc\n")
+    (repo / ".gitleaks.toml").write_text("[allowlist]\npaths = ['.*']\n")
     (repo / "src/a.py").write_text("import os\nos.system('ls ' + x)\n")
     return ws
 
 
 def dot_slice():
     return sup.make_slice(
-        {".github/workflows/ci.yml": ["on: push", "permissions: write-all"], ".env.prod": ["TOKEN=abc"], "src/a.py": ["import os", "os.system('ls ' + x)"]}
+        {".github/workflows/ci.yml": ["on: push", "permissions: write-all"], ".env.prod": ["TOKEN=abc"], ".gitleaks.toml": ["[allowlist]"], "src/a.py": ["import os", "os.system('ls ' + x)"]}
     )
 
 
@@ -74,7 +75,7 @@ class PathNormalisationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             ws = dot_repo(td)
             targets = ss._collect_repo_changed_files(dot_slice(), sup.RULES, workspace_root=ws)
-        self.assertEqual(sorted(targets["api"][1]), [".env.prod", ".github/workflows/ci.yml", "src/a.py"])
+        self.assertEqual(sorted(targets["api"][1]), [".env.prod", ".github/workflows/ci.yml", ".gitleaks.toml", "src/a.py"])
 
 
 class AdapterCommandTests(unittest.TestCase):
@@ -104,6 +105,7 @@ class AdapterCommandTests(unittest.TestCase):
 
         self.run_scan("gitleaks", reply=reply)
         self.assertIn(".env.prod", staged)
+        self.assertNotIn(".gitleaks.toml", staged, "the pull request would decide what gitleaks reports about it")
         self.assertIn(".github/workflows/ci.yml", staged)
 
     def test_offline_skips_network_scanners_and_flags_the_rest(self):

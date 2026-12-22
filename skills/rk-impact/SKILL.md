@@ -24,3 +24,5 @@ Analyze cross-layer and cross-repo blast radius whenever `llm-pack.routing.activ
 ## Output (`$RUN/lens-impact.json` — `review-kit.lens.v1`)
 
 Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (exact `repo`, `file`, `line` in diff, `severity`, `category: "IMPACT"|"SECURITY"|"CORRECTNESS"`, `evidence_tier`, `confidence`, `draft_comment`), plus optional `codebase_memory_traces[]` and `safety_facts[]`.
+
+Every finding needs `id` (for example `I-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

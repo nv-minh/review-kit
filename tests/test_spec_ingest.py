@@ -3,10 +3,10 @@
 
 from __future__ import annotations
 
-import json
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 import zipfile
 from pathlib import Path
@@ -60,6 +60,84 @@ class FormatSupportTests(unittest.TestCase):
         p = ingest("AC-1: Users can export invoices as CSV\nAC-2: Export fails with 403 for viewers\n")
         ids = [r["id"] for r in p["requirements"]]
         self.assertEqual(ids, ["AC-1", "AC-2"])
+
+    def test_an_id_without_a_hyphen_is_an_id(self):
+        for line in ("AC{0}: {1}", "**AC{0}:** {1}", "**AC{0}**: {1}", "**AC{0}** {1}", "__AC{0}:__ {1}", "AC {0} - {1}", "AC#{0}. {1}", "- AC{0}: {1}", "### AC{0}: {1}", "### AC {0}\n\n{1}", "**AC{0}: Title**\n{1}", "AC{0}:\n- {1}"):
+            for ids in (("1", "2"), ("1.1", "1.2"), ("3a", "3b")):
+                text = "\n\n".join(line.format(n, f"Report number {n} is sent by email") for n in ids)
+                with self.subTest(line=line, ids=ids):
+                    p = ingest(f"## Acceptance criteria\n\n{text}\n")
+                    self.assertEqual([r["id"] for r in p["requirements"]], [f"AC{n}" for n in ids])
+                    for n, r in zip(ids, p["requirements"]):
+                        self.assertIn(f"Report number {n} is sent by email", r["statement"])
+        p = ingest("| ID | Criterion |\n|---|---|\n| AC1 | Every report is sent by email |\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC1"])
+        self.assertEqual([r["id"] for r in ingest("AC-1:\n- Reports are sent by email\n\nAC-2:\n- Reports have a title\n")["requirements"]], ["AC-1", "AC-2"])
+        for text in ("- AC1\u2013AC6 are part of another change", "- AC2 - AC4 are done"):
+            self.assertEqual([r["id"] for r in ingest(f"## Acceptance criteria\n{text}\n")["requirements"]], ["REQ-01"], text)
+        for text in ("AC1-3 are part of another change.", "AC 1\u20133 are done.", "AC1, AC2 and AC3 are done.", "AC3000 is a device.", "FRANCE1: a name", "AC 1200 units: a number"):
+            self.assertEqual(ingest(text)["requirements"], [], text)
+
+    def test_scenarios_in_a_code_block_are_extracted(self):
+        p = ingest("""## Acceptance criteria
+
+```gherkin
+# language: en
+@checkout
+Feature: Checkout
+  Customers pay their order.
+
+  Background:
+    Given a cart with one item
+
+  @smoke
+  Scenario: Pay by card
+    When the customer pays by card
+    Then an order is created
+    And the cart is empty
+
+  # Declined cards
+  Scenario Outline: Declined card
+    Given these cards:
+      | number | reason |
+      | 4000   | funds  |
+    When the customer pays with <number>
+    Then the page shows <reason>
+
+    Examples:
+      | number | reason |
+      | 4242   | stolen |
+```
+
+- Every order has a receipt
+""")
+        self.assertEqual([(r["title"], r["source_ref"]) for r in p["requirements"]], [
+            ("Scenario: Pay by card", "inline:1#L13"), ("Scenario: Declined card", "inline:1#L19"), ("Every order has a receipt", "inline:1#L31"),
+        ])
+        pay, declined = (r["statement"] for r in p["requirements"][:2])
+        self.assertEqual(pay, "[Acceptance criteria] Given a cart with one item When the customer pays by card Then an order is created And the cart is empty")
+        for part in ("a cart with one item", "| 4000 | funds |", "shows <reason>", "4242"):
+            self.assertIn(part, declined)
+        self.assertNotIn("Declined cards", declined)
+
+    def test_steps_in_a_code_block_without_a_language_are_extracted(self):
+        steps = "Given a cart with {0} items\nWhen the customer pays\nThen {0} receipts are sent\n"
+        p = ingest(f"```\n\n{steps.format(1)}\n{steps.format(2)}```\n\n```\n{steps.format(3)}```\n")
+        self.assertEqual([r["title"] for r in p["requirements"]], [f"Scenario: Given a cart with {n} items" for n in (1, 2, 3)])
+        self.assertIn("Then 2 receipts are sent", p["requirements"][1]["statement"])
+        self.assertEqual(len(ingest(f"```gherkin\n{steps.format(1)}")["requirements"]), 1, "GitHub shows a code block without an end as code")
+
+    def test_a_scenario_below_its_criterion_belongs_to_it(self):
+        fence = "```gherkin\nScenario: By card\n  Given a cart\n  When the customer pays\n  Then an order is created\n```\n"
+        p = ingest(f"### AC-1: Payment\n{fence}\n### AC-2: Receipt\nEvery order has one.\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC-1", "AC-2"])
+        self.assertIn("Then an order is created", p["requirements"][0]["statement"])
+        self.assertEqual(ingest(f"## Out of scope\n{fence}")["requirements"], [])
+
+    def test_other_code_is_not_a_scenario(self):
+        for fence in ("```js\n// a test\nGiven a cart\nWhen x\nThen y\n```", "```\nconst given = 1;\nGiven a cart\nWhen x\nThen y\n```", "```yaml\nscenario: a\n```", "```\nScenario: a\n```", "```\nFeature: a\n\nGiven names only\n```"):
+            with self.subTest(fence=fence):
+                self.assertEqual(ingest(f"## Acceptance criteria\n\n{fence}\n")["requirements"], [])
 
     def test_heading_style_acs_are_extracted_with_body(self):
         p = ingest(
@@ -282,6 +360,20 @@ class NothingIsLostTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(bool(texts(ingest(text))), kept)
 
+    def test_vietnamese_headings(self):
+        """The default language of the board is Vietnamese, so its readers write such tickets."""
+        item = "- Đơn hàng nào cũng có hoá đơn"
+        for heading, kept in {
+            "Yêu cầu": True, "Tiêu chí chấp nhận": True, "TIÊU CHÍ NGHIỆM THU": True, "Quy tắc nghiệp vụ": True, "Điều kiện": True, "Đặc tả": True,
+            "Ngoài phạm vi": False, "Không thuộc phạm vi": False, "Ảnh chụp màn hình": False, "Kết quả kiểm thử": False, "Lời cảm ơn": False,
+        }.items():
+            for form in ("NFC", "NFD"):
+                with self.subTest(heading=heading, form=form):
+                    self.assertEqual(bool(ingest(unicodedata.normalize(form, f"## {heading}\n\n{item}\n"))["requirements"]), kept)
+        self.assertEqual(texts(ingest(f"## Yêu cầu\n{item}\n### Bối cảnh\n- Khách hàng hay hỏi về hoá đơn\n### Ngoài phạm vi\n- Hoá đơn phải có mã QR\n")), [item[2:]])
+        rules = ingest("- Mật khẩu phải có ít nhất 8 ký tự\n- Không được xoá đơn đã thanh toán\n- Nút Lưu nằm ở bên phải màn hình\n")["business_rules"]
+        self.assertEqual([r["expected_outcome"] for r in rules], ["Mật khẩu phải có ít nhất 8 ký tự", "Không được xoá đơn đã thanh toán"])
+
     def test_lines_that_people_use_as_headings(self):
         for heading in ("**Acceptance Criteria**", "**Acceptance criteria:**", "__Acceptance Criteria__:", "Acceptance criteria:", "受入条件："):
             for end in ("**Out of scope**", "Out of scope:", "**Later**", "## Later"):
@@ -346,9 +438,18 @@ class NothingIsLostTests(unittest.TestCase):
         self.assertEqual(statements(ingest(si.adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
 
     def test_a_long_text_is_read_quickly(self):
-        start = time.monotonic()
-        ingest("Given a cart\n" * 5000)
-        self.assertLess(time.monotonic() - start, 3)
+        steps, scenario = "Given a cart\n" * 5000, "Scenario: a\nWhen b\n"
+        for name, text in {
+            "steps": steps,
+            "steps in a code block": f"```\n{steps}```\n",
+            "a large background": f"```gherkin\nBackground:\n{steps}{scenario * 3000}```\n",
+            "criteria": "AC1:\n- a\n\n" * 6000,
+            "code blocks": "```\nGiven a\nWhen b\n```\n" * 3000,
+        }.items():
+            with self.subTest(text=name):
+                start = time.process_time()
+                ingest(text)
+                self.assertLess(time.process_time() - start, 3)
 
     def test_nested_jira_lists_are_separate_criteria(self):
         def item(text, *children):
@@ -368,6 +469,7 @@ class NothingIsLostTests(unittest.TestCase):
         p = ingest("## Requirements\n<!-- Example:\n- The API must return 200 for everyone\n-->\n- Every order has a receipt\n")
         self.assertEqual(texts(p), ["Every order has a receipt"])
         self.assertEqual(p["requirements"][0]["source_ref"], "inline:1#L5")
+        self.assertEqual(texts(ingest("## Requirements\n- Every order has a receipt\n\n<!-- Template:\n- The API must return 200 for everyone\n")), ["Every order has a receipt"])
         self.assertEqual(texts(ingest("The tag is `<!--`.\n\n## Requirements\n- Every order has a receipt\n")), ["Every order has a receipt"])
 
     def test_criteria_over_the_limit_are_reported(self):
@@ -459,6 +561,38 @@ class SpreadsheetTests(unittest.TestCase):
                 p = ingest(doc_paths=[path])
                 self.assertEqual(p["summary"]["sources_parsed"], 0)
                 self.assertTrue(any(path.name in w for w in rk.spec_warnings(p)), p)
+
+
+class VisibleTextTests(unittest.TestCase):
+    """What GitHub shows of a text with HTML comments. Each case was checked with its Markdown renderer."""
+
+    def test_only_what_github_hides_is_removed(self) -> None:
+        for source, shown in (
+            ("a <!-- b\nc --> d", "a \n d"),
+            ("<!-- a --> AC1 <!-- b --> AC2", " AC1  AC2"),
+            ("Text\n<!-- a\n\n- AC1: b", "Text\n\n\n"),
+            ("- one\n- <!-- a\n\n- AC1: b", "- one\n- \n\n"),
+            ("> <!-- a\n\nAC1: b", "> \n\n"),
+            ("1. <!-- a\n\nAC1: b", "1. \n\n"),
+            ("<!--> AC1", " AC1"),
+            ("total\U000e0041\U000e0042 1", "total 1"),
+        ):
+            self.assertEqual(rk.strip_html_comments(source), shown, source)
+        for source in (
+            "Text <!-- a\n\nAC1: b\n\nc --> d",
+            "Text <!-- a\n\nAC1: b",
+            "```\n<!-- a\n```\n\nAC1: b",
+            "~~~html\n<!-- a -->\n~~~\n\nAC1: b",
+            "    <!-- a\n\nAC1: b",
+            "Use `<!--` here.\n\nAC1: b",
+        ):
+            self.assertEqual(rk.strip_html_comments(source), source)
+
+    def test_a_hostile_text_takes_no_time(self) -> None:
+        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000):
+            started = time.process_time()
+            rk.strip_html_comments(source)
+            self.assertLess(time.process_time() - started, 0.5, source[:12])
 
 
 if __name__ == "__main__":

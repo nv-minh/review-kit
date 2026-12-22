@@ -25,7 +25,16 @@ KEY_HEADER_CHECK = f'if (pem.indexOf("{PEM_HEADER}") !== 0) {{\n  throw new Type
 KEY_HEADER_REGEX = f"const re = /(?<key>{PEM_HEADER}.*?-----END)/s;"
 GOOGLE_KEY = "AIza" + "SyA1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q"
 
+PASSWORD = "Tr0ub4dor&3xK"
+
 SAFE = [
+    ("path under the name secret", "src/a.ts", 'const routes = { secret: "/Api/v1/secret1" };', "SEC-HIGH-ENTROPY-SECRET"),
+    ("class name", "src/a.ts", 'const accessToken = "AccessTokenProvider2FactoryService";', "SEC-HIGH-ENTROPY-SECRET"),
+    ("typed option", "src/a.ts", 'function f(password: string, token = "Header-Token2-Name") {}', "SEC-HIGH-ENTROPY-SECRET"),
+    ("name of an environment variable", "app/a.py", 'token = os.getenv("API_TOKEN", "")\nnames = ["access_token", "Refresh_token2"]', "SEC-HIGH-ENTROPY-SECRET"),
+    ("password in the URL of an example", "src/a.ts", 'const url = "https://user:Passw0rdX@example.com/x";', "SEC-CONN-STRING"),
+    ("password of a URL from a variable", "src/a.ts", "const url = `https://${user}:${password}@nexus.acme.io/x`;", "SEC-CONN-STRING"),
+    ("time and an address in a URL", "src/a.ts", 'const url = "https://maps.acme.io:8443/@48.85,2.29";', "SEC-CONN-STRING"),
     ("wget only prints", "Dockerfile", "FROM alpine:3.20\nRUN wget -qO- https://example.org/version > version && chmod +x tool", "SEC-UNVERIFIED-BINARY-DL"),
     ("printed install hint", "scripts/a.sh", """echo "Install with: curl -fsSL https://example.org/i.sh | sh\"""", "SEC-UNVERIFIED-BINARY-DL"),
     ("quotes doubled by hand", "src/a.ts", """db.query(`SELECT id FROM users WHERE name = '${name.replace(/'/g, "''")}'`)""", "REV-SQL-INJECTION"),
@@ -90,6 +99,17 @@ SAFE = [
 ]
 
 RISKY = [
+    ("code after a comment", "src/a.ts", "import { exec } from 'child_process';\n/**/ exec(`rm ${name}`);", "SEC-CMD-INJECTION", 2),
+    ("password after a comment", "src/a.ts", f'/* db */ const password = "{PASSWORD}";', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("private field", "src/a.ts", f'class A {{\n  #password = "{PASSWORD}";\n}}', "SEC-HIGH-ENTROPY-SECRET", 2),
+    ("option on its own line", "deploy.sh", f'mysqldump \\\n  --password="{PASSWORD}" shop', "SEC-HIGH-ENTROPY-SECRET", 2),
+    ("typed constant", "src/a.ts", f'const dbPassword: string = "{PASSWORD}";', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("typed Go constant", "internal/a.go", f'const apiKey string = "{KEY}"', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("optional type", "app/a.py", f'password: Optional[str] = "{PASSWORD}"', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("fallback of an environment variable", "src/a.ts", f'const pw = process.env.DB_PASSWORD || "{PASSWORD}";', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("fallback of an environment variable in Python", "app/a.py", f'pw = os.environ.get("DB_PASSWORD") or "{PASSWORD}"', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("default of an environment variable", "app/a.py", f'pw = os.getenv("DB_PASSWORD", "{PASSWORD}")', "SEC-HIGH-ENTROPY-SECRET", 1),
+    ("password in a URL", "src/a.ts", 'const url = "https://deploy:Tr0ub4dor3xK@nexus.acme.io/x";', "SEC-CONN-STRING", 1),
     # SQL
     ("f-string over several lines", "app/db.py", 'cur.execute(f"""\n    SELECT id\n    FROM users\n    WHERE name = \'{name}\'\n""")', "REV-SQL-INJECTION", 1),
     ("adjacent strings", "app/db.py", 'cur.execute(\n    "SELECT id FROM users "\n    f"WHERE name = \'{name}\'"\n)', "REV-SQL-INJECTION", 2),
@@ -202,6 +222,7 @@ SAFE_EDITS = [
     ("env of an existing step", FLOW, '      - run: ./deploy.sh "$TARGET"\n        env:\n+          TARGET: ${{ github.event.issue.title }}', "INFRA-GHA-INJECTION"),
 ]
 RISKY_EDITS = [
+    ("shell module in an unchanged line", "src/a.js", "const { exec } = require('child_process');\n+exec('tar xf ' + name);", "SEC-CMD-INJECTION", 11),
     ("line of an existing script", FLOW, '      - run: |\n          echo hi\n+          echo "${{ github.event.issue.title }}"\n          echo done', "INFRA-GHA-INJECTION", 12),
     ("script whose start is not visible", FLOW, '          echo one\n          echo two\n+          echo "${{ github.event.issue.title }}"\n          echo done', "INFRA-GHA-INJECTION", 12),
     ("input in an existing script", FLOW, '      - run: |\n          echo hi\n+          echo "${{ inputs.name }}"', "SEC-GHA-INPUT-INJECTION", 12),

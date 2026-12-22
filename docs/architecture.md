@@ -14,7 +14,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 | Layer | Location | Owned By | Examples |
 |---|---|---|---|
 | **Core Engine** | `core/` | Review Kit (shared) | Diff slicing (`L0`–`L8`), 4-hop discovery, spec compiler, `llm-pack`, 5-gate firewall, Dual Scorecards, Lazy-DOM Cockpit, Pending Draft actions |
-| **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `sql`, `go`, `ts_react`, `proto_grpc`, `graphql`, `python` · `github_issues`, `atlassian_twg`, `figma_mcp`, `local_docs` |
+| **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `security`, `sql`, `go`, `ts_react`, `python`, `infra`, `proto_grpc`, `graphql` · `github_issues` (Atlassian, Figma and local documents are read by `core/context_investigator.py` and `core/spec_ingest.py`) |
 | **Project Profile** | `<repo>/.review-kit/` or `~/.config/review-kit/profiles/<id>/` | Project / Team | Repo list & `stack_order`, SSOT doc pointers, Confluence/Figma registries, declarative `custom_rules[]`, structural `probes.py` |
 
 ## 2. Four-Stage Review Pipeline
@@ -27,7 +27,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 </p>
 
 ### Stage 0 — Zero-Token Deterministic Preparation (`0` LLM tokens)
-1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Strips `L8` generated artifacts before falling back to full diff download, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
+1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Asks again, in smaller pages, for files that GitHub's file list names without their lines, and falls back to the full diff. Keeps generated code (`L8`) away from the lenses, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
 2. **`rk investigate` (`core/context_investigator.py`):** Runs bounded multi-hop discovery:
    - **Hop 1a:** Hydrates linked GitHub Issues (`#123`, `Fixes #123`, issue URLs) via `packs/trackers/github_issues.py`.
    - **Hop 1b:** Hydrates Jira ticket + Parent Epic + linked sibling tickets when Atlassian is enabled or linked.
@@ -35,7 +35,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
    - **Hop 4:** Multi-transport Figma discovery (budgeted MCP call plans reserving `get_design_context` for top-2 primary nodes, REST API fallback, or local `figma-items-*.json`).
 3. **`rk spec` (`core/spec_ingest.py`):** Normalizes Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira, Confluence, and Figma artifacts into `review-kit.spec.v1` with noise filtering, fenced-code safety, and relevance-tiered requirement caps.
 4. **`rk probe` & `rk quality` (`core/probe_runner.py`):** Auto-activates matching Stack Packs, evaluates profile declarative JSON rules, executes optional `probes.py` structural hooks, runs batched cross-repo `git -C ... grep` consumer tracing, and builds the 4-axis Impact Vector.
-5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with prioritized `L0–L6` prod diffs, `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
+5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with `L0–L6` prod diffs (a file with a HIGH+ finding gets its lines first, and a long file shows the code around its findings), `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
 
 ### Stage 1 & 2 — Adaptive Clean-Context Lenses
 Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:

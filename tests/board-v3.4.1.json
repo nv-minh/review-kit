@@ -1,0 +1,563 @@
+{
+ "schema": "review-kit.board.v1",
+ "profile_id": "default",
+ "project_brand": {
+  "name": "PR Review Kit",
+  "short": "RK",
+  "ui_lang": "vi",
+  "comment_lang": "en",
+  "default_actor": "End User / Operator"
+ },
+ "review_id": "api-12",
+ "generated_at": "2026-12-22T10:59:19Z",
+ "title": "api #12: Add users",
+ "mode": "full-ai-review",
+ "review_tier": "quick",
+ "review_perspective": "peer",
+ "ticket_brief": {
+  "schema": "review-kit.brief.v1",
+  "perspective": "peer",
+  "pr_author": "dana",
+  "reviewer": "",
+  "ticket_key": "",
+  "ticket_title": "Add users",
+  "ticket_url": "https://github.com/acme/api/pull/12",
+  "epic": null,
+  "screens": [],
+  "one_liner": "Add users",
+  "biz_summary": {
+   "problem_and_goal": "PR của @dana: Add users",
+   "user_actor": "End User / Operator",
+   "user_flow": [
+    "Chạy `rk-brief` để tổng hợp luồng nghiệp vụ chi tiết từ spec/issue/Figma."
+   ],
+   "key_business_rules": [],
+   "in_scope": [
+    "Thay đổi trên api (3 file logic)"
+   ],
+   "out_of_scope": [],
+   "ui_figma_highlights": []
+  },
+  "tech_summary": {
+   "what_changed": "Chạm 3 file logic (16 prod LOC · 2 test LOC · ẩn 0 gen LOC) trên api.",
+   "data_flow": [
+    {
+     "step": "Core Domain",
+     "detail": "2 service/domain file(s)"
+    }
+   ],
+   "key_surfaces": [
+    {
+     "kind": "Diff Scope",
+     "detail": "3 logic file(s), 16 prod LOC, 2 test LOC"
+    }
+   ],
+   "author_intent_vs_diff": {
+    "status": "SPARSE_PR_DESC",
+    "pr_claimed": "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)",
+    "diff_actual": "Diff chạm 1 tầng kiến trúc, có 7 finding(s) sau lọc nhiễu.",
+    "risk_callouts": [
+     "[CRITICAL] Vulnerable dependency `django@2.2.0` (GHSA-dj) (`requirements.txt:1`)",
+     "[CRITICAL] GetUser reads any user by id (`svc/user.go:4`)"
+    ]
+   }
+  },
+  "reviewer_questions": [],
+  "context_lineage": []
+ },
+ "verdict": {
+  "status": "NEEDS_CHANGES",
+  "highest_severity": "CRITICAL",
+  "headline": "Cần sửa — 2 CRITICAL",
+  "human_must_check": [
+   "[CRITICAL · SECURITY · 94%] Vulnerable dependency `django@2.2.0` (GHSA-dj) — `requirements.txt:1`",
+   "[CRITICAL · SECURITY · 80%] GetUser reads any user by id — `svc/user.go:4`",
+   "[HIGH · QUALITY · 96%] Interactive debugger (`breakpoint()` / `pdb`) left in production code — `tools/run.py:2`",
+   "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
+  ]
+ },
+ "scorecards": {
+  "code_quality": {
+   "grade": "F",
+   "score": 16,
+   "status": "FAIL",
+   "summary": "Grade F (16/100) · 7 finding(s) về chất lượng/bảo mật/logic",
+   "dimensions": [
+    {
+     "name": "Correctness & Data",
+     "score": 84,
+     "status": "WARN",
+     "detail": "2 finding(s)"
+    },
+    {
+     "name": "Security & Authz",
+     "score": 45,
+     "status": "FAIL",
+     "detail": "3 finding(s)"
+    },
+    {
+     "name": "Architecture & Standards",
+     "score": 87,
+     "status": "WARN",
+     "detail": "2 finding(s)"
+    },
+    {
+     "name": "Test Adequacy",
+     "score": 100,
+     "status": "PASS",
+     "detail": "Sạch — không phát hiện vấn đề"
+    }
+   ]
+  },
+  "business_accuracy": {
+   "grade": "N/A",
+   "score": null,
+   "status": "NO_SPEC",
+   "summary": "Chưa nạp tài liệu spec đầu vào — chạy `rk spec` / `rk-spec` để đối chiếu nghiệp vụ.",
+   "spec_sources_count": 0,
+   "total_reqs": 0,
+   "matched_reqs": 0,
+   "drift_reqs": 0,
+   "missing_reqs": 0,
+   "partial_reqs": 0,
+   "scope_creep_count": 0
+  },
+  "merge_hygiene": {
+   "status": "CLEAN",
+   "count": 0,
+   "summary": "Nhánh & protobuf pins sạch"
+  }
+ },
+ "security_posture": {
+  "surface_score": 35,
+  "triggers": [
+   "STATIC_SEC_HIT"
+  ],
+  "scanners": [
+   {
+    "scanner": "builtin-diff-sec",
+    "kind": "builtin",
+    "status": "ran_in_probe"
+   },
+   {
+    "scanner": "osv-api",
+    "kind": "sca",
+    "status": "ran",
+    "dependencies_checked": 2,
+    "findings": 1
+   },
+   {
+    "scanner": "sarif-ingest",
+    "kind": "sarif",
+    "status": "ran",
+    "tools": [
+     "codeql"
+    ],
+    "findings": 1,
+    "out_of_diff_filtered": 0
+   },
+   {
+    "scanner": "trivy",
+    "kind": "sca+iac+secrets",
+    "status": "skipped_no_local_repo"
+   }
+  ],
+  "total_security_findings": 3,
+  "cwe_counts": {
+   "CWE-639": 1,
+   "CWE-89": 1
+  },
+  "owasp_counts": {
+   "A01:2021": 1,
+   "A06:2021": 1
+  },
+  "scanner_counts": {
+   "builtin": 1,
+   "codeql": 1,
+   "osv": 1
+  },
+  "sca_vulns_count": 1,
+  "sarif_out_of_diff_filtered": 0,
+  "ai_sec_lens_ran": true,
+  "exploit_judge_ran": false
+ },
+ "prs": [
+  {
+   "id": "api#12",
+   "repo": "api",
+   "number": 12,
+   "url": "https://github.com/acme/api/pull/12",
+   "title": "Add users",
+   "author": "dana",
+   "base": "main",
+   "head": "users",
+   "sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "jira_keys": [],
+   "real_loc": 18,
+   "generated_loc": 0,
+   "noise_pct": 0.0
+  }
+ ],
+ "summary": {
+  "pr_count": 1,
+  "logic_files": 3,
+  "generated_files": 0,
+  "suspect_generated_files": 0,
+  "prod_loc": 16,
+  "test_loc": 2,
+  "real_loc": 18,
+  "generated_loc": 0,
+  "total_loc": 18,
+  "noise_stripped_pct": 0.0,
+  "est_review_minutes": 1.5,
+  "layer_loc": {
+   "L3": 16,
+   "L7": 2
+  },
+  "layer_file_counts": {
+   "L3": 2,
+   "L7": 1
+  },
+  "severity_counts": {
+   "BLOCKER": 0,
+   "CRITICAL": 2,
+   "HIGH": 3,
+   "MEDIUM": 1,
+   "LOW": 1
+  },
+  "category_counts": {
+   "BIZ": 0,
+   "QUALITY": 2,
+   "IMPACT": 0,
+   "SECURITY": 3,
+   "CORRECTNESS": 2,
+   "TEST": 0
+  },
+  "low_omitted_count": 0,
+  "suppressed_count": 0,
+  "total_findings": 7
+ },
+ "impact_vector": [
+  {
+   "id": "blast_radius",
+   "label": "Blast Radius (Callers & Consumers)",
+   "score": 4,
+   "level": "LOW",
+   "detail": "0 cross-repo consumer(s); 2 prod file(s)"
+  },
+  {
+   "id": "cross_repo",
+   "label": "Cross-Repo & Platform Ripple",
+   "score": 0,
+   "level": "LOW",
+   "detail": "1 PR(s); 0 platform check(s)"
+  },
+  {
+   "id": "data_risk",
+   "label": "Data & Business Rule Risk",
+   "score": 0,
+   "level": "LOW",
+   "detail": "No data-variant trigger detected; 0 SQL/stub pair(s)"
+  },
+  {
+   "id": "cognitive_load",
+   "label": "Production Diff Complexity",
+   "score": 0,
+   "level": "LOW",
+   "detail": "16 prod LOC (+2 test, 0 gen stripped) · ~1.5m"
+  }
+ ],
+ "architecture_flow": [
+  {
+   "id": "db",
+   "label": "DB & Data",
+   "sub": "0 migration · 0 repo/SQL",
+   "touched": false,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "contracts",
+   "label": "Contracts",
+   "sub": "0 API/schema/pkg file(s)",
+   "touched": false,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "domain",
+   "label": "Core Domain",
+   "sub": "2 service/domain file(s)",
+   "touched": true,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "transport",
+   "label": "API / Transport",
+   "sub": "0 handler/route file(s)",
+   "touched": false,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "ui",
+   "label": "Frontend / UI",
+   "sub": "0 UI/component file(s)",
+   "touched": false,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "infra",
+   "label": "Authz & Infra",
+   "sub": "0 security/infra · 0 check(s)",
+   "touched": false,
+   "severity": "CLEAN"
+  }
+ ],
+ "reading_tour": [
+  {
+   "stop_no": 1,
+   "id": "STOP-01",
+   "layer_id": "L3",
+   "layer_short": "Domain Logic",
+   "scope": "api",
+   "title": "Domain Logic · api",
+   "why_read": "Houses core business invariants, workflows, calculations, and state transitions.",
+   "est_minutes": 1.0,
+   "additions": 16,
+   "deletions": 0,
+   "real_loc": 16,
+   "focus_checks": [
+    "[HIGH · SECURITY] Integer overflow (user.go:10)",
+    "[HIGH · CORRECTNESS] Total uses int32 and can wrap around (user.go:8)",
+    "[LOW · QUALITY] Thiếu doc comment chuẩn Go cho 2 exported func (`GetUser`, `Total`) (user.go:3)"
+   ],
+   "files": [
+    {
+     "pr_id": "api#12",
+     "repo": "api",
+     "filename": "svc/user.go",
+     "status": "added",
+     "additions": 13,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,13 @@\n+package svc\n+\n+func (s *Service) GetUser(id string) (*User, error) {\n+\treturn s.repo.Find(id)\n+}\n+\n+func (s *Service) Total(rows []Row) int32 {\n+\tvar total int32\n+\tfor _, r := range rows {\n+\t\ttotal += r.Amount * r.Qty\n+\t}\n+\treturn total\n+}",
+     "patch_truncated": false
+    },
+    {
+     "pr_id": "api#12",
+     "repo": "api",
+     "filename": "tools/run.py",
+     "status": "added",
+     "additions": 3,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,3 @@\n+import pdb\n+pdb.set_trace()\n+print(1)",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "SEC-02",
+    "F-02",
+    "Q-01",
+    "Q-02"
+   ],
+   "highest_severity": "HIGH"
+  },
+  {
+   "stop_no": 2,
+   "id": "STOP-02",
+   "layer_id": "L7",
+   "layer_short": "Tests & Docs",
+   "scope": "api",
+   "title": "Tests & Docs · api",
+   "why_read": "Verify AC coverage, negative/authz test paths, and real-behavior assertions.",
+   "est_minutes": 0.5,
+   "additions": 2,
+   "deletions": 0,
+   "real_loc": 2,
+   "focus_checks": [
+    "[CRITICAL · SECURITY] Vulnerable dependency `django@2.2.0` (GHSA-dj) (requirements.txt:1)"
+   ],
+   "files": [
+    {
+     "pr_id": "api#12",
+     "repo": "api",
+     "filename": "requirements.txt",
+     "status": "added",
+     "additions": 2,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,2 @@\n+django==2.2.0\n+flask==2.0.0",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "SEC-01"
+   ],
+   "highest_severity": "CRITICAL"
+  }
+ ],
+ "generated_files": [],
+ "findings": [
+  {
+   "id": "SEC-01",
+   "severity": "CRITICAL",
+   "pass_name": "Security (Dependency SCA)",
+   "rule_id": "SEC-DEP-VULN",
+   "category": "SECURITY",
+   "cwe": "CWE-89",
+   "owasp": "A06:2021",
+   "scanner": "osv",
+   "security_severity": "9.2",
+   "evidence_tier": "T4",
+   "confidence": 94,
+   "verification_status": "PROVEN",
+   "pr_id": "api#12",
+   "repo": "api",
+   "file": "requirements.txt",
+   "line": 1,
+   "title": "Vulnerable dependency `django@2.2.0` (GHSA-dj)",
+   "why": "SQL injection in Django. Advisory: https://osv.dev/vulnerability/GHSA-dj",
+   "action": "Upgrade `django` to a patched version or evaluate mitigations.",
+   "exploit_scenario": "Introducing vulnerable `PyPI` package `django@2.2.0` exposes the application to GHSA-dj.",
+   "snippet": "+ 1: django @ 2.2.0 (PyPI)",
+   "draft_comment": "This PR introduces `django@2.2.0`, which is affected by GHSA-dj (https://osv.dev/vulnerability/GHSA-dj). Upgrade `django` to a patched version or evaluate mitigations.",
+   "source": "osv-api",
+   "req_ids": []
+  },
+  {
+   "id": "F-01",
+   "severity": "CRITICAL",
+   "pass_name": "Security",
+   "category": "SECURITY",
+   "evidence_tier": "T4",
+   "confidence": 80,
+   "repo": "acme/api",
+   "file": "svc/user.go",
+   "line": 4,
+   "title": "GetUser reads any user by id",
+   "why": "No check that the caller owns the id.",
+   "action": "Compare the id with the session.",
+   "rule_id": "SEC-IDOR-USER",
+   "cwe": "CWE-639",
+   "owasp": "A01:2021",
+   "req_ids": [],
+   "verification_status": "LIKELY"
+  },
+  {
+   "id": "Q-02",
+   "severity": "HIGH",
+   "pass_name": "Quality & Standards (Python)",
+   "rule_id": "QUAL-PY-DEBUGGER",
+   "evidence_tier": "T4",
+   "pr_id": "api#12",
+   "repo": "api",
+   "file": "tools/run.py",
+   "line": 2,
+   "title": "Interactive debugger (`breakpoint()` / `pdb`) left in production code",
+   "why": "Leftover debugger calls halt production workers or CI runs.",
+   "action": "Remove `breakpoint()` / `pdb.set_trace()` before merging.",
+   "snippet": "@@ -0 +1 @@\n+import pdb\n+pdb.set_trace()\n+print(1)",
+   "draft_comment": "Looks like a debug `breakpoint()`/`pdb` call was left in — please remove it before merge.",
+   "source": "deterministic-probe",
+   "req_ids": [],
+   "category": "QUALITY",
+   "confidence": 96,
+   "verification_status": "PROVEN"
+  },
+  {
+   "id": "SEC-02",
+   "severity": "HIGH",
+   "pass_name": "Security (codeql)",
+   "rule_id": "SAST-CODEQL-go/overflow",
+   "category": "SECURITY",
+   "cwe": "",
+   "owasp": "",
+   "scanner": "codeql",
+   "security_severity": "7.5",
+   "evidence_tier": "T4",
+   "confidence": 88,
+   "verification_status": "LIKELY",
+   "pr_id": "api#12",
+   "repo": "api",
+   "file": "svc/user.go",
+   "line": 10,
+   "title": "Integer overflow",
+   "why": "This addition can overflow",
+   "action": "Verify exploitability of `go/overflow` reported by `codeql` and remediate on `svc/user.go:10`.",
+   "draft_comment": "`codeql` flagged `go/overflow` here: Integer overflow. Could we verify and remediate this security issue?",
+   "source": "sarif:codeql",
+   "req_ids": [],
+   "snippet": "@@ -0 +6 @@\n+\n+func (s *Service) Total(rows []Row) int32 {\n+\tvar total int32\n+\tfor _, r := range rows {\n+\t\ttotal += r.Amount * r.Qty\n+\t}\n+\treturn total\n+}"
+  },
+  {
+   "id": "F-02",
+   "severity": "HIGH",
+   "pass_name": "Audit",
+   "category": "CORRECTNESS",
+   "evidence_tier": "T3",
+   "confidence": 80,
+   "repo": "api",
+   "file": "svc/user.go",
+   "line": 8,
+   "title": "Total uses int32 and can wrap around",
+   "why": "Large orders exceed 2^31.",
+   "action": "Use int64.",
+   "rule_id": "F-01",
+   "req_ids": [],
+   "verification_status": "LIKELY",
+   "snippet": "@@ -0 +4 @@\n+\treturn s.repo.Find(id)\n+}\n+\n+func (s *Service) Total(rows []Row) int32 {\n+\tvar total int32\n+\tfor _, r := range rows {\n+\t\ttotal += r.Amount * r.Qty\n+\t}\n+\treturn total"
+  },
+  {
+   "id": "F-03",
+   "severity": "MEDIUM",
+   "pass_name": "Audit",
+   "category": "CORRECTNESS",
+   "evidence_tier": "T3",
+   "confidence": 80,
+   "repo": "acme/api",
+   "file": "svc/user.go",
+   "line": 4,
+   "title": "GetUser hides which id was not found",
+   "why": "The caller only sees an error.",
+   "action": "Wrap the error with the id.",
+   "rule_id": "F-02",
+   "req_ids": [],
+   "verification_status": "LIKELY"
+  },
+  {
+   "id": "Q-01",
+   "severity": "LOW",
+   "pass_name": "Quality & Standards (Go)",
+   "rule_id": "QUAL-GO-DOC",
+   "evidence_tier": "T3",
+   "pr_id": "api#12",
+   "repo": "api",
+   "file": "svc/user.go",
+   "line": 3,
+   "title": "Thiếu doc comment chuẩn Go cho 2 exported func (`GetUser`, `Total`)",
+   "why": "Exported functions nên có Go doc comment ngắn bắt đầu bằng đúng tên hàm (`// FuncName ...`).",
+   "action": "Thêm doc comment `// GetUser ...` cho các hàm exported chưa có comment.",
+   "snippet": "@@ -0 +1 @@\n+package svc\n+\n+func (s *Service) GetUser(id string) (*User, error) {\n+\treturn s.repo.Find(id)\n+}\n+\n+func (s *Service) Total(rows []Row) int32 {",
+   "draft_comment": "Add concise Go doc comments starting with the function name for exported functions (`GetUser`, `Total`).",
+   "source": "deterministic-probe",
+   "req_ids": [],
+   "category": "QUALITY",
+   "confidence": 85,
+   "verification_status": "PROVEN"
+  }
+ ],
+ "suppressed_findings": [],
+ "low_omitted_count": 0,
+ "blast_radius": {
+  "cross_repo_consumers": [],
+  "platform_checks": [],
+  "sql_stub_pairs": [],
+  "codebase_memory_traces": [],
+  "safety_facts": [],
+  "workspace_topology": {}
+ },
+ "variant_matrix": [],
+ "spec_sources": [],
+ "spec_coverage": [],
+ "business_truth_table": [],
+ "field_mapping_checks": []
+}

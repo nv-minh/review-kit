@@ -4,7 +4,7 @@
 
 **Portable, token-engineered Code Review, Peer-PR Onboarding & Business-Accuracy Verification Ecosystem**
 
-[![Version](https://img.shields.io/badge/version-3.4.1-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.0-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-10b981?style=flat-square)](pyproject.toml)
 [![Golden Evals](https://img.shields.io/badge/golden%20evals-100%25%20F1-10b981?style=flat-square)](#testing--golden-evals)
@@ -101,9 +101,10 @@ rk prepare --prs https://github.com/org/repo/pull/42 --out-dir "$RUN" --auto-sin
 # rk prepare --git-range main..HEAD --repo-path /path/to/repo --out-dir "$RUN" --ci --ci-format sarif --fail-on high
 
 # Stage 3–4 — Verify, Render Interactive Cockpit, or Export Markdown / SARIF 2.1.0
+# (add --spec "$RUN/spec-contract.json" to `rk verify` when `rk prepare` wrote that file)
 rk verify --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --brief-md "$RUN/ticket-brief.md" --out "$RUN/review.json"
 rk render "$RUN/review.json" --open
-rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on critical
+rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on high
 ```
 
 When using **Claude Code**, **Antigravity**, or **Codex**, simply invoke `rk-orchestrator` with a PR URL (or `rk-triage` to rank all open PRs across your repos) — the agent executes Stage 0, runs adaptive isolated lenses (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`, `rk-judge`), verifies findings, and opens the Review Cockpit automatically.
@@ -189,7 +190,8 @@ Activated automatically based on touched file extensions (or pinned via `profile
 
 | Pack | File Types | Deterministic Checks Included |
 |---|---|---|
-| `universal` | All languages | Stale base branch, hardcoded secrets/PEM keys (`SEC-HARDCODED-SECRET`), AI-slop & unticketed TODOs, `L8` generated hand-edits |
+| `universal` | All languages | Stale base branch, files that could not be read (`REV-UNREAD-FILE`), AI-slop & unticketed TODOs, `L8` generated hand-edits |
+| `security` | All languages, config files, lockfiles, `.github/workflows` | Credentials and connection strings, command injection, SSRF, path traversal, XXE, weak crypto, switched-off TLS checks, open CORS, passwords in logs, prompt injection, hidden characters and code behind long white space, unsafe workflow triggers and downloads, lockfiles that point to other hosts, changes of the review configuration (`SEC-REVIEW-CONFIG`) |
 | `sql` | `.sql`, migrations, `L4` | Destructive DDL in SQL and migration libraries (Alembic, Django, TypeORM, Knex, Sequelize, Rails), SQL injection also across lines (`REV-SQL-INJECTION`), `UPDATE`/`DELETE` without `WHERE`, unescaped `LIKE`/`ILIKE`, pagination stability |
 | `go` | `.go` | `defer` in loop, HTTP body leak, missing `rows.Err()`, `context.Background()` in ctx funcs, `err ==` vs `errors.Is`, `funlen`/nesting, doc comments, error wrapping |
 | `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` without `noopener`/`noreferrer`, empty `catch`, `useEffect` missing cleanup, `as any` escapes, console leaks, hex colors |
@@ -284,6 +286,8 @@ Or run individual targets:
 make test          # unit & integration tests (security, audit, diff parsing, installer, portability)
 make eval-core     # 16 Core Zero-Config golden eval cases (--strict: any failing case fails the run)
 make eval-example  # 5 multi-repo reference profile eval cases (--strict, 100% F1)
+make static        # ruff and mypy (pip install -r requirements-dev.txt)
+make coverage      # tests with branch coverage and its minimum (same requirements)
 make doctor        # Check transports, security scanners, audit ledger, rule health & profiles
 ```
 
@@ -294,7 +298,7 @@ make doctor        # Check transports, security scanners, audit ledger, rule hea
 ```text
 review-kit/
 ├── bin/rk                     # Unified CLI entry point
-├── core/                      # Portable zero-dependency review engine (27 modules)
+├── core/                      # Portable zero-dependency review engine
 ├── packs/
 │   ├── stacks/                # 9 reusable Stack Packs (universal, security, sql, go, ts_react, python, infra, proto_grpc, graphql)
 │   └── trackers/              # Pluggable tracker adapters (github_issues, ...)
@@ -306,7 +310,7 @@ review-kit/
 ├── assets/                    # Single-file Cockpit, Triage Radar & Monthly Audit Dashboard HTML templates
 ├── schemas/contracts.md       # Versioned review-kit.*.v1 JSON contracts
 ├── evals/                     # Golden regression suites (core-cases + example-cases)
-├── tests/                     # Portability, security, v3.1/v3.2/v3.3 & audit unittest suites
+├── tests/                     # Unit & integration tests (unittest, no network, own HOME)
 ├── docs/                      # Architecture, Profiles, CLI reference & Excalidraw diagrams
 ├── install.py                 # Backward-compatible wrapper around core/installer.py
 ├── SECURITY.md                # Security guarantees & vulnerability disclosure policy

@@ -88,6 +88,37 @@ jobs:
           print("OK: zero private/project-specific leaks across repo")
           '
 
+  static:
+    name: lint, types and coverage
+    runs-on: ubuntu-24.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: Install the pinned tools
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff)
+        run: ruff check --output-format=github .
+
+      - name: Type check (mypy)
+        run: mypy
+
+      - name: Run the tests and check the minimum coverage
+        env:
+          REVIEW_KIT_AUDIT_LOG: "0"
+          HOME: ${{ runner.temp }}/test-home
+        run: |
+          mkdir -p "$HOME"
+          coverage run -m unittest discover -s tests
+          coverage report --skip-covered
+
   package:
     name: pip install smoke test
     runs-on: ubuntu-24.04

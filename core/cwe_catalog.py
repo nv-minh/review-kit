@@ -11,7 +11,7 @@ Python 3.9+ standard library only.
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 SEVERITY_TO_SECURITY_SCORE: Dict[str, str] = {
     "BLOCKER": "9.8",
@@ -181,6 +181,12 @@ RULE_SECURITY_CATALOG: Dict[str, Dict[str, str]] = {
         "domain": "supply_chain",
         "security_severity": "9.3",
     },
+    "SEC-REVIEW-CONFIG": {
+        "cwe": "CWE-693",
+        "owasp": "A05:2021",
+        "domain": "supply_chain",
+        "security_severity": "7.5",
+    },
     "SEC-LOCKFILE-TAMPER": {
         "cwe": "CWE-494",
         "owasp": "A08:2021",
@@ -247,6 +253,7 @@ CWE_TO_OWASP: Dict[str, str] = {
     "CWE-494": "A08:2021",
     "CWE-502": "A08:2021",
     "CWE-506": "A08:2021",
+    "CWE-693": "A05:2021",
     "CWE-532": "A09:2021",
     "CWE-601": "A01:2021",
     "CWE-611": "A05:2021",
@@ -312,10 +319,6 @@ def security_severity_score(finding: Dict[str, Any]) -> str:
         return meta["security_severity"]
     sev = str(finding.get("severity") or "MEDIUM").strip().upper()
     return SEVERITY_TO_SECURITY_SCORE.get(sev, "5.0")
-
-
-def lookup_rule_security(rule_id: str) -> Optional[Dict[str, str]]:
-    return RULE_SECURITY_CATALOG.get(str(rule_id or "").strip().upper())
 
 
 def enrich_security_finding(finding: Dict[str, Any]) -> Dict[str, Any]:

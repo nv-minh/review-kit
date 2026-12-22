@@ -10,6 +10,8 @@ Review Kit is designed to operate safely on sensitive production codebases:
 4. **Local-Only Monthly Audit Ledger:** Monthly audit events (`$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl`) are stored strictly on the local machine with zero network telemetry, never record raw source diffs or code snippets, and automatically scrub every credential format the secret scanner recognises (one shared list in `core/secret_patterns.py`), `Bearer ...` tokens, passwords in connection strings and private keys. Disable anytime via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`.
 5. **Fail-Closed HTML & Regex Guards:**
    - All custom regex rules and `import_boundary` `re:` patterns pass a deterministic ReDoS guard (`check_regex_safety`).
+     It refuses every loop that can match one text in several ways, such as `(a+)+` or `(\w|\w\w)+`, because the time of such a loop can double with every few characters.
+     An expression that is only slow, for example `\w+\s*\w+\s*x`, passes.
    - The built-in probes are not covered by `check_regex_safety`.
    - Instead, the security pack never runs a heuristic regex on more than the first 4000 characters of a changed line (`core/regex_guard.py`).
    - Download-and-execute detection is written as linear steps, and `tests/test_regex_budget.py` asserts a one second budget on 20k-character hostile lines.
@@ -36,6 +38,8 @@ Each drop is printed to stderr and recorded in the receipt `warnings` and in the
 `custom_probes` are never executed from an untrusted profile.
 If one of your own profiles covers the repository of the PR, it is used instead of the untrusted one.
 The `profile_id` that one stage records for the next is only compared with known profiles; it is never opened as a path.
+A pull request that changes `.review-kit/` is reported (`SEC-REVIEW-CONFIG`), as HIGH when its review uses that profile.
+When the profile is untrusted, the lenses do not get its conventions in that review.
 
 To honor the full profile for a repository you control, opt in explicitly:
 
@@ -50,8 +54,12 @@ A profile above it (for example a workspace-level one) is reported as a warning 
 
 ## Other input the PR author controls
 
-- **What is hidden from the diff.** `.gitattributes` in the branch cannot make a text file disappear (`-diff`, `binary`): such files are diffed again as text. A carriage return cannot forge a diff header, and one inside a source line is reported (`SEC-TROJAN-SOURCE`).
+- **What is hidden from the diff.** `.gitattributes` in the branch cannot make a text file disappear (`-diff`, `binary`): in a local review such files are diffed again as text. A source file that the diff does not show, because of a NUL byte, UTF-16 or `.gitattributes` on GitHub, is reported as not read (`REV-UNREAD-FILE`). A carriage return cannot forge a diff header. One inside a source line is reported, and so is code that starts after 150 or more columns of white space (`SEC-TROJAN-SOURCE`).
+- **What is called generated.** The path decides this, and the author chooses the path. So the rules for known tokens, hidden characters and dangerous calls read generated code too, up to 2 million characters per review. A new Go or Python file that no generator has signed is reviewed as ordinary code.
+- **What is too long to read.** A line of code over 4,000 characters, and generated code over the limit, is named in the warnings. The verdict is then not LOOKS_GOOD.
+- **Settings of the scanners.** gitleaks does not get the `.gitleaks.toml` or `.gitleaksignore` of the pull request. A change of these and of similar files is reported (`SEC-REVIEW-CONFIG`).
 - **Who may supply the spec.** Tickets and requirements are taken from the PR title, body and branch, and from linked issues. Comments count only when GitHub says their author is an owner, member or collaborator of the repository, or when they come from the author of that PR or issue. Anyone else's comment is ignored.
+- **What the pull request links to.** `rk` reads the issues, tickets, pages and designs that the description names, with the accounts of the person who runs the review. The author may not be allowed to see them, for example an issue of a private repository. Their text goes to `spec-contract.json`, `llm-pack.json` and the board, and a lens can quote it in a finding. When the author is a stranger, read the comments with that in mind before you send them, or pass `--no-investigate`. In CI, use a token that can read only this repository.
 
 ## Reporting a Vulnerability
 

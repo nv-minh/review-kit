@@ -12,7 +12,7 @@ Review **non-mechanical** code quality and design craftsmanship that determinist
 
 1. Read `$RUN/llm-pack.json` (`prod_diffs`, `test_index`, `languages`, `recommended_ssot_docs`, `project_conventions`, `static_findings`, `delta_context`).
 2. Read **ONLY** the docs in `recommended_ssot_docs` matching `languages` (skip irrelevant language standards!).
-3. **Do NOT duplicate** findings already reported in `static_findings` or formatter/linter-owned nitpicks (`gofmt`, `Prettier`, import sorting, whitespace).
+3. **Do NOT duplicate** findings already reported in `static_findings` (`static_findings_omitted` counts further hits of a minor rule) or formatter/linter-owned nitpicks (`gofmt`, `Prettier`, import sorting, whitespace).
 
 ## Focus Areas
 
@@ -24,3 +24,5 @@ Review **non-mechanical** code quality and design craftsmanship that determinist
 ## Output (`$RUN/lens-quality.json` — `review-kit.lens.v1`)
 
 Emit valid `review-kit.lens.v1` (`lens: "quality"`) with grounded `findings[]` (`category: "QUALITY"|"TEST"`, `rule_id: "QUAL-..."`, `evidence_tier`, `confidence`, polite 1–2 sentence English `draft_comment`, `comment_kind`).
+
+Every finding needs `id` (for example `Q-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

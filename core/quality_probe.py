@@ -30,16 +30,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    slice_path = Path(args.slice_json)
-    if not slice_path.is_file():
-        raise rk.ReviewKitError(f"slice file not found: {slice_path}")
-    slice_data = json.loads(slice_path.read_text(encoding="utf-8"))
+    slice_data = rk.load_json_object(args.slice_json, "slice JSON")
     if not rk._schema_matches(slice_data.get("schema"), "slice"):
         raise rk.ReviewKitError(f"unexpected slice schema: {slice_data.get('schema')!r}")
 
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,
+        recorded_id=slice_data.get("profile_id"),
         pr_refs=slice_data.get("prs") or (),
     )
     res = pr.run_quality_probes(

@@ -12,7 +12,7 @@ Python 3.9+ standard library only. Strictly read-only on target repositories.
 
 from __future__ import annotations
 
-import json
+import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
@@ -50,12 +50,9 @@ def _shas_by_pr(current_prs: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str, i
 
 
 def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]) -> bool:
-    """True when `rev_path` is a board (or slice) of one of these PRs at another commit, or at an unknown one."""
-    try:
-        data = json.loads(rev_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    if not isinstance(data, dict) or not any(rk._schema_matches(data.get("schema"), kind) for kind in ("board", "slice")):
+    """True when `rev_path` is a board of one of these PRs at another commit, or at an unknown one."""
+    data = rk.read_json_file(rev_path)
+    if not isinstance(data, dict) or not rk._schema_matches(data.get("schema"), "board"):
         return False
     for pp in data.get("prs") or []:
         if not isinstance(pp, dict):
@@ -75,13 +72,20 @@ def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]
 ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json", "posted-drafts.json")
 
 
-def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:
-    """Move an older round of these PRs from a reused run folder into `previous-round/`; return its board, if any.
+def _reviewed_input(prs: Any) -> List[Tuple[Any, ...]]:
+    """What a review is about: its pull requests with their commits, or the text of a local diff."""
+    return sorted((*_pr_match_key(p), str(p.get("sha") or ""), str(p.get("diff_sha") or "")) for p in prs or [] if isinstance(p, dict))
 
-    `slice.json` tells which commit the folder is about, also when that round was never verified.
+
+def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:
+    """Move the results of another review from a reused run folder into `previous-round/`.
+
+    Returns its board if it is an earlier round of these PRs. `slice.json` tells what the folder is about, also
+    when that round was never verified.
     """
     shas, kept = _shas_by_pr(current_prs), run_dir / "previous-round"
-    if any(_is_earlier_round(run_dir / name, shas) for name in ("slice.json", "review.json")):
+    old = rk.read_json_file(run_dir / "slice.json")
+    if _reviewed_input(old.get("prs")) != _reviewed_input(current_prs) if isinstance(old, dict) else _is_earlier_round(run_dir / "review.json", shas):
         kept.mkdir(exist_ok=True)
         for pattern in ROUND_FILES:
             for path in run_dir.glob(pattern):
@@ -126,15 +130,10 @@ def find_previous_review(
     return next((path for _, path in candidates[:80] if _is_earlier_round(path, shas)), None)
 
 
-def fetch_pr_compare_delta(
-    owner: str,
-    repo: str,
-    base_sha: str,
-    head_sha: str,
-) -> Dict[str, Any]:
-    """Fetch read-only GitHub compare delta between `base_sha` and `head_sha`."""
-    if not (owner and repo and base_sha and head_sha) or base_sha == head_sha:
-        return {}
+GITHUB_COMPARE_MAX_FILES = 300  # GitHub lists no more than this, without saying so
+
+
+def _github_compare(owner: str, repo: str, base_sha: str, head_sha: str) -> Dict[str, Any]:
     try:
         resp = rk.gh_api_json(
             f"/repos/{owner}/{repo}/compare/{base_sha}...{head_sha}",
@@ -142,14 +141,56 @@ def fetch_pr_compare_delta(
             "status: (.status // \"\"),"
             "ahead_by: (.ahead_by // 0),"
             "commits: [(.commits // [])[] | (.commit.message | split(\"\\n\")[0])],"
-            "files: [(.files // [])[] | {filename, status, additions, deletions}]"
+            "files: [(.files // [])[] | {filename, previous_filename, status, sha, changes}]"
             "}",
         )
     except rk.ReviewKitError:
         return {}
-    if not isinstance(resp, dict):
+    return resp if isinstance(resp, dict) else {}
+
+
+def fetch_pr_compare_delta(
+    owner: str,
+    repo: str,
+    base_sha: str,
+    head_sha: str,
+) -> Dict[str, Any]:
+    """GitHub's comparison of two commits: `files` differ in content, `renamed` maps old names to new ones."""
+    if not (owner and repo and base_sha and head_sha) or base_sha == head_sha:
         return {}
-    return resp
+    resp = _github_compare(owner, repo, base_sha, head_sha)
+    if not resp:
+        return {}
+    new = {str(f["filename"]): f for f in resp.get("files") or []}
+    renamed = {str(f["previous_filename"]): name for name, f in new.items() if f.get("status") == "renamed"}
+    if resp.get("status") in ("ahead", "identical"):
+        return {**resp, "files": [f for f in new.values() if f.get("status") != "renamed" or f.get("changes")], "renamed": renamed}
+
+    # After a force-push GitHub compares the new commit with the common ancestor, not with the old commit. The
+    # comparison the other way round tells what the old commit had: equal files have the same blob in both.
+    back = _github_compare(owner, repo, head_sha, base_sha)
+    if not back:
+        return {**resp, "files": [], "renamed": renamed}  # nobody knows which files changed
+    old = {str(f["filename"]): f for f in back.get("files") or []}
+    renamed = {before: after for before, after in renamed.items() if after not in old}
+    old_name = {after: before for before, after in renamed.items()}
+    complete = max(len(new), len(old)) < GITHUB_COMPARE_MAX_FILES
+    changed = []
+    for name in sorted({*new, *old}):
+        before, after = old.get(old_name.get(name, name)), new.get(name)
+        if before and after:
+            differs = _blob(before) != _blob(after)
+        elif after:
+            differs = complete and (name not in old_name or bool(after.get("changes")))
+        else:
+            differs = complete and name not in renamed
+        if differs:
+            changed.append({"filename": name, "status": str((after or {}).get("status") or "modified")})
+    return {**resp, "files": changed, "renamed": renamed}
+
+
+def _blob(f: Dict[str, Any]) -> str:
+    return "" if f.get("status") == "removed" else str(f.get("sha") or "")
 
 
 def compute_local_git_delta(
@@ -157,12 +198,12 @@ def compute_local_git_delta(
     base_sha: str,
     head_sha: str,
 ) -> Dict[str, Any]:
-    """Compute read-only local git delta via `git -C <repo_path>`."""
+    """The same as `fetch_pr_compare_delta`, from a local repository."""
     if not (repo_path.is_dir() and base_sha and head_sha) or base_sha == head_sha:
         return {}
     try:
         names_proc = rk.run_cmd(
-            ["git", "-C", str(repo_path), "diff", "--name-status", "-z", "--no-ext-diff", f"{base_sha}..{head_sha}"],
+            ["git", "-C", str(repo_path), "diff", "--name-status", "-z", "--find-renames", "--no-ext-diff", f"{base_sha}..{head_sha}"],
             check=False,
             timeout=30,
         )
@@ -176,12 +217,14 @@ def compute_local_git_delta(
     if names_proc.returncode != 0:
         return {}
     files: List[Dict[str, Any]] = []
+    renamed: Dict[str, str] = {}
     # -z output: NUL-separated tokens, status then one path (two for rename/copy). Paths are
     # never C-quoted, so non-ASCII names survive verbatim.
     tokens = names_proc.stdout.split("\0")
     i = 0
     while i < len(tokens):
-        st = tokens[i][:1].upper()
+        letter = tokens[i]  # with the similarity for a rename: `R100` has the same content
+        st = letter[:1].upper()
         i += 1
         if not st:
             continue
@@ -191,9 +234,12 @@ def compute_local_git_delta(
         if len(paths) != npaths or not paths[-1]:
             continue
         status = {"A": "added", "D": "removed", "R": "renamed"}.get(st, "modified")
-        files.append({"filename": paths[-1], "status": status})
+        if st == "R":
+            renamed[paths[0]] = paths[1]
+        if letter != "R100":
+            files.append({"filename": paths[-1], "status": status})
     commits = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()] if log_proc.returncode == 0 else []
-    return {"status": "local", "ahead_by": len(commits), "commits": commits[:30], "files": files}
+    return {"status": "local", "ahead_by": len(commits), "commits": commits[:30], "files": files, "renamed": renamed}
 
 
 def build_delta_context(
@@ -205,11 +251,7 @@ def build_delta_context(
     explicit_delta_files: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Build a compact `review-kit.delta.v1` context linking current slice to a previous board."""
-    if not prev_review_path.is_file():
-        raise rk.ReviewKitError(f"previous review board not found: {prev_review_path}")
-    prev_board = json.loads(prev_review_path.read_text(encoding="utf-8"))
-    if not isinstance(prev_board, dict):
-        raise rk.ReviewKitError(f"invalid previous review board JSON: {prev_review_path}")
+    prev_board = rk.load_json_object(prev_review_path, "previous review board")
 
     prev_prs = [pp for pp in (prev_board.get("prs") or []) if isinstance(pp, dict)]
 
@@ -267,6 +309,7 @@ def build_delta_context(
                 "compare_status": str(comp.get("status") or ("same_sha" if prev_sha and prev_sha == curr_sha else "unknown")),
                 "new_commits": commits,
                 "delta_files": d_files,
+                "renamed": dict(comp.get("renamed") or {}),
             }
         )
 
@@ -282,8 +325,7 @@ def build_delta_context(
             "line": rk.coerce_line(f.get("line")),
             "title": str(f.get("title") or "")[:140],
         }
-        for f in (prev_board.get("findings") or [])
-        if isinstance(f, dict)
+        for f in (_as_of_this_round(f, pr_deltas) for f in prev_board.get("findings") or [] if isinstance(f, dict))
     ]
 
     return {
@@ -306,8 +348,44 @@ def _is_stable_rule(finding: Dict[str, Any]) -> bool:
     return bool(rid) and not rid.startswith("LLM-") and rid != str(finding.get("id") or "").strip().upper()
 
 
+def _is_tool_finding(finding: Dict[str, Any]) -> bool:
+    """Boards before 3.5.0 have no `origin`, but there every rule and scanner, and no lens, named its `source`."""
+    if finding.get("origin"):
+        return bool(finding["origin"] == "tool")
+    return re.match(r"deterministic-probe$|static$|osv-api$|sarif:", str(finding.get("source") or "")) is not None
+
+
+# For the previous board of a golden case, which a person writes.
+PRIOR_DEFAULTS = {
+    "severity": "MEDIUM", "confidence": 64, "evidence_tier": "T3", "rule_id": "", "line": 1, "title": "",
+    "pass_name": "Previous round", "why": "Reported in the previous round.", "action": "Check whether it is fixed.",
+}
+
+
+def _as_of_this_round(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]], slice_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """An earlier finding with the names that its repository and its file have in this round.
+
+    Findings of models had no `pr_id` before 3.5.0, and kept the name that the model used for the repository.
+    """
+    prs = [*pr_deltas, *((slice_data or {}).get("prs") or [])]
+    pr_id, path = str(prior.get("pr_id") or ""), str(prior.get("file") or "")
+    repo = rk.known_repo_label(str(prior.get("repo") or ""), [str(p.get("repo") or "") for p in prs])
+    renames = [(d.get("pr_id"), d.get("repo"), old, new) for d in pr_deltas for old, new in (d.get("renamed") or {}).items()]
+    renames += [
+        (f.get("pr_id"), f.get("repo"), f["previous_filename"], f.get("filename"))
+        for key in ("logic_files", "generated_files")
+        for f in (slice_data or {}).get(key) or []
+        if f.get("previous_filename")
+    ]
+    path = next((str(new) for in_pr, in_repo, old, new in renames if old == path and in_repo == repo and pr_id in ("", in_pr)), path)
+    return {**PRIOR_DEFAULTS, **prior, "pr_id": pr_id, "repo": repo, "file": path}
+
+
 def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
-    """Return True if two findings represent the same underlying issue across review rounds."""
+    """True when findings of two rounds are the same problem.
+
+    In doubt they are not: a match replaces the earlier finding, and one without a match stays on the board.
+    """
     if rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev):
         return True
     c_repo = str(curr.get("repo") or "").strip().lower()
@@ -316,28 +394,19 @@ def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_toleranc
     p_file = rk.normalize_repo_path(prev.get("file"))
     if c_repo != p_repo or c_file != p_file:
         return False
-    c_rule = str(curr.get("rule_id") or "").strip().upper()
-    p_rule = str(prev.get("rule_id") or "").strip().upper()
-    c_line = rk.coerce_line(curr.get("line"))
-    p_line = rk.coerce_line(prev.get("line"))
-    if (
-        c_rule
-        and p_rule
-        and c_rule == p_rule
-        and _is_stable_rule(curr)
-        and _is_stable_rule(prev)
-        and abs(c_line - p_line) <= line_tolerance
-    ):
+    distance = abs(rk.coerce_line(curr.get("line")) - rk.coerce_line(prev.get("line")))
+    c_title, p_title = (" ".join(str(f.get("title") or "").lower().split()) for f in (curr, prev))
+    if distance > line_tolerance:
+        return False
+    if c_title and c_title == p_title:
         return True
-    # The verifier merges findings of one pass within five lines of each other: a reworded finding is the same one
-    if c_rule and c_rule == p_rule and abs(c_line - p_line) <= 5:
-        return True
-    # Fallback when LLM finding lacks stable rule_id: same title prefix within tight proximity
-    c_title = str(curr.get("title") or "").strip().lower()[:40]
-    p_title = str(prev.get("title") or "").strip().lower()[:40]
-    if c_title and c_title == p_title and abs(c_line - p_line) <= line_tolerance:
-        return True
-    return False
+    c_rule, p_rule = (str(f.get("rule_id") or "").strip().upper() for f in (curr, prev))
+    if not c_rule or c_rule != p_rule:
+        return False
+    if _is_tool_finding(curr) and _is_tool_finding(prev):
+        return rk.name_the_same_package(curr, prev)
+    # A model uses other words in every round, and one rule id for different problems.
+    return distance <= (line_tolerance if _is_stable_rule(curr) else 5) and rk.same_subject(c_title, p_title)
 
 
 def _under_review(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]) -> bool:
@@ -371,18 +440,21 @@ def _doubt_about_fix(
 
     `pr_id` is the pull request of the finding if it is part of this round, else empty.
     """
-    if str(prior.get("origin") or ("tool" if _is_stable_rule(prior) else "llm")) == "tool":
-        scanner = str(prior.get("scanner") or "")
-        if prior.get("source") != "security" or not scanner:
-            return ""  # the kit's own rules read the whole diff again in every round
-        if scanner == "osv":
-            return "not every dependency was checked in this round" if security_data is None or security_data.get("unchecked") else ""
-        ran = [st for st in (security_data or {}).get("scanner_status") or [] if st.get("status") == "ran"]
-        return "" if any(scanner in (st.get("scanner"), *(st.get("tools") or [])) for st in ran) else f"`{scanner}` did not run in this round"
     files = [f for key in ("logic_files", "generated_files") for f in (slice_data or {}).get(key) or [] if pr_id in ("", f.get("pr_id"))]
     if slice_data is not None and (prior.get("repo") or "", prior.get("file")) not in [(f.get("repo") or "", f.get("filename")) for f in files]:
         return ""  # the pull request no longer touches this file
-    if any(str(prior.get("id")) in [str(i) for i in lo.get("resolved_prior_findings") or []] for lo in lens_outputs):
+    if _is_tool_finding(prior):
+        scanner = str(prior.get("scanner") or "")
+        if not scanner or not re.match(r"security$|osv-api$|sarif:", str(prior.get("source") or "")):
+            return ""  # the kit's own rules read the whole diff again in every round
+        status = {name: str(st.get("status") or "") for st in (security_data or {}).get("scanner_status") or [] for name in (st.get("scanner"), *(st.get("tools") or []))}
+        if scanner == "osv":
+            if status.get("osv-api") not in ("ran", "skipped_no_dep_changes", "skipped_private_only"):
+                return "the dependencies were not checked in this round"
+            incomplete = any(st.get("incomplete") for st in (security_data or {}).get("scanner_status") or [])
+            return "not every dependency was checked in this round" if incomplete else ""
+        return "" if status.get(scanner) == "ran" else f"`{scanner}` did not run in this round"
+    if any(str(prior.get("id")) in rk.as_str_list(lo.get("resolved_prior_findings")) for lo in lens_outputs):
         return ""
     if not lens_outputs:
         return "no AI lens ran in this round"
@@ -404,13 +476,11 @@ def reconcile_findings_delta(
     An earlier finding that nobody reported again stays in the list as STILL_OPEN unless there is a reason to
     believe it was fixed. `is_closed` tells which earlier findings a reviewer or the judge has rejected.
     """
-    prev_findings = [
-        f for f in (previous_board.get("findings") or []) if isinstance(f, dict)
-    ]
-    prev_review_id = str(previous_board.get("review_id") or "")
-    matched_prev_idxs: Set[int] = set()
     delta_context = delta_context or {}
     pr_deltas = [d for d in delta_context.get("pr_deltas") or [] if isinstance(d, dict)]
+    prev_findings = [_as_of_this_round(f, pr_deltas, slice_data) for f in previous_board.get("findings") or [] if isinstance(f, dict)]
+    prev_review_id = str(previous_board.get("review_id") or "")
+    matched_prev_idxs: Set[int] = set()
     round_prs = {str(d.get("pr_id") or "") for d in pr_deltas}
 
     def pr_in_round(prior: Dict[str, Any]) -> str:

@@ -15,20 +15,22 @@ using Python 3.9+ stdlib `urllib.request`, with:
 
 from __future__ import annotations
 
-import datetime as dt
 import fnmatch
+import itertools
 import json
 import math
 import os
 import re
 import time
-import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
+from core import __version__ as RK_VERSION
 from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
+from core import regex_guard
 from core import rk_common as rk
 
 OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
@@ -36,10 +38,37 @@ OSV_VULN_URL_TMPL = "https://api.osv.dev/v1/vulns/{vuln_id}"
 DEFAULT_CACHE_TTL_SEC = 86400  # 24 hours
 MAX_DEPENDENCIES = 1000         # dependencies queried per run; the remainder is reported, never dropped silently
 MAX_ADVISORIES_PER_DEP = 10     # findings emitted per dependency
-MAX_HYDRATED_ADVISORIES = 100   # advisory detail lookups per run
+MAX_HYDRATED_ADVISORIES = 300   # advisory detail lookups per run
+MAX_PARALLEL_REQUESTS = 8
 
-# Lockfiles `extract_all_added_dependencies` can read; a change to any other one is reported as unchecked.
+# Lockfiles that `extract_all_added_dependencies` can read; packages in another one are reported as unchecked.
 PARSED_LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum"}
+
+_TOML_PACKAGE = r"""^\s*(?!(?:version|edition|rust-version|resolver|python_version|python_full_version)\b)[\w-]+\s*=\s*(?:["'][\^~=<>* ]*\d|\{.*\b(?:version|git)\b)"""
+# Other formats: file name -> a line that adds or changes a package, and the headings below which every entry does.
+UNPARSED_FORMATS: Tuple[Tuple[str, str, str], ...] = (
+    (r"pom\.xml", r"<dependency>.+|<(?!java\.)[\w.-]+[.-]version>", r"^(?:dependency|plugin|parent|extension)$"),
+    (r".+\.gradle(?:\.kts)?", r"""["'][\w.-]+:[\w.-]+(?::[^"']+)?["']|\bid\b[\s(]*["'][^"']+["']\)?\s+version\b|\w[vV]ersion\s*=\s*["']\d""", ""),
+    (r".+\.versions\.toml", "", r"^(?:versions|libraries|plugins|)$"),
+    (r"cargo\.toml", _TOML_PACKAGE, r"dependencies|^patch\b|^replace$"),
+    (r"pipfile", _TOML_PACKAGE, r"packages$"),
+    (r"pyproject\.toml", r"""^\s*(?!python\s*=)[\w.-]+\s*=\s*(?:["'][\^~]\d|\{\s*(?:version|git)\b)""", r"^tool\.poetry\..*dependencies$"),
+    (r"gemfile|gems\.rb", r"""^\s*gem\b\s*\(?\s*["']""", ""),
+    (r".+\.gemspec", r"\.add_(?:runtime_|development_)?dependency\b", ""),
+    (r"composer\.json", r'''"[\w.-]+/[\w.-]+"\s*:\s*"''', ""),
+    (r".+\.(?:cs|fs|vb)proj|directory\.(?:packages|build)\.props|packages\.config", r"<(?:(?:Global)?PackageReference|PackageVersion|package)\s", ""),
+    (r"mix\.exs", r"""\{\s*:\w+\s*,\s*(?:["'~]|git:|github:)""", ""),
+    (r"package\.swift", r"\.package\s*\(", ""),
+    (r"podfile", r"""^\s*pod\s+["']""", ""),
+    (r".+\.podspec", r"""\.dependency\s+["']""", ""),
+    (r"pubspec\.yaml", r"""^\s{2,}(?!sdk\b|flutter\b)\w+:\s*["']?[\^<>=~]*\d""", ""),
+    (r"setup\.(?:py|cfg)", r"""(?:["']|^\s+)[A-Za-z][\w.-]*(?:\[[^\]]*\])?\s*(?:[=<>!~]=|[<>])\s*\d""", ""),
+    (r"(?:conda-)?env(?:ironment)?\.ya?ml", r"^\s*-\s+[\w.-]+\s*[=<>]", ""),
+    (r"(?:composer|pipfile|podfile|mix|pubspec|pdm|bun|deno)\.lock|packages\.lock\.json|gradle\.lockfile|package\.resolved|npm-shrinkwrap\.json|pylock(?:\..+)?\.toml", r"\S", ""),
+)
+_HEADING_RE = re.compile(r"^\s*(?:\[{1,2}([^\[\]]+)\]{1,2}|<(/?\w+)>)\s*$")
+_ENTRY_RE = re.compile(r"^\s*(?!python\s*=)[^#\s].*=|<(?:version|artifactId)>")
+_REQUIREMENTS_FILE_RE = re.compile(r"(?:^|/)(?:requirements/[^/]+|[^/]*requirements[^/]*|constraints[^/]*)\.(?:txt|in)$", re.IGNORECASE)
 
 # Dependency extraction patterns
 PKG_JSON_DEP_RE = re.compile(
@@ -78,6 +107,36 @@ PYPROJECT_DEP_RE = re.compile(
 )
 
 
+def unparsed_manifests(slice_data: Dict[str, Any]) -> List[str]:
+    """Changed files that name packages, in a format that nothing here can read."""
+    out = [
+        str(item.get("filename") or "")
+        for item in slice_data.get("lockfile_security_diffs") or []
+        if Path(str(item.get("filename") or "")).name.lower() not in PARSED_LOCKFILES
+    ]
+    for lf in slice_data.get("logic_files") or []:
+        path = str(lf.get("filename") or "")
+        base = Path(path).name.lower()
+        known = next(((line, heading) for name, line, heading in UNPARSED_FORMATS if re.fullmatch(name, base)), None)
+        if known and any(_names_a_package(h, *known) for h in rk.get_file_hunks(lf)):
+            out.append(path)
+    return list(dict.fromkeys(out))
+
+
+def _names_a_package(hunk: Dict[str, Any], line_pattern: str, heading_pattern: str) -> bool:
+    heading = ""
+    for raw in (hunk.get("raw_lines") or [])[1:]:
+        text = regex_guard.clip_line(raw[1:])
+        m = _HEADING_RE.match(text) if heading_pattern else None
+        if m and not raw.startswith("-"):
+            heading = m.group(1) or m.group(2)
+        elif raw.startswith("+"):
+            below = heading_pattern and re.search(heading_pattern, heading) and _ENTRY_RE.search(text)
+            if below or (line_pattern and re.search(line_pattern, text)):
+                return True
+    return False
+
+
 def _tarball_dep(text: str) -> Optional[Tuple[str, str]]:
     """`(name, version)` from an npm registry tarball URL on a lockfile line, if present."""
     m = NPM_TARBALL_RE.search(text)
@@ -89,11 +148,6 @@ def _tarball_dep(text: str) -> Optional[Tuple[str, str]]:
         return None
     version = fname[len(base) + 1:]
     return (name, version) if re.match(r"^\d+\.\d+\.\d+", version) else None
-
-
-def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Added or bumped dependencies, capped at `MAX_DEPENDENCIES` (see `extract_all_added_dependencies`)."""
-    return extract_all_added_dependencies(slice_data)[:MAX_DEPENDENCIES]
 
 
 def extract_all_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -159,7 +213,7 @@ def extract_all_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str,
         base = Path(fname).name.lower()
         repo = str(lf.get("repo") or "")
         pr_id = str(lf.get("pr_id") or "")
-        hunks = rk.get_file_hunks(lf)
+        hunks = regex_guard.clip_hunks(rk.get_file_hunks(lf))
         if not hunks:
             continue
 
@@ -182,7 +236,7 @@ def extract_all_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str,
                     m = GO_MOD_REQ_RE.match(txt)
                     if m:
                         _add("Go", m.group(1), m.group(2), repo=repo, filename=fname, line=int(a["line"]), pr_id=pr_id)
-        elif base.startswith("requirements") and base.endswith(".txt"):
+        elif _REQUIREMENTS_FILE_RE.search(fname):
             for h in hunks:
                 for a in h.get("added", []):
                     txt = str(a["text"]).strip()
@@ -335,7 +389,7 @@ def _save_osv_cache(path: Path, data: Dict[str, Any]) -> None:
 
 
 def _default_http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Any:
-    headers = {"User-Agent": "review-kit/3.4", "Accept": "application/json"}
+    headers = {"User-Agent": f"review-kit/{RK_VERSION}", "Accept": "application/json"}
     data_bytes = None
     method = "GET"
     if payload is not None:
@@ -343,8 +397,24 @@ def _default_http_json(url: str, payload: Optional[Dict[str, Any]] = None, timeo
         headers["Content-Type"] = "application/json"
         data_bytes = json.dumps(payload).encode("utf-8")
     req = urllib.request.Request(url, data=data_bytes, headers=headers, method=method)
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with rk.open_url(req, timeout) as resp:
         return json.loads(resp.read().decode("utf-8", errors="replace"))
+
+
+def _fetch_all(fetch_json: Callable[..., Any], requests: Sequence[Tuple[str, Optional[Dict[str, Any]]]], timeout: float) -> List[Any]:
+    """The answer to each request, or the exception. What has not started after three time-outs is given up."""
+    deadline = time.monotonic() + 3 * timeout
+
+    def run(request: Tuple[str, Optional[Dict[str, Any]]]) -> Any:
+        if time.monotonic() >= deadline:
+            return TimeoutError("timed out")
+        try:
+            return fetch_json(*request, timeout=timeout)
+        except Exception as exc:
+            return exc
+
+    with ThreadPoolExecutor(max_workers=MAX_PARALLEL_REQUESTS) as pool:
+        return list(pool.map(run, requests))
 
 
 # ---------------------------------------------------------------------------
@@ -406,7 +476,7 @@ def _band(num: float) -> Tuple[str, str]:
     return "LOW", f"{num:.1f}"
 
 
-def _map_osv_severity_ex(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
+def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
     """Return `(rk_severity, numeric_score_str, known)`; `known` is False when OSV gave nothing usable."""
     db_spec = vuln_detail.get("database_specific") or {}
     raw_sev = str(db_spec.get("severity") or "").strip().upper() if isinstance(db_spec, dict) else ""
@@ -435,15 +505,10 @@ def _map_osv_severity_ex(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
     return "MEDIUM", "5.0", False
 
 
-def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str]:
-    """Return `(rk_severity, numeric_score_str)` from an OSV vulnerability detail record."""
-    sev, score, _known = _map_osv_severity_ex(vuln_detail)
-    return sev, score
-
-
 def _distinct_advisories(vuln_ids: Sequence[str], details: Dict[str, Dict[str, Any]]) -> List[str]:
-    """Drop ids that only rename a vulnerability already listed: GHSA, PYSEC, GO and CVE records alias each other."""
-    known_severity_first = sorted(vuln_ids, key=lambda v: not _map_osv_severity_ex(details.get(v) or {})[2])
+    """The worst first, without ids that only rename a vulnerability already listed: GHSA, PYSEC, GO and CVE records alias each other."""
+    severity = {vid: _map_osv_severity(details.get(vid) or {}) for vid in vuln_ids}
+    known_severity_first = sorted(severity, key=lambda v: not severity[v][2])
     seen: set = set()
     out: List[str] = []
     for vid in known_severity_first:
@@ -451,7 +516,7 @@ def _distinct_advisories(vuln_ids: Sequence[str], details: Dict[str, Dict[str, A
         if not names & seen:
             out.append(vid)
         seen |= names
-    return out
+    return sorted(out, key=lambda v: -1 if v.startswith("MAL-") else rk.SEVERITY_RANK.get(severity[v][0], 9))
 
 
 # ---------------------------------------------------------------------------
@@ -580,21 +645,25 @@ def run_diff_sca(
         "findings": [],
         "warnings": [],
         "unchecked": [],
+        "incomplete": False,
     }
     if norm_mode in ("off", "none"):
         result["status"] = "skipped_disabled"
         return result
 
-    def not_checked(message: str) -> None:
+    def not_checked(message: str, *, incomplete: bool = True) -> None:
+        """`incomplete`: a dependency was read, or could have been, but not looked up."""
         result["warnings"].append(message)
         result["unchecked"].append(message)
+        result["incomplete"] = result["incomplete"] or incomplete
 
+    unparsed = unparsed_manifests(slice_data)
+    if unparsed:
+        names = ", ".join(f"`{path}`" for path in unparsed[:5]) + (f" and {len(unparsed) - 5} more" if len(unparsed) > 5 else "")
+        not_checked(f"The packages in {names} were not checked for known vulnerabilities (format not supported).", incomplete=False)
     for item in slice_data.get("lockfile_security_diffs") or []:
-        name = Path(str(item.get("filename") or "")).name
-        if name.lower() not in PARSED_LOCKFILES:
-            not_checked(f"`{name}` changed, but its packages were not checked for known vulnerabilities (format not supported).")
-        elif item.get("truncated"):
-            not_checked(f"`{name}` is very large; only its first {len(item['added_lines'])} changed lines were read for dependencies.")
+        if item.get("truncated") and Path(str(item.get("filename") or "")).name.lower() in PARSED_LOCKFILES:
+            not_checked(f"`{item['filename']}` is very large; only its first {len(item['added_lines'])} changed lines were read for dependencies.")
     if len(deps) > MAX_DEPENDENCIES:
         extra = len(deps) - MAX_DEPENDENCIES
         not_checked(f"{extra} dependencies beyond the {MAX_DEPENDENCIES}-dependency limit were not checked against OSV.dev.")
@@ -630,64 +699,41 @@ def run_diff_sca(
         else:
             uncached_indices.append(idx)
 
-    # Batch query OSV.dev in chunks of 100
-    unchecked = 0
-    for chunk_start in range(0, len(uncached_indices), 100):
-        chunk_idxs = uncached_indices[chunk_start : chunk_start + 100]
-        queries = [
-            {
-                "version": deps[i]["version"],
-                "package": {"name": deps[i]["name"], "ecosystem": deps[i]["ecosystem"]},
-            }
-            for i in chunk_idxs
-        ]
-        try:
-            resp = fetch_json(OSV_QUERYBATCH_URL, {"queries": queries}, timeout=timeout)
-        except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
-            result["status"] = "degraded_network"
-            not_checked(f"OSV.dev SCA lookup skipped (network/timeout: {exc})")
-            unchecked += len(uncached_indices) - chunk_start
-            break
-        rows = resp.get("results") if isinstance(resp, dict) else None
+    # Ask OSV.dev about 100 dependencies per request. Only a complete answer is cached.
+    chunks = [uncached_indices[start : start + 100] for start in range(0, len(uncached_indices), 100)]
+    queries = [
+        {"queries": [{"version": deps[i]["version"], "package": {"name": deps[i]["name"], "ecosystem": deps[i]["ecosystem"]}} for i in chunk]}
+        for chunk in chunks
+    ]
+    failed = incomplete = 0
+    reason = ""
+    for chunk, answer in zip(chunks, _fetch_all(fetch_json, [(OSV_QUERYBATCH_URL, query) for query in queries], timeout)):
+        rows = answer.get("results") if isinstance(answer, dict) else None
         if not isinstance(rows, list):
-            # A response without a `results` list says nothing about the dependencies: never cache it as "clean".
-            result["status"] = "degraded_network"
-            not_checked("OSV.dev returned a malformed batch response; the dependencies in it were not checked.")
-            unchecked += len(chunk_idxs)
+            failed += len(chunk)
+            reason = reason or (f"network/timeout: {answer}" if isinstance(answer, Exception) else "malformed response")
             continue
-        incomplete = 0
-        for pos, orig_idx in enumerate(chunk_idxs):
+        for pos, orig_idx in enumerate(chunk):
             row = rows[pos] if pos < len(rows) else None
-            if not isinstance(row, dict):
+            if isinstance(row, dict):
+                vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
+                vuln_ids_by_dep[orig_idx] = vids
+            if not isinstance(row, dict) or row.get("next_page_token"):  # more than a thousand advisories come in pages
                 incomplete += 1
                 continue
-            vids = [str(v.get("id")) for v in (row.get("vulns") or []) if isinstance(v, dict) and v.get("id")]
-            vuln_ids_by_dep[orig_idx] = vids
             cache["queries"][_query_key(deps[orig_idx])] = {"ts": now, "vuln_ids": vids}
             cache_dirty = True
-        if incomplete:
-            result["status"] = "degraded_network"
-            not_checked(f"OSV.dev returned an incomplete batch response ({incomplete} of {len(chunk_idxs)} dependencies not checked).")
-            unchecked += incomplete
-    if unchecked:
-        result["dependencies_unchecked"] = unchecked
+    if failed:
+        not_checked(f"OSV.dev did not answer for {failed} of {len(uncached_indices)} dependencies ({reason}); they were not checked.")
+    if incomplete:
+        not_checked(f"OSV.dev returned an incomplete answer for {incomplete} of {len(uncached_indices)} dependencies.")
+    if failed or incomplete:
+        result["status"] = "degraded_network"
+        result["dependencies_unchecked"] = failed + incomplete
 
-    # Which advisories become findings: all of them per dependency, up to MAX_ADVISORIES_PER_DEP.
-    emit_vids: Dict[int, List[str]] = {}
-    for idx, vids in vuln_ids_by_dep.items():
-        unique = list(dict.fromkeys(vids))
-        emit_vids[idx] = unique[:MAX_ADVISORIES_PER_DEP]
-        if len(unique) > MAX_ADVISORIES_PER_DEP:
-            result["warnings"].append(
-                f"{len(unique) - MAX_ADVISORIES_PER_DEP} more advisories for `{deps[idx]['name']}@{deps[idx]['version']}` not reported (limit {MAX_ADVISORIES_PER_DEP} per dependency)."
-            )
-
-    # Hydrate detail records for unique matched vuln IDs
-    unique_vids: List[str] = []
-    for idx in sorted(emit_vids):
-        for vid in emit_vids[idx]:
-            if vid not in unique_vids:
-                unique_vids.append(vid)
+    # Look up the severities before the worst advisories are chosen. When there are too many, every dependency gets its share.
+    in_turn = itertools.zip_longest(*(vuln_ids_by_dep[idx] for idx in sorted(vuln_ids_by_dep)))
+    unique_vids = list(dict.fromkeys(vid for row in in_turn for vid in row if vid))
     hydrate = unique_vids[:MAX_HYDRATED_ADVISORIES]
     if len(unique_vids) > len(hydrate):
         result["warnings"].append(
@@ -699,16 +745,21 @@ def run_diff_sca(
         vcached = cache["vulns"].get(vid)
         if _entry_fresh(vcached, now) and isinstance(vcached.get("detail"), dict):
             vuln_details[vid] = dict(vcached["detail"])
-            continue
-        try:
-            detail = fetch_json(OSV_VULN_URL_TMPL.format(vuln_id=vid), None, timeout=timeout)
-            if isinstance(detail, dict):
-                vuln_details[vid] = detail
-                cache["vulns"][vid] = {"ts": now, "detail": detail}
-                cache_dirty = True
-        except Exception as exc:
+    wanted = [vid for vid in hydrate if vid not in vuln_details]
+    not_found: List[str] = []
+    for vid, answer in zip(wanted, _fetch_all(fetch_json, [(OSV_VULN_URL_TMPL.format(vuln_id=vid), None) for vid in wanted], timeout)):
+        if isinstance(answer, dict):
+            vuln_details[vid] = answer
+            cache["vulns"][vid] = {"ts": now, "detail": answer}
+            cache_dirty = True
+        else:
             vuln_details[vid] = {"id": vid, "summary": f"Known advisory {vid}"}
-            result["warnings"].append(f"Advisory {vid} could not be looked up ({exc}); its severity is unknown.")
+            not_found.append(vid)
+            reason = str(answer) if isinstance(answer, Exception) else "malformed response"
+    if len(not_found) == 1:
+        result["warnings"].append(f"Advisory {not_found[0]} could not be looked up ({reason}); its severity is unknown.")
+    elif not_found:
+        result["warnings"].append(f"{len(not_found)} advisories could not be looked up ({reason}); their severity is unknown.")
 
     if cache_dirty:
         _save_osv_cache(cpath, cache)
@@ -716,10 +767,16 @@ def run_diff_sca(
     # Emit grounded findings
     seq = 0
     for idx, dep in enumerate(deps):
-        for vid in _distinct_advisories(emit_vids.get(idx, []), vuln_details):
+        advisories = _distinct_advisories(vuln_ids_by_dep.get(idx, []), vuln_details)
+        if len(advisories) > MAX_ADVISORIES_PER_DEP:
+            result["warnings"].append(
+                f"{len(advisories) - MAX_ADVISORIES_PER_DEP} more advisories for `{dep['name']}@{dep['version']}` not reported "
+                f"(limit {MAX_ADVISORIES_PER_DEP} per dependency, the worst first)."
+            )
+        for vid in advisories[:MAX_ADVISORIES_PER_DEP]:
             seq += 1
             detail = vuln_details.get(vid) or {}
-            sev, sec_score, sev_known = _map_osv_severity_ex(detail)
+            sev, sec_score, sev_known = _map_osv_severity(detail)
             summary = str(detail.get("summary") or f"Known vulnerability {vid}").strip()[:180]
             aliases = [str(a) for a in (detail.get("aliases") or []) if str(a).startswith("CVE-")]
             cve_tag = f" ({aliases[0]})" if aliases and not vid.startswith("CVE-") else ""

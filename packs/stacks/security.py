@@ -6,19 +6,21 @@ Always-active deterministic Layer 1 security probes (Python 3.9+ stdlib only,
 Scope: the review layer (L0..L8) does not decide what is scanned.
 L7 is also the fallback for unrecognised extensions, so path rules do: production/config files get every probe,
 tests/fixtures/mocks get credential probes at reduced severity, docs get known-format tokens only (see `classify_security_scope`).
+Generated code gets the probes for known-format tokens, hidden characters and dangerous calls.
 Detected credentials are never echoed back: finding snippets show the first four characters plus `***`.
 Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a line.
 
   - Secrets & Credentials:
       * SEC-HARDCODED-SECRET (BLOCKER, CWE-798): 15+ live provider token & PEM key patterns
-      * SEC-CONN-STRING (BLOCKER, CWE-798): DB/broker URIs with embedded non-local passwords
+      * SEC-CONN-STRING (BLOCKER, CWE-798): DB/broker URIs with embedded non-local passwords; HIGH for web addresses
       * SEC-HIGH-ENTROPY-SECRET (CRITICAL, CWE-798): high-entropy strings assigned to secret vars
   - Supply-Chain & CI/CD Anti-Tampering:
-      * SEC-TROJAN-SOURCE (BLOCKER, CWE-1007): Unicode Bidi override / invisible control chars
+      * SEC-TROJAN-SOURCE (BLOCKER, CWE-1007): Unicode Bidi override / invisible control chars; HIGH for code far to the right
       * SEC-GHA-PWN-REQUEST (BLOCKER, CWE-94): `pull_request_target` with untrusted PR head checkout
       * SEC-GHA-WRITE-ALL (HIGH, CWE-250): GitHub Actions `permissions: write-all`
       * SEC-SUPPLY-CHAIN-HOOK (CRITICAL, CWE-506): suspicious `package.json` install lifecycle hooks
       * SEC-LOCKFILE-TAMPER (CRITICAL, CWE-494): L8 lockfile `http://`, raw-IP, or rogue registry URLs
+      * SEC-REVIEW-CONFIG (HIGH/MEDIUM, CWE-693): the change edits its own review profile or the settings of a scanner
   - Crypto, TLS & Access Control:
       * SEC-TLS-VERIFY-DISABLED (BLOCKER, CWE-295): TLS certificate verification disabled
       * SEC-WEAK-CRYPTO (HIGH, CWE-327): MD5/SHA1 on auth/passwords, JWT `alg:none`/no-verify, `math/rand` tokens
@@ -34,25 +36,27 @@ Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a li
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
-from core import regex_guard, rk_common as rk
+from core import profile_loader as pl, regex_guard, rk_common as rk
 from core.secret_patterns import (
     CONN_STRING_RE,
     DUMMY_PASSWORDS,
     PEM_LABEL,
     PLACEHOLDER_RE,
     SECRET_PATTERNS,
+    URL_LOGIN_RE,
     assigned_credential,
     has_plain_values,
     mask_token,
     redact,
     shannon_entropy,
 )
-from packs.stacks import ProbeContext
+from packs.stacks import ProbeContext, is_comment_line
 from packs.stacks.statements import (
     Statement,
     argument_at,
@@ -74,6 +78,7 @@ CONN_LOCAL_HOSTS = {
 }
 # `$VAR`, `{{ x }}`, `%s` and `<password>` are filled in elsewhere; `%40` is an encoded character of a real password.
 CONN_TEMPLATE_RE = re.compile(r"[${}<>]|%(?![0-9A-Fa-f]{2})")
+EXAMPLE_HOST_RE = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|host(?:name)?|domain(?:\.com)?)(?::\d+)?$", re.IGNORECASE)
 # A Firebase web config is sent to every browser; these names appear next to its key.
 FIREBASE_CONFIG_RE = re.compile(r"\b(?:authDomain|messagingSenderId)\b|\.firebaseapp\.com\b")
 
@@ -95,6 +100,9 @@ BIDI_CONTROL_CHARS = {
 # (The CR of a CRLF line ending is already gone: `rk_common.split_diff_lines` drops it.)
 CARRIAGE_RETURN_LABEL = "U+000D (carriage return)"
 # LRM/RLM/ALM (U+200E, U+200F, U+061C) are ordinary marks in right-to-left text and are not reported.
+
+# A letter in JavaScript, Java and Python that is shown as white space, so a variable can have a name that nobody sees.
+BLANK_LETTER_RE = re.compile("[\u3164\uffa0]")
 
 # Invisible characters that have no business inside source code.
 ZERO_WIDTH_ALWAYS = {
@@ -250,7 +258,6 @@ HTTP_CALL_LINE_RE = re.compile(
     r"|\b(?:Session|Client|AsyncClient|ClientSession|PoolManager)\s*\(",
     re.IGNORECASE,
 )
-JWT_CALL_LINE_RE = re.compile(r"\bjwt\b|\bdecode\s*\(", re.IGNORECASE)
 
 WEAK_HASH_RE = re.compile(
     r"\b(?:md5\.(?:New|Sum)|sha1\.(?:New|Sum)|hashlib\.(?:md5|sha1)|createHash\s*\(\s*[\"'](?:md5|sha1)[\"']\s*\))"
@@ -369,7 +376,6 @@ PROD_CODE_EXTS = (
     ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
     ".py", ".java", ".kt", ".rb", ".rs", ".php", ".cs", ".swift", ".sh",
 )
-JS_TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 
 # ---------------------------------------------------------------------------
 # 5. Scan scope (independent of the review layer L0..L8)
@@ -382,7 +388,7 @@ TEST_PATH_RE = re.compile(
     r"|(?:^|/)(?:test_[^/]+\.py|conftest\.py|mock_[^/]+)$"
     r"|_test\.(?:go|py|rb|exs?)$"
     r"|\.(?:test|spec)\.[cm]?[jt]sx?$"
-    r"|\.(?:example|sample|dist)$|(?:^|/)\.env\.(?:template|defaults?)$"
+    r"|\.(?:example|sample|dist|snap)$|(?:^|/)\.env\.(?:template|defaults?)$"
     r"|Tests?\.(?:java|kt|swift|cs)$",
     re.IGNORECASE,
 )
@@ -401,11 +407,6 @@ def classify_security_scope(filename: str, layer_id: str = "") -> str:
     if TEST_PATH_RE.search(name) or layer_id == "L8":
         return SCOPE_TEST
     return SCOPE_FULL
-
-
-def _is_comment_line(txt: str) -> bool:
-    s = txt.strip()
-    return s.startswith(("//", "#", "--", "/*", "*"))
 
 
 _QUOTED_RE = re.compile(r"""\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
@@ -434,6 +435,11 @@ _HIDDEN_CHAR_TEXT = {
         "Invisible Unicode bidirectional control characters reorder displayed code so reviewers see different logic than the compiler executes (CVE-2021-42574).",
         "An attacker embeds hidden Bidi override chars to disguise an early return or backdoor inside what visually renders as a benign comment.",
     ),
+    "tags": (
+        "Hidden text in Unicode tag characters",
+        "People do not see these characters, but a language model that reviews the file or works in the repository reads them.",
+        "An attacker hides instructions for an AI assistant in a comment or a document, and nobody notices them in the review.",
+    ),
     "zero-width": (
         "Invisible zero-width character detected in source",
         "Zero-width characters are invisible in review but change identifiers and string values, letting a lookalike name or value hide a backdoor.",
@@ -444,7 +450,13 @@ _HIDDEN_CHAR_TEXT = {
         "Python, JavaScript, Java and C# start a new line at a carriage return, but review tools show one line, so code after it can look like part of a comment.",
         "An attacker writes a harmless comment, a carriage return and then a statement: reviewers read a comment, the interpreter runs the statement.",
     ),
+    "gap": (
+        "Code behind a long run of white space",
+        "The code after the white space is far outside the window, in a diff view as in most editors, so a reviewer sees only the start of the line.",
+        "An attacker appends a statement far to the right of a harmless line: reviewers approve the line, the interpreter runs the statement.",
+    ),
 }
+_GAP_RE = re.compile(r"(?<=\S)\s{150,}(?=\S)")
 
 
 def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, str]]:
@@ -452,6 +464,8 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
     for ch, label in BIDI_CONTROL_CHARS.items():
         if ch in text:
             return ("bidi", ch, label)
+    if rk.hidden_tag_text(text):
+        return ("tags", "", "U+E0000 to U+E007F")
     for ch, label in ZERO_WIDTH_ALWAYS.items():
         pos = text.find(ch)
         if pos < 0:
@@ -465,25 +479,51 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
     if m:
         ch = m.group(0)[1]
         return ("zero-width", ch, "U+200C (ZWNJ)" if ch == "\u200c" else "U+200D (ZWJ)")
+    m = BLANK_LETTER_RE.search(text) and BLANK_LETTER_RE.search(_QUOTED_RE.sub("", text))
+    if m:
+        return ("zero-width", m.group(), f"U+{ord(m.group()):04X} (HANGUL FILLER)")
     return None
+
+
+def _gap_before_code(text: str) -> int:
+    """How many columns of white space, 150 or more, stand between two pieces of code. 0 when there is no such gap."""
+    line = text.expandtabs(4)
+    for m in itertools.islice(_GAP_RE.finditer(line), 50):
+        before = _QUOTED_RE.sub("", line[max(0, m.start() - regex_guard.MAX_LINE_LEN) : m.start()])
+        if not re.search(r"[\"'`]", before):  # otherwise the white space is in a string
+            return m.end() - m.start()
+    return 0
 
 
 def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]], scope: str = SCOPE_FULL) -> None:
     repo = str(fentry.get("repo") or "")
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
+    is_source = rk.is_source_file(fname)
     for h in hunks:
         for a in h.get("added", []):
             txt = str(a["text"])
             ln = int(a["line"])
             hit = _first_invisible_char(txt, ln)
+            gap = _gap_before_code(txt) if hit is None and is_source else 0
+            if gap and not is_comment_line(regex_guard.clip_line(txt).strip(), fname):
+                hit = ("gap", "", f"{gap} columns")
             if hit is None:
                 continue
             kind, _ch, label = hit
-            if kind != "bidi" and scope == SCOPE_DOC:
+            if kind not in ("bidi", "tags") and scope == SCOPE_DOC:
                 continue  # zero-width spaces and old line endings are harmless in prose
             bidi = kind == "bidi"
+            action = "Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex."
+            snippet = ctx.slice_hunk_snippet(h, ln)
+            comment = f"Hidden Unicode character ({label}) detected on this line - please remove it (Trojan Source / CWE-1007)."
+            if kind == "gap":
+                action = "Read the line to its end, and ask for the code after the white space on a line of its own."
+                snippet = _redact_snippet(f"+{_GAP_RE.sub(' [...] ', txt.expandtabs(4))}")
+                comment = "There is code far to the right on this line, after a long run of white space. Could you put it on a line of its own?"
             title, why, exploit = _HIDDEN_CHAR_TEXT[kind]
+            if kind == "tags":
+                why = f"{why} It says: {regex_guard.clip_line(rk.hidden_tag_text(txt), 200)!r}."
             ctx.add_finding(
                 severity="BLOCKER" if bidi else "HIGH",
                 pass_name="Security (Supply Chain)",
@@ -493,18 +533,18 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
                 owasp="A08:2021",
                 scanner="builtin",
                 confidence=99 if bidi else 92,
-                verification_status="PROVEN",
+                verification_status="LIKELY" if kind == "gap" else "PROVEN",
                 repo=repo,
                 filename=fname,
                 line=ln,
                 pr_id=pr_id,
                 title=f"{title} ({label})",
                 why=why,
-                action="Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex.",
+                action=action,
                 exploit_scenario=exploit,
                 evidence_tier="T4",
-                snippet=ctx.slice_hunk_snippet(h, ln),
-                draft_comment=f"Hidden Unicode character ({label}) detected on this line - please remove it (Trojan Source / CWE-1007).",
+                snippet=snippet,
+                draft_comment=comment,
             )
             return
 
@@ -538,11 +578,12 @@ def _check_secrets(
     fentry: Dict[str, Any],
     hunks: List[Dict[str, Any]],
     scope: str = SCOPE_FULL,
+    guess: bool = True,
 ) -> None:
     """Credential probes.
 
     `scope == test`: still reported (secrets in tests are real secrets) but one severity lower and `LIKELY`.
-    `scope == doc`: only known-format provider tokens and private keys.
+    `scope == doc`, or without `guess`: only known-format provider tokens and private keys.
     """
     repo = str(fentry.get("repo") or "")
     fname = str(fentry.get("filename") or "")
@@ -572,7 +613,7 @@ def _check_secrets(
             full_txt = regex_guard.clip_line(str(a["text"]), regex_guard.MAX_SECRET_SCAN_LEN)
             txt = regex_guard.clip_line(full_txt)
             ln = int(a["line"])
-            is_cmt = _is_comment_line(txt)
+            is_cmt = is_comment_line(txt.strip(), fname)
 
             # 1a. Provider tokens & PEM keys.
             # Comments are scanned too: a token in a comment is still in git history.
@@ -612,12 +653,17 @@ def _check_secrets(
                     provider_line = ln
                     break
 
-            if scope == SCOPE_DOC or is_cmt:
+            if scope == SCOPE_DOC or is_cmt or not guess:
                 continue
 
-            # 1b. DB / broker connection string with embedded password
+            # 1b. DB / broker connection string, or web address, with embedded password
             if not found_conn:
                 cm = CONN_STRING_RE.search(txt)
+                # Tests of URL parsers are full of the web form, and so are examples: `https://user:token@example.com`.
+                web = None if cm or reduced else URL_LOGIN_RE.search(txt)
+                if web and (EXAMPLE_HOST_RE.search(web.group(3)) or not re.search(r"[^a-z_-]", web.group(2))):
+                    web = None
+                cm = cm or web
                 if cm and not PLACEHOLDER_RE.search(cm.group(0)):
                     pwd = cm.group(2).strip()
                     host = cm.group(3).split(":", 1)[0].strip().lower()
@@ -628,20 +674,20 @@ def _check_secrets(
                         and pwd.lower() not in DUMMY_PASSWORDS
                     ):
                         ctx.add_finding(
-                            severity=sev("BLOCKER"),
+                            severity="HIGH" if web else sev("BLOCKER"),
                             pass_name="Security (Secrets)",
                             rule_id="SEC-CONN-STRING",
                             category="SECURITY",
                             cwe="CWE-798",
                             owasp="A07:2021",
                             scanner="builtin",
-                            confidence=conf(96),
-                            verification_status=status("PROVEN"),
+                            confidence=84 if web else conf(96),
+                            verification_status="LIKELY" if web else status("PROVEN"),
                             repo=repo,
                             filename=fname,
                             line=ln,
                             pr_id=pr_id,
-                            title=f"Hardcoded database/broker password in connection URI (`{host}`){tail}",
+                            title=f"Hardcoded {'password in a URL' if web else 'database/broker password in connection URI'} (`{host}`){tail}",
                             why="Embedding credentials inside connection URIs exposes live infrastructure access in source control and crash logs.",
                             action="Move the DSN/password to environment variables or a secret manager and rotate the exposed database password.",
                             exploit_scenario="An attacker with repository read access extracts the embedded credentials and connects directly to the datastore.",
@@ -736,10 +782,10 @@ def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: Li
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
 
-    all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not _is_comment_line(str(a["text"]))]
+    all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not is_comment_line(str(a["text"]).strip(), fname)]
 
     # 2a. `pull_request_target` together with a checkout of the pull request's own code
-    visible = [(line, h) for h in hunks for line in new_side(h) if not _is_comment_line(line[1])]
+    visible = [(line, h) for h in hunks for line in new_side(h) if not is_comment_line(line[1].strip(), fname)]
     triggers = [(line, h) for line, h in visible if GHA_PRT_RE.match(line[1])]
     checkouts = [(line, h) for line, h in visible if GHA_PR_CHECKOUT_RE.search(line[1])]
     changed = next(((line[0], h) for line, h in checkouts + triggers if line[2]), None)
@@ -914,7 +960,7 @@ def _check_unverified_binary_download(ctx: ProbeContext, fentry: Dict[str, Any],
         (stmt.added_line(), _without_printed_text(stmt.flat.replace("\\ ", " ")), h)
         for h in hunks
         for stmt in statements(h, fname)
-        if stmt.added_line() and not _is_comment_line(stmt.flat)
+        if stmt.added_line() and not is_comment_line(stmt.flat.strip(), fname)
     ]
     if not all_added:
         return
@@ -1039,6 +1085,63 @@ def _lockfile_url_problem(raw_url: str, allowed: Set[str]) -> Tuple[str, str]:
     if not any(host == a or host.endswith("." + a) for a in allowed):
         return "CRITICAL", f"package resolved from untrusted/non-standard registry host `{host}`"
     return "", ""
+
+
+_SCANNER_SETTINGS_RE = re.compile(
+    r"(?:^|/)(?:\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.semgrep(?:/.+)?\.ya?ml|\.trivyignore(?:\.ya?ml)?|trivy(?:-secret)?\.ya?ml"
+    r"|osv-scanner\.toml|\.bandit|bandit\.ya?ml|zizmor\.ya?ml)$"
+)
+
+
+def _check_review_config(ctx: ProbeContext) -> None:
+    """The pull request changes what this review, or a scanner in it, looks for."""
+    meta = ctx.profile.get("_meta") or {}
+    in_use = "/.review-kit/" in Path(str(meta.get("source_path") or "")).as_posix()
+    for pr_id in dict.fromkeys(str(p.get("id") or "") for p in ctx.slice_data.get("prs") or []):
+        profile = [f for f in pl.changed_review_profile(ctx.slice_data) if f.get("pr_id") == pr_id]
+        settings = [f for f in ctx.logic_files if f.get("pr_id") == pr_id and _SCANNER_SETTINGS_RE.search(str(f.get("filename") or ""))]
+        for files, is_profile in ((profile, True), (settings, False)):
+            if not files:
+                continue
+            names = ", ".join(f"`{f['filename']}`" for f in files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+            gone = [f for f in files if f.get("status") == "removed" or not pl.is_review_profile(f["filename"])]
+            new = all(f.get("status") == "added" for f in files)
+            if is_profile:
+                severity = "MEDIUM"
+                if (in_use and (meta.get("trusted") or not new)) or (gone and meta.get("resolved_via") == "default-zero-config"):
+                    severity = "HIGH"  # this review ran with rules that the pull request chose
+                title = f"This pull request {'removes' if gone else 'adds' if new else 'changes'} its own review profile"
+                why = f"Review Kit reads `.review-kit/` from the branch under review, so the author decides which rules and conventions apply to this change. Changed: {names}."
+                if in_use and not meta.get("trusted"):
+                    why += " The coding conventions in it were not used for this review."
+                action = "Read this change yourself, and review the pull request with the profile of the base branch: `rk prepare --profile <path>`."
+                comment = f"This PR also changes how it is reviewed ({names}). Could that go into a separate PR?"
+            else:
+                severity = "MEDIUM"
+                title = "This pull request changes the settings of a security scanner"
+                why = f"A scanner reads {names} from the branch under review, so the author decides what it does not report about this change."
+                action = "Check that the new settings do not hide anything that this pull request adds."
+                comment = f"This PR also changes the settings of a security scanner ({names}). Could that go into a separate PR?"
+            first = files[0]
+            ctx.add_finding(
+                severity=severity,
+                pass_name="Security (Supply Chain)",
+                rule_id="SEC-REVIEW-CONFIG",
+                category="SECURITY",
+                scanner="builtin",
+                confidence=95,
+                verification_status="PROVEN",
+                repo=str(first.get("repo") or ""),
+                filename=str(first["filename"]),
+                line=next((int(a["line"]) for h in ctx.get_file_hunks(first) for a in h.get("added", [])), 1),
+                pr_id=pr_id,
+                title=title,
+                why=why,
+                action=action,
+                exploit_scenario="An author adds a convention that calls the weakness of the same change approved, or an ignore entry for it, and the review stays green.",
+                evidence_tier="T4",
+                draft_comment=comment,
+            )
 
 
 def _check_lockfile_tampering(ctx: ProbeContext) -> None:
@@ -1226,14 +1329,14 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
     language = language_of(fname)
 
     found_flags: Set[str] = set()
-    # Imports usually sit in a different hunk than the call, so import checks use every added line of the file.
-    file_added_text = "\n".join(str(a["text"]) for hh in hunks for a in hh.get("added", []))
+    # Imports usually sit in a different hunk than the call, and they may have been there before.
+    file_text = "\n".join(text for hh in hunks for _, text, _ in new_side(hh))
 
     for h in hunks:
         code_added: List[Tuple[int, str]] = [
             (int(a["line"]), str(a["text"]))
             for a in h.get("added", [])
-            if not _is_comment_line(str(a["text"]))
+            if not is_comment_line(str(a["text"]).strip(), fname)
         ]
         if not code_added:
             continue
@@ -1329,7 +1432,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                     stmts,
                     hunk_context,
                     lambda stmt: (GO_MATH_ONLY_CALL_RE.search(stmt.flat) or GO_RAND_READ_CALL_RE.search(stmt.flat))
-                    if _go_uses_math_rand(stmt.flat, file_added_text)
+                    if _go_uses_math_rand(stmt.flat, file_text)
                     else None,
                 )
             if hit_ln:
@@ -1386,7 +1489,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 
         # 4a. OS Command Injection
         if "cmdi" not in found_flags:
-            ln = _command_injection_line(stmts, language, file_added_text)
+            ln = _command_injection_line(stmts, language, file_text)
             if ln:
                 ctx.add_finding(
                     severity="BLOCKER",
@@ -1589,7 +1692,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 def _check_config_tls(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
     """`NODE_TLS_REJECT_UNAUTHORIZED: "0"` in Compose, Kubernetes, `.env` files and Dockerfiles."""
     for h in hunks:
-        code = Statement([line for line in new_side(h) if not _is_comment_line(line[1])])
+        code = Statement([line for line in new_side(h) if not is_comment_line(line[1].strip(), str(fentry.get("filename") or ""))])
         m = TLS_BYPASS_CONFIG_RE.search(code.text)
         ln = code.added_line(m.start(), m.end()) if m else 0
         if not ln:
@@ -1624,8 +1727,9 @@ def run_impact_probes(ctx: ProbeContext) -> None:
     if sec_cfg.get("enabled") is False:
         return
 
-    # 1. Inspect L8 lockfile security diffs (supply-chain tampering)
+    # 1. Inspect L8 lockfile security diffs (supply-chain tampering), and what steers this review
     _check_lockfile_tampering(ctx)
+    _check_review_config(ctx)
 
     # 2. Inspect every changed file.
     # Scope comes from the path (production / test / doc), not from the review layer:
@@ -1663,6 +1767,50 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             _check_code_security_sinks(ctx, fentry, hunks)
         elif has_plain_values(fname):
             _check_config_tls(ctx, fentry, hunks)
+
+    # 3. Generated code. Nobody reads it, and only its path says that a generator wrote it.
+    for fentry in ctx.slice_data.get("generated_diffs") or []:
+        fname = str(fentry.get("filename") or "")
+        hunks_full = ctx.get_file_hunks(fentry)
+        scope = classify_security_scope(fname)
+        if rk.is_source_file(fname):
+            _check_trojan_source(ctx, fentry, hunks_full, scope)
+        _check_secrets(ctx, fentry, hunks_full, scope, guess=False)
+        if scope == SCOPE_FULL and fname.lower().endswith(PROD_CODE_EXTS):
+            _check_code_security_sinks(ctx, fentry, regex_guard.clip_hunks(hunks_full))
+
+
+def _is_data(text: str) -> bool:
+    """The end of a line of base64, of an SVG path or of numbers: nothing in it can be code."""
+    body = text.rstrip(" \t\r,;:)]}/>")
+    body = body[:-1] if body.endswith(('"', "'", "`")) else body
+    return not re.search(r"[^\w+/%.-]", body.rstrip("=")) or not re.search(r"[^\d\s.,+\-eMLHVCSQTAZmlhvcsqtaz]", body)
+
+
+def parts_not_read(slice_data: Dict[str, Any]) -> List[str]:
+    """What the diff shows, but the rules of this pack did not read. One sentence for each reason."""
+    out: List[str] = []
+
+    def listed(names: Sequence[str]) -> str:
+        shown = [f"`{name}`" for name in names[:5]]
+        return ", ".join(shown) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+    limit = regex_guard.MAX_LINE_LEN
+    long_lines = [
+        f"{fentry['filename']}:{a['line']}"
+        for fentry in slice_data.get("logic_files") or []
+        if rk.is_source_file(fentry["filename"]) and classify_security_scope(fentry["filename"]) == SCOPE_FULL
+        for h in rk.get_file_hunks(fentry)
+        for a in h.get("added", [])
+        if regex_guard.is_overlong(a["text"]) and not _is_data(a["text"][limit:])
+    ]
+    if long_lines:
+        out.append(f"Only the first {limit:,} characters of a line are checked; {'this one is' if len(long_lines) == 1 else 'these are'} longer: {listed(long_lines)}.")
+    generated = [u["filename"] for u in slice_data.get("unread_files") or [] if u.get("reason") == "generated"]
+    generated += [g["filename"] for g in slice_data.get("generated_diffs") or [] if g.get("truncated")]
+    if generated:
+        out.append(f"Generated code too large to be checked: {listed(generated)}.")
+    return out
 
 
 def run_quality_probes(ctx: ProbeContext) -> None:

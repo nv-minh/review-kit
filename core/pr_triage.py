@@ -13,12 +13,13 @@ import argparse
 import base64
 import concurrent.futures
 import datetime as dt
+import functools
 import json
 import re
 import sys
 from collections import defaultdict, deque
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -29,6 +30,15 @@ from core import rk_common as rk
 PSEUDO_SHA_RE = re.compile(r"v\d+\.\d+\.\d+-(?:0\.)?\d{8,14}-([0-9a-f]{7,40})")
 
 
+# What a list of pull requests and a single one have in common, as a jq program.
+_PR_FIELDS = (
+    "number, title, draft, state, html_url, created_at, updated_at, author: .user.login, sha: .head.sha, "
+    "base: .base.ref, base_repo: .base.repo.full_name, "
+    "head: .head.ref, head_repo: .head.repo.full_name, head_owner: .head.repo.owner.login, "
+    "requested_reviewers: [.requested_reviewers[].login], labels: [.labels[].name]"
+)
+
+
 def fetch_open_prs_for_repo(
     owner: str,
     repo: str,
@@ -36,30 +46,18 @@ def fetch_open_prs_for_repo(
     limit: int = 20,
     author: Optional[str] = None,
     query: Optional[str] = None,
-) -> List[Dict[str, Any]]:
-    jq = (
-        "map({"
-        "number, title, draft, state, html_url,"
-        "author: .user.login,"
-        "base: .base.ref,"
-        "head: .head.ref,"
-        "head_owner: (.head.repo.owner.login // null),"
-        "sha: .head.sha,"
-        "created_at, updated_at,"
-        "requested_reviewers: [.requested_reviewers[].login],"
-        "labels: [.labels[].name]"
-        "})"
-    )
-    per_page = 100 if (author or query) else max(1, min(limit, 100))
+) -> Tuple[List[Dict[str, Any]], List[str]]:
+    """The open pull requests, and a note when there are more than these."""
+    per_page = 100 if (author or query) else max(1, min(limit + 1, 100))  # one more shows that there are more
     raw = rk.gh_api_json(
         f"/repos/{owner}/{repo}/pulls?state=open&per_page={per_page}&sort=updated&direction=desc",
-        jq,
+        f"map({{{_PR_FIELDS}}})",
     )
     prs = raw if isinstance(raw, list) else []
     filtered: List[Dict[str, Any]] = []
     q_low = query.lower() if query else None
     for item in prs:
-        if author and item.get("author", "").lower() != author.lower():
+        if author and str(item.get("author") or "").lower() != author.lower():
             continue
         if q_low:
             hay = " ".join(
@@ -75,31 +73,40 @@ def fetch_open_prs_for_repo(
         item["owner"] = owner
         item["repo"] = repo
         filtered.append(item)
-    return filtered[:limit]
+    notes = []
+    if len(filtered) > limit:
+        notes = [f"{owner}/{repo} has more open pull requests than the {limit} shown; `--limit` shows more"]
+    elif len(prs) == 100:
+        notes = [f"only the 100 most recently updated pull requests of {owner}/{repo} were searched"]
+    return filtered[:limit], notes
 
 
 def fetch_single_pr_summary(owner: str, repo: str, number: int) -> Dict[str, Any]:
-    jq = (
-        "{"
-        "number, title, draft, state, merged, html_url,"
-        "author: .user.login,"
-        "base: .base.ref,"
-        "head: .head.ref,"
-        "head_owner: (.head.repo.owner.login // null),"
-        "sha: .head.sha,"
-        "mergeable_state: (.mergeable_state // \"unknown\"),"
-        "additions, deletions, changed_files,"
-        "created_at, updated_at,"
-        "requested_reviewers: [.requested_reviewers[].login],"
-        "labels: [.labels[].name]"
-        "}"
+    data = rk.gh_api_json(
+        f"/repos/{owner}/{repo}/pulls/{number}",
+        f"{{{_PR_FIELDS}, merged, mergeable_state: (.mergeable_state // \"unknown\"), additions, deletions, changed_files}}",
     )
-    data = rk.gh_api_json(f"/repos/{owner}/{repo}/pulls/{number}", jq)
     if not isinstance(data, dict):
         raise rk.ReviewKitError(f"failed to fetch PR {owner}/{repo}#{number}")
     data["owner"] = owner
     data["repo"] = repo
     return data
+
+
+def _read_each(calls: Dict[str, Tuple[Any, ...]], read: Callable[..., Any]) -> Tuple[List[Any], List[str]]:
+    """What GitHub answers to each call, and a note for each one that failed. An error when it answers none of them."""
+    answers: List[Any] = []
+    notes: List[str] = []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        for name, future in {name: pool.submit(read, *args) for name, args in calls.items()}.items():
+            try:
+                answers.append(future.result())
+            except rk.ReviewKitError as exc:
+                command, _, reply = str(exc).partition("\n")
+                notes.append(f"{name} is not shown: {' '.join((reply or command).split())[:200]}")
+    if not answers:
+        raise rk.ReviewKitError("\n".join(notes))
+    return answers, notes
 
 
 def enrich_pr_live_details(
@@ -114,14 +121,18 @@ def enrich_pr_live_details(
     num = int(pr["number"])
     sha = pr["sha"]
 
+    unread: List[str] = []
     # Fetch detail fields if mergeable_state wasn't in list response
     if "mergeable_state" not in pr:
-        det = rk.gh_api_json(
-            f"/repos/{owner}/{repo}/pulls/{num}",
-            "{mergeable_state: (.mergeable_state // \"unknown\"), additions, deletions, changed_files}",
-        )
-        if isinstance(det, dict):
-            pr.update(det)
+        try:
+            det = rk.gh_api_json(
+                f"/repos/{owner}/{repo}/pulls/{num}",
+                "{mergeable_state: (.mergeable_state // \"unknown\"), additions, deletions, changed_files}",
+            )
+            if isinstance(det, dict):
+                pr.update(det)
+        except rk.ReviewKitError:
+            unread.append("size and merge state")
 
     checks_summary = "unknown"
     checks_failed: List[str] = []
@@ -145,6 +156,7 @@ def enrich_pr_live_details(
                 )
         except rk.ReviewKitError:
             checks_summary = "unavailable"
+            unread.append("CI checks")
 
     human_reviews = "none"
     try:
@@ -155,9 +167,9 @@ def enrich_pr_live_details(
         if isinstance(revs, list):
             latest_by_user: Dict[str, str] = {}
             for r in revs:
-                login = r.get("login", "")
-                if login and login != pr.get("author"):
-                    latest_by_user[login] = r.get("state", "")
+                login, state = r.get("login", ""), r.get("state", "")
+                if login and login != pr.get("author") and (state != "COMMENTED" or login not in latest_by_user):
+                    latest_by_user[login] = state
             if latest_by_user:
                 rc: Dict[str, int] = defaultdict(int)
                 for st in latest_by_user.values():
@@ -165,6 +177,7 @@ def enrich_pr_live_details(
                 human_reviews = ",".join(f"{k}:{v}" for k, v in sorted(rc.items()))
     except rk.ReviewKitError:
         human_reviews = "unavailable"
+        unread.append("reviews")
 
     real_loc = 0
     prod_loc = 0
@@ -226,10 +239,9 @@ def enrich_pr_live_details(
                         except rk.ReviewKitError:
                             pass
         except rk.ReviewKitError:
-            real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
-            est_minutes = round(max(1.0, real_loc / 50.0), 1)
-    else:
-        real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
+            unread.append("changed files")
+    if not with_files or "changed files" in unread:
+        prod_loc = real_loc = int(pr.get("additions", 0)) + int(pr.get("deletions", 0))
         est_minutes = round(max(1.0, real_loc / 50.0), 1)
 
     total_loc = real_loc + gen_loc
@@ -238,7 +250,8 @@ def enrich_pr_live_details(
     pr["checks_summary"] = checks_summary
     pr["checks_failed"] = checks_failed
     pr["human_reviews"] = human_reviews
-    pr["prod_loc"] = prod_loc if with_files else real_loc
+    pr["unread"] = unread
+    pr["prod_loc"] = prod_loc
     pr["test_loc"] = test_loc
     pr["real_loc"] = real_loc
     pr["generated_loc"] = gen_loc
@@ -253,8 +266,12 @@ def enrich_pr_live_details(
 
 
 def _is_fork_pr(pr: Dict[str, Any], default_owner: str = "") -> bool:
-    """True when the PR head lives in another owner's repo (a fork), so its head ref name says nothing
-    about branches of the base repository. Unknown head owner is treated as same-repo (legacy data)."""
+    """True when the head of the PR is in another repository: its name then says nothing about the branches of this one.
+
+    GitHub names no head repository when the fork was deleted. A list without these names is judged by the owner.
+    """
+    if pr.get("base_repo"):
+        return pr.get("head_repo") != pr["base_repo"]
     head_owner = str(pr.get("head_owner") or "").strip().lower()
     owner = str(pr.get("owner") or default_owner or "").strip().lower()
     return bool(head_owner) and bool(owner) and head_owner != owner
@@ -324,6 +341,7 @@ def build_stack_graph_and_rank(
         pr.setdefault("layer_counts", {})
         pr.setdefault("checks_summary", "unknown")
         pr.setdefault("checks_failed", [])
+        pr.setdefault("unread", [])
         pr.setdefault("human_reviews", "none")
         pr.setdefault("mergeable_state", "unknown")
         pr.setdefault("proto_pins", {})
@@ -446,7 +464,7 @@ def build_stack_graph_and_rank(
         levels: List[str] = []
         score = 0
 
-        if pr["mergeable_state"] == "dirty":
+        if pr["mergeable_state"] == "dirty" and str(pr.get("state") or "open") == "open":
             levels.append("BLOCKER")
             reasons.append("Merge conflict with base branch (dirty)")
             score += 45
@@ -528,8 +546,11 @@ def build_stack_graph_and_rank(
 
         if not levels:
             levels.append("LOW" if pr["real_loc"] > 0 else "CLEAN")
-            if not reasons:
-                reasons.append("Leaf PR, clean checks, bounded diff")
+            conclusions = {part.split(":")[0] for part in str(pr["checks_summary"]).split(",")}
+            passed = "success" in conclusions and conclusions <= {"success", "neutral", "skipped"}
+            reasons.append("Leaf PR, clean checks, bounded diff" if passed else "Leaf PR, bounded diff")
+        if pr["unread"]:
+            reasons.append(f"{', '.join(pr['unread'])} could not be read")
 
         pr["risk_level"] = rk.severity_max(levels)
         pr["risk_score"] = score
@@ -639,6 +660,10 @@ def build_stack_graph_and_rank(
     }
 
 
+# Test merges per repository; the pairs with the largest overlap come first.
+MAX_MERGE_CHECKS = 25
+
+
 def _unknown_conflict(repo: str, id_a: str, id_b: str, overlap: List[str], error: str) -> Dict[str, Any]:
     """Pair whose conflict state could not be verified: reported as an unverified overlap, never as clean."""
     return {
@@ -693,6 +718,8 @@ def detect_sibling_conflicts(
 
         if not candidate_pairs:
             continue
+        candidate_pairs.sort(key=lambda pair: -len(pair[2]))
+        merged_pairs = candidate_pairs[:MAX_MERGE_CHECKS]
 
         bare_dir: Optional[Path] = None
         fetch_error = ""
@@ -700,7 +727,7 @@ def detect_sibling_conflicts(
             bare_dir = rk.ensure_bare_cache(cache_dir, owner, repo)
             url = f"https://github.com/{owner}/{repo}"
             needed_nums = sorted(
-                {int(p["number"]) for a, b, _ in candidate_pairs for p in (a, b)}
+                {int(p["number"]) for a, b, _ in merged_pairs for p in (a, b)}
             )
             refspecs = [
                 f"+refs/pull/{n}/head:refs/review-kit/{repo}/{n}" for n in needed_nums
@@ -714,10 +741,13 @@ def detect_sibling_conflicts(
                     f"{(fetch_proc.stderr or '').strip()[:160]}"
                 )
 
-        for a, b, overlap in candidate_pairs[:25]:
+        for n, (a, b, overlap) in enumerate(candidate_pairs):
             id_a, id_b = a["id"], b["id"]
             if bare_dir is not None and fetch_error:
                 conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, fetch_error))
+            elif bare_dir is not None and n >= MAX_MERGE_CHECKS:
+                reason = f"not checked: only the {MAX_MERGE_CHECKS} pairs with the largest overlap are merged"
+                conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, reason))
             elif bare_dir is not None:
                 proc = rk.git_run(
                     bare_dir,
@@ -817,17 +847,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
     default_owner = str(rules.get("owner") or "")
 
-    raw_prs: List[Dict[str, Any]] = []
+    raw_prs: List[Dict[str, Any]]
     if args.prs:
         parsed_refs = [rk.parse_pr_ref(ref, default_owner=default_owner) for ref in args.prs]
-        if len(parsed_refs) == 1:
-            o, r, n = parsed_refs[0]
-            raw_prs.append(fetch_single_pr_summary(o, r, n))
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(parsed_refs))) as pool:
-                futs = [pool.submit(fetch_single_pr_summary, o, r, n) for o, r, n in parsed_refs]
-                for fut in futs:
-                    raw_prs.append(fut.result())
+        raw_prs, notes = _read_each({f"{o}/{r}#{n}": (o, r, n) for o, r, n in parsed_refs}, fetch_single_pr_summary)
     else:
         repo_specs: List[Tuple[str, str]] = []
         if args.repos.strip():
@@ -856,17 +879,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                     repo_specs.append((default_owner, str(r["name"])))
         if not repo_specs:
             raise rk.ReviewKitError("provide --prs <url...> or --repos <owner/repo,...> (or configure repos[] in profile)")
-        if len(repo_specs) == 1:
-            ro, rr = repo_specs[0]
-            raw_prs.extend(fetch_open_prs_for_repo(ro, rr, limit=args.limit, author=args.author, query=args.query))
-        else:
-            with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(repo_specs))) as pool:
-                futs = [
-                    pool.submit(fetch_open_prs_for_repo, ro, rr, limit=args.limit, author=args.author, query=args.query)
-                    for ro, rr in repo_specs
-                ]
-                for fut in futs:
-                    raw_prs.extend(fut.result())
+        read = functools.partial(fetch_open_prs_for_repo, limit=args.limit, author=args.author, query=args.query)
+        listings, notes = _read_each({f"{ro}/{rr}": (ro, rr) for ro, rr in repo_specs}, read)
+        raw_prs = [pr for prs, _ in listings for pr in prs]
+        notes += [note for _, more in listings for note in more]
+    for note in notes:
+        sys.stderr.write(f"warning: {note}\n")
 
     enriched: List[Dict[str, Any]] = []
     if raw_prs:
@@ -892,6 +910,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     board = build_stack_graph_and_rank(enriched, rules, conflicts=conflicts)
+    board["warnings"] = notes
     if args.title:
         board["title"] = args.title
 

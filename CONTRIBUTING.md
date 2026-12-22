@@ -33,4 +33,11 @@ Before opening a pull request, run:
 make check
 ```
 
-This runs bytecode compilation, profile validation, all unit/integration tests, and both strict golden regression suites (`evals/core-cases` and `evals/example-cases`).
+This runs bytecode compilation, profile validation, all unit/integration tests, and both strict golden regression suites (`evals/core-cases` and `evals/example-cases`). It needs nothing but Python.
+
+CI also runs a linter, a type checker and a minimum test coverage. To run them yourself (these tools need Python 3.10 or later):
+
+```sh
+python3 -m venv .venv && .venv/bin/pip install -r requirements-dev.txt
+make static coverage PYTHON=.venv/bin/python
+```

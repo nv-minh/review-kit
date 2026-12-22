@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import shutil
 import sys
 import tempfile
@@ -86,6 +85,12 @@ def _mask_credentials(text: str) -> str:
     from packs.stacks import security as sec_pack  # local import: packs depend on core, not the other way round
 
     return sec_pack._redact_snippet(text)
+
+
+def _parts_not_read(slice_data: Dict[str, Any]) -> List[str]:
+    from packs.stacks import security as sec_pack
+
+    return sec_pack.parts_not_read(slice_data)
 
 
 SARIF_LEVEL_TO_SEV = {
@@ -308,7 +313,7 @@ def ingest_sarif_payload(
             suppression = _suppression(res)
             if suppression == "external":
                 continue
-            ref = res.get("rule") if isinstance(res.get("rule"), dict) else {}
+            ref = res["rule"] if isinstance(res.get("rule"), dict) else {}
             raw_rid = str(res.get("ruleId") or ref.get("id") or "").strip()
             rule_meta = rules_by_id.get(raw_rid) or {}
             rule_index = res.get("ruleIndex", ref.get("index"))
@@ -535,10 +540,11 @@ def _run_external_scanner_for_repo(
                 return [], 0, "skipped_no_matching_files"
             cmd = ["gosec", "-fmt", "sarif", "-out", str(sarif_out), "-quiet", *go_dirs]
         elif scanner_name == "gitleaks":
-            # Stage ONLY changed files into read-only temp copy so gitleaks never touches target repo
+            # Stage ONLY changed files into read-only temp copy so gitleaks never touches target repo,
+            # and without the settings of the pull request: they decide what gitleaks reports about it.
             snap = scan_root = tmp / "snap"
             staged = 0
-            for rel in first(list(changed_files), 80):
+            for rel in first([f for f in changed_files if Path(f).name not in (".gitleaks.toml", ".gitleaksignore")], 80):
                 src = repo_root / rel
                 try:
                     if src.is_file() and src.stat().st_size <= 512_000:
@@ -676,7 +682,10 @@ def _working_tree_warnings(
 
 
 def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Collapse cross-scanner duplicates on same `(repo, file, ±4 lines)` with same CWE or rule_id."""
+    """Collapse findings with the same CWE or rule on one line.
+
+    `rk verify` compares neighbouring lines: two credentials or two packages there are two findings.
+    """
     deduped: List[Dict[str, Any]] = []
     for f in findings:
         repo = str(f.get("repo") or "")
@@ -688,7 +697,7 @@ def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[
         for idx, ex in enumerate(deduped):
             if str(ex.get("repo") or "") != repo or str(ex.get("file") or "") != fname:
                 continue
-            if abs(int(ex.get("line") or 1) - ln) > 4:
+            if int(ex.get("line") or 1) != ln:
                 continue
             # Dependency findings share one rule id and CWE, but different packages or advisories are different findings.
             if ex.get("dependency") and f.get("dependency") and (
@@ -779,13 +788,16 @@ def run_security_scan(
     )
     all_findings.extend(sca_res.get("findings") or [])
     warnings.extend(sca_res.get("warnings") or [])
-    unchecked: List[str] = list(sca_res.get("unchecked") or [])  # keeps the verdict from being "clean"
+    unread = _parts_not_read(slice_data)
+    warnings.extend(unread)
+    unchecked: List[str] = [*(sca_res.get("unchecked") or []), *unread]  # keeps the verdict from being "clean"
     osv_status: Dict[str, Any] = {
         "scanner": "osv-api",
         "kind": "sca",
         "status": sca_res.get("status", "skipped"),
         "dependencies_checked": int(sca_res.get("dependencies_checked") or 0),
         "findings": len(sca_res.get("findings") or []),
+        "incomplete": bool(sca_res.get("incomplete")),
     }
     if int(sca_res.get("private_skipped") or 0) > 0:
         osv_status["private_skipped"] = int(sca_res["private_skipped"])
@@ -945,10 +957,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    spath = Path(args.slice)
-    if not spath.is_file():
-        raise rk.ReviewKitError(f"slice JSON not found: {spath}")
-    slice_data = json.loads(spath.read_text(encoding="utf-8"))
+    slice_data = rk.load_json_object(args.slice, "slice JSON")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,

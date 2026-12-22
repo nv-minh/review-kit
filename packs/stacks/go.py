@@ -317,9 +317,11 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     break
             fn_sig = " ".join(p.strip() for p in sig_parts)
 
-            def first_added(pattern: "re.Pattern[str]") -> Optional[int]:
+            added_code = [code if added else "" for code, (_, _, added) in zip(code_lines, func.lines)]
+
+            def first_added(pattern: "re.Pattern[str]", code_lines: List[str] = added_code) -> Optional[int]:
                 """Offset of the first added line whose code matches."""
-                return next((i for i, code in enumerate(code_lines) if func.lines[i][2] and pattern.search(code)), None)
+                return next((i for i, code in enumerate(code_lines) if code and pattern.search(code)), None)
 
             # 1b. GO-DEFER-IN-LOOP: defer Close/Unlock inside a `for` loop
             # Scope stack of ("loop"|"func", brace depth before opening). A `defer` inside a function

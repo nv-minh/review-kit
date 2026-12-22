@@ -1,7 +1,7 @@
 PYTHON ?= python3
 RK := $(PYTHON) bin/rk
 
-.PHONY: help test eval eval-core eval-example lint check doctor install-dry install clean-pyc
+.PHONY: help test eval eval-core eval-example lint check static coverage doctor install-dry install clean-pyc
 
 help:
 	@echo "Review Kit v3 — Development & Verification Targets"
@@ -10,7 +10,9 @@ help:
 	@echo "  make eval-core     Run zero-config core golden evals (--strict)"
 	@echo "  make eval-example  Run multi-repo example profile golden evals (--strict)"
 	@echo "  make lint          Verify Python syntax & profile schemas"
-	@echo "  make check         Run lint + test + eval (full CI gate)"
+	@echo "  make check         Run lint + test + eval (needs only Python)"
+	@echo "  make static        Run ruff and mypy (pip install -r requirements-dev.txt)"
+	@echo "  make coverage      Run the tests with branch coverage and check the minimum (same requirements)"
 	@echo "  make doctor        Inspect environment, transports & active profiles"
 	@echo "  make install-dry   Preview CLI, Claude Code & Antigravity plugin install"
 	@echo "  make install       Apply CLI, Claude Code & Antigravity plugin install"
@@ -33,6 +35,14 @@ eval-example:
 eval: eval-core eval-example
 
 check: lint test eval
+
+static:
+	$(PYTHON) -m ruff check .
+	$(PYTHON) -m mypy
+
+coverage:
+	REVIEW_KIT_AUDIT_LOG=0 $(PYTHON) -m coverage run -m unittest discover -s tests
+	$(PYTHON) -m coverage report --skip-covered
 
 doctor:
 	$(RK) doctor

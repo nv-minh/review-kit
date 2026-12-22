@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import unittest
 from pathlib import Path
@@ -90,6 +91,20 @@ class FailOnGateTests(unittest.TestCase):
         self.assertFalse(failed)
         failed, _ = exporters.check_fail_on_gate(_board([_f(severity="HIGH")]), "high")
         self.assertTrue(failed)
+
+
+class MarkdownTableTests(unittest.TestCase):
+    def test_a_finding_is_one_row(self):
+        page = exporters.export_markdown(_board([_f(title="First\nsecond | line", file="app/a|b.py", action="Do this\r\n\nthen | that")]))
+        row = next(line for line in page.splitlines() if "First" in line)
+        cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row)]
+        self.assertEqual(cells[3:6], ["`demo/app/a|b.py:10`", "First second | line", "Do this then | that"])
+        self.assertEqual(len(cells), 7)
+
+    def test_a_resolved_finding_is_one_item(self):
+        page = exporters.export_markdown({**_board([]), "resolved_findings": [_f(title="First\n\n# second")]})
+        self.assertIn("First # second", page)
+
 
 
 if __name__ == "__main__":

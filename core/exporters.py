@@ -174,14 +174,14 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             icon = _SEV_ICON.get(sev, "•")
             dtag = f" `{f['delta_status']}`" if f.get("delta_status") else ""
             cat = str(f.get("category") or "QUALITY")
-            loc = f"`{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}`"
-            title = str(f.get("title") or "").replace("|", "\\|")
+            loc = rk.table_cell(f"`{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}`")
+            title = rk.table_cell(f.get("title"))
             sec_meta = " ".join(
                 f"`{tok}`" for tok in (f.get("cwe"), f.get("owasp"), f.get("scanner")) if tok and str(tok) != "builtin"
             )
             if sec_meta:
                 title = f"{title} ({sec_meta})"
-            action = str(f.get("draft_comment") or f.get("action") or "").replace("|", "\\|").replace("\n", " ")[:180]
+            action = rk.table_cell(f.get("draft_comment") or f.get("action"), 180)
             lines.append(f"| {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
         if len(findings) > max_findings:
             lines.append(f"\n_... +{len(findings) - max_findings} additional finding(s) omitted._")
@@ -189,8 +189,9 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     if resolved:
         lines.extend(["", f"### Resolved Since Previous Round ({len(resolved)})"])
         for r in resolved[:15]:
+            title = " ".join(str(r.get("title") or "").split())
             lines.append(
-                f"- ~~`[{r.get('severity', 'MEDIUM')}]` `{r.get('repo', '')}/{r.get('file', '')}:{r.get('line', 1)}` — {r.get('title', '')}~~ ({r.get('resolution_hint', 'resolved')})"
+                f"- ~~`[{r.get('severity', 'MEDIUM')}]` `{r.get('repo', '')}/{r.get('file', '')}:{r.get('line', 1)}` — {title}~~ ({r.get('resolution_hint', 'resolved')})"
             )
 
     tour = board.get("reading_tour") or []
@@ -350,11 +351,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    jpath = Path(args.json_path)
-    if not jpath.is_file():
-        raise rk.ReviewKitError(f"board JSON not found: {jpath}")
-    board = json.loads(jpath.read_text(encoding="utf-8"))
-    if not isinstance(board, dict) or not rk._schema_matches(board.get("schema"), "board"):
+    board = rk.load_json_object(args.json_path, "board JSON")
+    if not rk._schema_matches(board.get("schema"), "board"):
         raise rk.ReviewKitError(f"expected review-kit.board.v1 JSON, got schema={board.get('schema')!r}")
 
     if args.format == "sarif":

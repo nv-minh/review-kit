@@ -242,7 +242,8 @@ _HARMLESS_VALUE_RE = re.compile(
     r"|(?:\w+\.)+[A-Z][A-Z0-9]*_[A-Z0-9_]+"
     r"|-?\d+(?:\.\d+)?"
     r"|(?:int|float|len|Number|parseInt|parseFloat|BigInt|strconv\.(?:Itoa|FormatInt|FormatUint))\s*\(.*\)"
-    r"|(?i:(?:[\w$]+\.)*\w*(?:quote|escape|sanitize)\w*\s*\(.*\))"
+    # `unquote` does the opposite, and `re.escape` leaves quotes as they are.
+    r"|(?i:(?![\w$.]*(?:un_?(?:quote|escape)|quote_?meta|escape_?reg)|re\.escape)(?:[\w$]+\.)*\w*(?:quote|escape|sanitize)\w*\s*\(.*\))"
     r"|(?i:(?:[\w$]+\.)*\w*placeholder\w*)"
     rf"|{_LITERAL}\s+if\b.*\belse\s+{_LITERAL}"
     rf"|[^?]*\?\s*{_LITERAL}\s*:\s*{_LITERAL}"

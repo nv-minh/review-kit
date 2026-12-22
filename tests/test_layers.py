@@ -21,6 +21,11 @@ LAYERS = {
     "db/migrate/20260101_drop_users.rb": "L0",
     "app/migrations/0002_drop.py": "L0",
     "src/migrations/1700000000-drop.ts": "L0",
+    "migrations/0002_drop.test.js": "L0",
+    # Below a test folder they never reach a real database
+    "packages/pgvector/test/migrations/indexes.integration.test.ts": "L7",
+    "app/tests/migrations/0001_initial.py": "L7",
+    "tests/fixtures/schema.sql": "L7",
     # Not deployment
     "deploy/README.md": "L7",
     "tests/deploy/api.yaml": "L7",

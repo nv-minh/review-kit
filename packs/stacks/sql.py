@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
 from core import regex_guard
-from packs.stacks import ProbeContext
+from packs.stacks import ProbeContext, is_comment_line
 from packs.stacks.statements import Line, Statement, StringExpression, language_of, new_side, statements, strings
 
 DESTRUCTIVE_SQL_RE = re.compile(
@@ -104,6 +104,7 @@ SQL_WRITE_STMT_RE = re.compile(
 )
 SQL_SAFE_WRITE_CTX_RE = re.compile(r"\b(?:ON\s+(?:DELETE|UPDATE)\b|DO\s+UPDATE\s+SET\b)", re.IGNORECASE)
 SQL_WHERE_RE = re.compile(r"\bWHERE\b", re.IGNORECASE)
+MAX_WRITE_FINDINGS = 5  # different statements per file
 SQL_MARK_RE = re.compile(r"--|/\*|[;'\"`]")
 
 INJECTION_EXTS = (".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".mjs", ".cjs")
@@ -111,9 +112,12 @@ INJECTION_EXTS = (".go", ".py", ".ts", ".tsx", ".js", ".jsx", ".mts", ".cts", ".
 STRING_EXTS = INJECTION_EXTS + (".java", ".kt", ".cs", ".rs", ".scala", ".swift")
 MIGRATION_EXTS = INJECTION_EXTS + (".sql", ".rb", ".php", ".java", ".kt")
 
-DOWN_MIGRATION_FILE_RE = re.compile(r"(?:^|[._/-])down(?:[._/-]|$)", re.IGNORECASE)
+DOWN_MIGRATION_FILE_RE = re.compile(r"(?:^|\.)down\.\w+$", re.IGNORECASE)
+PAIRED_DOWN_FILE_RE = re.compile(r"([_-])down(\.\w+)$", re.IGNORECASE)
 MIGRATION_UP_MARKER_RE = re.compile(r"^\s*--\s*(?:\+goose\s+up\b|\+migrate\s+up\b|migrate:up\b|\+micrate\s+up\b)", re.IGNORECASE)
-MIGRATION_DOWN_MARKER_RE = re.compile(r"^\s*--\s*(?:\+goose\s+down\b|\+migrate\s+down\b|migrate:down\b|\+micrate\s+down\b|rollback\b)", re.IGNORECASE)
+MIGRATION_DOWN_MARKER_RE = re.compile(
+    r"^\s*--(?:\s*(?:\+goose\s+down\b|\+migrate\s+down\b|migrate:down\b|\+micrate\s+down\b)|[\s=*#-]*rollback[\s:=*#-]*$)", re.IGNORECASE
+)
 _DIRECTION = r"^\s*(?:(?:export|public|static|default|override|async|suspend|const|let|def|func|fun|function)\s+)*(?:(?:module\.)?exports\.)?"
 UP_FUNCTION_RE = re.compile(_DIRECTION + r"(?:up(?:grade)?|change|Up\w*)\s*(?:[(:=]|$)")
 DOWN_FUNCTION_RE = re.compile(_DIRECTION + r"(?:down(?:grade)?|Down\w*)\s*(?:[(:=]|$)")
@@ -277,8 +281,8 @@ def _unstable_page_line(queries: Sequence[_Query]) -> int:
     return 0
 
 
-def _unsafe_write_line(queries: Sequence[_Query]) -> int:
-    """The added line of the first UPDATE/DELETE that has no WHERE, or 0."""
+def _unsafe_writes(queries: Sequence[_Query]) -> Iterator[Tuple[int, str]]:
+    """The added line and the start of every UPDATE/DELETE that has no WHERE."""
     for idx, query in enumerate(queries):
         for m in SQL_WRITE_STMT_RE.finditer(query.body):
             if SQL_SAFE_WRITE_CTX_RE.search(query.body, max(0, m.start() - 12), m.end()) or SQL_WHERE_RE.search(query.body, m.end()):
@@ -289,10 +293,8 @@ def _unsafe_write_line(queries: Sequence[_Query]) -> int:
                 continue
             line = query.added_line(m.start(), m.end())
             if line:
-                return line
-    return 0
-
-
+                words = m.group(0).split()
+                yield line, " ".join(words[:-1] if words[-1].upper() == "SET" else words)
 class _Drop(NamedTuple):
     line: int
     text: str
@@ -338,15 +340,23 @@ def _destructive_matches(text: str) -> List["re.Match[str]"]:
     return sorted([*DESTRUCTIVE_SQL_RE.finditer(text), *in_alter], key=lambda m: m.start())
 
 
+def _is_down_migration(ctx: ProbeContext, repo: str, fname: str) -> bool:
+    """`x.down.sql` or `x/down.sql`; `x_down.sql` only next to `x_up.sql`, because `0008_slow_down.sql` goes up."""
+    if DOWN_MIGRATION_FILE_RE.search(Path(fname).name):
+        return True
+    other_half = PAIRED_DOWN_FILE_RE.sub(r"\1up\2", fname).lower()
+    return other_half != fname.lower() and any(
+        (repo, other_half) == (str(f.get("repo", "")), str(f.get("filename", "")).lower()) for f in ctx.logic_files
+    )
+
+
 def _read_migration(fname: str, hunks: Sequence[Dict]) -> Tuple[List[str], Optional[_Drop]]:
     """The tables a migration touches on its way up, and its first destructive change.
 
-    Down migrations (`*.down.sql`, `Down` sections, `downgrade()`) are destructive on purpose and are skipped.
+    `Down` sections and `downgrade()` are destructive on purpose and are skipped.
     """
     tables: List[str] = []
     drop: Optional[_Drop] = None
-    if DOWN_MIGRATION_FILE_RE.search(Path(fname).name):
-        return tables, drop
 
     def note(hunk: Dict, stmt: Statement, matches: Sequence["re.Match[str]"]) -> None:
         nonlocal drop
@@ -379,7 +389,7 @@ def _check_migration(ctx: ProbeContext, fentry: Dict, hunks: List[Dict], data_re
     repo = str(fentry.get("repo", ""))
     fname = str(fentry.get("filename", ""))
     pr_id = str(fentry.get("pr_id", ""))
-    found_tables, drop = _read_migration(fname, hunks)
+    found_tables, drop = ([], None) if _is_down_migration(ctx, repo, fname) else _read_migration(fname, hunks)
     tables_touched = sorted(set(found_tables))
     for tbl in tables_touched:
         ctx.changed_symbols.append(("table", tbl, repo, fname))
@@ -503,7 +513,7 @@ def _check_like(ctx: ProbeContext, fentry: Dict, hunks: List[Dict]) -> None:
             continue
         for a in h.get("added", []):
             line_txt = _cap(str(a["text"]))
-            if line_txt.strip().startswith(("//", "--", "/*", "*", "#")):
+            if is_comment_line(line_txt.strip(), fname):
                 continue
             line_txt = SQL_LIKE_CONSTANT_RE.sub("", line_txt)
             if not (SQL_LIKE_RE if is_sql_file else SQL_GO_LIKE_UPPER_RE).search(line_txt) and not re.search(r"\bILIKE\b", line_txt, re.IGNORECASE):
@@ -558,10 +568,12 @@ def _check_injection(ctx: ProbeContext, fentry: Dict, hunks: List[Dict]) -> None
 
 
 def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[Tuple[Dict, List[_Query]]]) -> None:
+    # One finding for each statement: a finding that somebody dismisses hides all others with its title.
+    first: Dict[str, Tuple[int, Dict]] = {}
     for h, queries in queries_by_hunk:
-        ln = _unsafe_write_line(queries)
-        if not ln:
-            continue
+        for ln, write in _unsafe_writes(queries):
+            first.setdefault(write, (ln, h))
+    for write, (ln, h) in list(first.items())[:MAX_WRITE_FINDINGS]:
         ctx.add_finding(
             severity="HIGH",
             pass_name="Data Safety",
@@ -573,14 +585,13 @@ def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[T
             filename=str(fentry.get("filename", "")),
             line=ln,
             pr_id=str(fentry.get("pr_id", "")),
-            title="SQL `UPDATE`/`DELETE` statement appears to lack a `WHERE` clause",
+            title=f"`{write[:80]}` has no visible `WHERE` clause",
             why="Executing `UPDATE` or `DELETE` without a `WHERE` predicate mutates or wipes every row in the table.",
             action="Add an explicit `WHERE` filter (or confirm an intentional full-table migration with a review note).",
             evidence_tier="T4",
             snippet=ctx.slice_hunk_snippet(h, ln),
-            draft_comment="This `UPDATE`/`DELETE` has no visible `WHERE` clause — please verify it cannot unintentionally modify or delete the whole table.",
+            draft_comment=f"`{write[:80]}` has no visible `WHERE` clause — please verify it cannot unintentionally modify or delete the whole table.",
         )
-        return
 
 
 def run_impact_probes(ctx: ProbeContext) -> None:

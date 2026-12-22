@@ -21,7 +21,9 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from core.regex_guard import check_regex_safety
 
 
 def _resolve_kit_root() -> Path:
@@ -270,6 +272,16 @@ UNTRUSTED_ALLOWED_KEYS = frozenset(
 UNTRUSTED_REPO_FIELDS = ("skip_layers", "skip_l4_prefixes", "local_path")
 
 _WARNED: set = set()
+
+
+def is_review_profile(path: Any) -> bool:
+    return "/.review-kit/" in f"/{path or ''}"
+
+
+def changed_review_profile(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The changed files that are, or were, below `.review-kit/`. A profile may even call itself generated."""
+    files = [f for key in ("logic_files", "generated_files") for f in slice_data.get(key) or []]
+    return [f for f in files if is_review_profile(f.get("filename")) or is_review_profile(f.get("previous_filename"))]
 
 
 def repo_profile_trusted() -> bool:
@@ -775,7 +787,7 @@ def compute_topological_stack_order(
     repo_names: List[str] = []
     role_rank_map = {"contract": 1, "backend": 2, "fullstack": 2, "frontend": 3, "infra": 4}
     tie_meta: Dict[str, Tuple[int, int, str]] = {}
-    for idx, r in enumerate(repos):
+    for r in repos:
         if not isinstance(r, dict) or not r.get("name"):
             continue
         name = str(r["name"]).strip()
@@ -863,155 +875,9 @@ def get_downstream_repos(
     return matches
 
 
+SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
+EVIDENCE_TIERS = ["T1", "T2", "T3", "T4", "T5"]
 VALID_RULE_MODES = {"forbid", "require_in_file", "import_boundary", "naming"}
-
-# Legacy textual heuristics. Rules 1-2 are only used when the regex parser is unavailable; the
-# structural check below is exact about nested quantifiers and avoids their false positives.
-_REDOS_TEXT_NESTED = (
-    (
-        re.compile(r"\((?:\?:)?[^()\\]*(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
-        "nested unbounded quantifier (catastrophic backtracking risk)",
-    ),
-    (
-        re.compile(r"\((?:\?:)?(?:\\[wdsWD]|[.\[])(?:[^()]*?)(?:[+*]|\{\d+,\})\)\s*(?:[+*]|\{\d+,\})"),
-        "nested character-class quantifier (catastrophic backtracking risk)",
-    ),
-)
-_REDOS_PATTERNS = (
-    (
-        re.compile(r"(?:\.\*){2,}|(?:\.\+){2,}"),
-        "adjacent wildcard quantifiers (.*.* or .+.+)",
-    ),
-    (
-        re.compile(r"\((?:\?:)?([^()|]+)\|\1\)\s*(?:[+*]|\{\d+,\})"),
-        "overlapping identical alternation under quantifier",
-    ),
-)
-
-
-def _regex_parser():
-    """Return `(parser_module, constants_module)` for the stdlib regex parser, or None."""
-    try:
-        import re._constants as consts  # type: ignore[import-not-found]
-        import re._parser as parser  # type: ignore[import-not-found]
-
-        return parser, consts
-    except ImportError:
-        pass
-    try:  # Python < 3.11
-        import sre_constants as consts  # type: ignore[no-redef]
-        import sre_parse as parser  # type: ignore[no-redef]
-
-        return parser, consts
-    except ImportError:
-        return None
-
-
-def _structural_redos(pattern: str) -> Optional[str]:
-    """Detect `(X+Y?)+`-style ambiguity from the parsed regex tree.
-
-    An unbounded repeat whose body both *starts* and *ends* with an unbounded repeat (ignoring
-    optional parts in between/after) can split the same input many ways, which is the
-    catastrophic-backtracking shape (`(a+)+`, `(\\w+\\s?)+$`, `(x+x?)+y`). A body that ends in a
-    mandatory delimiter, such as `(\\w+,)+` or `(?:_[a-z]+)*`, is unambiguous and allowed.
-    """
-    mods = _regex_parser()
-    if mods is None:
-        return None
-    parser, consts = mods
-    try:
-        tree = parser.parse(pattern)
-    except Exception:
-        return None
-    big = 1 << 16
-    repeats = {consts.MAX_REPEAT, consts.MIN_REPEAT}
-    for name in ("POSSESSIVE_REPEAT",):
-        if hasattr(consts, name):
-            repeats.add(getattr(consts, name))
-    atomic = getattr(consts, "ATOMIC_GROUP", None)
-
-    def min_width(items) -> int:
-        try:
-            return parser.SubPattern(tree.state, list(items)).getwidth()[0]
-        except Exception:
-            return 1
-
-    def edge_open(sub, from_end: bool) -> bool:
-        seq = list(sub.data)
-        if from_end:
-            seq.reverse()
-        for op, av in seq:
-            if op in repeats:
-                _lo, hi, body = av
-                if hi >= big:
-                    return True
-                if min_width([(op, av)]) == 0:
-                    continue
-                return False
-            if op == consts.SUBPATTERN:
-                inner = av[-1]
-                if edge_open(inner, from_end):
-                    return True
-                if min_width(inner.data) == 0:
-                    continue
-                return False
-            if op == consts.BRANCH:
-                branches = av[1]
-                if any(edge_open(b, from_end) for b in branches):
-                    return True
-                if min(min_width(b.data) for b in branches) == 0:
-                    continue
-                return False
-            if atomic is not None and op == atomic:
-                return False
-            if min_width([(op, av)]) == 0:
-                continue
-            return False
-        return False
-
-    def walk(sub) -> Optional[str]:
-        for op, av in sub.data:
-            if op in repeats:
-                _lo, hi, body = av
-                if hi >= big and edge_open(body, False) and edge_open(body, True):
-                    return "nested unbounded quantifier (catastrophic backtracking risk)"
-                found = walk(body)
-                if found:
-                    return found
-            elif op == consts.SUBPATTERN:
-                found = walk(av[-1])
-                if found:
-                    return found
-            elif op == consts.BRANCH:
-                for b in av[1]:
-                    found = walk(b)
-                    if found:
-                        return found
-            elif op in (consts.ASSERT, consts.ASSERT_NOT):
-                found = walk(av[1])
-                if found:
-                    return found
-        return None
-
-    return walk(tree)
-
-
-def check_regex_safety(pattern: str) -> Optional[str]:
-    """Deterministic ReDoS guard for user/AI-supplied regex rules.
-
-    Returns an actionable error message if the pattern looks unsafe, or None if safe.
-    """
-    s = str(pattern or "")
-    if len(s) > 500:
-        return f"regex length {len(s)} exceeds safe cap (500 chars)"
-    structural = _structural_redos(s)
-    if structural:
-        return structural
-    rules = _REDOS_PATTERNS if _regex_parser() is not None else _REDOS_TEXT_NESTED + _REDOS_PATTERNS
-    for rx, reason in rules:
-        if rx.search(s):
-            return reason
-    return None
 
 
 def validate_custom_rule(cr: Any, label: str = "custom_rule") -> List[str]:
@@ -1026,6 +892,15 @@ def validate_custom_rule(cr: Any, label: str = "custom_rule") -> List[str]:
     for req_f in ("id", "severity", "title"):
         if not cr.get(req_f):
             errors.append(f"{label} missing required field {req_f!r}")
+    severity, tier, confidence = cr.get("severity"), cr.get("evidence_tier"), cr.get("confidence")
+    if severity and str(severity).upper() not in SEVERITY_ORDER:
+        errors.append(f"{label}.severity={severity!r} not in {SEVERITY_ORDER}")
+    if tier and tier not in EVIDENCE_TIERS:
+        errors.append(f"{label}.evidence_tier={tier!r} not in {EVIDENCE_TIERS}")
+    if confidence is not None and not (isinstance(confidence, (int, float)) and 0 <= confidence <= 100):
+        errors.append(f"{label}.confidence={confidence!r} is not a number from 0 to 100")
+    if str(cr.get("track") or "quality").strip().lower() not in ("quality", "impact"):
+        errors.append(f"{label}.track={cr['track']!r} must be 'quality' or 'impact'")
 
     if mode == "forbid":
         if not cr.get("pattern"):

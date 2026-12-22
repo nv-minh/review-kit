@@ -53,6 +53,12 @@ class GitRangeTests(unittest.TestCase):
     def fetch(self, **kw):
         return ds.fetch_local_git_diff_entry(self.repo, **kw)
 
+    def test_the_repository_can_be_named_with_its_owner(self):
+        git(self.repo, "remote", "add", "origin", "https://github.com/acme/api.git")
+        for name, expected in ((None, ("acme", "api")), ("web", ("acme", "web")), ("partner/web", ("partner", "web"))):
+            meta, _ = self.fetch(git_range="HEAD~1..HEAD", repo_override=name)
+            self.assertEqual((meta["owner"], meta["repo"]), expected)
+
     def test_range_starting_with_dash_is_rejected_and_nothing_is_written(self):
         victim = self.repo / "tracked.txt"
         out = self.repo / "tracked.txt"

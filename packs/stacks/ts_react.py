@@ -18,7 +18,7 @@ import re
 from typing import Any, Dict, List, Tuple
 
 from core import regex_guard
-from packs.stacks import ProbeContext
+from packs.stacks import ProbeContext, is_comment_line
 from packs.stacks.statements import new_side
 
 # `.innerHTML`/`.outerHTML` ASSIGNMENT only (a `=` that is not part of `==`/`===`/`=>`), `insertAdjacentHTML`,
@@ -109,7 +109,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         for h in hunks:
             for a in h.get("added", []):
                 txt = str(a["text"])
-                if txt.strip().startswith(("//", "/*", "*")):
+                if is_comment_line(txt.strip(), fname):
                     continue
                 txt = txt[:MAX_SCAN_LINE_LEN]
                 if FE_UNSAFE_HTML_RE.search(txt) and not FE_STATIC_HTML_ASSIGN_RE.search(txt):
@@ -136,7 +136,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         # FE-TARGET-BLANK: target="_blank" without rel="noopener..."
         found_blank = False
         for h in hunks:
-            side = [line for line in new_side(h) if not line[1].strip().startswith(("//", "/*", "*"))]
+            side = [line for line in new_side(h) if not is_comment_line(line[1].strip(), fname)]
             for idx_a, (ln, txt, was_added) in enumerate(side):
                 if was_added and FE_TARGET_BLANK_RE.search(txt):
                     if not _has_safe_rel([text for _, text, _ in side], idx_a):
@@ -168,7 +168,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         for h in hunks:
             for a in h.get("added", []):
                 txt = str(a["text"])
-                if txt.strip().startswith(("//", "/*", "*")):
+                if is_comment_line(txt.strip(), fname):
                     continue
                 if FE_EMPTY_CATCH_RE.search(txt):
                     ln = int(a["line"])
@@ -200,7 +200,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             hunk_code = "\n".join(
                 str(a["text"])
                 for a in h.get("added", [])
-                if not str(a["text"]).strip().startswith(("//", "/*", "*"))
+                if not is_comment_line(str(a["text"]).strip(), fname)
             )
             if "useEffect(" in hunk_code:
                 missing_pair = None
@@ -238,7 +238,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             for h in hunks:
                 for a in h.get("added", []):
                     txt = str(a["text"])
-                    if txt.strip().startswith(("//", "/*", "*")):
+                    if is_comment_line(txt.strip(), fname):
                         continue
                     if FE_STORAGE_RE.search(txt):
                         ctx.add_finding(
@@ -276,7 +276,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         for h in hunks:
             for a in h.get("added", []):
                 txt = str(a["text"])
-                if not txt.strip().startswith(("//", "/*", "*")) and FE_CONSOLE_RE.search(txt):
+                if not is_comment_line(txt.strip(), fname) and FE_CONSOLE_RE.search(txt):
                     fe_console_hits.append(
                         {
                             "pr_id": pr_id,

@@ -224,12 +224,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = parse_args(argv)
     jpath = Path(args.json_path)
-    if not jpath.is_file():
-        raise rk.ReviewKitError(f"JSON file not found: {jpath}")
-    payload = json.loads(jpath.read_text(encoding="utf-8"))
+    payload = rk.load_json_object(jpath, "board JSON")
 
     if args.format in ("markdown", "sarif"):
-        if not isinstance(payload, dict) or not rk._schema_matches(payload.get("schema"), "board"):
+        if not rk._schema_matches(payload.get("schema"), "board"):
             raise rk.ReviewKitError(f"--format {args.format} requires review-kit.board.v1 JSON")
         out_text = (
             json.dumps(exporters.export_sarif(payload), ensure_ascii=False, indent=2) + "\n"

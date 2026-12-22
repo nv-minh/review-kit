@@ -10,6 +10,17 @@ from stack_helpers import edit_diff, new_file_diff, run_diff
 RULES = ("REV-SQL", "REV-PAGINATION", "REV-LIKE")
 
 NEW_FILES = [
+    ("rollback in a sentence", "migrations/9_x.sql", "-- rollback was tested on staging\nDROP TABLE users;", [("REV-SQL-DESTRUCTIVE", 2)]),
+    ("rollback as a heading", "migrations/9_x.sql", "ALTER TABLE u ADD COLUMN a INT;\n-- ---- Rollback: ----\nALTER TABLE u DROP COLUMN a;", []),
+    ("Liquibase rollback of one change", "migrations/9_x.sql", "--changeset me:1\nCREATE TABLE a (id INT);\n--rollback DROP TABLE a;\n--changeset me:2\nDROP TABLE b;", [("REV-SQL-DESTRUCTIVE", 5)]),
+    ("down as a word of the name", "migrations/0008_down_payment.sql", "DROP TABLE p;", [("REV-SQL-DESTRUCTIVE", 1)]),
+    ("name that ends with the word down", "db/migrations/V7__slow_down.sql", "DROP TABLE p;", [("REV-SQL-DESTRUCTIVE", 1)]),
+    ("down.sql", "migrations/2024_users/down.sql", "DROP TABLE p;", []),
+    ("decoded value", "app/a.py", "cur.execute(f\"SELECT id FROM users WHERE name = '{unquote(name)}'\")", [("REV-SQL-INJECTION", 1)]),
+    ("decoded value in Go", "internal/repo/q.go", "rows, err := db.Query(\"SELECT id FROM t WHERE n = '\" + html.UnescapeString(name) + \"'\")", [("REV-SQL-INJECTION", 1)]),
+    ("escaped for a regular expression", "app/a.py", "cur.execute(f\"SELECT id FROM users WHERE name = '{re.escape(name)}'\")", [("REV-SQL-INJECTION", 1)]),
+    ("quoted value", "internal/repo/q.go", 'rows, err := db.Query("SELECT id FROM t WHERE n = " + pq.QuoteLiteral(name))', []),
+    ("each write is reported", "db/q.sql", "DELETE FROM tmp_a;\nDELETE FROM tmp_a;\nDELETE FROM users;\nUPDATE users SET a = 1;", [("REV-SQL-UNSAFE-WRITE", 1), ("REV-SQL-UNSAFE-WRITE", 3), ("REV-SQL-UNSAFE-WRITE", 4)]),
     ("query that starts with WITH", "app/a.py", 'q = f"""\nWITH t AS (SELECT id FROM a)\nSELECT * FROM t WHERE x = \'{x}\'\n"""', [("REV-SQL-INJECTION", 1)]),
     ("sqlc query for one row", "internal/repo/q.go", 'const getUser = `-- name: GetUser :one\nSELECT id FROM users\nWHERE id = $1 LIMIT 1\n`', []),
     ("sqlc list without an order", "internal/repo/q.go", 'const l = `-- name: ListUsers :many\nSELECT id FROM users\nLIMIT $1 OFFSET $2\n`', [("REV-PAGINATION", 3)]),
@@ -110,6 +121,16 @@ class SqlSampleTests(unittest.TestCase):
         for name, filename, code, func, expected in EDITS:
             with self.subTest(name):
                 self.assertEqual(sql_findings(edit_diff(filename, code.split("\n"), func=func)), expected)
+
+    def test_a_file_named_down_is_the_way_back_when_its_other_half_is_there(self) -> None:
+        down, up = (new_file_diff(f"migrations/sqls/7-pets-{way}.sql", [code]) for way, code in (("down", "DROP TABLE pets;"), ("up", "CREATE TABLE pets (id INT);")))
+        self.assertEqual(sql_findings(down + up), [])
+        self.assertEqual(sql_findings(down), [("REV-SQL-DESTRUCTIVE", 1)])
+
+    def test_dismissing_one_write_does_not_hide_another(self) -> None:
+        found, _ = run_diff(new_file_diff("db/q.sql", ["DELETE FROM tmp_a;", "DELETE FROM users;"]))
+        titles = [f["title"] for f in found if f["rule_id"] == "REV-SQL-UNSAFE-WRITE"]
+        self.assertEqual(titles, ["`DELETE FROM tmp_a` has no visible `WHERE` clause", "`DELETE FROM users` has no visible `WHERE` clause"])
 
 
 if __name__ == "__main__":

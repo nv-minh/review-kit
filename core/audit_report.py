@@ -217,16 +217,9 @@ def _aggregate_core_kpis(events: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         for e in prepares
         if int(((e.get("payload") or {}).get("timings_ms") or {}).get("total") or 0) > 0
     ]
-    cq_scores = [
-        float((e.get("payload") or {}).get("code_quality_score"))
-        for e in verifies
-        if (e.get("payload") or {}).get("code_quality_score") is not None
-    ]
-    biz_scores = [
-        float((e.get("payload") or {}).get("biz_accuracy_score"))
-        for e in verifies
-        if (e.get("payload") or {}).get("biz_accuracy_score") is not None
-    ]
+    verify_payloads = [e.get("payload") or {} for e in verifies]
+    cq_scores = [float(p["code_quality_score"]) for p in verify_payloads if p.get("code_quality_score") is not None]
+    biz_scores = [float(p["biz_accuracy_score"]) for p in verify_payloads if p.get("biz_accuracy_score") is not None]
 
     blocker_crit_catches = 0
     resolved_total = 0
@@ -770,7 +763,7 @@ def format_audit_markdown(report: Dict[str, Any]) -> str:
         lines.append("| Status | Rule ID | Category | Shown | Accepted | Dismissed | Dismiss % | BLOCKER/CRIT | Top Dismiss Reason |")
         lines.append("|---|---|---|---:|---:|---:|---:|---:|---|")
         for r in report["rules"][:25]:
-            reason = (r["top_dismiss_reasons"][0] if r["top_dismiss_reasons"] else "—").replace("|", "\\|")
+            reason = rk.table_cell(r["top_dismiss_reasons"][0] if r["top_dismiss_reasons"] else "—")
             lines.append(
                 f"| `{r['health_status'].upper()}` | `{r['rule_id']}` | `{r['category']}` | {r['shown']} | "
                 f"{r['accepted']} | {r['dismissed']} | {r['dismiss_rate_pct']}% | {r['blocker_crit_catches']} | {reason} |"

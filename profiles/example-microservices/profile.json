@@ -202,7 +202,7 @@
       "repos": ["acme-web"],
       "file_glob": "**/*.{ts,tsx,js,jsx}",
       "pattern": "from\\s+['\"]@acme/design-system['\"]",
-      "exclude_pattern": "^\\s*import\\s+type\\b|^\\s*import\\s+\\{\\s*(?:type\\s+[A-Za-z0-9_$]+(?:\\s+as\\s+[A-Za-z0-9_$]+)?\\s*,?\\s*)+\\}\\s+from\\b",
+      "exclude_pattern": "^\\s*import\\s+type\\b|^\\s*import\\s+\\{\\s*type\\s+[\\w$]+(?:\\s+as\\s+[\\w$]+)?(?:\\s*,\\s*type\\s+[\\w$]+(?:\\s+as\\s+[\\w$]+)?)*\\s*,?\\s*\\}\\s+from\\b",
       "title": "Barrel import from `@acme/design-system`",
       "why": "Per-component subpath imports (`@acme/design-system/Button`) keep bundle sizes lean.",
       "action": "Switch to per-component subpath imports.",

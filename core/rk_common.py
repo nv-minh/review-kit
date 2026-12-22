@@ -10,31 +10,35 @@ from __future__ import annotations
 
 import base64
 import functools
+import glob
 import json
 import os
 import re
 import shutil
+import ssl
 import subprocess
 import tempfile
+import unicodedata
+import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
     import fcntl  # type: ignore
 except ImportError:
-    fcntl = None  # Windows fallback
+    fcntl = None  # type: ignore[assignment]  # Windows
 
 from core import profile_loader as pl
 from core import regex_guard
 from core import secret_patterns
 
 KIT_ROOT = pl.KIT_ROOT
-DEFAULT_RULES_PATH = pl.BUILTIN_PROFILES_DIR / "default" / "profile.json"
 
-SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
+SEVERITY_ORDER = pl.SEVERITY_ORDER
 SEVERITY_RANK = {name: idx for idx, name in enumerate(SEVERITY_ORDER)}
-EVIDENCE_TIERS = ["T1", "T2", "T3", "T4", "T5"]
+EVIDENCE_TIERS = pl.EVIDENCE_TIERS
+FINDING_TEXTS = ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action")  # a lens must fill them in
 EVIDENCE_RANK = {name: idx for idx, name in enumerate(EVIDENCE_TIERS)}
 FINDING_CATEGORIES = ["BIZ", "QUALITY", "IMPACT", "SECURITY", "CORRECTNESS", "TEST"]
 VERIFICATION_STATUSES = [
@@ -56,15 +60,6 @@ SPEC_STATUSES = [
 REVIEW_TIERS = ["quick", "standard", "deep"]
 REVIEW_PERSPECTIVES = ["peer", "self"]
 COMMENT_KINDS = ["blocking", "question", "suggestion", "nit"]
-VALID_DISPOSITIONS = [
-    "comment",
-    "question",
-    "fix",
-    "dismiss",
-    "followup",
-    "verify",
-    "none",
-]
 
 # Accepted schema names (neutral v3 canonical + v1/v2 backward-compatible aliases)
 SCHEMA_ALIASES = {
@@ -150,20 +145,6 @@ def resolve_workspace_path(
     return pl.resolve_workspace_path(rel_or_abs, profile or {}, workspace_root=workspace_root)
 
 
-def resolve_home_path(
-    rel_or_abs: str,
-    workspace_root: Optional[Path] = None,
-    profile: Optional[Dict[str, Any]] = None,
-) -> Path:
-    """Resolve a path relative to explicit workspace_root or profile workspace_root."""
-    p = Path(str(rel_or_abs)).expanduser()
-    if p.is_absolute():
-        return p
-    if workspace_root is not None:
-        return Path(workspace_root).expanduser() / p
-    return pl.resolve_workspace_path(rel_or_abs, profile or {})
-
-
 def resolve_repo_local_path(
     profile: Dict[str, Any],
     repo_name: str,
@@ -246,6 +227,31 @@ def read_json_file(path: Path) -> Optional[Any]:
         return None
 
 
+def load_json_object(path: Union[str, Path], label: str) -> Dict[str, Any]:
+    """The JSON object in a file that the user names; `label` says which of their files is wrong."""
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise ReviewKitError(f"{label} not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ReviewKitError(f"{label} is not valid JSON: {path} ({exc})") from exc
+    except OSError as exc:
+        raise ReviewKitError(f"{label} cannot be read: {path} ({exc.strerror})") from exc
+    if not isinstance(data, dict):
+        raise ReviewKitError(f"{label} must be a JSON object: {path}")
+    return data
+
+
+def expand_files(names: Iterable[str]) -> List[str]:
+    """The files that the user names, with each pattern such as `lens-*.json` replaced by what matches it.
+
+    The shell does this only without quotes. A name that matches nothing stays, so that the command can report it.
+    """
+    found = ([name] if os.path.exists(name) else sorted(glob.glob(os.path.expanduser(name))) or [name] for name in names)
+    return [path for paths in found for path in paths]
+
+
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
     """The linked specs nobody could read and why, on one line. Empty when there are none."""
     unread = (spec_data or {}).get("unavailable_sources") or []
@@ -264,19 +270,53 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_association // \"\"), body: (.body // \"\")}]"
 
 
-def strip_html_comments(text: Any) -> str:
-    """`text` without `<!-- ... -->`, which nobody sees on GitHub; PR templates put example ticket numbers there.
+# Unicode "tag" characters: people do not see them, but a language model reads them as text. Some flags end with them.
+TAG_CHARS_RE = re.compile("[\U000e0000-\U000e007f]+")
+_FLAG_RE = re.compile("\U0001f3f4[\U000e0030-\U000e0039\U000e0061-\U000e007a]{3,6}\U000e007f")
+_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--")
+_BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
+
+def table_cell(text: Any, limit: int = 0) -> str:
+    """`text` as one cell of a Markdown table: on one line, cut to `limit` characters, and with its pipes escaped."""
+    line = " ".join(str(text or "").split())
+    return (line[:limit] if limit else line).replace("|", "\\|")
+
+
+def hidden_tag_text(text: str) -> str:
+    """What `text` says in Unicode tag characters outside of a flag."""
+    return "".join(chr(ord(c) & 0x7F) for c in "".join(TAG_CHARS_RE.findall(_FLAG_RE.sub("", text))))
+
+
+def strip_html_comments(text: Any) -> str:
+    """`text` as GitHub shows it, without HTML comments; PR templates put example ticket numbers there.
+
+    A comment that starts a line ends at `-->` or never. Inside a line, it must end in the same paragraph.
     Line breaks stay, so that line numbers do not change.
     """
-    src, out, pos = str(text or ""), [], 0
+    src = TAG_CHARS_RE.sub("", str(text or ""))
+    out: List[str] = []
+    shown = pos = 0
+    end = blank = -1  # the next `-->` and the next blank line; the length of the text when there is none
     while True:
-        start = src.find("<!--", pos)
-        end = src.find("-->", start + 4) if start >= 0 else -1
-        if end < 0:
-            return "".join([*out, src[pos:]])
-        out.append(src[pos:start] + "\n" * src.count("\n", start, end))
-        pos = end + 3
+        m = _COMMENT_OR_FENCE_RE.search(src, pos)
+        if not m:
+            return "".join([*out, src[shown:]])
+        start, pos = m.end() - 4, m.end()
+        if m.group("fence"):
+            close = re.compile(rf"^[ >]*{m.group('fence')}", re.MULTILINE).search(src, pos)
+            pos = close.end() if close else len(src)
+            continue
+        if end < start + 2:  # `<!-->` is a whole comment
+            end = src.find("-->", start + 2)
+            end = end if end >= 0 else len(src)
+        if blank < pos:
+            blank_line = _BLANK_LINE_RE.search(src, pos)
+            blank = blank_line.start() if blank_line else len(src)
+        if not m.group("block") and (end == len(src) or blank < end):
+            continue
+        out.append(src[shown:start] + "\n" * src.count("\n", start, end))
+        shown = pos = end + 3
 
 
 def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
@@ -367,6 +407,20 @@ def parse_figma_url(url: str) -> Optional[Dict[str, Any]]:
         "normalized_node_id": norm_node,
         "supported_mcp_tools": supported,
     }
+
+
+# Where macOS and Linux keep their CA certificates.
+SYSTEM_CA_FILES = ("/etc/ssl/cert.pem", "/etc/ssl/certs/ca-certificates.crt", "/etc/pki/tls/certs/ca-bundle.crt")
+
+
+def open_url(request: urllib.request.Request, timeout: float) -> Any:
+    """`urlopen` that also works with the Python from python.org, which comes without CA certificates on macOS."""
+    context = ssl.create_default_context()
+    own = ssl.get_default_verify_paths()
+    system = next(filter(os.path.isfile, SYSTEM_CA_FILES), None)
+    if system and not (own.cafile or own.capath):
+        context.load_verify_locations(system)
+    return urllib.request.urlopen(request, timeout=timeout, context=context)
 
 
 def run_cmd(
@@ -862,6 +916,24 @@ def is_generated_file(filename: str, rules: Dict[str, Any]) -> bool:
     return False
 
 
+_SOURCE_EXTS = frozenset(
+    "go py pyi pyx js jsx mjs cjs ts tsx mts cts vue svelte astro java kt kts groovy gradle scala clj rb rake gemspec erb rs php phtml "
+    "cs csproj cshtml fs vb swift m mm c cc cpp cxx h hh hpp dart ex exs erl lua pl pm r jl sol sh bash zsh fish ps1 psm1 bat cmd "
+    "sql proto graphql graphqls gql html htm css scss sass less tf tfvars hcl json jsonc json5 yaml yml toml ini cfg conf properties "
+    "xml props tpl j2 ejs hbs env".split()
+)
+_SOURCE_NAME_RE = re.compile(
+    r"^(?:Dockerfile|Containerfile|Makefile|Jenkinsfile|Procfile|Rakefile|Gemfile|Podfile|Vagrantfile|CMakeLists\.txt|requirements.*\.txt|\.env|\.npmrc|go\.mod)(?:\..*)?$",
+    re.IGNORECASE,
+)
+
+
+def is_source_file(filename: str) -> bool:
+    """Code or configuration: text that somebody wrote and a machine reads. Documents and data are not."""
+    path = Path(str(filename or ""))
+    return path.suffix[1:].lower() in _SOURCE_EXTS or bool(_SOURCE_NAME_RE.search(path.name))
+
+
 def _repo_role(rules: Dict[str, Any], repo: Optional[str]) -> str:
     if not repo:
         return ""
@@ -889,6 +961,8 @@ def _repo_skip_layers(rules: Dict[str, Any], repo: Optional[str], filename: str)
 
 
 # Config / delivery files that carry credentials or deployment behaviour but match no profile layer pattern.
+# Migrations and schemas below such a folder only reach a test database.
+_TEST_FOLDER_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e|component-test|integration-test|fixtures|testdata)/")
 _CONFIG_DELIVERY_FILE_RE = re.compile(
     r"(?:^|/)(?:[Dd]ockerfile|Containerfile)(?:\.[^/]*)?$|\.(?:[Dd]ockerfile|[Cc]ontainerfile)$"
     r"|(?:^|/)\.env(?:\.[^/]*)?$"
@@ -935,7 +1009,7 @@ def classify_file_layer(
         return None
 
     # Check tests BEFORE general L3/L4/L5/L6 patterns so test files stay in L7 unless L0/L1/L2.
-    layer = first_match(("L0", "L1", "L2", "L7"))
+    layer = first_match(("L1", "L2", "L7") if _TEST_FOLDER_RE.search(filename) else ("L0", "L1", "L2", "L7"))
     if layer:
         return layer
     # Config/delivery files: neither "docs" (L7) nor the code of the service whose folder they are in (L3-L6).
@@ -1026,15 +1100,35 @@ def infer_finding_category(finding: Dict[str, Any]) -> str:
 
 
 def coerce_line(value: Any, default: int = 1) -> int:
-    """Parse a finding line from untrusted JSON (`42`, `"42"`, `"42-44"`, `None`) into a positive int."""
+    """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
     if isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
-        return int(value) if value >= 1 else default
-    m = re.match(r"\s*(\d+)", str(value or ""))
-    if m and int(m.group(1)) >= 1:
-        return int(m.group(1))
-    return default
+        return int(value) if 1 <= value < 1e9 else default
+    m = re.search(r"\d{1,9}", str(value or ""))
+    return (int(m.group()) if m else 0) or default
+
+
+def percent(value: Any) -> Optional[int]:
+    """A confidence from untrusted JSON as 0..100. Models also write it as a fraction: `0.8`, or `1` when they are sure."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    return int(max(0.0, min(100.0, number * 100 if 0 < number <= 1 else number)) + 1e-9)  # 0.57 * 100 is 56.99…
+
+
+def as_str_list(value: Any) -> List[str]:
+    """A list of texts from untrusted JSON, where a single text or `null` may stand for the list."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(x) for x in value if x not in (None, "")]
+    return [str(value)]
 
 
 def normalize_repo_path(path: Any) -> str:
@@ -1047,7 +1141,10 @@ def normalize_repo_path(path: Any) -> str:
 
 def _normalize_title_for_fingerprint(title: Any) -> str:
     t = re.sub(r"\d+", "#", str(title or "").lower())
-    t = re.sub(r"[^a-z0-9#]+", " ", t)
+    # Code scanning alerts are tracked by this value, so it still counts only ASCII letters. Of a Japanese or
+    # Cyrillic title that would leave nothing, and every finding of a rule in a file would be the same one.
+    latin = all(unicodedata.name(c, "").startswith("LATIN") for c in t if c.isalpha())
+    t = re.sub(r"[^a-z0-9#]+" if latin else r"[^\w#]+", " ", t)
     return re.sub(r"\s+", " ", t).strip()[:80]
 
 
@@ -1074,6 +1171,52 @@ def compute_finding_fingerprint_coarse(finding: Dict[str, Any]) -> str:
     return compute_finding_fingerprint({k: v for k, v in finding.items() if k != "title"})
 
 
+def known_repo_label(label: str, known: Iterable[str]) -> str:
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
+    names = list(known)
+    if label in names:
+        return label
+    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((name for name in names if name.lower() == short), label)
+
+
+def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """False for vulnerable dependencies of different names. They share a rule and a CWE, often on neighbouring lines."""
+    for f, other in ((a, b), (b, a)):
+        package = (str(f.get("dependency") or "").split("|") + [""])[1]
+        text = " ".join(str(other.get(k) or "") for k in ("dependency", "title", "why"))
+        if package and not re.search(rf"(?<![\w-]){re.escape(package)}(?![\w-])", text, re.IGNORECASE):
+            return False
+    return True
+
+
+# Words that say that something is wrong, but not what: two findings can share them and be different problems.
+_GENERAL_WORDS = frozenset(
+    (
+        "a an and any are as at be been being by can could do does for from has have id if in into is it its may might no not of on or should so that the "
+        "this to was when where which will with without "
+        "call called calls check checked checks code error errors field file function handled handling incorrect invalid lack line method missing "
+        "possible potential unhandled unsafe use used uses using validate validated validation value values wrong "
+        "bị cho chưa có các của dòng dẫn gây giá gửi hoặc hàm khi không kiểm là lỗi lý một nếu những này sai thiếu thể tra trị trong và với xử đến được"
+    ).split()
+)
+_CODE_NAME_RE = re.compile(r"`([^`]+)`|\b([A-Za-z_]\w*(?:[a-z0-9][A-Z]|_)\w*|\w+(?:\.\w+)+|\w+(?=\(\)))")
+
+
+def same_subject(title_a: Any, title_b: Any) -> bool:
+    """True when two titles seem to describe one problem in different words. In doubt they do not.
+
+    They share at least two words, and half of the shorter title. Titles that name different functions, columns or
+    files are different problems, however similar the rest is.
+    """
+    titles = (str(title_a or ""), str(title_b or ""))
+    names_a, names_b = ({(quoted or name).lower() for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
+    if names_a and names_b and not names_a & names_b:
+        return False
+    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - _GENERAL_WORDS for t in titles)
+    return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
+
+
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     errors: List[str] = []
     if not isinstance(payload, dict):
@@ -1090,18 +1233,44 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     if "requirements" in payload and not isinstance(payload["requirements"], list):
         errors.append("requirements must be a list")
     seen_req = set()
-    for idx, req in enumerate(payload.get("requirements", [])):
+    for idx, req in enumerate(payload["requirements"] if isinstance(payload.get("requirements"), list) else []):
         if not isinstance(req, dict):
             errors.append(f"requirements[{idx}] must be an object")
             continue
         for field in ("id", "category", "title", "statement", "source_ref"):
             if not req.get(field):
                 errors.append(f"requirements[{idx}] missing non-empty field {field!r}")
-        rid = req.get("id")
+            elif not isinstance(req[field], str):
+                errors.append(f"requirements[{idx}].{field} must be a text")
+        rid = str(req.get("id"))
         if rid in seen_req:
             errors.append(f"duplicate requirement id: {rid!r}")
         seen_req.add(rid)
     return errors
+
+
+# What a lens can report besides findings, and what the lists contain.
+LENS_LISTS = {
+    "spec_coverage": dict,
+    "business_truth_table": dict,
+    "field_mapping_checks": dict,
+    "variant_matrix": dict,
+    "reading_tour_patches": dict,
+    "human_must_check": str,
+    "resolved_prior_findings": str,
+}
+
+
+def _list_errors(payload: Dict[str, Any], name: str, kind: type) -> List[str]:
+    """What is wrong with an optional list. `null` stands for no list, and a single text for a list of texts."""
+    value = payload.get(name)
+    if value is None or (kind is str and isinstance(value, str)):
+        return []
+    if not isinstance(value, list):
+        return [f"{name} must be a list"]
+    if kind is str:
+        return [f"{name}[{i}] must be a text" for i, item in enumerate(value) if isinstance(item, (dict, list))]
+    return [f"{name}[{i}] must be an object" for i, item in enumerate(value) if not isinstance(item, dict)]
 
 
 def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
@@ -1114,7 +1283,11 @@ def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
         )
     if not payload.get("lens"):
         errors.append("missing non-empty 'lens'")
-    findings = payload.get("findings", [])
+    for name, kind in LENS_LISTS.items():
+        errors.extend(_list_errors(payload, name, kind))
+    if not isinstance(payload.get("blast_radius_patches") or {}, dict):
+        errors.append("blast_radius_patches must be an object")
+    findings = [] if payload.get("findings") is None else payload["findings"]
     if not isinstance(findings, list):
         errors.append("findings must be a list")
         return errors
@@ -1122,9 +1295,11 @@ def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
         if not isinstance(f, dict):
             errors.append(f"findings[{idx}] must be an object")
             continue
-        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+        for req in FINDING_TEXTS:
             if not f.get(req):
                 errors.append(f"findings[{idx}] missing non-empty field {req!r}")
+            elif not isinstance(f[req], (str, int) if req == "id" else str):
+                errors.append(f"findings[{idx}].{req} must be a text")
         if f.get("severity") not in SEVERITY_ORDER:
             errors.append(f"findings[{idx}].severity invalid: {f.get('severity')!r}")
         if f.get("evidence_tier") not in EVIDENCE_TIERS:
@@ -1207,11 +1382,13 @@ def validate_ticket_brief(payload: Dict[str, Any]) -> List[str]:
     if "perspective" in payload and payload["perspective"] not in REVIEW_PERSPECTIVES:
         errors.append(f"invalid ticket_brief.perspective: {payload['perspective']!r}")
     for obj_key in ("biz_summary", "tech_summary"):
-        if obj_key in payload and not isinstance(payload[obj_key], dict):
+        if not isinstance(payload.get(obj_key) or {}, dict):
             errors.append(f"ticket_brief.{obj_key} must be an object")
     for list_key in ("reviewer_questions", "context_lineage", "screens"):
-        if list_key in payload and not isinstance(payload[list_key], list):
+        if not isinstance(payload.get(list_key) or [], list):
             errors.append(f"ticket_brief.{list_key} must be a list")
+    for name in ("reading_tour_patches", "human_must_check"):
+        errors.extend(f"ticket_brief.{error}" for error in _list_errors(payload, name, LENS_LISTS[name]))
     return errors
 
 
@@ -1271,7 +1448,7 @@ def validate_review_payload(payload: Dict[str, Any], low_cap: int = 5) -> List[s
         if not isinstance(f, dict):
             errors.append(f"findings[{idx}] must be an object")
             continue
-        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+        for req in FINDING_TEXTS:
             if not f.get(req):
                 errors.append(f"findings[{idx}] missing non-empty field {req!r}")
         fid = f.get("id")

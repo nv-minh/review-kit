@@ -14,12 +14,14 @@ from __future__ import annotations
 import fnmatch
 import importlib.util
 import re
+import traceback
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
+from core import regex_guard
 from core import rk_common as rk
 
 
@@ -225,11 +227,13 @@ class ProbeContext:
     ) -> None:
         if self.is_rule_disabled(rule_id):
             return
+        if str(severity).upper() not in rk.SEVERITY_ORDER:
+            raise ValueError(f"unknown severity {severity!r}: use {', '.join(rk.SEVERITY_ORDER)}")
         self._seq += 1
         final_rule_id = self.alias_rule_id(rule_id)
         rec: Dict[str, Any] = {
             "id": f"{self._id_prefix}-{self._seq:02d}",
-            "severity": severity,
+            "severity": str(severity).upper(),
             "pass_name": pass_name,
             "rule_id": final_rule_id,
             "evidence_tier": evidence_tier,
@@ -256,9 +260,8 @@ class ProbeContext:
         rec["category"] = category or rk.infer_finding_category(rec)
         if rec["category"] == "SECURITY":
             cwe_cat.enrich_security_finding(rec)
-        if confidence is not None:
-            rec["confidence"] = int(confidence)
-        else:
+        rec["confidence"] = rk.percent(confidence)
+        if rec["confidence"] is None:
             rec["confidence"] = 90 if evidence_tier in ("T4", "T5") else (80 if evidence_tier == "T3" else 70)
         if verification_status:
             rec["verification_status"] = verification_status
@@ -338,9 +341,6 @@ _COMMENT_PREFIXES_BY_EXT: Dict[str, Tuple[str, ...]] = {
     ".lua": ("--",),
     ".hs": ("--",),
 }
-_BLOCK_COMMENT_CONTINUATION_EXTS = frozenset(
-    ext for ext, pre in _COMMENT_PREFIXES_BY_EXT.items() if "/*" in pre
-)
 
 
 def is_comment_line(stripped: str, filename: str) -> bool:
@@ -351,9 +351,12 @@ def is_comment_line(stripped: str, filename: str) -> bool:
     decrement operator elsewhere); a leading `*` only continues a block comment where `/* */` exists
     and only when followed by space, `/` or `*` (so `*args` or `*ptr = 1` stay code).
     Unknown extensions fall back to the common `//`, `/*`, `#` prefixes.
+    A line with code after a closed comment, `/* x */ code`, is code.
+    Only the part of the line that the rules read is looked at.
     """
     if not stripped:
         return False
+    stripped = regex_guard.clip_line(stripped)
     name = Path(filename).name.lower()
     ext = Path(filename).suffix.lower()
     if name in ("dockerfile", "containerfile", "makefile") or name.startswith(("dockerfile.", "containerfile.")):
@@ -361,12 +364,13 @@ def is_comment_line(stripped: str, filename: str) -> bool:
     prefixes = _COMMENT_PREFIXES_BY_EXT.get(ext)
     if prefixes is None:
         prefixes = ("//", "/*", "#")
-    if stripped.startswith(prefixes):
-        return True
-    if ext in _BLOCK_COMMENT_CONTINUATION_EXTS or prefixes == ("//", "/*", "#"):
-        if stripped.startswith("*") and (len(stripped) == 1 or stripped[1] in " /*\t"):
-            return True
-    return False
+    if "/*" in prefixes:
+        while stripped.startswith(("/*", "* ", "*/", "**", "*\t")) or stripped == "*":
+            end = stripped.find("*/", 2 if stripped.startswith("/*") else 0)
+            stripped = stripped[end + 2 :].lstrip() if end >= 0 else ""
+            if not stripped:
+                return True
+    return stripped.startswith(prefixes)
 
 
 # Which IMPORT_LINE_PATTERNS apply to which language, by index. `import os` (Python) must not be
@@ -406,6 +410,32 @@ def _import_matches_spec(imp: str, spec: str) -> bool:
     if any(ch in s for ch in ("*", "?", "[")):
         return fnmatch.fnmatch(imp, s)
     return imp == s or imp.startswith(s + "/") or (f"/{s}/" in imp) or imp.endswith(f"/{s}") or (s in imp)
+
+
+def _add_custom_finding(
+    ctx: ProbeContext, rule: Dict[str, Any], fentry: Dict[str, Any], line_no: int, snippet: str, captured: str
+) -> None:
+    title = str(rule.get("title") or rule.get("id")).replace("{match}", captured)
+    why = str(rule.get("why") or "Violates project custom rule.").replace("{match}", captured)
+    action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
+    draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
+    ctx.add_finding(
+        severity=str(rule.get("severity") or "MEDIUM"),
+        pass_name=str(rule.get("pass_name") or "Project Conventions"),
+        rule_id=str(rule["id"]),
+        category=str(rule.get("category") or "QUALITY").upper(),
+        evidence_tier=str(rule.get("evidence_tier") or "T3"),
+        confidence=90 if rule.get("confidence") is None else rule["confidence"],
+        repo=str(fentry.get("repo") or ""),
+        filename=str(fentry.get("filename") or ""),
+        line=int(line_no or 1),
+        pr_id=str(fentry.get("pr_id") or ""),
+        title=title,
+        why=why,
+        action=action,
+        snippet=snippet,
+        draft_comment=draft,
+    )
 
 
 def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
@@ -449,29 +479,6 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
         forb_specs = [str(x) for x in (rule.get("forbidden_imports") or []) if str(x).strip()]
         allow_specs = [str(x) for x in (rule.get("allowed_imports") or []) if str(x).strip()]
 
-        def _emit(fentry: Dict[str, Any], line_no: int, snippet: str, captured: str) -> None:
-            title = str(rule.get("title") or rule.get("id")).replace("{match}", captured)
-            why = str(rule.get("why") or "Violates project custom rule.").replace("{match}", captured)
-            action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
-            draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
-            ctx.add_finding(
-                severity=str(rule.get("severity") or "MEDIUM").upper(),
-                pass_name=str(rule.get("pass_name") or "Project Conventions"),
-                rule_id=str(rule["id"]),
-                category=str(rule.get("category") or "QUALITY").upper(),
-                evidence_tier=str(rule.get("evidence_tier") or "T3"),
-                confidence=int(rule.get("confidence", 90)),
-                repo=str(fentry.get("repo") or ""),
-                filename=str(fentry.get("filename") or ""),
-                line=int(line_no or 1),
-                pr_id=str(fentry.get("pr_id") or ""),
-                title=title,
-                why=why,
-                action=action,
-                snippet=snippet,
-                draft_comment=draft,
-            )
-
         for fentry in ctx.logic_files:
             lid = str(fentry.get("layer_id") or "")
             if allow_layers and lid not in allow_layers:
@@ -500,7 +507,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                     hunks = ctx.get_file_hunks(fentry)
                     first_ln = int(hunks[0]["added"][0]["line"]) if (hunks and hunks[0].get("added")) else 1
                     snip = ctx.slice_hunk_snippet(hunks[0], first_ln) if hunks else f"+ {fname}"
-                    _emit(fentry, first_ln, snip, target_str)
+                    _add_custom_finding(ctx, rule, fentry, first_ln, snip, target_str)
                 continue
 
             hunks = ctx.get_file_hunks(fentry)
@@ -537,7 +544,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                         m = trig_rx.search(txt)
                         if m:
                             cap = str(m.group(1) if m.lastindex else m.group(0))[:80]
-                            _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), cap)
+                            _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), cap)
                             matched_req = True
                             break
                     if matched_req:
@@ -564,7 +571,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                             elif allow_specs and not any(_import_matches_spec(imp, sp) for sp in allow_specs):
                                 violated = True
                             if violated:
-                                _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), imp)
+                                _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), imp)
                                 matched_imp = True
                                 break
                         if matched_imp:
@@ -606,7 +613,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                         captured = ", ".join(disallowed)
                     elif m.lastindex:
                         captured = str(m.group(1) or "")
-                    _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), captured)
+                    _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), captured)
                     matched = True
                     break
                 if matched:
@@ -625,17 +632,21 @@ def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> No
         return
     if not isinstance(probes, list):
         return
-    for idx, probe_path_str in enumerate(probes):
-        pp = Path(str(probe_path_str))
-        if not pp.is_file():
-            continue
-        mod_name = f"rk_project_probe_{idx}_{pp.stem}"
-        spec = importlib.util.spec_from_file_location(mod_name, pp)
-        if not spec or not spec.loader:
-            continue
+    for idx, name in enumerate(probes):
+        path = Path(str(name))
+        spec = importlib.util.spec_from_file_location(f"rk_project_probe_{idx}_{path.stem}", path)
+        if not path.is_file() or not spec or not spec.loader:
+            raise rk.ReviewKitError(f"custom probe {path} is not a Python file; the profile names it in `custom_probes`")
         mod = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(mod)
-        fn_name = "run_project_probes" if track == "impact" else "run_project_quality_probes"
-        fn: Optional[Callable[[ProbeContext], None]] = getattr(mod, fn_name, None)
-        if callable(fn):
-            fn(ctx)
+        try:
+            spec.loader.exec_module(mod)
+            by_track = {t: getattr(mod, fn, None) for t, fn in (("impact", "run_project_probes"), ("quality", "run_project_quality_probes"))}
+            if not any(by_track.values()):
+                raise ValueError("it defines neither `run_project_probes` nor `run_project_quality_probes`")
+            run = by_track[track]
+            if run:
+                run(ctx)
+        except Exception as exc:
+            lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]
+            line = lines[-1] if lines else getattr(exc, "lineno", None)
+            raise rk.ReviewKitError(f"custom probe {path}{f':{line}' if line else ''} failed: {type(exc).__name__}: {exc}") from exc

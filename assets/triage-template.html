@@ -307,6 +307,11 @@ tr.is-dim { opacity: 0.34; }
     kpiWrap.appendChild(box);
   });
 
+  /* What GitHub did not show */
+  (data.warnings || []).forEach(function (note) {
+    kpiWrap.before(el("div", "conflict-row", note));
+  });
+
   /* Repo filter pills */
   var repos = ["ALL"];
   prs.forEach(function (p) { if (repos.indexOf(p.repo) < 0) repos.push(p.repo); });

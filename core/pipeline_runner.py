@@ -107,26 +107,7 @@ def run_prepare_pipeline(
     if local_diff is not None:
         if not local_diff.is_file():
             raise rk.ReviewKitError(f"local diff file not found: {local_diff}")
-        rlabel = repo_name or "repo"
-        files = ds.split_unified_diff(rk.read_diff_file(local_diff))
-        pr_meta = {
-            "owner": default_owner,
-            "repo": rlabel,
-            "number": pr_number,
-            "id": f"{rlabel}#{pr_number}" if pr_number else f"{rlabel}#local",
-            "title": title or f"Local diff ({local_diff.name})",
-            "body": "",
-            "author": "local",
-            "base": "main",
-            "head": "local",
-            "sha": "",
-            "url": rk.pr_url(default_owner, rlabel, pr_number) if pr_number else "",
-            "draft": False,
-            "state": "open",
-            "mergeable_state": "unknown",
-            "jira_keys": rk.extract_jira_keys(title or local_diff.name, profile=rules),
-        }
-        entries.append((pr_meta, files))
+        entries.append(ds.read_local_diff_entry(local_diff, owner=default_owner, repo=repo_name or "repo", number=pr_number, title=title, rules=rules))
     elif git_range or staged:
         assert resolved_repo_path is not None
         entry = ds.fetch_local_git_diff_entry(
@@ -323,7 +304,7 @@ def run_prepare_pipeline(
         spec_data=spec_data,
         investigation_data=inv_data,
     )
-    pack_text = json.dumps(pack, ensure_ascii=False, separators=(",", ":"))
+    pack_text = cp.pack_text(pack)
     pack_path = out_dir / "llm-pack.json"
     pack_path.write_text(pack_text + "\n", encoding="utf-8")
     artifacts["llm_pack"] = str(pack_path)
@@ -435,14 +416,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--git-range", help="Read-only local git diff range (e.g. main..HEAD)")
     ap.add_argument("--staged", action="store_true", help="Read-only local staged diff (`git diff --cached`)")
     ap.add_argument("--repo-path", help="Local git repo path for --git-range / --staged (default: cwd)")
-    ap.add_argument("--repo", default="", help="Repo name override for offline/local diffs")
+    ap.add_argument("--repo", default="", help="Repository of a --local-diff or --git-range, such as api or acme/api")
     ap.add_argument("--title", help="Optional override review title")
     ap.add_argument("--pr-number", type=int, default=0, help="Optional PR number for --local-diff")
     ap.add_argument("--perspective", choices=["auto", "peer", "self"], default="auto")
     ap.add_argument("--out-dir", "--out", dest="out_dir", required=True, help="Run artifact directory (e.g. $REVIEW_KIT_STATE_DIR/runs/<id>)")
     ap.add_argument("--since-run", help="Prior review.json path for Round 2+ incremental delta mode")
     ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
-    ap.add_argument("--doc", action="append", default=[], help="Optional local spec document(s) (.md/.xlsx/.csv/.json)")
+    ap.add_argument("--doc", action="extend", nargs="+", default=[], help="Local spec documents (.md/.xlsx/.csv/.json), or a pattern such as 'specs/*.md'")
     ap.add_argument("--no-investigate", action="store_true", help="Skip external ticket/doc/Figma discovery")
     ap.add_argument("--offline", action="store_true", help="Do not fetch tickets, documents or designs, and do not look dependencies up on OSV.dev")
     ap.add_argument("--no-local-grep", action="store_true", help="Disable local clone cross-repo grep")
@@ -486,7 +467,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         auto_since=args.auto_since,
         no_investigate=args.no_investigate,
         offline=args.offline,
-        docs=[Path(d) for d in args.doc],
+        docs=[Path(d) for d in rk.expand_files(args.doc)],
         enable_local_grep=not args.no_local_grep,
         sarif_paths=[Path(s) for s in args.sarif],
         scanners=args.scanners,

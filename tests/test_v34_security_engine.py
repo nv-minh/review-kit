@@ -27,11 +27,8 @@ if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
 from core import (  # noqa: E402
-    audit_logger,
     audit_report,
-    cli,
     context_pack,
-    cwe_catalog,
     diff_slicer,
     exporters,
     findings_verifier,
@@ -195,7 +192,7 @@ class SecurityArchitectureV34Tests(unittest.TestCase):
             [({"repo": "poly", "number": 3, "id": "poly#3", "title": "chore: add deps"}, diff)],
             self.default_rules,
         )
-        deps = sca_checker.extract_added_dependencies(sliced)
+        deps = sca_checker.extract_all_added_dependencies(sliced)
         triples = {(d["ecosystem"], d["name"], d["version"]) for d in deps}
         self.assertIn(("npm", "lodash", "4.17.15"), triples)
         self.assertIn(("Go", "github.com/gin-gonic/gin", "v1.9.0"), triples)
