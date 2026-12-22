@@ -10,12 +10,12 @@ Run in a **strictly isolated clean context** whenever `llm-pack.spec_digest` has
 
 ## Input
 
-Read **ONLY** `$RUN/llm-pack.json` (`spec_digest`, `prod_diffs`, `test_index`, `prs`). Do NOT copy findings from `rk-audit` or `rk-quality` — verify business accuracy independently.
+Read **ONLY** `$RUN/llm-pack.json` (`spec_digest`, `prod_diffs`, `test_index`, `prs`). When `spec_digest.omitted` is present, the digest shows only the first entries of the lists it names: read the rest of those lists in `$RUN/spec-contract.json`. Do NOT copy findings from `rk-audit` or `rk-quality` — verify business accuracy independently.
 
 ## Verification Protocol
 
 1. **Bidirectional RTM (`spec_coverage[]`):**
-   - **Forward (Spec → Code):** For every `REQ-*` in `spec_digest.requirements`, classify as `MATCH`, `DRIFT`, `MISSING`, `PARTIAL`, `UNTESTED`, or `UNVERIFIABLE`, citing exact `file:line` (`code_evidence`) and test function name from `test_index` (`test_evidence`).
+   - **Forward (Spec → Code):** For every `REQ-*` in `spec_digest.requirements`, classify as `MATCH`, `DRIFT`, `MISSING`, `PARTIAL`, `UNTESTED`, or `UNVERIFIABLE`, citing exact `file:line` (`code_evidence`) and test function name from `test_index` (`test_evidence`). Use the `id` from the digest as `req_id`; the board shows a requirement without a row as `UNVERIFIABLE`.
    - **Reverse (Code → Spec):** Flag undocumented behavior changes or unrequested mutations as `SCOPE_CREEP`.
 2. **Business Truth Table (`business_truth_table[]`):**
    - Audit every boundary condition, permission rule, enum/status transition, null/empty/deleted behavior, and formula in `spec_digest.business_rules`.

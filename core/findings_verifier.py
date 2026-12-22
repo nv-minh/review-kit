@@ -338,6 +338,79 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
     finding["snippet"] = rk.slice_hunk_snippet(best_hunk, target, radius=4)
 
 
+SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
+
+
+def _business_card(
+    findings: Sequence[Dict[str, Any]],
+    spec_data: Optional[Dict[str, Any]],
+    spec_coverage: Sequence[Dict[str, Any]],
+    business_truth_table: Sequence[Dict[str, Any]],
+    field_mapping_checks: Sequence[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
+    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
+    # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
+    sources = [s for s in (spec_data or {}).get("sources", []) if s.get("status") == "parsed" and s.get("type") != "pr_body"]
+    count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
+    matched = count["MATCH"] + count["PASS"] + count["COVERED"]
+    missing = count["MISSING"] + count["GAP"]
+    drift, partial, scope_creep, unverified = (count[s] for s in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"))
+    checks_failed = sum(str(r.get("status", "")).upper() in ("DRIFT", "MISSING") for r in (*business_truth_table, *field_mapping_checks))
+    total = len(spec_coverage) or len((spec_data or {}).get("requirements", []))
+
+    def card(status: str, summary: str, grade: str = "N/A", score: Optional[int] = None) -> Dict[str, Any]:
+        return {
+            "grade": grade,
+            "score": score,
+            "status": status,
+            "summary": summary,
+            "spec_sources_count": len(sources),
+            "total_reqs": total,
+            "matched_reqs": matched,
+            "drift_reqs": drift,
+            "missing_reqs": missing,
+            "partial_reqs": partial,
+            "unverified_reqs": unverified,
+            "scope_creep_count": scope_creep,
+        }
+
+    if not (sources or spec_coverage or business_truth_table or field_mapping_checks or biz_findings):
+        total = 0  # what only the PR description asks for
+        return card("NO_SPEC", "Chưa nạp tài liệu spec đầu vào — chạy `rk spec` / `rk-spec` để đối chiếu nghiệp vụ.")
+    if not (spec_coverage or biz_findings or checks_failed):
+        return card(
+            "NO_SPEC",
+            "Không có spec độc lập hoặc dòng đối chiếu nào được đánh giá (mô tả PR không tính là spec) - chạy `rk spec` / `rk-biz`.",
+        )
+    if unverified and unverified == len(spec_coverage) and not biz_findings and not checks_failed:
+        return card(
+            "PENDING_AUDIT",
+            f"Đã nạp {len(sources)} spec nguồn ({total} REQ) — chạy `rk-biz` để đối chiếu độ chính xác nghiệp vụ.",
+        )
+
+    compared = len(spec_coverage) - scope_creep - unverified
+    # When nothing was compared, only the findings below can lower the score.
+    base = round((matched + 0.5 * partial + 0.7 * count["UNTESTED"]) / compared * 100) if compared else 100
+    penalty = drift * 18 + missing * 22 + scope_creep * 8 + checks_failed * 10
+    penalty += sum(SEVERITY_PENALTY.get(f["severity"], 0) // 2 for f in biz_findings)
+    score = max(0, min(base, 100 - penalty))
+    severities = {f["severity"] for f in biz_findings}
+    best = "D" if missing or "BLOCKER" in severities else "C" if drift or "CRITICAL" in severities else "A"
+    grade = _letter_grade(score, max_grade=best)
+    left_open = drift or missing or partial or scope_creep or unverified or biz_findings
+    return card(
+        "FAIL" if grade in ("D", "F") else "WARN" if left_open else "PASS",
+        f"Grade {grade} ({score}/100) · {matched}/{total} REQ khớp"
+        + (f" · {drift} DRIFT" if drift else "")
+        + (f" · {missing} MISSING" if missing else "")
+        + (f" · {scope_creep} scope creep" if scope_creep else "")
+        + (f" · {unverified} REQ chưa đối chiếu được" if unverified else ""),
+        grade,
+        score,
+    )
+
+
 def compute_scorecards(
     findings: List[Dict[str, Any]],
     spec_data: Optional[Dict[str, Any]],
@@ -347,8 +420,6 @@ def compute_scorecards(
 ) -> Dict[str, Any]:
     """Compute Dual Scorecards: Code Quality (0..100, A..F), Business Accuracy (0..100, A..F or N/A),
     and separate Merge/Release Hygiene so branch/proto hygiene never unfairly drags Code Quality down."""
-    sev_weights = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
-
     # --- 0. Separate Merge / Release Hygiene (branch rebase, unreleased proto pin, generated hand-edit) ---
     hygiene_findings = [
         f for f in findings if str(f.get("rule_id", "")).upper() in MERGE_HYGIENE_RULES
@@ -394,9 +465,7 @@ def compute_scorecards(
     def _capped_penalty(bucket: List[Dict[str, Any]]) -> int:
         by_rule: Dict[str, List[int]] = defaultdict(list)
         for item in bucket:
-            by_rule[str(item.get("rule_id", item.get("id", "R")))].append(
-                sev_weights.get(item["severity"], 0)
-            )
+            by_rule[str(item.get("rule_id", item.get("id", "R")))].append(SEVERITY_PENALTY.get(item["severity"], 0))
         total = 0
         for weights in by_rule.values():
             weights.sort(reverse=True)
@@ -437,154 +506,6 @@ def compute_scorecards(
         else f"Grade {cq_grade} ({cq_score}/100) · Code sạch (không có lỗi chất lượng/bảo mật/logic)"
     )
 
-    # --- 2. Business Accuracy Scorecard ---
-    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
-    sources = list((spec_data or {}).get("sources", []))
-    # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
-    parsed_sources = [
-        s for s in sources if s.get("status") == "parsed" and str(s.get("type") or "") != "pr_body"
-    ]
-    has_spec_basis = bool(
-        parsed_sources
-        or spec_coverage
-        or business_truth_table
-        or field_mapping_checks
-        or biz_findings
-    )
-
-    if not has_spec_basis:
-        biz_card: Dict[str, Any] = {
-            "grade": "N/A",
-            "score": None,
-            "status": "NO_SPEC",
-            "summary": "Chưa nạp tài liệu spec đầu vào — chạy `rk spec` / `rk-spec` để đối chiếu nghiệp vụ.",
-            "spec_sources_count": 0,
-            "total_reqs": 0,
-            "matched_reqs": 0,
-            "drift_reqs": 0,
-            "missing_reqs": 0,
-            "partial_reqs": 0,
-            "scope_creep_count": 0,
-        }
-    else:
-        matched = drift = missing = partial = scope_creep = untested = 0
-        for row in spec_coverage:
-            st = str(row.get("status", "")).upper()
-            if st in ("MATCH", "PASS", "COVERED"):
-                matched += 1
-            elif st == "DRIFT":
-                drift += 1
-            elif st in ("MISSING", "GAP"):
-                missing += 1
-            elif st == "PARTIAL":
-                partial += 1
-            elif st == "SCOPE_CREEP":
-                scope_creep += 1
-            elif st == "UNTESTED":
-                untested += 1
-
-        # Truth table & field mapping drifts also count into accuracy penalty
-        tt_drifts = sum(
-            1
-            for r in business_truth_table
-            if str(r.get("status", "")).upper() in ("DRIFT", "MISSING")
-        )
-        fm_drifts = sum(
-            1
-            for r in field_mapping_checks
-            if str(r.get("status", "")).upper() in ("DRIFT", "MISSING")
-        )
-
-        total_reqs = len(spec_coverage) or len((spec_data or {}).get("requirements", []))
-        unverifiable = sum(
-            1 for r in spec_coverage if str(r.get("status", "")).upper() == "UNVERIFIABLE"
-        )
-        all_pending_audit = bool(
-            spec_coverage
-            and unverifiable == len(spec_coverage)
-            and not biz_findings
-            and tt_drifts == 0
-            and fm_drifts == 0
-        )
-        if all_pending_audit:
-            biz_card = {
-                "grade": "N/A",
-                "score": None,
-                "status": "PENDING_AUDIT",
-                "summary": f"Đã nạp {len(parsed_sources)} spec nguồn ({total_reqs} REQ) — chạy `rk-biz` để đối chiếu độ chính xác nghiệp vụ.",
-                "spec_sources_count": len(parsed_sources),
-                "total_reqs": total_reqs,
-                "matched_reqs": 0,
-                "drift_reqs": 0,
-                "missing_reqs": 0,
-                "partial_reqs": 0,
-                "scope_creep_count": 0,
-            }
-        else:
-            if spec_coverage:
-                denom = max(1, len(spec_coverage) - scope_creep)
-                coverage_ratio = (matched + 0.5 * partial + 0.7 * untested) / denom
-                base_score = int(round(coverage_ratio * 100))
-            elif biz_findings or tt_drifts or fm_drifts:
-                base_score = 100  # nothing was matched against a spec; only the findings below can lower it
-            else:
-                base_score = None
-
-            if base_score is None:
-                biz_card = {
-                    "grade": "N/A",
-                    "score": None,
-                    "status": "NO_SPEC",
-                    "summary": "Không có spec độc lập hoặc dòng đối chiếu nào được đánh giá (mô tả PR không tính là spec) - chạy `rk spec` / `rk-biz`.",
-                    "spec_sources_count": len(parsed_sources),
-                    "total_reqs": total_reqs,
-                    "matched_reqs": 0,
-                    "drift_reqs": 0,
-                    "missing_reqs": 0,
-                    "partial_reqs": 0,
-                    "scope_creep_count": 0,
-                }
-            else:
-                biz_penalty = (
-                    drift * 18
-                    + missing * 22
-                    + scope_creep * 8
-                    + tt_drifts * 10
-                    + fm_drifts * 10
-                    + sum(sev_weights.get(f["severity"], 0) // 2 for f in biz_findings)
-                )
-                biz_score = max(0, min(100, min(base_score, 100 - biz_penalty)))
-                biz_max_grade = "A"
-                if any(f["severity"] == "BLOCKER" for f in biz_findings) or missing > 0:
-                    biz_max_grade = "D"
-                elif any(f["severity"] == "CRITICAL" for f in biz_findings) or drift > 0:
-                    biz_max_grade = "C"
-                biz_grade = _letter_grade(biz_score, max_grade=biz_max_grade)
-                biz_status = (
-                    "FAIL"
-                    if biz_grade in ("D", "F")
-                    else ("WARN" if (drift or missing or partial or scope_creep or biz_findings) else "PASS")
-                )
-                biz_summary = (
-                    f"Grade {biz_grade} ({biz_score}/100) · {matched}/{total_reqs} REQ khớp"
-                    + (f" · {drift} DRIFT" if drift else "")
-                    + (f" · {missing} MISSING" if missing else "")
-                    + (f" · {scope_creep} scope creep" if scope_creep else "")
-                )
-                biz_card = {
-                    "grade": biz_grade,
-                    "score": biz_score,
-                    "status": biz_status,
-                    "summary": biz_summary,
-                    "spec_sources_count": len(parsed_sources),
-                    "total_reqs": total_reqs,
-                    "matched_reqs": matched,
-                    "drift_reqs": drift,
-                    "missing_reqs": missing,
-                    "partial_reqs": partial,
-                    "scope_creep_count": scope_creep,
-                }
-
     return {
         "code_quality": {
             "grade": cq_grade,
@@ -593,7 +514,7 @@ def compute_scorecards(
             "summary": cq_summary,
             "dimensions": dimensions,
         },
-        "business_accuracy": biz_card,
+        "business_accuracy": _business_card(findings, spec_data, spec_coverage, business_truth_table, field_mapping_checks),
         "merge_hygiene": {
             "status": h_status,
             "count": len(hygiene_findings),
@@ -1452,6 +1373,11 @@ def _give_unique_ids(findings: Sequence[Dict[str, Any]]) -> None:
         used.add(fid)
 
 
+def _plain_req_id(value: Any) -> str:
+    """`REQ-01` and `req-1` are the same requirement."""
+    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
+
+
 class _LensResults:
     """What the lenses and `rk-brief` report besides findings."""
 
@@ -1497,9 +1423,17 @@ class _LensResults:
                 self.must_check.append(item)
 
     def add_unverified_spec(self, spec_data: Dict[str, Any], is_en: bool) -> None:
-        """Without `rk-biz`, show what the spec asks for, marked as not verified."""
-        if not self.spec_coverage:
-            for req in spec_data.get("requirements", []):
+        """Show what the spec asks for and `rk-biz` did not report on, marked as not verified."""
+        requirements = spec_data.get("requirements", [])
+        reported = " ".join(_plain_req_id(row.get("req_id")) for row in self.spec_coverage)
+        open_ones = [r for r in requirements if not re.search(rf"(?<![\w-]){re.escape(_plain_req_id(r['id']))}(?![\w-]|\.\d)", reported)]
+        if self.spec_coverage:
+            hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
+        else:
+            hint = "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động"
+        # A lens that names none of the requirements numbers them its own way: nobody can say which ones it left out.
+        if not self.spec_coverage or len(open_ones) < len(requirements):
+            for req in open_ones:
                 self.spec_coverage.append(
                     {
                         "req_id": req["id"],
@@ -1507,7 +1441,7 @@ class _LensResults:
                         "requirement": f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"],
                         "source_ref": req.get("source_ref", ""),
                         "status": "UNVERIFIABLE",
-                        "code_evidence": "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động",
+                        "code_evidence": hint,
                         "test_evidence": "—",
                         "finding_ids": [],
                         "note": f"Priority: {req.get('priority', 'MUST')}",

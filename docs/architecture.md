@@ -35,7 +35,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
    - **Hop 4:** Multi-transport Figma discovery (budgeted MCP call plans reserving `get_design_context` for top-2 primary nodes, REST API fallback, or local `figma-items-*.json`).
 3. **`rk spec` (`core/spec_ingest.py`):** Normalizes Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira, Confluence, and Figma artifacts into `review-kit.spec.v1` with noise filtering, fenced-code safety, and relevance-tiered requirement caps.
 4. **`rk probe` & `rk quality` (`core/probe_runner.py`):** Auto-activates matching Stack Packs, evaluates profile declarative JSON rules, executes optional `probes.py` structural hooks, runs batched cross-repo `git -C ... grep` consumer tracing, and builds the 4-axis Impact Vector.
-5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with prioritized `L0–L6` prod diffs, `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
+5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with `L0–L6` prod diffs (a file with a HIGH+ finding gets its lines first, and a long file shows the code around its findings), `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
 
 ### Stage 1 & 2 — Adaptive Clean-Context Lenses
 Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:

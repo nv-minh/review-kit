@@ -616,6 +616,23 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual([(m["db_target"], m["required_spec"], m["status"]) for m in board["field_mapping_checks"]],
                          [("orders.total", spec_word, "UNVERIFIABLE") for spec_word in ("MUST", "OPTIONAL", "—")])
 
+    def coverage(self, *req_ids):
+        """The rows of a board with four requirements when `rk-biz` reports only `req_ids`, all as met."""
+        requirements = [{"id": f"REQ-{n:02d}", "title": f"t{n}", "statement": f"s{n}", "category": "functional", "source_ref": "x"} for n in (1, 2, 3, 10)]
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": requirements}
+        rows = [{"req_id": req_id, "requirement": "r", "status": "MATCH"} for req_id in req_ids]
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])
+        return [(r["req_id"], r["status"]) for r in board["spec_coverage"]], board
+
+    def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
+        rows, board = self.coverage("req-1", "REQ-02, REQ-03")
+        self.assertEqual(rows, [("req-1", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
+        self.assertNotIn("rk-biz to verify", board["spec_coverage"][-1]["code_evidence"], "the lens did run")
+        self.assertEqual(self.coverage("REQ-1", "REQ-2/REQ-3", "REQ-10 (AC 4)")[0][3:], [], "nothing was skipped")
+
+    def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
+        self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
+
     def test_only_a_few_low_findings_are_shown(self):
         lows = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"t{n}") for n in range(8)]
         board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
@@ -689,6 +706,23 @@ class ScorecardTests(unittest.TestCase):
         sc = fv.compute_scorecards([], spec, cov, [], [])["business_accuracy"]
         self.assertEqual(sc["grade"], "A")
         self.assertEqual(sc["status"], "PASS")
+
+    def business(self, *statuses, findings=()):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}]}
+        return fv.compute_scorecards(list(findings), spec, [{"req_id": f"REQ-{n}", "status": s} for n, s in enumerate(statuses)], [], [])["business_accuracy"]
+
+    def test_a_requirement_nobody_could_verify_is_not_a_failed_one(self):
+        self.assertEqual(self.business("UNVERIFIABLE", "UNVERIFIABLE")["status"], "PENDING_AUDIT")
+        card = self.business("MATCH", "UNVERIFIABLE", "UNVERIFIABLE")
+        self.assertEqual((card["grade"], card["score"], card["status"]), ("A", 100, "WARN"))
+        self.assertEqual((card["matched_reqs"], card["total_reqs"], card["unverified_reqs"]), (1, 3, 2))
+        self.assertIn("2", card["summary"].split("·")[-1])
+        half = self.business("MATCH", "PARTIAL", "UNVERIFIABLE")
+        self.assertEqual((half["score"], half["partial_reqs"]), (75, 1))
+
+    def test_behaviour_outside_the_spec_alone_costs_only_its_own_penalty(self):
+        card = self.business("SCOPE_CREEP")
+        self.assertEqual((card["score"], card["status"], card["scope_creep_count"]), (92, "WARN", 1))
 
 
 class DismissalTests(unittest.TestCase):
