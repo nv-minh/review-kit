@@ -1105,11 +1105,18 @@ def _diff_sha(diff_text: str) -> str:
     return hashlib.sha1(diff_text.encode("utf-8", "replace")).hexdigest()
 
 
+def _split_repo(repo: str, owner: str) -> Tuple[str, str]:
+    """Owner and name of `--repo`, which can be `api` or `acme/api`."""
+    named, _, name = repo.strip("/").rpartition("/")
+    return named.rpartition("/")[2] or owner, name
+
+
 def read_local_diff_entry(
     path: Path, *, owner: str, repo: str, number: int = 0, title: Optional[str] = None, rules: Optional[Dict[str, Any]] = None
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Build a `(pr_meta, files)` entry from a diff file."""
     diff_text = rk.read_diff_file(path)
+    owner, repo = _split_repo(repo, owner)
     pr_meta: Dict[str, Any] = {
         "owner": owner,
         "repo": repo,
@@ -1152,7 +1159,7 @@ def fetch_local_git_diff_entry(
         if rm:
             owner = rm.group(1)
             inferred_repo = rm.group(2)
-    repo_name = repo_override or inferred_repo
+    owner, repo_name = _split_repo(repo_override or inferred_repo, owner)
 
     branch_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "--abbrev-ref", "HEAD"], check=False, timeout=10)
     head_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "local"
@@ -1226,7 +1233,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--repo-path", help="Target local git repository path for --git-range / --staged (default: cwd)")
     ap.add_argument("--since-run", help="Prior review.json path for Round 2+ incremental delta comparison")
     ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
-    ap.add_argument("--repo", default="", help="Optional repo name override for --local-diff / --git-range")
+    ap.add_argument("--repo", default="", help="Repository of a --local-diff or --git-range, such as api or acme/api")
     ap.add_argument("--title", help="Optional override title")
     ap.add_argument("--pr-number", type=int, default=0, help="Optional PR number for --local-diff")
     ap.add_argument(

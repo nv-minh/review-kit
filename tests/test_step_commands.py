@@ -85,14 +85,16 @@ class StepCommandTests(PipelineTestCase):
 
     def test_the_lens_file_of_the_documentation_is_complete(self) -> None:
         self.write("b.diff", new_file("internal/order/refund.go", "package order\n\nfunc Refund(o Order, amount int64) error {\n\treturn pay.Refund(o.ID, amount)\n}"))
-        self.run_ok("slice", "--local-diff", "b.diff", "--repo", "acme/orders", "--profile", "acme", "--out", "slice.json")
+        self.run_ok("slice", "--local-diff", "b.diff", "--repo", "acme/orders", "--pr-number", "7", "--profile", "acme", "--out", "slice.json")
+        (pr,) = self.result("slice.json")["prs"]
+        self.assertEqual((pr["owner"], pr["repo"], pr["id"], pr["url"]), ("acme", "orders", "orders#7", "https://github.com/acme/orders/pull/7"))
         self.write("lens-audit.json", json.dumps(LENS))
         code, printed = self.verify_with("lens-audit.json")
         self.assertEqual(code, 0, printed)
         self.assertNotIn("warning", printed)
         (shown,) = self.result("review.json")["findings"]
         written = LENS["findings"][0]
-        self.assertEqual({key: shown.get(key) for key in written}, {**written, "id": shown["id"], "repo": "acme/orders"})
+        self.assertEqual({key: shown.get(key) for key in written}, {**written, "id": shown["id"]})
 
     def test_the_skills_name_the_fields_that_a_finding_needs(self) -> None:
         for name in ("audit", "biz", "impact", "quality", "sec"):

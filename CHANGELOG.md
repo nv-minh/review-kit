@@ -74,7 +74,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 **Findings of the AI lenses**
 
 - Two different problems within five lines became one card, and nothing showed the second one. Findings are merged only when they report the same problem, and the card names the other lines. This also applies to credentials on neighbouring lines and to vulnerable packages in one manifest.
-- A finding was dropped, or lowered to LOW, because of how its place was written: a path with a space or a backslash, `user.go:39`, the line `L39`, no line, a repository without its owner, or a confidence of `0.8`. `rk verify` now warns when it drops or lowers a finding that does not fit the diff.
+- A finding was dropped, or lowered to LOW, because of how its place was written: a path with a space or a backslash, `user.go:39`, the line `L39`, no line, or a confidence of `0.8`. `rk verify` now warns when it drops or lowers a finding that does not fit the diff.
 - `rk verify` ended with an internal error, or the cockpit stayed empty, when a model wrote `null` or a text instead of a list. A field of the wrong type is now named, with its file.
 - A row of the requirement table could link to the finding of another lens. What `rk-impact` reports about callers and safety was not shown.
 
@@ -124,6 +124,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - `rk init --refresh` lost roles, `skip_layers` and links that you had made by hand. It now only adds, and lists what it did not find again.
 - `rk profile verify-draft` checks up to 250 files in every repository, not 250 in total.
 - A repository is linked only when its exact name is used, not a part of it.
+- `--repo acme/api` works for local diffs, not only `--repo api`.
 - `--lens` and `--doc` accept several files and patterns such as `"$RUN/lens-*.json"`. The skills told the agent to write such a pattern, but `rk verify` looked for a file with that name.
 - An input file that is missing or not valid JSON is named in the message. Before, the command ended with a traceback.
 - `rk` works when it is installed with pip and started through a link. `rk clean` only offers folders that a run has created.

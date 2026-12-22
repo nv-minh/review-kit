@@ -1139,16 +1139,12 @@ def compute_finding_fingerprint_coarse(finding: Dict[str, Any]) -> str:
 
 
 def known_repo_label(label: str, known: Iterable[str]) -> str:
-    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL. The slice can name it with or without its owner."""
-    names = list(dict.fromkeys(known))
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
+    names = list(known)
     if label in names:
         return label
-
-    def parts(name: str) -> List[str]:
-        return name.lower().split("#", 1)[0].rstrip("/").split("/")[-2:]
-
-    same = [name for name in names if parts(name)[-1] == parts(label)[-1] and (len(parts(name)) + len(parts(label)) < 4 or parts(name) == parts(label))]
-    return same[0] if len(same) == 1 else label
+    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((name for name in names if name.lower() == short), label)
 
 
 def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:

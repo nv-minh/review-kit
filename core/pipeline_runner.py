@@ -416,7 +416,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--git-range", help="Read-only local git diff range (e.g. main..HEAD)")
     ap.add_argument("--staged", action="store_true", help="Read-only local staged diff (`git diff --cached`)")
     ap.add_argument("--repo-path", help="Local git repo path for --git-range / --staged (default: cwd)")
-    ap.add_argument("--repo", default="", help="Repo name override for offline/local diffs")
+    ap.add_argument("--repo", default="", help="Repository of a --local-diff or --git-range, such as api or acme/api")
     ap.add_argument("--title", help="Optional override review title")
     ap.add_argument("--pr-number", type=int, default=0, help="Optional PR number for --local-diff")
     ap.add_argument("--perspective", choices=["auto", "peer", "self"], default="auto")
