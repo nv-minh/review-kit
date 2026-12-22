@@ -17,7 +17,7 @@ import re
 import traceback
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 
 from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
@@ -643,8 +643,9 @@ def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> No
             by_track = {t: getattr(mod, fn, None) for t, fn in (("impact", "run_project_probes"), ("quality", "run_project_quality_probes"))}
             if not any(by_track.values()):
                 raise ValueError("it defines neither `run_project_probes` nor `run_project_quality_probes`")
-            if by_track[track]:
-                by_track[track](ctx)
+            run = by_track[track]
+            if run:
+                run(ctx)
         except Exception as exc:
             lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]
             line = lines[-1] if lines else getattr(exc, "lineno", None)
