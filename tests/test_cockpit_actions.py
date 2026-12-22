@@ -33,9 +33,9 @@ class CockpitTestCase(unittest.TestCase):
         cls.full = json.loads((HERE / "board-full.json").read_text(encoding="utf-8"))  # every section has something in it
         cls.old = json.loads((HERE / "board-v3.4.1.json").read_text(encoding="utf-8"))
 
-    def play(self, *scenarios: list, board: Optional[dict] = None, lavish: bool = True, storage: Union[dict, str, None] = None, hash: str = "", timeout: int = 60) -> list:
-        """What the page shows and sends after the steps of each scenario; `cockpit_page.js` lists the steps."""
-        job = {"html": render_board.render_html(board or self.board)[0], "scenarios": scenarios, "lavish": lavish, "storage": storage or {}, "hash": hash}
+    def play(self, *scenarios: list, board: Optional[dict] = None, storage: Union[dict, str, None] = None, timeout: int = 60, **more: object) -> list:
+        """What the page shows and sends after the steps of each scenario; `cockpit_page.js` lists the steps and what else a job has."""
+        job = {"html": render_board.render_html(board or self.board)[0], "scenarios": scenarios, "lavish": True, "storage": storage or {}, "hash": "", **more}
         run = subprocess.run(["node", str(HERE / "cockpit_page.js")], input=json.dumps(job), capture_output=True, encoding="utf-8", timeout=timeout)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         return json.loads(run.stdout)
@@ -55,9 +55,34 @@ class DecisionTests(CockpitTestCase):
             ([j, d, d], {"F-1": "dismiss", "F-2": "dismiss"}),     # a decision opens the next undecided finding
             ([j, j, ("search", "third"), d], {"F-2": "dismiss"}),  # a search does not change what is open
             ([("search", "third"), j, d], {"F-3": "dismiss"}),
-            ([j, ("key", "d", "TEXTAREA")], {}),                   # typing is not deciding
+            ([j, ("key", "d", "TEXTAREA")], {"F-1": "comment"}),   # that is a letter of a comment
+            *(([j, ("key", "d", None, {held: True})], {}) for held in ("metaKey", "ctrlKey", "altKey")),
             ([j, ("key", "s"), d], {}),                            # the send panel is open
         )
+
+    def test_no_key_decides_behind_the_open_panel(self) -> None:
+        result = self.play([("key", "j"), ("key", "s"), ("key", "d")])[0]
+        self.assertIn("0/3", result["header"])
+        self.assertIn("First", result["note"])
+
+    def test_a_key_that_is_held_down_does_its_work_once(self) -> None:
+        j = ("key", "j")
+        decided, commented, moved, read = self.play([j, ("hold", "d", 7)], [j, ("hold", "e", 7)], [("hold", "j", 3)], [("key", "3"), j, ("hold", "r", 7)])
+        self.assertEqual([i["id"] for i in decided["items"]], ["F-1"])
+        self.assertEqual(commented["items"], [])  # `e` opens the comment, and does not write into it
+        self.assertEqual(commented["focus"], "TEXTAREA")
+        self.assertIn("Third", moved["note"])  # moving goes on
+        self.assertEqual(read["list"].count("Đã đọc"), 1)
+
+    def test_a_typed_comment_is_a_decision(self) -> None:
+        j, typed = ("key", "j"), ("note", "please add a test")
+        left, after_skip, dismissed = self.play([j, typed], [j, ("key", "x"), ("key", "k"), typed], [j, typed, ("key", "d")])
+        self.assertEqual([[(i["id"], i["disposition"], i["note"]) for i in r["items"]] for r in (left, after_skip, dismissed)],
+                         [[("F-1", "comment", "please add a test")]] * 2 + [[("F-1", "dismiss", "please add a test")]])
+        self.assertIn("1/3", left["header"])
+        self.assertIn("Comment", left["list"])
+        self.assertEqual((left["focus"], left["typing"]), ("TEXTAREA", True))  # a new field would lose the caret and a half typed `ê`
+        self.assertNotIn("bạn chưa xem", self.play([j, typed], board={**self.full, "findings": self.full["findings"][:1]})[0]["panel"])
 
     def test_a_decision_goes_on_with_what_is_left(self) -> None:
         d, x = ("key", "d"), ("key", "x")
@@ -112,6 +137,19 @@ class CodeTests(CockpitTestCase):
         for result in (a, b, c):
             self.assertIn("Trích đoạn", result["code"])
 
+    def test_a_line_that_nothing_has_leaves_the_diff_in_place(self) -> None:
+        lost = {**self.board["findings"][0], "line": 300, "snippet": "@@ -40 +40 @@\n something = else"}  # the engine then takes the start of a hunk
+        result = self.play([("key", "j")], board={**self.board, "findings": [lost]})[0]
+        self.assertEqual([line[-1] for line in result["lines"]], ["x = 0", "y = 1"])
+        self.assertEqual(result["hit"], "")
+        self.assertIn("không có dòng 300", result["code"])
+        self.assertNotIn("không có dòng", self.play([("key", "j")])[0]["code"])
+
+    def test_a_finding_in_a_deleted_file_is_on_the_old_line(self) -> None:
+        diff = "diff --git a/svc/old.py b/svc/old.py\ndeleted file mode 100644\n--- a/svc/old.py\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-import os\n-KEEP = 1\n-DROP = 2\n"
+        board = review([(pr(1), diff)], [finding("svc/old.py", 2, id="F-1", title="First", severity="CRITICAL")])
+        self.assertEqual(self.play([("key", "j")], board=board)[0]["hit"], "KEEP = 1")
+
     def test_text_of_a_pull_request_stays_text(self) -> None:
         evil = "<img src=x onerror=alert(1)>"
         bad = {**self.board["findings"][0], "title": evil, "file": evil, "snippet": "@@ -0,0 +11,1 @@\n+" + "/*" * 100_000}
@@ -154,6 +192,47 @@ class ListTests(CockpitTestCase):
         self.assertIn("svc/b.py", two["code"])
         self.assertEqual(two["hit"], "k = 1")
         self.assertIn("không có dòng code nào", none["code"])
+
+    def test_evidence_opens_the_code_that_it_names(self) -> None:
+        names = {
+            "svc/a.py:201": ("app#2", "k = 1"),                 # two pull requests change this file: the one with this line
+            "a.py:201": ("app#2", "k = 1"),
+            "see data.py:9, then a.py:11": ("app#1", "y = 1"),  # `data.py` is another file
+            "a.py:900, a.py:11": ("app#1", "y = 1"),            # the diff has the second one
+            "b.py:11 and a.py:11": ("svc/b.py", "k = 1"),       # the first in the text, not in the list of files
+            "app/svc/b.py:11-14": ("svc/b.py", "k = 1"),
+            "lib/a.py:11": ("không có dòng code nào", ""),      # another folder
+            "vc/a.py:11": ("không có dòng code nào", ""),
+        }
+        cases = [{"case_label": text, "status": "DRIFT", "evidence": text} for text in names]
+        results = self.play(*([("key", "2"), ("click", text)] for text in names), board={**self.board, "business_truth_table": cases})
+        for (text, (shown, hit)), result in zip(names.items(), results):
+            with self.subTest(text):
+                self.assertIn(shown, result["code"])
+                self.assertEqual(result["hit"], hit)
+
+    def test_a_file_shows_the_questions_about_it(self) -> None:
+        questions = [{"question_vi": "Vì sao đổi?", "source_ref": "web/user/index.ts:11"}, {"question_vi": "Ai gọi?", "source_ref": "Spec §2", "file": "web/user/index.ts"}]
+        questions += [{"question_vi": "Màn hình nào?", "source_ref": "web/user/index.tsx"}]
+        board = review([(pr(1), change("web/cart/index.ts", 10, "a") + change("web/user/index.ts", 10, "b"))], [])
+        cart, user = self.play(*([("key", "3"), ("click", name)] for name in ("cart/", "user/")), board={**board, "ticket_brief": {"reviewer_questions": questions}})
+        for question in ("Vì sao đổi?", "Ai gọi?"):
+            self.assertIn(question, user["note"])
+            self.assertNotIn(question, cart["note"])
+        self.assertNotIn("Màn hình nào?", user["note"])
+
+    def test_a_requirement_that_nobody_checked_is_no_question_for_the_author(self) -> None:
+        def note(business: str) -> str:
+            board = {**self.board, "spec_coverage": [{"req_id": "REQ-1", "requirement": "Refund", "status": "UNVERIFIABLE"}], "scorecards": {"business_accuracy": {"status": business}}}
+            return self.play([("key", "2"), ("key", "j")], board=board)[0]["note"]
+
+        self.assertIn("Nên hỏi author", note("WARN"))
+        self.assertNotIn("Nên hỏi author", note("PENDING_AUDIT"))
+
+    def test_escape_ends_a_search(self) -> None:
+        result = self.play([("search", "second"), ("key", "Escape", "INPUT")])[0]
+        self.assertEqual(len(result["rows"]), 3)
+        self.assertEqual(result["focus"], "BODY")
 
     def test_files_follow_the_reading_order(self) -> None:
         def generated(name: str, suspect: bool) -> dict:
@@ -207,6 +286,25 @@ class OverviewTests(CockpitTestCase):
         home = self.play([], board=self.full)[0]["home"]
         self.assertIn("Tổng nhiều lần hoàn", home)
         self.assertNotIn("API hoàn tiền không kiểm tra quyền", home)
+        advice = "API hoàn tiền không kiểm tra quyền: thử bằng tài khoản của khách"  # names the finding, and says what to do
+        self.assertIn(advice, self.play([], board={**self.full, "verdict": {**self.full["verdict"], "human_must_check": [advice]}})[0]["home"])
+
+    def test_the_reason_of_the_verdict_is_whole(self) -> None:
+        def home(status: str, headline: str) -> str:
+            return self.play([], board={**self.board, "verdict": {**self.board["verdict"], "status": status, "headline": headline}})[0]["home"]
+
+        unchecked = "Không thấy lỗi, nhưng chưa kiểm tra hết — OSV.dev không trả lời"
+        self.assertIn(unchecked, home("APPROVE_WITH_NOTES", unchecked))
+        self.assertNotIn("Chặn merge —", home("DO_NOT_MERGE", "Chặn merge — 1 BLOCKER"))  # this half is the verdict itself
+
+    def test_a_question_in_plain_text_is_shown(self) -> None:
+        asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
+        result = self.play([], board={**self.board, "ticket_brief": {"reviewer_questions": [asked, nothing]}})[0]
+        self.assertIn("Why is the amount check gone?", result["home"])
+        self.assertEqual(result["empty"], [])
+
+    def test_the_table_of_keys_comes_into_view(self) -> None:
+        self.assertIn("Quyết định finding đang mở", self.play([("key", "j"), ("key", "?")])[0]["scrolled"])
 
     def test_the_next_round_says_what_changed(self) -> None:
         home, new, old = self.play([], [("key", "j")], [("key", "j"), ("key", "j")], board=self.full)
@@ -285,11 +383,24 @@ class SendTests(CockpitTestCase):
         self.assertIn("Chưa có gì để gửi", result["panel"])
 
     def test_without_lavish_the_button_downloads_the_decisions(self) -> None:
-        result = self.play([("key", "j"), ("key", "d")], lavish=False)[0]
-        self.assertEqual(result["downloaded"]["name"], self.board["review_id"] + "-decisions.json")
-        self.assertEqual([i["id"] for i in result["downloaded"]["json"]["items"]], ["F-1"])
-        self.assertIn("--dry-run", result["panel"])
+        again = [("key", "s"), ("click", "Tải decisions.json"), ("wait", 60), ("choose", "hold")]
+        result = self.play([("key", "j"), ("key", "d"), *again], lavish=False)[0]
+        first, second = result["downloads"]
+        self.assertEqual([i["id"] for i in second["json"]["items"]], ["F-1"])
+        self.assertEqual([first["json"]["overall_action"], second["json"]["overall_action"]], ["draft_pending_review", "hold"])
         self.assertNotIn("ở dạng draft trên GitHub", result["panel"])  # a dismissal is no comment
+        # The browser would call a second file of the same name "… (1).json", and the command would read the first one
+        self.assertNotEqual(first["name"], second["name"])
+        self.assertTrue(second["name"].startswith(self.board["review_id"] + "-decisions-"))
+        self.assertIn(f"rk action --review review.json --decisions ~/Downloads/{second['name']} --dry-run", result["sent"])
+        self.assertNotIn(first["name"], result["sent"])
+        self.assertNotIn("rk action", result["panel"])  # the command of the first file goes when the conclusion changes
+
+    def test_a_new_conclusion_must_be_sent_again(self) -> None:
+        result = self.play([("key", "j"), ("key", "d"), ("key", "s"), ("click", "Gửi cho agent"), ("choose", "hold")])[0]
+        self.assertNotIn("Đã xếp hàng", result["panel"])
+        self.assertIn("Đã xếp hàng", result["sent"])
+        self.assertEqual(result["payload"]["overall_action"], "hold")
 
     def test_the_review_can_be_copied(self) -> None:
         board = {**self.board, "findings": [{**self.board["findings"][0], "title": "a | b\nc"}]}
@@ -297,6 +408,27 @@ class SendTests(CockpitTestCase):
         self.assertIn("### Verified Findings (1)", markdown["copied"])
         self.assertIn("| **HIGH** | `CORRECTNESS` | `app/svc/a.py:11` | a \\| b c | please check |", markdown["copied"])
         self.assertEqual(json.loads(data["copied"]), data["payload"])
+
+    def test_copying_works_where_the_clipboard_is_blocked(self) -> None:
+        """Lavish shows the page in a frame without the right to use the clipboard."""
+        in_panel, question = self.play([("key", "j"), ("key", "d"), ("key", "s"), ("click", "Copy JSON")], [("click", "Copy")], board=self.full, clipboard=False)
+        self.assertEqual(json.loads(in_panel["copied"]), in_panel["payload"])
+        self.assertIn("Đã copy", in_panel["panel"])
+        self.assertEqual(question["copied"], self.full["ticket_brief"]["reviewer_questions"][0]["draft_en"])
+
+    def test_two_tabs_keep_the_decisions_of_both(self) -> None:
+        j, d = ("key", "j"), ("key", "d")
+        for silent in ([], [("asleep",)]):  # a tab that sleeps does not hear of the other one
+            both = [("tab", 1), ("tab", 0), *silent, j, d, ("tab", 1), j, j, ("note", "why")]
+            written, read = self.play([*both, ("reload",)], [*both, ("tab", 0)])
+            self.assertEqual([(i["id"], i["disposition"]) for i in written["items"]], [("F-1", "dismiss"), ("F-2", "comment")])
+            self.assertIn("1/3" if silent else "2/3", read["header"])
+
+    def test_what_cannot_be_saved_stays_on_the_page(self) -> None:
+        j, d = ("key", "j"), ("key", "d")
+        result = self.play([j, d, ("full",), d, d])[0]
+        self.assertEqual([i["id"] for i in result["items"]], ["F-1", "F-2", "F-3"])
+        self.assertIn("không cho lưu", result["panel"])
 
     def test_decisions_survive_a_reload(self) -> None:
         r = ("key", "r")

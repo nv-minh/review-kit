@@ -855,6 +855,17 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
             self.assertIn(text, got["headline"])
 
+    def test_a_large_change_that_no_lens_read_names_what_to_read(self):
+        s, p = make_slice()
+        s["stats"]["prod_loc"] = 500
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        for lang, words in (("en", "file by file"), ("vi", "từng file")):
+            rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+            got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=[])["verdict"]
+            self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
+            self.assertIn(words, got["headline"])
+            self.assertNotIn("Reading Tour", " ".join([got["headline"], *got["human_must_check"]]))  # the cockpit has a list of files
+
     def test_a_clean_result_says_what_was_checked(self):
         s, p = make_slice()
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}

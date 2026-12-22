@@ -69,6 +69,19 @@ class SnippetRedactionTests(unittest.TestCase):
                 self.assertNotIn(sup.GH_TOKEN[:10], snippet)
                 self.assertLessEqual(max(map(len, snippet.split("\n"))), regex_guard.MAX_LINE_LEN)
 
+    def test_the_rest_of_a_key_above_a_finding_is_masked(self) -> None:
+        body = [(BODY * 2)[i:i + 64] for i in range(12)]
+        key = ["-----BEGIN " + "PRIVATE KEY-----", *body, "-----END " + "PRIVATE KEY-----"]
+        lines = [*key, "def find(c, name):", "    c.execute(name)"]
+        hunk = {"raw_lines": ["@@ -0,0 +1,16 @@", *("+" + line for line in lines)], "new_start": 1, "old_start": 0}
+        for target, seen in ((16, "c.execute(name)"), (9, "")):  # two lines below the key, and inside of it
+            snippet = rk.slice_hunk_snippet(hunk, target)
+            self.assertIn(seen, snippet)
+            self.assertTrue(snippet.startswith(f"@@ -0 +{target - 4} @@"), snippet[:40])
+            self.assertEqual(len(snippet.split("\n")), 1 + min(4, 16 - target) + 5)
+            for line in body:
+                self.assertNotIn(line[:20], snippet)
+
     def test_a_model_finding_that_quotes_a_token_does_not_republish_it(self) -> None:
         line = f'TOKEN = "{sup.GH_TOKEN}"'
         review = findings_verifier.verify_and_assemble(

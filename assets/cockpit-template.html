@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi">
+<html lang="vi" data-lavish-annotate="off">
 <head>
 <meta charset="utf-8" />
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
@@ -128,6 +128,7 @@ li { overflow-wrap: anywhere; }
 .decide textarea { width: 100%; height: 92px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); font-size: 13px; line-height: 1.5; }
 .decide__main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
 .decide__more { display: flex; gap: 16px; font-size: 13px; color: var(--ink-2); }
+.decide__choices { display: contents; }
 .decide .is-hint { border: 1.5px dashed var(--pen); color: var(--pen); }
 .decide .btn.is-chosen { background: var(--pen); border-color: var(--pen); color: var(--pen-ink); }
 .decide .text-btn.is-chosen { color: var(--pen); font-weight: 650; }
@@ -153,6 +154,7 @@ li { overflow-wrap: anywhere; }
 .send ul { list-style: none; padding: 0; }
 .send li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
 .send li b { color: var(--pen); }
+.send p:empty { display: none; }
 .send p code { display: block; padding: 9px 11px; margin-top: 6px; }
 .send__overall { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; align-items: center; }
 .send__overall label { font-weight: 600; }
@@ -251,6 +253,7 @@ li { overflow-wrap: anywhere; }
       "file.removed": "File bị xoá",
       "file.renamed": "Đổi tên",
       "excerpt": "Trích đoạn, vì diff đã lưu không có dòng này",
+      "no_line": "Diff đã lưu không có dòng {0}",
       "cut": "Còn {0} dòng diff không được lưu. Xem tiếp trên GitHub.",
       "no_diff": "Diff của file này không được lưu.",
       "no_code": "PR không có dòng code nào cho mục này.",
@@ -345,6 +348,7 @@ li { overflow-wrap: anywhere; }
       "filtered.low": "{0} finding mức Low không có trên trang này.",
       "filtered.dropped": "Bị loại khi kiểm chứng",
       "filtered.resolved": "Đã hết từ vòng trước",
+      "filtered.warnings": "Kết quả của AI cần xem lại",
       "keys": "Phím tắt",
       "keys.move": "Mục kế tiếp, mục trước",
       "keys.decide": "Quyết định finding đang mở",
@@ -383,7 +387,7 @@ li { overflow-wrap: anywhere; }
       "panel.download": "Tải decisions.json",
       "panel.agent_done": "Đã xếp hàng. Bấm Send to Agent trên Lavish.",
       "panel.download_done": "Đã tải decisions.json",
-      "panel.next": "Rồi đưa file cho agent, hoặc tự chạy:",
+      "panel.next": "Rồi đưa file cho agent, hoặc tự chạy trong thư mục có review.json:",
       "panel.unsaved": "Trình duyệt không cho lưu: tải lại trang là mất các quyết định này.",
       "panel.close": "Đóng"
     },
@@ -447,6 +451,7 @@ li { overflow-wrap: anywhere; }
       "file.removed": "Deleted file",
       "file.renamed": "Renamed",
       "excerpt": "An excerpt: the stored diff does not have this line",
+      "no_line": "The stored diff does not have line {0}",
       "cut": "{0} more lines of this diff are not stored. Read on on GitHub.",
       "no_diff": "The diff of this file is not stored.",
       "no_code": "The pull request has no code for this.",
@@ -541,6 +546,7 @@ li { overflow-wrap: anywhere; }
       "filtered.low": "{0} Low finding(s) are not on this page.",
       "filtered.dropped": "Dropped when they were checked",
       "filtered.resolved": "Gone since the last round",
+      "filtered.warnings": "Results of the AI to look at again",
       "keys": "Keys",
       "keys.move": "Next item, previous item",
       "keys.decide": "Decide on the open finding",
@@ -579,7 +585,7 @@ li { overflow-wrap: anywhere; }
       "panel.download": "Download decisions.json",
       "panel.agent_done": "Queued. Press Send to Agent in Lavish.",
       "panel.download_done": "Downloaded decisions.json",
-      "panel.next": "Then give the file to the agent, or run this yourself:",
+      "panel.next": "Then give the file to the agent, or run this in the folder that has review.json:",
       "panel.unsaved": "The browser does not let the page save: these decisions are lost when you reload it.",
       "panel.close": "Close"
     }
@@ -599,6 +605,7 @@ li { overflow-wrap: anywhere; }
   const peer = (data.review_perspective || brief.perspective || "self") === "peer";
   const nameOf = (severity) => severity[0] + severity.slice(1).toLowerCase();
   const base = (path) => String(path || "").split("/").pop();
+  const list = (items) => (Array.isArray(items) ? items : []);
 
   // What the three lists hold. Every item has a `key`.
   const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity).map((f) => ({ ...f, key: f.id })));
@@ -625,16 +632,28 @@ li { overflow-wrap: anywhere; }
   ];
   const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
 
-  // The first place that a text names as `file:line`, such as the evidence of a requirement
-  function placeIn(text) {
-    for (const nameIn of [(file) => file.filename, (file) => base(file.filename)]) {
-      for (const file of files) {
-        const name = nameIn(file), at = text.indexOf(`${name}:`), line = at < 0 || /[\w.-]/.test(text.charAt(at - 1)) ? 0 : parseInt(text.slice(at + name.length + 1), 10);
-        if (line) return { file, line };
+  // Where a text names files of the pull requests, such as `refund.service.ts:42`; the line may be missing. Folders in the text must be those of the file.
+  function placesIn(text) {
+    const places = [];
+    for (const file of files) {
+      const path = `/${file.repo}/${file.filename}`, name = base(path);
+      for (let at = name ? text.indexOf(name) : -1; at >= 0; at = text.indexOf(name, at + 1)) {
+        const end = at + name.length, after = /^(?![\w-]|\.\w)(?::(\d+))?/.exec(text.slice(end, end + 12));
+        let same = name.length;  // so much of the path stands in the text
+        while (same < path.length && path[path.length - same - 1] === text[end - same - 1]) same += 1;
+        const isName = same === path.length || (path[path.length - same - 1] === "/" && !/[\w./-]/.test(text.charAt(end - same - 1)));
+        if (after && isName) places.push({ file, line: +after[1] || 0, at });
       }
     }
-    return null;
+    return places.sort((x, y) => x.at - y.at);
   }
+  // The code that a text is about: the first of its lines that a diff has, or else the first one
+  function placeIn(text) {
+    const places = placesIn(text).filter((place) => place.line).slice(0, 20);
+    return places.find(({ file, line }) => parse(file.patch_preview).some((row) => row.b === line)) || places[0];
+  }
+  // The engine also writes findings into its lists of what to check: "[HIGH · BIZ] title (file:line)"
+  const isFinding = (text) => findings.some((f) => text.startsWith(`[${f.severity} · `) && text.includes(f.title));
 
   /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `note` is what the reviewer typed. */
   const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
@@ -651,9 +670,15 @@ li { overflow-wrap: anywhere; }
   const OVERALL = ["draft_pending_review", "spawn_fix_crewmate", "approve", "hold"];
   let unsaved = false;
   function save() {
-    try { localStorage.setItem(storageKey, JSON.stringify({ decisions: Object.fromEntries(decisions), read: [...state.read], overall: state.overall })); } catch (e) { unsaved = true; }
+    try {
+      localStorage.setItem(storageKey, JSON.stringify({ decisions: Object.fromEntries(decisions), read: [...state.read], overall: state.overall }));
+      unsaved = false;
+    } catch (e) { unsaved = true; }
   }
+  // Every change goes through here. It starts from what is saved: another tab may show the same review.
+  function change(apply) { restore(); apply(); save(); }
   function restore() {
+    if (unsaved) return;  // the page knows more than the storage
     let saved = null;
     try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch (e) { /* storage is blocked or broken: start empty */ }
     if (!saved || typeof saved !== "object") return;
@@ -737,17 +762,19 @@ li { overflow-wrap: anywhere; }
     return [...parts, text.slice(at)];
   }
 
-  // The diff of `file` with the line of `target` in the colour of `sev`, or the snippet when the stored diff does not have that line.
+  // The diff of `file` with the line of `target` in the colour of `sev`, or the snippet when only that has the line.
   function stage(file, target, sev, snippet) {
     if (!file && !target) return h("section", { className: "stage" }, h("p", { className: "stage__empty muted" }, t("no_code")));
-    const whole = file ? parse(file.patch_preview) : [], excerpt = !!target && !!snippet && !whole.some((line) => line.b === target.line);
-    const lines = excerpt ? parse(snippet) : whole, place = file || target || {}, path = String(place.filename || place.file || "");
+    const place = file || target, path = String(place.filename || place.file || ""), numberOf = (line) => (place.status === "removed" ? line.a : line.b);
+    const has = (lines) => !!target && lines.some((line) => numberOf(line) === target.line), stored = file ? parse(file.patch_preview) : [], part = target && snippet ? parse(snippet) : [];
+    const excerpt = part.length > 0 && !has(stored) && (!stored.length || has(part)), lines = excerpt ? part : stored, isLost = !!target && target.line > 0 && lines.length > 0 && !excerpt && !has(stored);
     const pr = prs.find((p) => p.id === place.pr_id) || prs.find((p) => p.repo === place.repo) || {};
     const oneSided = !excerpt && ["added", "removed"].includes(place.status), syntax = syntaxOf(path);
     const others = findings.filter((f) => f.file === path && samePr(f, place));
     const row = ({ gap, sign, a, b, text }) => {
       if (gap) return h("div", { className: "ln ln--gap" }, h("span", {}, gap));
-      const hit = !!target && b !== "" && b === target.line, here = b === "" ? [] : others.filter((f) => f.line === b), next = here.find((f) => f.id !== state.id) || here[0];
+      const number = numberOf({ a, b }), hit = !!target && number !== "" && number === target.line;
+      const here = number === "" ? [] : others.filter((f) => f.line === number), next = here.find((f) => f.id !== state.id) || here[0];
       const dot = next && button("dot", "", () => go("finding", next.id), { sev: next.severity, title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
       return h("div", { className: "ln" + (hit ? " ln--hit" : oneSided || !sign ? "" : sign === "+" ? " ln--add" : " ln--del"), sev: hit && sev },
         h("span", { className: "ln__no" }, a), h("span", { className: "ln__no" }, b), h("span", { className: "ln__dot" }, dot),
@@ -757,7 +784,7 @@ li { overflow-wrap: anywhere; }
       h("div", { className: "stage__head" },
         h("span", { className: "stage__path", title: path }, h("bdi", {}, h("span", { className: "muted" }, path.slice(0, path.length - base(path).length)), h("b", {}, base(path)))),
         TEXT[language][`file.${place.status}`] && h("span", { className: "muted" }, word("file", place.status)),
-        excerpt && h("span", { className: "muted" }, t("excerpt")),
+        (excerpt || isLost) && h("span", { className: "muted" }, excerpt ? t("excerpt") : t("no_line", target.line)),
         h("span", { className: "muted" }, link(prs.length > 1 || !safeUrl(pr.url) ? pr.id || place.repo || "" : t("on_github"), pr.url && `${pr.url}/files`))),
       h("div", { className: "diff" + (oneSided ? ` diff--${place.status}` : ""), on: { scroll: leader } }, lines.length ? lines.map(row) : h("p", { className: "muted" }, t("no_diff"), " ", safeUrl(pr.url) && link(t("on_github"), `${pr.url}/files`))));
   }
@@ -817,9 +844,20 @@ li { overflow-wrap: anywhere; }
     footer && h("div", { className: "decide" }, footer));
 
   function findingNote(f) {
-    const { act, done } = decisions.get(f.id), kind = act === "none" ? "comment" : act, noise = f.rule_health;
+    const decision = decisions.get(f.id), kind = decision.act === "none" ? "comment" : decision.act, noise = f.rule_health;
     const main = peer ? ["comment", "question", "none"] : ["fix", "comment", "none"], more = Object.keys(KEY_OF).filter((other) => !main.includes(other));
-    const choice = (className) => (other) => button(className + (act !== other ? "" : done ? " is-chosen" : other === "none" ? "" : " is-hint"), [word("act", other), h("kbd", {}, KEY_OF[other])], () => decide(other), { "data-k": `act-${other}`, "aria-pressed": done && act === other ? "true" : "false" });
+    const choice = (className) => (act) => {
+      const isIt = decision.act === act, mark = !isIt ? "" : decision.done ? " is-chosen" : act === "none" ? "" : " is-hint";
+      return button(className + mark, [word("act", act), h("kbd", {}, KEY_OF[act])], () => decide(act), { "data-k": `act-${act}`, "aria-pressed": decision.done && isIt ? "true" : "false" });
+    };
+    const choices = h("div", { className: "decide__choices" }), drawChoices = () => choices.replaceChildren(h("div", { className: "decide__main" }, main.map(choice("btn"))), h("div", { className: "decide__more" }, more.map(choice("text-btn"))));
+    // Who types a comment wants it sent: the text is a decision, of the kind that stands above the field
+    const type = (e) => {
+      const isNew = !decision.done || decision.act !== kind;
+      change(() => Object.assign(decision, { act: kind, done: true, note: e.target.value }));
+      if (isNew) draw([renderTop, renderList, drawChoices]);
+    };
+    drawChoices();
     const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
     return note(f.severity,
       [h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
@@ -842,23 +880,24 @@ li { overflow-wrap: anywhere; }
       ],
       [
         h("label", { htmlFor: "draft" }, word("label", kind)),
-        h("textarea", { id: "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: (e) => { decisions.get(f.id).note = e.target.value; save(); } } }),
-        h("div", { className: "decide__main" }, main.map(choice("btn"))),
-        h("div", { className: "decide__more" }, more.map(choice("text-btn"))),
+        h("textarea", { id: "draft", "data-k": "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: type } }),
+        choices,
       ]);
   }
   function checkNote(check) {
-    const some = findings.filter((f) => isAbout(f, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
+    const some = findings.filter((f) => isAbout(f, check)), sev = STATUS_COLOUR[check.status] || "ink-2", isRead = ((data.scorecards || {}).business_accuracy || {}).status !== "PENDING_AUDIT";
     return note(sev, [h("span", { className: "sev", sev }, word("status", check.status)), h("span", {}, check.id)], check.title, [
       facts(Object.entries(check.facts).map(([name, value]) => [t(`fact.${name}`), value])),
       block(t("related"), linkedFindings(some)),
-      !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
+      isRead && !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
     ]);
   }
-  const questionOf = (q) => (language === "en" ? q.draft_en || q.question_vi : q.question_vi || q.draft_en);
+  // A question in plain text has only a topic
+  const questionOf = (q) => (language === "en" ? q.draft_en || q.question_vi : q.question_vi || q.draft_en) || q.topic;
+  const asked = list(brief.reviewer_questions).filter(questionOf);
   function fileNote(file) {
-    const inside = findingsIn(file), done = state.read.has(file.key), questions = (brief.reviewer_questions || []).filter((q) => String(q.source_ref || "").includes(base(file.filename)));
-    const hints = [...new Set([file.stop.why_read, ...(file.stop.focus_checks || [])])].filter((hint) => hint && !findings.some((f) => hint.includes(f.title)));
+    const inside = findingsIn(file), done = state.read.has(file.key), questions = asked.filter((q) => placesIn([q.source_ref, q.file].join(" ")).some((place) => place.file === file));
+    const hints = [...new Set([file.stop.why_read, ...(file.stop.focus_checks || [])])].filter((hint) => hint && !isFinding(hint));
     return note(null, [], inside.length ? t("in_file", inside.length) : t("clean_file"), [
       inside.length > 0 && h("div", {}, linkedFindings(inside)),
       block(t("hand_edit"), file.suspect_hand_edit && bullets(file.suspect_reasons)),
@@ -880,7 +919,6 @@ li { overflow-wrap: anywhere; }
   }
 
   /* ---- The overview: what the pull request does and what to check, then all that the board knows, in closed sections */
-  const list = (items) => (Array.isArray(items) ? items : []);
   const outcome = (status) => word("outcome", String(status || "").toLowerCase());
   // A place such as `order.service.ts:89` opens the code; anything else is only text
   function reference(text) {
@@ -888,9 +926,19 @@ li { overflow-wrap: anywhere; }
     return place ? button("text-btn", text, () => go("file", place.file.key, place.line)) : text ? h("span", { className: "muted" }, rich(text)) : null;
   }
   function copyButton(className, label, text, props) {
+    // A page in a frame, as in Lavish, may not write to the clipboard. The old command does it there, from a field that nobody sees.
+    const byCommand = () => {
+      const field = h("textarea", { value: text() });
+      field.style.position = "fixed";
+      copy.parentNode.append(field);  // behind an open panel nothing can be selected
+      field.select();
+      const isCopied = document.execCommand("copy");
+      field.remove();
+      copy.focus({ preventScroll: true });
+      copy.textContent = t(isCopied ? "copied" : "not_copied");
+    };
     const copy = button(className, label, () => {
-      const say = (key) => () => { copy.textContent = t(key); };
-      try { navigator.clipboard.writeText(text()).then(say("copied"), say("not_copied")); } catch (e) { say("not_copied")(); }
+      try { navigator.clipboard.writeText(text()).then(() => { copy.textContent = t("copied"); }, byCommand); } catch (e) { byCommand(); }
     }, props);
     return copy;
   }
@@ -947,22 +995,24 @@ li { overflow-wrap: anywhere; }
     return section(t("filtered"),
       data.low_omitted_count > 0 && para(t("filtered.low", data.low_omitted_count)),
       block(t("filtered.dropped"), bullets(list(data.suppressed_findings).map((f) => `${f.title} ${where(f)}: ${f.challenge_note || word("", f.drop_reason)}`))),
-      block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))));
+      block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))),
+      block(t("filtered.warnings"), bullets(list(data.warnings))));
   }
   function keySection() {
     const keys = section(t("keys"), facts([["j k", t("keys.move")], [Object.values(KEY_OF).join(" "), t("keys.decide")], ["e", t("keys.edit")], ["/", t("keys.search")], ["1 2 3", t("keys.lists")], ["r", t("mark_read")], ["o", t("overview")], ["s", t("send")], ["t", t("theme")], ["?", t("keys")], ["Esc", t("keys.leave")]]));
-    keys.open = state.help;
+    Object.assign(keys, { open: state.help, className: "keys" });
     return keys;
   }
 
   function side() {
     const intent = (brief.tech_summary || {}).author_intent_vs_diff || {}, summary = data.summary || {}, delta = data.delta_summary, toRead = files.filter((file) => file.stop !== generated).length;
+    const headline = String(verdict.headline || ""), isSaid = ["DO_NOT_MERGE", "NEEDS_CHANGES"].includes(verdict.status);  // "Do not merge — 1 BLOCKER": the first half is the verdict
     const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter((check) => check.status === "MATCH").length;
     const sources = new Map([...list(brief.context_lineage), ...list(data.spec_sources)].map((source) => [source.ref || source.title, source]).reverse());
     const documents = (isRead) => [...sources.values()].reverse().filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": "))]);
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
-      h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), String(verdict.headline || "").replace(/^.*? — /, "")),
+      h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),
       start,
       block(t("side.round"), delta && [para(t("round", delta.resolved_count || 0, delta.still_open_count || 0, delta.new_count || 0)), delta.prev_sha && delta.curr_sha && para(t("round.commits", delta.new_commits || 0, delta.prev_sha.slice(0, 7), delta.curr_sha.slice(0, 7)))]),
       block(t("side.spec"), reqs.length > 0 && button("text-btn", t("spec", matched, reqs.length, reqs.length - matched), () => go("check", reqs[0].key))),
@@ -972,14 +1022,14 @@ li { overflow-wrap: anywhere; }
       block(t("side.unread"), documents(false)));
   }
   function home() {
-    const biz = brief.biz_summary || {}, toCheck = list(verdict.human_must_check).filter((text) => !findings.some((f) => text.includes(f.title)));
+    const biz = brief.biz_summary || {}, toCheck = list(verdict.human_must_check).filter((text) => !isFinding(text));
     const ask = (q) => h("div", { className: "ask" }, h("p", {}, rich(questionOf(q)), " ", reference(q.source_ref)), q.draft_en && copyButton("btn", t("copy_question"), () => q.draft_en, { title: [q.topic, q.draft_en].filter(Boolean).join("\n") }));
     return h("section", { className: "home" },
       h("div", { className: "home__grid" },
         h("div", {},
           h("div", {}, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)), para(biz.problem_and_goal)),
           block(t("must_check"), bullets(toCheck)),
-          block(t("ask"), list(brief.reviewer_questions).map(ask))),
+          block(t("ask"), asked.map(ask))),
         side()),
       h("div", { className: "more" }, flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
   }
@@ -990,17 +1040,27 @@ li { overflow-wrap: anywhere; }
     const { items } = payload(), left = findings.filter((f) => !isDone(f)), way = hasAgent() ? "agent" : "download";
     const show = (id) => () => { ui.send.close(); go("finding", id); };
     const line = (item) => h("li", {}, h("b", {}, word("act", item.disposition)), h("span", {}, button("text-btn", rich(item.label), show(item.id), { title: item.note }), !decisions.get(item.id).done && h("span", { className: "muted" }, ` (${t("panel.suggested")})`)));
+    const next = h("p"), submit = button("btn btn--pen", t(`panel.${way}`), () => {
+      const name = send(submit);
+      submit.textContent = t(`panel.${way}_done`);
+      if (name) next.replaceChildren(t("panel.next"), h("code", {}, `rk action --review review.json --decisions ~/Downloads/${name} --dry-run`));
+    }, { "data-k": "send-now", disabled: !items.length });
+    const conclude = (e) => {
+      change(() => { state.overall = e.target.value; });
+      submit.textContent = t(`panel.${way}`);  // what has been sent is out of date
+      next.replaceChildren();
+    };
     ui.send.replaceChildren(...present([
       h("h2", {}, t("panel.title", items.length)),
       left.length > 0 && h("p", {}, h("b", {}, t("panel.left", left.length)), " ", button("text-btn", t("panel.go_on"), show(left[0].key))),
       items.length ? h("ul", {}, items.map(line)) : para(t("panel.nothing")),
       items.some((item) => ["comment", "question"].includes(item.disposition)) && h("p", { className: "muted" }, t("panel.draft")),
       h("div", { className: "send__overall" }, h("label", { htmlFor: "overall" }, t("panel.overall")),
-        h("select", { id: "overall", on: { change: (e) => { state.overall = e.target.value; save(); } } }, OVERALL.map((overall) => h("option", { value: overall, selected: state.overall === overall }, word("overall", overall)))),
+        h("select", { id: "overall", on: { change: conclude } }, OVERALL.map((overall) => h("option", { value: overall, selected: state.overall === overall }, word("overall", overall)))),
         h("span", { className: "muted" }, t("panel.recorded"))),
-      button("btn btn--pen", t(`panel.${way}`), (e) => { send(e.currentTarget); e.currentTarget.textContent = t(`panel.${way}_done`); }, { "data-k": "send-now", disabled: !items.length }),
+      submit,
+      next,
       unsaved && h("p", { className: "sev", sev: "HIGH" }, t("panel.unsaved")),
-      way === "download" && h("p", {}, t("panel.next"), h("code", {}, `rk action --review "$RUN/review.json" --decisions ~/Downloads/${fileName} --dry-run`)),
       h("div", { className: "send__more" }, copyButton("text-btn", "Copy JSON", () => JSON.stringify(payload(), null, 2)), copyButton("text-btn", "Copy Markdown", markdown), button("text-btn", [t("panel.close"), h("kbd", {}, "Esc")], () => ui.send.close())),
     ]));
     if (!ui.send.open) ui.send.showModal();
@@ -1017,7 +1077,7 @@ li { overflow-wrap: anywhere; }
       ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.draft_comment || f.action)} |`),
     ].join("\n") + "\n";
   }
-  const fileName = `${data.review_id || "review-kit"}-decisions.json`;
+  // Gives the decisions to the agent, or downloads them. Returns the name of the file.
   function send(element) {
     const decided = payload();
     if (hasAgent()) {
@@ -1028,10 +1088,13 @@ li { overflow-wrap: anywhere; }
         queueKey: `review-kit.${data.review_id}`,
         data: decided,
       });
-    } else {
-      const url = URL.createObjectURL(new Blob([JSON.stringify(decided, null, 2)], { type: "application/json" }));
-      h("a", { href: url, download: fileName }).click();
+      return "";
     }
+    // With the time in it: a second file of the same name would become "… (1).json", and the command would read the first one
+    const now = new Date(), time = new Date(now - now.getTimezoneOffset() * 60000).toISOString().slice(0, 19).replace("T", "-").replace(/:/g, "");
+    const name = `${data.review_id || "review-kit"}-decisions-${time}.json`;
+    h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(decided, null, 2)], { type: "application/json" })), download: name }).click();
+    return name;
   }
 
   /* ---- The frame */
@@ -1088,6 +1151,7 @@ li { overflow-wrap: anywhere; }
     ui.main.replaceChildren(...VIEWS[state.kind](state.kind === "home" ? null : openItem(state.kind)));
     const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff");
     if (hit) code.scrollTop = hit.offsetTop - code.clientHeight * 0.3;
+    if (state.help) ui.main.querySelector(".keys").scrollIntoView({ block: "nearest" });
     leader();
   }
 
@@ -1130,8 +1194,7 @@ li { overflow-wrap: anywhere; }
   function decide(act) {
     const f = openItem("finding");
     if (!f) return;
-    Object.assign(decisions.get(f.id), { act, done: true });
-    save();
+    change(() => Object.assign(decisions.get(f.id), { act, done: true }));
     const next = nextLeft(findings, f, (other) => !isDone(other));
     go("finding", (next || f).key);
     if (!next) openSend();
@@ -1139,8 +1202,7 @@ li { overflow-wrap: anywhere; }
   function toggleRead() {
     const file = openItem("file");
     if (!file) return;
-    if (!state.read.delete(file.key)) state.read.add(file.key);
-    save();
+    change(() => { if (!state.read.delete(file.key)) state.read.add(file.key); });
     const next = state.read.has(file.key) && nextLeft(files, file, (other) => !state.read.has(other.key) && (other.stop !== generated || other.suspect_hand_edit));
     go("file", (next || file).key);
   }
@@ -1166,17 +1228,30 @@ li { overflow-wrap: anywhere; }
     e: () => { const draft = ui.main.querySelector("textarea"); if (draft) draft.focus(); },
     ...Object.fromEntries(Object.entries(KEY_OF).map(([act, key]) => [key, () => decide(act)])),
   };
+  let acted = "";  // the key that has just done something. The browser repeats a key that is held down: then only moving goes on.
   document.addEventListener("keydown", (e) => {
-    const key = String(e.key), typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
-    if (typing && key === "Escape") return e.target.blur();
-    if (e.target === ui.search && key === "Enter") { ui.search.blur(); return step(1); }
-    const run = KEYS[key.toLowerCase()];
+    const key = String(e.key).toLowerCase(), typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (e.repeat && key === acted && !["j", "k"].includes(key)) return e.preventDefault();
+    acted = "";
+    if (typing && key === "escape") {
+      if (e.target === ui.search) { state.query = ui.search.value = ""; renderRows(); }
+      return e.target.blur();
+    }
+    if (e.target === ui.search && key === "enter") { ui.search.blur(); return step(1); }
+    const run = KEYS[key];
     if (!run || typing || ui.send.open || e.metaKey || e.ctrlKey || e.altKey) return;
     e.preventDefault();
+    acted = key;
     run();
   });
   window.addEventListener("resize", leader);
   window.addEventListener("hashchange", () => go(...addressed()));
+  window.addEventListener("storage", (e) => {
+    if (e.key !== storageKey) return;  // another tab has saved a decision of this review
+    restore();
+    draw([renderTop, renderList, renderMain]);
+    if (ui.send.open) openSend();
+  });
 
   document.title = data.title || `${brand.name || "PR"} Review Cockpit`;
   document.documentElement.lang = language;

@@ -35,6 +35,11 @@ class TemplateCspTests(unittest.TestCase):
                 html = (ASSETS / name).read_text(encoding="utf-8")
                 self.assertLess(html.index("Content-Security-Policy"), html.index("<script"))
 
+    def test_a_click_in_lavish_works_instead_of_annotating(self):
+        for name in TEMPLATES:
+            with self.subTest(template=name):
+                self.assertRegex((ASSETS / name).read_text(encoding="utf-8"), '<html [^>]*data-lavish-annotate="off"')
+
     def test_no_template_may_reach_the_network(self):
         for name in TEMPLATES:
             with self.subTest(template=name):

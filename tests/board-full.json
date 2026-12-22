@@ -1557,5 +1557,8 @@
    "resolution_hint": "file_modified_in_delta",
    "first_seen_review_id": "ord-412-2prs-09c1d2e"
   }
+ ],
+ "warnings": [
+  "Finding `rk-backend:C-9` (HIGH) was dropped: Path `orders-api/src/modules/refund/refund.mapper.ts` not present in PR diff."
  ]
 }

@@ -151,7 +151,7 @@ rk profile validate --profile acme
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
    - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar). The page loads nothing from the network; a Content-Security-Policy enforces that.
    - The Cockpit opens with an overview: what the PR does, what to check yourself, what to ask the author. Then it shows one finding at a time: the code at its line, why it matters, and the decision. A decision opens the next finding.
-   - Decisions stay in the browser when you reload the page. *Send review* lists what goes out, and hands it to the agent (Lavish) or downloads `decisions.json`.
+   - Decisions stay in the browser when you reload the file. Inside Lavish a page cannot save anything, and the panel says so. *Send review* lists what goes out, and hands it to the agent (Lavish) or downloads it as a JSON file.
    - `rk action` converts reviewer decisions into local handoffs, idempotent Tricorder rule metrics (`metrics.json`), dismissal memory (`dismissed.jsonl`), and **strictly Pending/Draft GitHub reviews**.
 
 ---
@@ -180,7 +180,7 @@ Of tests it holds only the names, up to 20 per file; of the spec up to 80 requir
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |
 | **Spec Requirement Noise** | 155 spurious hits | 0 spurious hits | **-100% noise** |
 | **Cross-Repo Probe Runtime** | Sequential per-symbol greps | Batched `git -C` grep | **-89% latency** |
-| **Cockpit DOM Nodes** *(`tests/board-full.json`, reproducible)* | 1,937 nodes, 6,680 px high *(3.5.0)* | 381 nodes, one screen | **-80% DOM** |
+| **Cockpit DOM Nodes** *(`tests/board-full.json`, reproducible)* | 1,937 nodes, 6,680 px high *(3.5.0)* | 387 nodes, one screen | **-80% DOM** |
 | **Golden Regression Suites** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---

@@ -125,7 +125,7 @@ rk profile validate --profile acme
 1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
 2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) chỉ đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec.
 3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`); `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards).
-4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit thành một file HTML, không tải gì từ mạng. Trang mở ở Tổng quan (PR làm gì, bạn cần tự kiểm tra gì, hỏi author gì), rồi hiện từng finding: dòng code, lý do và nút quyết định; quyết xong thì tự sang finding kế tiếp. Tải lại trang không mất quyết định. *Gửi review* liệt kê những gì sẽ gửi, rồi chuyển cho agent (Lavish) hoặc tải `decisions.json`. `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
+4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit thành một file HTML, không tải gì từ mạng. Trang mở ở Tổng quan (PR làm gì, bạn cần tự kiểm tra gì, hỏi author gì), rồi hiện từng finding: dòng code, lý do và nút quyết định; quyết xong thì tự sang finding kế tiếp. Tải lại file không mất quyết định; trong Lavish trang không lưu được gì, và panel có báo. *Gửi review* liệt kê những gì sẽ gửi, rồi chuyển cho agent (Lavish) hoặc tải về thành file JSON. `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
 
 ---
 
@@ -153,7 +153,7 @@ Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với spec, tố
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% token** |
 | **Nhiễu yêu cầu Spec** | 155 mục nhiễu | 0 mục nhiễu | **-100% nhiễu** |
 | **Tốc độ Probe đa repo** | Quét tuần tự từng symbol | Batched `git -C` grep | **-89% thời gian** |
-| **Số node DOM của Cockpit** *(`tests/board-full.json`, tái lập được)* | 1,937 node, cao 6,680 px *(3.5.0)* | 381 node, vừa một màn hình | **-80% DOM** |
+| **Số node DOM của Cockpit** *(`tests/board-full.json`, tái lập được)* | 1,937 node, cao 6,680 px *(3.5.0)* | 387 node, vừa một màn hình | **-80% DOM** |
 | **Golden Regression Evals** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---
