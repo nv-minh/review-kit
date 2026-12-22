@@ -1,2699 +1,579 @@
 <!doctype html>
-<html lang="vi" data-lavish-annotate="off">
+<html lang="vi">
 <head>
 <meta charset="utf-8" />
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' 'wasm-unsafe-eval' https://esm.sh; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src https://esm.sh; worker-src blob:; base-uri 'none'; form-action 'none'" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>PR Review Cockpit</title>
 <style>
+/* Colour has three meanings: --pen is what the reviewer decides, the severities say how bad a finding is, --add and --del are the diff.
+   Every colour is in these two blocks; tests/test_templates.py checks the contrast. */
 :root {
-  --paper-000: #fbf4e2;
-  --paper-100: #f6ecd3;
-  --paper-200: #f0e3c4;
-  --paper-300: #e7d6ae;
-  --cream-line: #ddc89c;
-  --white: #fffdf7;
-  --ink-900: #241c14;
-  --ink-700: #3f3224;
-  --ink-500: #6f5e46;
-  --ink-300: #9c8a6c;
-
-  /* Defect Severity palette */
-  --sev-blocker: #8b1122; --sev-blocker-soft: #fde8ec;
-  --sev-critical: #c0392b; --sev-critical-soft: #fbece9;
-  --sev-high: #d35400; --sev-high-soft: #fef1e6;
-  --sev-medium: #b5791c; --sev-medium-soft: #fcf4dc;
-  --sev-low: #2f6688; --sev-low-soft: #e8f1f5;
-  --sev-clean: #2f6b4f; --sev-clean-soft: #e9f2ec;
-
-  /* Risk Intensity palette (distinct from defect severity) */
-  --risk-high: #b8421b; --risk-elevated: #c97218; --risk-moderate: #3c7ea6; --risk-low: #2f6b4f;
-
-  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
-  --shadow-sm: 0 1px 2px rgba(36, 28, 20, 0.06), 0 4px 10px rgba(36, 28, 20, 0.06);
-  --shadow-hard: 3px 3px 0 var(--ink-900);
+  --page: #ffffff; --rail: #f3f5f8; --line: #dce2e9; --ink: #1a2230; --ink-2: #566173;
+  --pen: #5a2fb0; --pen-ink: #ffffff; --pen-soft: #eee8fb;
+  --BLOCKER: #94102c; --CRITICAL: #c02c1f; --HIGH: #b04500; --MEDIUM: #7f5900; --LOW: #2c6485;
+  --add: #e6f5eb; --del: #fdeceb; --hunk: #eef2f7;
+  --kw: #0b57a4; --str: #87470a; --com: #525d6c; --num: #085f6e;
+  --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+[data-theme="dark"] {
+  --page: #181d27; --rail: #11151d; --line: #2d3645; --ink: #e5eaf2; --ink-2: #9eaabd;
+  --pen: #b8a1f7; --pen-ink: #1b1330; --pen-soft: #2e2749;
+  --BLOCKER: #ff8aa0; --CRITICAL: #ff8d7e; --HIGH: #ffa45e; --MEDIUM: #e3b341; --LOW: #7cc0e8;
+  --add: #17331f; --del: #43201f; --hunk: #212937;
+  --kw: #8cc2ff; --str: #f0b27a; --com: #a3aebd; --num: #76d3e0;
+  color-scheme: dark;
 }
 *, *::before, *::after { box-sizing: border-box; }
-[hidden] { display: none !important; }
-html, body { margin: 0; padding: 0; }
-body {
-  font-family: var(--font-sans);
-  color: var(--ink-700);
-  background: var(--paper-100);
-  line-height: 1.48;
-  -webkit-font-smoothing: antialiased;
-}
-:where(.grid, .flex, .workspace, .hero-grid) > * { min-width: 0; }
-:where(p, h1, h2, h3, h4, li, td, th) { overflow-wrap: anywhere; }
-a { color: var(--sev-low); text-decoration: none; }
-a:hover { text-decoration: underline; }
-code.ic {
-  font-family: var(--font-mono); font-size: 0.78em;
-  background: var(--paper-200); color: var(--ink-900);
-  padding: 1px 5px; border-radius: 5px; border: 1px solid var(--cream-line);
-}
+html, body { height: 100%; margin: 0; }
+body { font: 14px/1.55 var(--sans); color: var(--ink); background: var(--page); -webkit-font-smoothing: antialiased; }
+button, input, select, textarea { font: inherit; color: inherit; }
+::placeholder { color: var(--ink-2); opacity: 1; }
+button { background: none; border: 0; padding: 0; text-align: left; cursor: pointer; }
+a, .text-btn { color: inherit; text-decoration: underline; text-decoration-color: var(--line); text-underline-offset: 3px; }
+a:hover, .text-btn:hover { text-decoration-color: currentColor; }
+:focus-visible { outline: 2px solid var(--pen); outline-offset: 1px; }
+h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+h2 { font-size: 19px; line-height: 1.32; font-weight: 680; letter-spacing: -0.01em; text-wrap: balance; overflow-wrap: anywhere; }
+h3 { font-size: 13px; font-weight: 650; margin-bottom: 2px; }
+p { white-space: pre-line; overflow-wrap: anywhere; }
+code { font: 0.9em var(--mono); background: var(--rail); padding: 1px 4px; border-radius: 4px; overflow-wrap: anywhere; }
+kbd { font: 11px var(--mono); color: inherit; opacity: 0.7; margin-left: 5px; }
+summary { cursor: pointer; font-weight: 600; }
+.muted { color: var(--ink-2); }
+.sev { color: var(--sev); font-weight: 650; }
+.btn { padding: 6px 12px; border-radius: 6px; border: 1px solid var(--line); background: var(--page); font-weight: 600; white-space: nowrap; text-align: center; }
+.btn:hover { border-color: var(--ink-2); }
+.btn--pen { background: var(--pen); border-color: var(--pen); color: var(--pen-ink); }
 
-.topbar {
-  position: sticky; top: 0; z-index: 25;
-  background: rgba(246, 236, 211, 0.96);
-  backdrop-filter: blur(8px);
-  border-bottom: 1.5px solid var(--cream-line);
-}
-.topbar__inner {
-  max-width: 1400px; margin: 0 auto; padding: 10px 20px;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
-}
-.brand { display: flex; align-items: center; gap: 11px; min-width: 0; flex: 1 1 360px; }
-.brand__mark {
-  width: 34px; height: 34px; flex: none; border-radius: 9px;
-  background: var(--ink-900); color: #f0d38c;
-  border: 2px solid var(--ink-900); box-shadow: 2px 2px 0 var(--sev-medium);
-  display: grid; place-items: center; font-weight: 900; font-family: var(--font-mono); font-size: 0.86rem;
-}
-.brand__title { font-size: 1.05rem; font-weight: 800; color: var(--ink-900); margin: 0; line-height: 1.25; }
-.brand__sub { font-size: 0.76rem; color: var(--ink-500); font-family: var(--font-mono); display: flex; flex-wrap: wrap; gap: 8px; margin-top: 2px; }
+/* The frame is as high as the window. Only its parts scroll. */
+.frame { height: 100vh; height: 100dvh; display: grid; grid-template: 52px minmax(0, 1fr) / 300px minmax(0, 1fr); }
+.frame > *, .main > * { min-width: 0; min-height: 0; }
 
-.wrap { max-width: 1400px; margin: 0 auto; padding: 14px 20px 84px; display: flex; flex-direction: column; gap: 14px; }
+.top { grid-column: 1 / -1; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
+.top h1 { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.top__prs { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: hidden; color: var(--ink-2); }
+.strip { display: flex; align-items: center; gap: clamp(1px, 0.2vw, 3px); min-width: 0; max-width: 30vw; }
+.strip button { flex: 0 1 9px; min-width: 2px; width: 9px; height: 18px; border-radius: 2px; background: var(--sev); }
+.strip button.is-done { background: var(--pen); height: 8px; }
+.strip button.is-open { box-shadow: 0 0 0 2px var(--page), 0 0 0 3.5px var(--ink); }
+.theme { width: 28px; height: 28px; border-radius: 6px; text-align: center; color: var(--ink-2); }
+.theme:hover { background: var(--rail); color: var(--ink); }
 
-.badge {
-  display: inline-flex; align-items: center; gap: 5px;
-  font-family: var(--font-mono); font-size: 0.68rem; font-weight: 800;
-  padding: 3px 7px; border-radius: 6px; border: 1.5px solid var(--ink-900);
-  text-transform: uppercase; letter-spacing: 0.04em; white-space: nowrap;
-}
-.badge--BLOCKER, .badge--DO_NOT_MERGE { background: var(--sev-blocker); color: #fff; }
-.badge--CRITICAL, .badge--NEEDS_CHANGES { background: var(--sev-critical); color: #fff; }
-.badge--HIGH, .badge--APPROVE_WITH_NOTES { background: var(--sev-high); color: #fff; }
-.badge--MEDIUM { background: var(--sev-medium); color: #fff; }
-.badge--LOW { background: var(--sev-low-soft); color: var(--sev-low); border-color: var(--sev-low); }
-.badge--CLEAN, .badge--LOOKS_GOOD { background: var(--sev-clean); color: #fff; }
-.badge--zero { background: var(--paper-000); color: var(--ink-300); border-color: var(--cream-line); opacity: 0.78; }
+/* Left: what there is to look at */
+.list { background: var(--rail); border-right: 1px solid var(--line); display: flex; flex-direction: column; }
+.list__top { padding: 8px 10px; display: grid; gap: 8px; }
+.list__home { display: flex; justify-content: space-between; align-items: baseline; padding: 4px 8px; border-radius: 6px; font-size: 13px; font-weight: 600; }
+.list__home:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.list__home.is-open { background: var(--pen-soft); }
+.switch { display: grid; grid-auto-flow: column; gap: 2px; background: var(--line); border-radius: 7px; padding: 2px; }
+.switch button { padding: 4px 0; border-radius: 5px; text-align: center; font-weight: 600; font-size: 13px; white-space: nowrap; }
+.switch button.is-open { background: var(--page); }
+.search { width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); font-size: 13px; }
+.rows { flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
+.rows > p { padding: 14px; }
+.group { display: flex; justify-content: space-between; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
+.row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; }
+button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.row.is-open { background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
+.row__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
+.row.is-done .row__title { color: var(--ink-2); font-weight: 450; }
+.row__meta { display: flex; justify-content: space-between; gap: 10px; font-size: 12px; color: var(--ink-2); }
+.row__meta > :first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.row__mark { white-space: nowrap; font-weight: 650; color: var(--sev, var(--pen)); }
 
-.badge--risk-HIGH_RISK { background: #fbeae4; color: var(--risk-high); border-color: var(--risk-high); }
-.badge--risk-ELEVATED  { background: #fef2e4; color: var(--risk-elevated); border-color: var(--risk-elevated); }
-.badge--risk-MODERATE  { background: #e8f1f5; color: var(--risk-moderate); border-color: var(--risk-moderate); }
-.badge--risk-LOW       { background: #e9f2ec; color: var(--risk-low); border-color: var(--risk-low); }
+.main { display: grid; grid-template: minmax(0, 1fr) / minmax(0, 1fr) 436px; }
 
-.badge--tier-high { background: var(--sev-clean-soft); color: var(--sev-clean); border-color: var(--sev-clean); }
-.badge--tier-mid  { background: var(--sev-medium-soft); color: var(--sev-medium); border-color: var(--sev-medium); }
-.badge--tier-low  { background: var(--sev-blocker-soft); color: var(--sev-blocker); border-color: var(--sev-blocker); }
-.badge--muted { background: var(--paper-200); color: var(--ink-700); border-color: var(--cream-line); }
+/* Middle: the code */
+.stage { display: flex; flex-direction: column; }
+.stage__head { display: flex; gap: 16px; padding: 9px 14px; border-bottom: 1px solid var(--line); font-size: 13px; white-space: nowrap; }
+.stage__head > :last-child { margin-left: auto; }
+.stage__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
+.stage__path b { font-weight: 650; }
+.diff { flex: 1; min-height: 0; overflow: auto; font: 12.5px/1.6 var(--mono); tab-size: 4; padding-bottom: 40vh; position: relative; }
+.diff > p { padding: 30px 14px; font: 14px/1.55 var(--sans); }
+.ln { display: grid; grid-template-columns: 40px 40px 12px 12px minmax(0, 1fr); padding-right: 10px; }
+.diff--added .ln { grid-template-columns: 0 40px 12px 0 minmax(0, 1fr); }
+.diff--removed .ln { grid-template-columns: 40px 0 12px 0 minmax(0, 1fr); }
+.ln__no { color: var(--ink-2); text-align: right; padding-right: 7px; user-select: none; font-size: 11.5px; }
+.ln__sign { color: var(--ink-2); user-select: none; }
+.ln__text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.ln--add { background: var(--add); }
+.ln--del { background: var(--del); }
+.diff .ln--gap { display: block; padding: 0 14px 0 52px; background: var(--hunk); color: var(--ink-2); }
+.ln--hit { background: color-mix(in srgb, var(--sev) 17%, var(--page)); box-shadow: inset 3px 0 0 var(--sev); }
+.dot { display: block; width: 9px; height: 9px; margin-top: 5.5px; border-radius: 50%; background: var(--sev); }
+.t-k { color: var(--kw); } .t-s { color: var(--str); } .t-c { color: var(--com); font-style: italic; } .t-n { color: var(--num); }
 
-/* v2 Category & Verification badges */
-.badge--cat-BIZ         { background: #f4e8fb; color: #6b21a8; border-color: #6b21a8; }
-.badge--cat-QUALITY     { background: #e6f2f8; color: #1d5b7a; border-color: #1d5b7a; }
-.badge--cat-IMPACT      { background: #fef1e6; color: #b45309; border-color: #b45309; }
-.badge--cat-SECURITY    { background: #fde8ec; color: #9f1239; border-color: #9f1239; }
-.badge--cat-CORRECTNESS { background: #fbece9; color: #b91c1c; border-color: #b91c1c; }
-.badge--cat-TEST        { background: #e9f2ec; color: #1f6a47; border-color: #1f6a47; }
-.badge--v-PROVEN            { background: #e9f2ec; color: #1f6a47; border-color: #1f6a47; }
-.badge--v-LIKELY            { background: #fcf4dc; color: #92600e; border-color: #92600e; }
-.badge--v-NEEDS_HUMAN_CHECK { background: #fef1e6; color: #c2410c; border-color: #c2410c; }
-.badge--v-UNVERIFIED        { background: var(--paper-200); color: var(--ink-500); border-color: var(--cream-line); }
+/* Right: why it matters, and the decision */
+.note { position: relative; border-left: 1px solid var(--line); display: flex; flex-direction: column; }
+.note__text { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 18px; display: grid; gap: 12px; align-content: start; }
+.note__kind { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--ink-2); }
+.note__kind > :last-child { margin-left: auto; }
+.note details { font-size: 13px; border-top: 1px solid var(--line); padding-top: 9px; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; margin-top: 7px; }
+.facts dt { color: var(--ink-2); }
+.facts dd { overflow-wrap: anywhere; }
+.leader { position: absolute; left: -2px; width: 3px; background: var(--sev); border-radius: 2px; pointer-events: none; }
+.decide { border-top: 1px solid var(--line); padding: 12px 20px 14px; display: grid; gap: 9px; }
+.decide label { font-size: 13px; font-weight: 650; color: var(--pen); }
+.decide textarea { width: 100%; height: 92px; resize: vertical; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); font-size: 13px; line-height: 1.5; }
+.decide__main { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; }
+.decide__more { display: flex; gap: 16px; font-size: 13px; color: var(--ink-2); }
+.decide .is-hint { border: 1.5px dashed var(--pen); color: var(--pen); }
+.decide .btn.is-chosen { background: var(--pen); border-color: var(--pen); color: var(--pen-ink); }
+.decide .text-btn.is-chosen { color: var(--pen); font-weight: 650; }
 
-/* Dual Scorecard (Code Quality vs Business Accuracy) */
-.dual-score { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 9px; margin: 10px 0; }
-@media (max-width: 680px) { .dual-score { grid-template-columns: 1fr; } }
-.sc-card {
-  background: var(--paper-000); border: 1.5px solid var(--cream-line);
-  border-radius: 10px; padding: 9px 11px; display: flex; flex-direction: column; gap: 6px;
-}
-.sc-card__top { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.sc-card__label { font-size: 0.74rem; font-weight: 800; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-500); font-family: var(--font-mono); }
-.sc-grade {
-  display: inline-flex; align-items: center; justify-content: center;
-  min-width: 30px; height: 26px; padding: 0 7px; border-radius: 7px;
-  font-family: var(--font-mono); font-size: 0.82rem; font-weight: 900;
-  border: 1.5px solid var(--ink-900);
-}
-.sc-grade--A, .sc-grade--B { background: var(--sev-clean); color: #fff; }
-.sc-grade--C { background: var(--sev-medium); color: #fff; }
-.sc-grade--D, .sc-grade--F { background: var(--sev-critical); color: #fff; }
-.sc-grade--NA { background: var(--paper-200); color: var(--ink-500); border-color: var(--cream-line); }
-.sc-card__sub { font-size: 0.75rem; color: var(--ink-700); line-height: 1.38; }
-.sc-dims { display: flex; flex-wrap: wrap; gap: 4px; }
-.sc-dim {
-  font-family: var(--font-mono); font-size: 0.67rem; padding: 1px 6px; border-radius: 5px;
-  background: var(--white); border: 1px solid var(--cream-line); color: var(--ink-700);
-}
-.sc-dim--FAIL { background: var(--sev-critical-soft); color: var(--sev-critical); border-color: var(--sev-critical); }
-.sc-dim--WARN { background: var(--sev-medium-soft); color: var(--sev-medium); border-color: var(--sev-medium); }
-.sc-dim--PASS { background: var(--sev-clean-soft); color: var(--sev-clean); border-color: var(--sev-clean); }
+.home { grid-column: 1 / -1; overflow: auto; padding: 30px 40px 60px; }
 
-.cat-pills { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 10px; }
-.judge-note {
-  background: #f5efe0; border: 1px solid var(--cream-line); border-left: 3px solid var(--sev-clean);
-  border-radius: 7px; padding: 6px 9px; font-size: 0.76rem; color: var(--ink-700);
-}
-.judge-note strong { font-family: var(--font-mono); font-size: 0.69rem; text-transform: uppercase; color: var(--sev-clean); margin-right: 6px; }
-.exploit-note {
-  background: #fdf0f2; border: 1px solid #e7b8c0; border-left: 3px solid var(--sev-blocker);
-  border-radius: 7px; padding: 6px 9px; font-size: 0.76rem; color: var(--ink-700);
-}
-.exploit-note strong { font-family: var(--font-mono); font-size: 0.69rem; text-transform: uppercase; color: var(--sev-blocker); margin-right: 6px; }
-.badge--cwe { background: #fde8ec; color: #8b1122; border-color: #8b1122; }
-.badge--owasp { background: #fef1e6; color: #9a3412; border-color: #c2410c; }
-.badge--scanner { background: #e8f1f5; color: #1d4e6b; border-color: #2f6688; }
-.sec-strip {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  background: var(--paper-000); border: 1.5px solid var(--cream-line);
-  border-radius: 9px; padding: 7px 10px; margin: 0 0 10px; font-size: 0.72rem;
-}
-.sec-strip__lbl {
-  font-family: var(--font-mono); font-size: 0.68rem; font-weight: 800;
-  text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-700); margin-right: 2px;
-}
-.req-chip {
-  padding: 2px 6px; border-radius: 5px; border: 1px solid #6b21a8;
-  background: #f4e8fb; color: #6b21a8; font-family: var(--font-mono);
-  font-size: 0.68rem; font-weight: 800; cursor: pointer; white-space: nowrap;
-}
-.req-chip:hover { background: #6b21a8; color: #fff; }
-.suppressed-box {
-  margin-top: 12px; border: 1px dashed var(--cream-line); border-radius: 9px;
-  background: var(--paper-000); padding: 8px 11px;
-}
-.suppressed-box summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.76rem; font-weight: 700; color: var(--ink-500); }
-.spec-src-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 11px; }
-.row-flash { background: #fcf4dc !important; transition: background 0.6s ease; }
+.send { width: min(520px, 100vw); height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0 0 0 auto; padding: 22px 26px; border: 0; background: var(--page); color: inherit; overflow: auto; }
+.send[open] { display: flex; flex-direction: column; gap: 14px; }
+.send::backdrop { background: color-mix(in srgb, black 40%, transparent); }
 
-/* v2.2 Peer-PR & Ticket Onboarding Brief */
-.badge--peer { background: #eef2ff; color: #3730a3; border-color: #3730a3; }
-.badge--intent-ALIGNED { background: var(--sev-clean-soft); color: var(--sev-clean); border-color: var(--sev-clean); }
-.badge--intent-DRIFT_DETECTED { background: var(--sev-critical-soft); color: var(--sev-critical); border-color: var(--sev-critical); }
-.badge--intent-SPARSE_PR_DESC { background: var(--sev-medium-soft); color: var(--sev-medium); border-color: var(--sev-medium); }
-.badge--intent-NOT_COMPARED { background: var(--paper-200); color: var(--ink-500); border-color: var(--cream-line); }
-
-details.brief-banner {
-  background: var(--white); border: 1.5px solid var(--ink-900);
-  border-radius: 13px; box-shadow: var(--shadow-sm); overflow: hidden;
-}
-details.brief-banner > summary {
-  list-style: none; cursor: pointer; padding: 9px 14px;
-  background: linear-gradient(90deg, #f3e9cf 0%, var(--paper-000) 100%);
-  border-bottom: 1px solid var(--cream-line);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-}
-details.brief-banner > summary::-webkit-details-marker { display: none; }
-.brief-banner__body { padding: 11px 14px; }
-.brief-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-@media (max-width: 860px) { .brief-grid { grid-template-columns: 1fr; } }
-.brief-box {
-  background: var(--paper-000); border: 1px solid var(--cream-line);
-  border-radius: 10px; padding: 10px 12px; display: flex; flex-direction: column; gap: 7px;
-}
-.brief-box__head {
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
-  font-family: var(--font-mono); font-size: 0.72rem; font-weight: 800;
-  text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-500);
-}
-.brief-oneliner { font-size: 0.9rem; font-weight: 800; color: var(--ink-900); line-height: 1.38; }
-.brief-list { margin: 0; padding-left: 17px; display: flex; flex-direction: column; gap: 4px; font-size: 0.81rem; color: var(--ink-700); }
-.flow-chain { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.flow-step {
-  font-family: var(--font-mono); font-size: 0.72rem; font-weight: 700;
-  background: var(--white); border: 1px solid var(--cream-line); border-radius: 6px;
-  padding: 2px 7px; color: var(--ink-900);
-}
-.flow-arrow { font-family: var(--font-mono); font-size: 0.75rem; color: var(--ink-300); font-weight: 800; }
-.src-pills { display: flex; flex-wrap: wrap; gap: 5px; }
-a.src-pill, span.src-pill {
-  display: inline-flex; align-items: center; gap: 4px;
-  font-family: var(--font-mono); font-size: 0.69rem; font-weight: 700;
-  padding: 2px 7px; border-radius: 6px; border: 1px solid var(--cream-line);
-  background: var(--white); color: var(--sev-low); text-decoration: none;
-}
-a.src-pill:hover { background: var(--sev-low-soft); text-decoration: none; }
-.figma-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; margin-top: 8px; }
-.figma-card {
-  border: 1px solid var(--cream-line); border-radius: 10px; background: var(--paper-000);
-  padding: 10px 12px; display: flex; flex-direction: column; gap: 6px;
-}
-.figma-thumb {
-  width: 100%; max-height: 220px; object-fit: contain; border-radius: 7px;
-  border: 1px solid var(--cream-line); background: var(--white);
-}
-.q-card {
-  border: 1px solid var(--cream-line); border-left: 4px solid #3730a3;
-  border-radius: 9px; background: var(--paper-000); padding: 9px 11px; margin-bottom: 8px;
-  display: flex; flex-direction: column; gap: 5px;
-}
-.q-card__en {
-  font-family: var(--font-mono); font-size: 0.77rem; background: var(--white);
-  border: 1px solid var(--paper-200); border-radius: 7px; padding: 6px 9px; color: var(--ink-900);
-}
-
-.card {
-  background: var(--white); border: 1.5px solid var(--cream-line);
-  border-radius: 13px; box-shadow: var(--shadow-sm); overflow: hidden;
-}
-.card--poster { border: 2px solid var(--ink-900); box-shadow: var(--shadow-hard); }
-.card__head {
-  padding: 10px 14px; background: var(--paper-000); border-bottom: 1px solid var(--cream-line);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-}
-.card__title { margin: 0; font-size: 0.92rem; font-weight: 800; color: var(--ink-900); }
-.card__body { padding: 12px 14px; }
-
-.hero-grid { display: grid; grid-template-columns: minmax(0, 1.12fr) minmax(0, 1fr); gap: 14px; align-items: stretch; }
-@media (max-width: 960px) { .hero-grid { grid-template-columns: 1fr; } }
-
-.verdict-headline { font-size: 0.98rem; font-weight: 800; color: var(--ink-900); margin: 2px 0 8px; }
-.must-check { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 5px; font-size: 0.84rem; }
-.must-check li { color: var(--ink-700); }
-
-.vec-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-top: 10px; }
-@media (max-width: 620px) { .vec-list { grid-template-columns: 1fr; } }
-.vec-item { background: var(--paper-000); border: 1px solid var(--cream-line); border-radius: 9px; padding: 8px 10px; }
-.vec-item__top { display: flex; justify-content: space-between; align-items: center; gap: 6px; font-size: 0.76rem; font-weight: 700; color: var(--ink-900); }
-.vec-bar { height: 6px; border-radius: 99px; background: var(--paper-200); margin: 5px 0 4px; overflow: hidden; }
-.vec-bar__fill { height: 100%; border-radius: 99px; }
-.vec-item__sub { font-size: 0.72rem; color: var(--ink-500); font-family: var(--font-mono); }
-
-.flow-box { background: var(--paper-000); border: 1px solid var(--cream-line); border-radius: 10px; padding: 8px; }
-.flow-box svg { width: 100%; height: auto; display: block; }
-
-.comp-box { margin-top: 11px; padding: 10px 12px; background: var(--paper-000); border: 1px solid var(--cream-line); border-radius: 10px; }
-.comp-bar { height: 10px; border-radius: 99px; overflow: hidden; display: flex; background: var(--paper-200); border: 1px solid var(--cream-line); margin: 6px 0; }
-.comp-bar__prod { background: var(--ink-900); height: 100%; }
-.comp-bar__test { background: #3c7ea6; height: 100%; }
-.comp-bar__gen  { background: #d5c6a8; height: 100%; }
-.comp-legend { display: flex; flex-wrap: wrap; gap: 10px; font-family: var(--font-mono); font-size: 0.72rem; color: var(--ink-700); }
-.layer-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 9px; }
-.layer-chip {
-  font-family: var(--font-mono); font-size: 0.7rem; padding: 2px 7px; border-radius: 6px;
-  background: var(--white); border: 1px solid var(--cream-line); color: var(--ink-700);
-}
-
-.workspace { display: grid; grid-template-columns: 300px minmax(0, 1fr); gap: 14px; align-items: start; }
-@media (max-width: 980px) { .workspace { grid-template-columns: 1fr; } }
-
-.rail { position: sticky; top: calc(var(--topbar-h, 88px) + 12px); display: flex; flex-direction: column; gap: 11px; }
-@media (max-width: 980px) { .rail { position: static; } }
-
-.progress-track { height: 7px; background: var(--paper-200); border-radius: 99px; overflow: hidden; border: 1px solid var(--cream-line); }
-.progress-fill { height: 100%; background: var(--sev-clean); transition: width 180ms; }
-
-.stop-item {
-  display: flex; gap: 9px; align-items: flex-start;
-  padding: 9px 11px; border-bottom: 1px solid var(--paper-200);
-  cursor: pointer; transition: background 120ms;
-}
-.stop-item:hover { background: var(--paper-000); }
-.stop-item.is-done { opacity: 0.6; }
-.stop-item.is-done .stop-item__title { text-decoration: line-through; }
-.stop-item__title { font-size: 0.81rem; font-weight: 700; color: var(--ink-900); line-height: 1.3; }
-.stop-item__meta { font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-500); margin-top: 2px; }
-
-/* Single-row crisp 4-tab bar */
-.tabs { display: flex; flex-wrap: wrap; gap: 6px; border-bottom: 2px solid var(--cream-line); padding-bottom: 9px; margin-bottom: 12px; }
-.tab-btn {
-  padding: 6px 11px; border-radius: 8px; border: 1.5px solid var(--cream-line);
-  background: var(--paper-000); color: var(--ink-700); font-weight: 800; font-size: 0.79rem;
-  cursor: pointer; white-space: nowrap;
-}
-.tab-btn.is-active { background: var(--ink-900); color: var(--paper-000); border-color: var(--ink-900); }
-.kbd { font-family: var(--font-mono); font-size: 0.66rem; opacity: 0.65; margin-left: 4px; }
-
-.sev-pills { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
-.pill {
-  padding: 4px 10px; border-radius: 999px; border: 1.5px solid var(--cream-line);
-  background: var(--white); color: var(--ink-700); font-size: 0.76rem; font-weight: 700; cursor: pointer;
-}
-.pill.is-active { background: var(--ink-900); color: var(--paper-000); border-color: var(--ink-900); }
-
-.finding {
-  border: 1.5px solid var(--cream-line); border-left-width: 6px;
-  border-radius: 11px; background: var(--white); margin-bottom: 12px; overflow: hidden;
-  scroll-margin-top: calc(var(--topbar-h, 88px) + 14px);
-}
-.finding--BLOCKER  { border-left-color: var(--sev-blocker); }
-.finding--CRITICAL { border-left-color: var(--sev-critical); }
-.finding--HIGH     { border-left-color: var(--sev-high); }
-.finding--MEDIUM   { border-left-color: var(--sev-medium); }
-.finding--LOW      { border-left-color: var(--sev-low); }
-
-.finding__head {
-  padding: 9px 12px; background: var(--paper-000); border-bottom: 1px solid var(--paper-200);
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
-}
-.finding__badges { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; }
-.finding__loc { font-family: var(--font-mono); font-size: 0.75rem; color: var(--ink-500); }
-.finding__body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
-.finding__title { margin: 0; font-size: 0.94rem; font-weight: 800; color: var(--ink-900); }
-.finding__grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 9px; }
-@media (max-width: 720px) { .finding__grid { grid-template-columns: 1fr; } }
-.finding__box { background: var(--paper-000); border: 1px solid var(--paper-200); border-radius: 8px; padding: 8px 10px; font-size: 0.82rem; }
-.finding__box strong { display: block; font-size: 0.69rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--ink-500); margin-bottom: 3px; font-family: var(--font-mono); }
-
-.jump-btn {
-  padding: 3px 8px; border-radius: 6px; border: 1px solid var(--cream-line);
-  background: var(--white); color: var(--sev-low); font-family: var(--font-mono);
-  font-size: 0.72rem; font-weight: 700; cursor: pointer; white-space: nowrap; flex: none;
-}
-.jump-btn:hover { background: var(--sev-low-soft); }
-
-.diff-surface {
-  border: 1px solid var(--cream-line); border-radius: 8px; overflow: auto;
-  max-height: 520px; background: #1c1a17; color: #f4efe6;
-  font-family: var(--font-mono); font-size: 0.75rem; tab-size: 4;
-}
-.diff-row {
-  display: grid; grid-template-columns: 42px 42px minmax(0, 1fr);
-  line-height: 1.48;
-}
-.diff-row--hunk { background: #293244; color: #b6d4e2; font-weight: 700; }
-.diff-row--add  { background: rgba(47, 107, 79, 0.32); color: #ccf6df; }
-.diff-row--del  { background: rgba(192, 57, 43, 0.34); color: #ffd2ce; }
-.diff-row--hit  { background: rgba(224, 165, 46, 0.28); box-shadow: inset 3px 0 0 #e0a52e; }
-.diff-ln {
-  padding: 0 6px; text-align: right; user-select: none;
-  color: #8b8274; border-right: 1px solid rgba(255, 255, 255, 0.08);
-  font-size: 0.7rem;
-}
-.diff-code { padding: 0 10px; white-space: pre-wrap; word-break: break-word; }
-
-.tbl-wrap { overflow-x: auto; }
-.col-nowrap { white-space: nowrap; width: 1%; }
-.path-stack { display: flex; flex-direction: column; gap: 3px; }
-.path-chip {
-  display: inline-block; font-family: var(--font-mono); font-size: 0.73rem;
-  background: var(--paper-000); border: 1px solid var(--paper-200);
-  border-radius: 5px; padding: 1px 6px; color: var(--ink-900);
-}
-
-.finding__controls {
-  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
-  padding-top: 8px; border-top: 1px dashed var(--cream-line);
-}
-.finding__controls select, .finding__controls textarea {
-  font-family: var(--font-sans); font-size: 0.81rem;
-  border: 1.5px solid var(--cream-line); border-radius: 7px; padding: 5px 9px;
-  background: var(--white); color: var(--ink-900);
-}
-.finding__controls textarea { width: 100%; min-height: 52px; resize: vertical; }
-
-.tour-stop { border: 1.5px solid var(--cream-line); border-radius: 11px; margin-bottom: 14px; overflow: hidden; background: var(--white); scroll-margin-top: calc(var(--topbar-h, 88px) + 14px); }
-.tour-stop__head { padding: 10px 13px; background: var(--paper-000); border-bottom: 1px solid var(--cream-line); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; }
-.tour-stop__body { padding: 11px 13px; display: flex; flex-direction: column; gap: 9px; }
-details.file-fold { border: 1px solid var(--paper-200); border-radius: 8px; overflow: hidden; scroll-margin-top: calc(var(--topbar-h, 88px) + 14px); }
-details.file-fold summary { padding: 7px 11px; background: var(--paper-000); cursor: pointer; font-family: var(--font-mono); font-size: 0.77rem; font-weight: 700; color: var(--ink-900); display: flex; justify-content: space-between; align-items: center; gap: 12px; }
-details.file-fold summary > span:last-child { white-space: nowrap; flex: none; color: var(--ink-500); }
-
-table { width: 100%; border-collapse: collapse; font-size: 0.82rem; }
-th, td { text-align: left; padding: 8px 9px; border-bottom: 1px solid var(--paper-200); vertical-align: top; }
-th { font-family: var(--font-mono); font-size: 0.7rem; text-transform: uppercase; color: var(--ink-500); background: var(--paper-000); }
-.mono { font-family: var(--font-mono); font-size: 0.76rem; }
-
-/* Sleek single-row sticky action bar */
-.action-bar {
-  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
-  background: var(--ink-900); color: var(--paper-000);
-  border-top: 2px solid #e0a52e; padding: 8px 18px;
-}
-.action-bar__inner {
-  max-width: 1400px; margin: 0 auto;
-  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
-}
-.action-bar select {
-  background: #33291f; color: var(--paper-000); border: 1.5px solid #6f5e46;
-  border-radius: 7px; padding: 5px 9px; font-size: 0.78rem; font-weight: 700;
-}
-.btn {
-  display: inline-flex; align-items: center; gap: 5px;
-  padding: 6px 12px; border-radius: 7px; border: 2px solid var(--ink-900);
-  font-weight: 800; font-size: 0.78rem; cursor: pointer; white-space: nowrap;
-}
-.btn--primary { background: #e0a52e; color: var(--ink-900); }
-.btn--ghost { background: transparent; color: var(--paper-000); border-color: var(--ink-300); }
-.status-msg { font-family: var(--font-mono); font-size: 0.73rem; color: #f0d38c; }
-  /* v3.2 Slate Dark Mode, Search, Focus Ring, Delta Banner, Topology SVG & Shortcut Popover */
-  [data-theme="dark"] {
-    --paper-000: #161b24;
-    --paper-100: #0f141c;
-    --paper-200: #1e2532;
-    --paper-300: #293244;
-    --cream-line: #334055;
-    --white: #18202c;
-    --ink-900: #f1f5f9;
-    --ink-700: #cbd5e1;
-    --ink-500: #94a3b8;
-    --ink-300: #64748b;
-    --sev-blocker-soft: #3a121b;
-    --sev-critical-soft: #3a1916;
-    --sev-high-soft: #3b2210;
-    --sev-medium-soft: #372b11;
-    --sev-low-soft: #152b3b;
-    --sev-clean-soft: #142f22;
-    --shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.35), 0 4px 12px rgba(0, 0, 0, 0.25);
-    --shadow-hard: 3px 3px 0 #020617;
-  }
-  [data-theme="dark"] .topbar { background: rgba(15, 20, 28, 0.94); }
-  [data-theme="dark"] .action-bar { background: rgba(15, 20, 28, 0.97); border-top-color: var(--cream-line); color: #e2e8f0; }
-  [data-theme="dark"] .action-bar .mono { color: #cbd5e1; }
-  [data-theme="dark"] .action-bar .btn--ghost { background: #1e293b; color: #f1f5f9; border-color: #475569; }
-  [data-theme="dark"] .action-bar .btn--ghost:hover { background: #334155; border-color: #94a3b8; }
-  [data-theme="dark"] .tab-btn.is-active, [data-theme="dark"] .pill.is-active {
-    background: #38bdf8; color: #0f172a; border-color: #7dd3fc;
-  }
-  [data-theme="dark"] .tab-btn.is-active .kbd { background: rgba(15, 23, 42, 0.22); color: #0f172a; border-color: rgba(15, 23, 42, 0.35); }
-  [data-theme="dark"] .brand__mark { background: #38bdf8; color: #0f172a; border-color: #7dd3fc; }
-  [data-theme="dark"] .finding__box { background: var(--paper-000); }
-  [data-theme="dark"] .topo-wrap { color: #f1f5f9; background: #0b111a; }
-  [data-theme="dark"] .badge--LOW, [data-theme="dark"] .badge--MODERATE { background: #163246; color: #7dd3fc; border-color: #38bdf8; }
-  [data-theme="dark"] .badge--CLEAN, [data-theme="dark"] .sc-pill--good { color: #dcfce7; }
-  [data-theme="dark"] .badge--tier-high { background: #143627; color: #86efac; border-color: #22c55e; }
-  [data-theme="dark"] .badge--cwe { background: #3b1320; color: #fda4af; border-color: #f43f5e; }
-  [data-theme="dark"] .badge--owasp { background: #3b1f0d; color: #fdba74; border-color: #fb923c; }
-  [data-theme="dark"] .badge--scanner { background: #162e42; color: #7dd3fc; border-color: #38bdf8; }
-  [data-theme="dark"] .exploit-note { background: #29121a; border-color: #7f1d1d; border-left-color: #f43f5e; color: #f8fafc; }
-  [data-theme="dark"] .exploit-note strong { color: #fda4af; }
-  [data-theme="dark"] .judge-note { background: #11241c; border-color: #1e4635; color: #e2e8f0; }
-  [data-theme="dark"] .sec-strip { background: #111827; border-color: #334155; }
-  [data-theme="dark"] .sec-strip__lbl { color: #cbd5e1; }
-  [data-theme="dark"] input, [data-theme="dark"] select, [data-theme="dark"] textarea {
-    background: var(--paper-000); color: var(--ink-900); border-color: var(--cream-line);
-  }
-  .icon-btn {
-    display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
-    font-family: var(--font-mono); font-size: 0.7rem; font-weight: 700;
-    padding: 4px 8px; border-radius: 6px; border: 1.5px solid var(--cream-line);
-    background: var(--white); color: var(--ink-700);
-  }
-  .icon-btn:hover { border-color: var(--ink-900); color: var(--ink-900); }
-  .search-bar {
-    display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px;
-  }
-  .search-bar__input {
-    flex: 1 1 260px; padding: 7px 11px; border-radius: 8px;
-    border: 1.5px solid var(--cream-line); background: var(--white); color: var(--ink-900);
-    font-family: var(--font-sans); font-size: 0.84rem;
-  }
-  .search-bar__input:focus { outline: none; border-color: var(--sev-low); box-shadow: 0 0 0 2px rgba(47,102,136,0.2); }
-  .search-bar__hint { font-family: var(--font-mono); font-size: 0.7rem; color: var(--ink-500); }
-  .finding.is-focused {
-    outline: 2.5px solid var(--sev-low); outline-offset: 2px;
-    box-shadow: 0 0 0 4px rgba(47, 102, 136, 0.16);
-  }
-  .badge--delta-NEW { background: #b45309; color: #fff; border-color: #78350f; }
-  .badge--delta-STILL_OPEN { background: var(--paper-200); color: var(--ink-700); border-color: var(--cream-line); }
-  .badge--health-noisy { background: var(--sev-medium-soft); color: var(--sev-medium); border-color: var(--sev-medium); }
-  .badge--health-watch { background: var(--paper-200); color: var(--ink-500); border-color: var(--cream-line); }
-  .delta-banner {
-    margin: 0 0 11px; padding: 9px 12px; border-radius: 9px;
-    border: 1.5px solid var(--sev-clean); background: var(--sev-clean-soft);
-    font-size: 0.82rem; color: var(--ink-900);
-  }
-  .delta-banner__head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; font-weight: 700; }
-  .delta-banner details { margin-top: 7px; }
-  .delta-banner summary { cursor: pointer; font-family: var(--font-mono); font-size: 0.74rem; color: var(--sev-clean); font-weight: 700; }
-  .topo-wrap {
-    margin: 6px 0 14px; padding: 10px; border-radius: 10px;
-    border: 1.5px solid var(--cream-line); background: var(--paper-000); overflow-x: auto;
-  }
-  .topo-wrap svg { display: block; max-width: 100%; height: auto; }
-  .kbd-modal {
-    position: fixed; right: 20px; bottom: 72px; z-index: 60; width: 320px; max-width: calc(100vw - 32px);
-    background: var(--white); color: var(--ink-900); border: 2px solid var(--ink-900);
-    border-radius: 10px; box-shadow: var(--shadow-hard); padding: 12px 14px; font-size: 0.8rem;
-  }
-  .kbd-modal h4 { margin: 0 0 8px; font-size: 0.86rem; display: flex; justify-content: space-between; align-items: center; }
-  .kbd-row { display: flex; justify-content: space-between; gap: 10px; padding: 3px 0; border-bottom: 1px dashed var(--cream-line); }
-  .kbd-row:last-child { border-bottom: 0; }
+@media (max-height: 800px), (max-width: 1180px) { .decide textarea { height: 62px; } }
 </style>
 </head>
 <body>
-<header class="topbar">
-  <div class="topbar__inner">
-    <div class="brand">
-      <div class="brand__mark" id="c-brand-mark">RK</div>
-      <div>
-        <h1 class="brand__title" id="c-title">PR Review Cockpit</h1>
-        <div class="brand__sub" id="c-prs-bar"></div>
-      </div>
-    </div>
-    <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">
-      <span id="c-perspective-badge" class="badge badge--peer" hidden></span>
-      <span id="c-tier-badge" class="badge badge--muted" hidden></span>
-      <span id="c-judge-badge" class="badge badge--tier-high" hidden></span>
-      <span id="c-noise-badge" class="badge badge--muted"></span>
-      <span id="c-progress-pill" class="badge badge--muted">0 / 0 stops</span>
-      <span id="c-verdict-badge" class="badge"></span>
-      <button type="button" class="icon-btn" id="c-theme-btn" title="Đổi giao diện Sáng / Tối (phím t)">🌙 Dark</button>
-      <button type="button" class="icon-btn" id="c-help-btn" title="Phím tắt (phím ?)">?</button>
-    </div>
-  </div>
-</header>
-
-<main class="wrap">
-  <section id="c-brief-banner-host" hidden></section>
-
-  <section class="hero-grid">
-    <div class="card card--poster">
-      <div class="card__head">
-        <h2 class="card__title">Tóm tắt &amp; Dual Scorecard (Code Quality · Biz Accuracy)</h2>
-        <span class="mono" id="c-mode-tag"></span>
-      </div>
-      <div class="card__body">
-        <div class="verdict-headline" id="c-headline"></div>
-        <div class="dual-score" id="c-dual-scorecard" hidden></div>
-        <div class="sec-strip" id="c-sec-strip" hidden></div>
-        <ul class="must-check" id="c-must-check"></ul>
-        <div class="vec-list" id="c-impact-vec"></div>
-      </div>
-    </div>
-
-    <div class="card">
-      <div class="card__head">
-        <h2 class="card__title">Architecture Impact Heatmap &amp; Cấu trúc Diff</h2>
-        <span class="mono" id="c-flow-sub">DB → Proto → Svc → BFF → FE → Infra</span>
-      </div>
-      <div class="card__body">
-        <div class="flow-box" id="c-flow-svg"></div>
-        <div style="margin-top:9px;display:flex;flex-wrap:wrap;gap:6px" id="c-sev-summary"></div>
-        <div class="comp-box" id="c-comp-box"></div>
-      </div>
-    </div>
-  </section>
-
-  <section class="workspace">
-    <aside class="rail">
-      <div class="card">
-        <div class="card__head">
-          <h2 class="card__title">Đọc từ đâu? (Reading Tour)</h2>
-          <span class="mono" id="c-est-mins"></span>
-        </div>
-        <div style="padding:8px 12px;border-bottom:1px solid var(--paper-200)">
-          <div class="progress-track"><div class="progress-fill" id="c-prog-bar" style="width:0%"></div></div>
-        </div>
-        <div id="c-rail-stops"></div>
-      </div>
-
-      <div class="card" id="c-gen-card">
-        <div class="card__head">
-          <h2 class="card__title">File tự sinh đã ẩn (L8)</h2>
-          <span class="mono" id="c-gen-badge"></span>
-        </div>
-        <div class="card__body" id="c-gen-body"></div>
-      </div>
-    </aside>
-
-    <div class="card">
-      <div class="card__body">
-        <div class="tabs" role="tablist">
-          <button type="button" class="tab-btn is-active" data-tab="findings" role="tab">Findings (<span id="c-tab-fcount">0</span>)<span class="kbd">1</span></button>
-          <button type="button" class="tab-btn" data-tab="brief" role="tab">Tóm tắt Ticket (<span id="c-tab-bcount">0</span>)<span class="kbd">2</span></button>
-          <button type="button" class="tab-btn" data-tab="tour" role="tab">Reading Tour (<span id="c-tab-tcount">0</span>)<span class="kbd">3</span></button>
-          <button type="button" class="tab-btn" data-tab="impact" role="tab">Blast Radius &amp; Variants<span class="kbd">4</span></button>
-          <button type="button" class="tab-btn" data-tab="spec" role="tab">Nghiệp vụ &amp; Spec (<span id="c-tab-scount">0</span>)<span class="kbd">5</span></button>
-        </div>
-
-        <div id="panel-findings">
-          <div id="c-delta-banner" hidden></div>
-          <div class="search-bar">
-            <input type="search" id="c-search-input" class="search-bar__input" placeholder="Tìm finding theo tiêu đề, file, repo hoặc rule ID... (phím /)" aria-label="Tìm finding" />
-            <span class="search-bar__hint" id="c-search-count"></span>
-            <span class="search-bar__hint">j/k di chuyển · c/q/d/f action · t theme · ? phím tắt</span>
-          </div>
-          <div class="sev-pills" id="c-sev-pills"></div>
-          <div class="cat-pills" id="c-cat-pills"></div>
-          <form id="c-decision-form" data-lavish-question="review-kit-decisions">
-            <div id="c-findings-list"></div>
-          </form>
-          <div id="c-suppressed-box"></div>
-        </div>
-
-        <div id="panel-brief" hidden>
-          <div id="c-brief-detail"></div>
-        </div>
-
-        <div id="panel-tour" hidden>
-          <div id="c-tour-list"></div>
-        </div>
-
-        <div id="panel-impact" hidden>
-          <div id="c-impact-detail"></div>
-        </div>
-
-        <div id="panel-spec" hidden>
-          <div id="c-spec-detail"></div>
-        </div>
-      </div>
-    </div>
-  </section>
-</main>
-
-<div class="action-bar">
-  <div class="action-bar__inner">
-    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:8px">
-      <select id="c-overall-action" aria-label="Quyết định PR">
-        <option value="draft_pending_review">GitHub Pending Draft Review</option>
-        <option value="spawn_fix_crewmate">Spawn Fix Crewmate</option>
-        <option value="approve">Approve PR</option>
-        <option value="hold">Hold / Trao đổi thêm</option>
-      </select>
-      <span id="c-action-summary" class="mono"></span>
-    </div>
-    <div style="display:flex;flex-wrap:wrap;align-items:center;gap:7px">
-      <span id="c-action-status" class="status-msg" role="status" aria-live="polite"></span>
-      <button type="button" class="btn btn--ghost" id="c-copy-md-btn" title="Copy tóm tắt Review Markdown để dán GitHub/Slack">Copy MD</button>
-      <button type="button" class="btn btn--ghost" id="c-download-btn">JSON</button>
-      <button type="button" class="btn btn--ghost" id="c-copy-btn">Copy</button>
-      <button type="submit" form="c-decision-form" class="btn btn--primary" id="c-queue-btn">Queue Decisions</button>
-    </div>
-  </div>
-</div>
-
-<div id="c-kbd-modal" class="kbd-modal" hidden role="dialog" aria-label="Phím tắt Review Cockpit">
-  <h4><span>Phím tắt bàn phím</span><button type="button" class="icon-btn" id="c-kbd-close">✕</button></h4>
-  <div class="kbd-row"><span>Chuyển tab 1–5</span><code>1..5</code></div>
-  <div class="kbd-row"><span>Tìm kiếm findings</span><code>/</code></div>
-  <div class="kbd-row"><span>Finding tiếp / trước</span><code>j / k</code></div>
-  <div class="kbd-row"><span>Đặt hành động (card đang chọn)</span><code>c · q · d · f</code></div>
-  <div class="kbd-row"><span>Chuyển Sáng / Tối</span><code>t</code></div>
-  <div class="kbd-row"><span>Đóng tìm kiếm / hộp thoại</span><code>Esc</code></div>
-</div>
-
 <script id="rk-data" type="application/json"><!-- REVIEW_KIT_DATA_SLOT --></script>
 <script>
-(function () {
-  var data = JSON.parse(document.getElementById("rk-data").textContent || "{}");
-  var brand = data.project_brand || { name: "PR Review Kit", short: "RK" };
-  var markEl = document.getElementById("c-brand-mark");
-  if (markEl && brand.short) markEl.textContent = String(brand.short).slice(0, 4).toUpperCase();
-  document.title = data.title || ((brand.name || "PR") + " Review Cockpit");
-  var summary = data.summary || {};
-  var verdict = data.verdict || {};
-  var findings = data.findings || [];
-  var tour = data.reading_tour || [];
-  var genFiles = data.generated_files || [];
-  var sevCounts = summary.severity_counts || {};
-  var storageKey = "review-kit-progress::" + (data.review_id || "default");
-  /* Where a finding or a file is from: its PR when the review has several, else its repository */
-  function origin(rec) { return (data.prs || []).length > 1 && rec.pr_id ? rec.pr_id : rec.repo; }
+(() => {
+  "use strict";
 
-  var state = {
-    sevFilter: "IMPORTANT_PLUS",
-    catFilter: "ALL",
-    specFilter: "ALL",
-    searchQuery: "",
-    activeFindingIdx: -1,
-    visibleFindingIds: [],
-    tab: "findings",
-    readStops: {},
-    decisions: {}
+  /* ---- Texts: every word that the page adds to the board */
+  const TEXT = {
+    "vi": {
+      "overview": "Tổng quan",
+      "decided": "{0}/{1} đã quyết",
+      "strip": "Mỗi vạch là một finding. Vạch tím là đã quyết.",
+      "send": "Gửi review",
+      "theme": "Sáng / tối (t)",
+      "search": "Tìm (phím /)",
+      "no_match": "Không có mục nào khớp.",
+      "list.finding": "Finding",
+      "exploit": "Cách bị khai thác",
+      "action": "Cách sửa",
+      "sure": "Độ tin cậy {0}%",
+      "proof": "Chi tiết kiểm chứng",
+      "proof.judge": "Kết luận",
+      "proof.tier": "Bằng chứng",
+      "proof.rule": "Rule",
+      "proof.source": "Nguồn",
+      "proof.standard": "Chuẩn",
+      "proof.id": "Mã",
+      "proof.noise": "Hay báo sai",
+      "noise": "{0}% trong {1} lần quyết trước",
+      "file.added": "File mới",
+      "file.removed": "File bị xoá",
+      "file.renamed": "Đổi tên",
+      "excerpt": "Trích đoạn, vì diff đã lưu không có dòng này",
+      "cut": "Còn {0} dòng diff không được lưu. Xem tiếp trên GitHub.",
+      "no_diff": "Không có diff nào được lưu cho mục này.",
+      "on_github": "Mở trên GitHub",
+      "act.comment": "Comment",
+      "act.question": "Hỏi author",
+      "act.none": "Bỏ qua",
+      "act.dismiss": "Báo sai",
+      "act.followup": "Tách ticket",
+      "act.fix": "Giao fix",
+      "label.comment": "Comment gửi lên GitHub",
+      "label.question": "Câu hỏi gửi lên GitHub",
+      "label.dismiss": "Lý do báo sai",
+      "label.followup": "Ghi chú cho ticket",
+      "label.fix": "Hướng dẫn sửa",
+      "optional": "Không bắt buộc",
+      "verdict.DO_NOT_MERGE": "Chặn merge",
+      "verdict.NEEDS_CHANGES": "Cần sửa",
+      "verdict.APPROVE_WITH_NOTES": "Merge được, có góp ý",
+      "verdict.LOOKS_GOOD": "Merge được",
+      "category.BIZ": "Nghiệp vụ",
+      "category.QUALITY": "Chất lượng",
+      "category.IMPACT": "Ảnh hưởng",
+      "category.SECURITY": "Bảo mật",
+      "category.CORRECTNESS": "Logic",
+      "category.TEST": "Test",
+      "verified.PROVEN": "đã chứng minh",
+      "verified.LIKELY": "có khả năng cao",
+      "verified.NEEDS_HUMAN_CHECK": "cần bạn kiểm tra",
+      "delta.NEW": "Mới ở vòng này",
+      "delta.STILL_OPEN": "Còn từ vòng trước",
+      "panel.title": "Gửi {0} quyết định",
+      "panel.agent": "Gửi cho agent",
+      "panel.download": "Tải decisions.json"
+    },
+    "en": {
+      "overview": "Overview",
+      "decided": "{0}/{1} decided",
+      "strip": "One bar per finding. Violet means decided.",
+      "send": "Send review",
+      "theme": "Light / dark (t)",
+      "search": "Search (press /)",
+      "no_match": "Nothing matches.",
+      "list.finding": "Findings",
+      "exploit": "How it can be exploited",
+      "action": "How to fix it",
+      "sure": "{0}% confident",
+      "proof": "How this was checked",
+      "proof.judge": "Judgement",
+      "proof.tier": "Evidence",
+      "proof.rule": "Rule",
+      "proof.source": "Source",
+      "proof.standard": "Standard",
+      "proof.id": "ID",
+      "proof.noise": "Often wrong",
+      "noise": "{0}% of {1} earlier decisions",
+      "file.added": "New file",
+      "file.removed": "Deleted file",
+      "file.renamed": "Renamed",
+      "excerpt": "An excerpt: the stored diff does not have this line",
+      "cut": "{0} more lines of this diff are not stored. Read on on GitHub.",
+      "no_diff": "No diff is stored for this.",
+      "on_github": "Open on GitHub",
+      "act.comment": "Comment",
+      "act.question": "Ask author",
+      "act.none": "Skip",
+      "act.dismiss": "False positive",
+      "act.followup": "New ticket",
+      "act.fix": "Have it fixed",
+      "label.comment": "Comment for GitHub",
+      "label.question": "Question for GitHub",
+      "label.dismiss": "Why it is a false positive",
+      "label.followup": "Note for the ticket",
+      "label.fix": "How to fix it",
+      "optional": "Optional",
+      "verdict.DO_NOT_MERGE": "Do not merge",
+      "verdict.NEEDS_CHANGES": "Needs changes",
+      "verdict.APPROVE_WITH_NOTES": "OK to merge, with notes",
+      "verdict.LOOKS_GOOD": "OK to merge",
+      "category.BIZ": "Business",
+      "category.QUALITY": "Quality",
+      "category.IMPACT": "Impact",
+      "category.SECURITY": "Security",
+      "category.CORRECTNESS": "Logic",
+      "category.TEST": "Tests",
+      "verified.PROVEN": "proven",
+      "verified.LIKELY": "likely",
+      "verified.NEEDS_HUMAN_CHECK": "please check",
+      "delta.NEW": "New in this round",
+      "delta.STILL_OPEN": "Open since the last round",
+      "panel.title": "Send {0} decision(s)",
+      "panel.agent": "Send to the agent",
+      "panel.download": "Download decisions.json"
+    }
   };
-  try {
-    state.readStops = JSON.parse(localStorage.getItem(storageKey) || "{}");
-  } catch (e) { state.readStops = {}; }
 
-  /* Theme toggle (Warm Paper Light default <-> Slate Dark Mode persisted in localStorage) */
-  function applyTheme(mode) {
-    var dark = mode === "dark";
-    if (dark) document.documentElement.setAttribute("data-theme", "dark");
-    else document.documentElement.removeAttribute("data-theme");
-    var tb = document.getElementById("c-theme-btn");
-    if (tb) tb.textContent = dark ? "☀ Light" : "🌙 Dark";
-    try { localStorage.setItem("review-kit-theme", dark ? "dark" : "light"); } catch (e) {}
-  }
-  try {
-    if (localStorage.getItem("review-kit-theme") === "dark") applyTheme("dark");
-  } catch (e) {}
-  var themeBtn = document.getElementById("c-theme-btn");
-  if (themeBtn) {
-    themeBtn.addEventListener("click", function () {
-      applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
-    });
-  }
-  var helpBtn = document.getElementById("c-help-btn");
-  var kbdModal = document.getElementById("c-kbd-modal");
-  var kbdClose = document.getElementById("c-kbd-close");
-  if (helpBtn && kbdModal) {
-    helpBtn.addEventListener("click", function () { kbdModal.hidden = !kbdModal.hidden; });
-  }
-  if (kbdClose && kbdModal) {
-    kbdClose.addEventListener("click", function () { kbdModal.hidden = true; });
-  }
-
-  function saveReadStops() {
-    try { localStorage.setItem(storageKey, JSON.stringify(state.readStops)); } catch (e) {}
-  }
-
-  function el(tag, cls, txt) {
-    var n = document.createElement(tag);
-    if (cls) n.className = cls;
-    if (txt !== undefined && txt !== null) n.textContent = String(txt);
-    return n;
-  }
-
-  /* Safe URL & Image Data-URI guards (blocks javascript:/data: XSS from untrusted PR/Confluence inputs) */
-  function safeHttpUrl(raw) {
-    var s = String(raw || "").trim();
-    return /^https?:\/\/[^\s]+$/i.test(s) ? s : "";
-  }
-  function safeImageDataUri(raw) {
-    var s = String(raw || "").trim();
-    return /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : "";
-  }
-
-  /* Safe inline `code` renderer (zero innerHTML, zero raw backticks) */
-  function appendFormattedText(parent, text) {
-    var parts = String(text || "").split("`");
-    parts.forEach(function (part, idx) {
-      if (!part) return;
-      if (idx % 2 === 1) parent.appendChild(el("code", "ic", part));
-      else parent.appendChild(document.createTextNode(part));
-    });
-  }
-
-  var pierrePatchDiffPromise = null;
-  function loadPierreDiffs() {
-    /* Optional network enhancement. The board is fully usable offline: the built-in gutter-numbered
-       diff above is the default, and the esm.sh syntax-highlighted renderer only replaces it when it
-       loads. Open the file with `#offline` in the URL (or block esm.sh) to stay 100% local. */
-    if (!pierrePatchDiffPromise) {
-      if (/(^|[#&])offline\b/.test(String(window.location.hash || ""))) {
-        pierrePatchDiffPromise = Promise.resolve(null);
-      } else {
-        pierrePatchDiffPromise = import("https://esm.sh/@pierre/diffs@1.2.10?bundle")
-          .then(function (mod) { return mod.PatchDiff || null; })
-          .catch(function () { return null; });
-      }
-    }
-    return pierrePatchDiffPromise;
-  }
-
-  function renderDiffBlock(container, patchText, filename, targetLine) {
-    var box = el("div", "diff-surface");
-    if (!patchText) {
-      var emptyRow = el("div", "diff-row");
-      emptyRow.appendChild(el("span", "diff-ln", ""));
-      emptyRow.appendChild(el("span", "diff-ln", ""));
-      emptyRow.appendChild(el("span", "diff-code", "(No patch preview available)"));
-      box.appendChild(emptyRow);
-      container.appendChild(box);
-      return;
-    }
-    var oldNo = 0, newNo = 0;
-    var inHunk = false;  // from the first hunk on, `---` and `+++` are changed lines and not the names of the files
-    var hunkRe = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@/;
-    patchText.split("\n").forEach(function (ln) {
-      var row = el("div", "diff-row");
-      var m = hunkRe.exec(ln);
-      if (m) {
-        inHunk = true;
-        oldNo = parseInt(m[1], 10);
-        newNo = parseInt(m[2], 10);
-        row.className += " diff-row--hunk";
-        row.appendChild(el("span", "diff-ln", "…"));
-        row.appendChild(el("span", "diff-ln", "…"));
-        row.appendChild(el("span", "diff-code", ln));
-      } else if (ln.indexOf("+") === 0 && (inHunk || ln.indexOf("+++") !== 0)) {
-        row.className += " diff-row--add";
-        if (targetLine && newNo === targetLine) row.className += " diff-row--hit";
-        row.appendChild(el("span", "diff-ln", ""));
-        row.appendChild(el("span", "diff-ln", newNo || ""));
-        row.appendChild(el("span", "diff-code", ln));
-        if (newNo) newNo++;
-      } else if (ln.indexOf("-") === 0 && (inHunk || ln.indexOf("---") !== 0)) {
-        row.className += " diff-row--del";
-        row.appendChild(el("span", "diff-ln", oldNo || ""));
-        row.appendChild(el("span", "diff-ln", ""));
-        row.appendChild(el("span", "diff-code", ln));
-        if (oldNo) oldNo++;
-      } else {
-        row.appendChild(el("span", "diff-ln", oldNo || ""));
-        row.appendChild(el("span", "diff-ln", newNo || ""));
-        row.appendChild(el("span", "diff-code", ln));
-        if (oldNo) oldNo++;
-        if (newNo) newNo++;
-      }
-      box.appendChild(row);
-    });
-    container.appendChild(box);
-
-    if (patchText.indexOf("@@") >= 0) {
-      var fname = filename || "change.diff";
-      var fullPatch = patchText.indexOf("--- ") === 0
-        ? patchText
-        : "--- a/" + fname + "\n+++ b/" + fname + "\n" + patchText + "\n";
-      loadPierreDiffs().then(function (PatchDiff) {
-        if (!PatchDiff) return;
-        try {
-          var host = el("div");
-          new PatchDiff({
-            theme: { light: "github-light", dark: "github-dark" },
-            themeType: "dark",
-            diffStyle: "unified",
-            overflow: "wrap"
-          }).render({ containerWrapper: host, patch: fullPatch });
-          if (host.childNodes.length) {
-            box.innerHTML = "";
-            box.appendChild(host);
-          }
-        } catch (err) { /* keep gutter-numbered fallback diff lines */ }
-      });
-    }
-  }
-
-  /* Keep sticky rail & scroll-margin synced to real topbar height (1 PR or N PRs) */
-  function syncTopbarHeight() {
-    var tb = document.querySelector(".topbar");
-    if (tb) document.documentElement.style.setProperty("--topbar-h", tb.offsetHeight + "px");
-  }
-  syncTopbarHeight();
-  window.addEventListener("resize", syncTopbarHeight);
-
-  /* Header */
-  document.getElementById("c-title").textContent = data.title || ((brand.name || "PR") + " Review Cockpit");
-  var prBar = document.getElementById("c-prs-bar");
-  (data.prs || []).forEach(function (p) {
-    var span = el("span");
-    var pUrl = safeHttpUrl(p.url);
-    if (pUrl) {
-      var a = el("a", "", p.id + " (@" + (p.author || "?") + ")");
-      a.href = pUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
-      span.appendChild(a);
-    } else {
-      span.textContent = p.id;
-    }
-    if (p.base && p.head) {
-      span.appendChild(document.createTextNode(" · " + p.base + " ← " + p.head));
-    }
-    prBar.appendChild(span);
-  });
-
-  var prodLoc = summary.prod_loc !== undefined ? summary.prod_loc : (summary.real_loc || 0);
-  var testLoc = summary.test_loc || 0;
-  var genLoc = summary.generated_loc || 0;
-  document.getElementById("c-noise-badge").textContent =
-    prodLoc.toLocaleString() + " prod LOC · " + testLoc.toLocaleString() + " test · " + genLoc.toLocaleString() + " gen";
-
-  var vb = document.getElementById("c-verdict-badge");
-  vb.className = "badge badge--" + (verdict.status || "LOOKS_GOOD");
-  vb.textContent = (verdict.status || "LOOKS_GOOD").replace(/_/g, " ");
-
-  var perspective = data.review_perspective || (data.ticket_brief && data.ticket_brief.perspective) || "self";
-  var pb = document.getElementById("c-perspective-badge");
-  if (perspective === "peer") {
-    pb.hidden = false;
-    pb.className = "badge badge--peer";
-    var authorTxt = (data.ticket_brief && data.ticket_brief.pr_author) || ((data.prs && data.prs[0] && data.prs[0].author) || "teammate");
-    pb.textContent = "PEER PR · @" + authorTxt;
-  } else if (data.review_perspective) {
-    pb.hidden = false;
-    pb.className = "badge badge--muted";
-    pb.textContent = "OWN PR";
-  }
-
-  if (data.review_tier) {
-    var tbBadge = document.getElementById("c-tier-badge");
-    tbBadge.hidden = false;
-    tbBadge.textContent = "TIER: " + String(data.review_tier).toUpperCase();
-  }
-  var suppressed = data.suppressed_findings || [];
-  if (suppressed.length > 0) {
-    var jb = document.getElementById("c-judge-badge");
-    jb.hidden = false;
-    jb.textContent = "JUDGE: " + suppressed.length + " lọc nhiễu";
-  }
-
-  syncTopbarHeight();
-  document.getElementById("c-mode-tag").textContent = data.mode || "full-review";
-  document.getElementById("c-headline").textContent = verdict.headline || "";
-
-  /* Compact Collapsible Ticket Onboarding Brief Banner (Biz + Tech in 1 glance) */
-  (function renderBriefBanner() {
-    var tb = data.ticket_brief;
-    var host = document.getElementById("c-brief-banner-host");
-    if (!tb || !host) return;
-    host.hidden = false;
-    var bz = tb.biz_summary || {};
-    var ts = tb.tech_summary || {};
-    var aid = ts.author_intent_vs_diff || {};
-    var lineage = tb.context_lineage || [];
-
-    var det = document.createElement("details");
-    det.className = "brief-banner";
-    det.open = true;
-
-    var sm = document.createElement("summary");
-    var leftH = el("div");
-    leftH.style.display = "flex"; leftH.style.flexWrap = "wrap"; leftH.style.alignItems = "center"; leftH.style.gap = "7px";
-    leftH.appendChild(el("span", "badge " + (perspective === "peer" ? "badge--peer" : "badge--muted"),
-      perspective === "peer" ? "ONBOARDING BRIEF · PEER PR" : "TICKET BRIEF"));
-    if (tb.ticket_key) {
-      var tUrl = safeHttpUrl(tb.ticket_url);
-      if (tUrl) {
-        var ta = el("a", "src-pill", tb.ticket_key + " ↗");
-        ta.href = tUrl; ta.target = "_blank"; ta.rel = "noopener noreferrer";
-        ta.addEventListener("click", function (e) { e.stopPropagation(); });
-        leftH.appendChild(ta);
-      } else {
-        leftH.appendChild(el("span", "badge badge--muted", tb.ticket_key));
-      }
-    }
-    (tb.screens || []).slice(0, 3).forEach(function (sc) {
-      leftH.appendChild(el("span", "badge badge--cat-BIZ", sc));
-    });
-    var titleEl = el("strong");
-    titleEl.style.fontSize = "0.86rem"; titleEl.style.color = "#241c14";
-    appendFormattedText(titleEl, tb.one_liner || tb.ticket_title || "");
-    leftH.appendChild(titleEl);
-    sm.appendChild(leftH);
-
-    var rightH = el("div");
-    rightH.style.display = "flex"; rightH.style.alignItems = "center"; rightH.style.gap = "6px";
-    if (aid.status) {
-      rightH.appendChild(el("span", "badge badge--intent-" + aid.status, String(aid.status).replace(/_/g, " ")));
-    }
-    var srcCnt = lineage.length;
-    if (srcCnt > 0) {
-      rightH.appendChild(el("span", "badge badge--muted", srcCnt + " nguồn doc"));
-    }
-    var btnFull = el("button", "jump-btn", "Chi tiết Brief & Câu hỏi Author →");
-    btnFull.type = "button";
-    btnFull.addEventListener("click", function (e) {
-      e.preventDefault(); e.stopPropagation();
-      switchTab("brief");
-      var panel = document.getElementById("panel-brief");
-      if (panel) panel.scrollIntoView({ behavior: "smooth", block: "start" });
-    });
-    rightH.appendChild(btnFull);
-    sm.appendChild(rightH);
-    det.appendChild(sm);
-
-    var body = el("div", "brief-banner__body");
-    var grid = el("div", "brief-grid");
-
-    // Left box: Business Brief
-    var bBox = el("div", "brief-box");
-    var bHead = el("div", "brief-box__head");
-    bHead.appendChild(el("span", "", "Tóm tắt Nghiệp vụ (Business Brief)"));
-    if (bz.user_actor) {
-      var actSpan = el("span");
-      appendFormattedText(actSpan, "Actor: " + bz.user_actor);
-      bHead.appendChild(actSpan);
-    }
-    bBox.appendChild(bHead);
-    var bGoal = el("div", "brief-oneliner");
-    appendFormattedText(bGoal, bz.problem_and_goal || tb.one_liner || "");
-    bBox.appendChild(bGoal);
-    var flowUl = el("ul", "brief-list");
-    (bz.user_flow || []).slice(0, 3).forEach(function (step) {
-      var li = el("li"); appendFormattedText(li, step); flowUl.appendChild(li);
-    });
-    (bz.key_business_rules || []).slice(0, 2).forEach(function (r) {
-      var li = el("li");
-      var txt = typeof r === "string" ? r : (r.rule || "");
-      var ref = typeof r === "object" && r.source_ref ? " (`" + r.source_ref + "`)" : "";
-      appendFormattedText(li, "Rule: " + txt + ref);
-      flowUl.appendChild(li);
-    });
-    if (flowUl.childNodes.length) bBox.appendChild(flowUl);
-
-    var srcStrip = el("div", "src-pills");
-    lineage.slice(0, 5).forEach(function (it) {
-      var lbl = "[" + String(it.source_type || "doc").toUpperCase() + "] " + String(it.title || "").slice(0, 36);
-      var itUrl = safeHttpUrl(it.ref);
-      if (itUrl) {
-        var a = el("a", "src-pill", lbl + " ↗");
-        a.href = itUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
-        srcStrip.appendChild(a);
-      } else {
-        srcStrip.appendChild(el("span", "src-pill", lbl));
-      }
-    });
-    if (srcStrip.childNodes.length) bBox.appendChild(srcStrip);
-    grid.appendChild(bBox);
-
-    // Right box: Technical Brief
-    var tBox = el("div", "brief-box");
-    var tHead = el("div", "brief-box__head");
-    tHead.appendChild(el("span", "", "Tóm tắt Kỹ thuật (Technical Brief)"));
-    if ((tb.reviewer_questions || []).length) {
-      tHead.appendChild(el("span", "", tb.reviewer_questions.length + " câu hỏi cho Author"));
-    }
-    tBox.appendChild(tHead);
-    var tChg = el("div");
-    tChg.style.fontSize = "0.82rem"; tChg.style.color = "#241c14"; tChg.style.fontWeight = "600";
-    appendFormattedText(tChg, ts.what_changed || "");
-    tBox.appendChild(tChg);
-
-    if ((ts.data_flow || []).length) {
-      var fc = el("div", "flow-chain");
-      ts.data_flow.slice(0, 6).forEach(function (d, idx) {
-        if (idx > 0) fc.appendChild(el("span", "flow-arrow", "→"));
-        var st = el("span", "flow-step", d.step || "");
-        st.title = d.detail || "";
-        fc.appendChild(st);
-      });
-      tBox.appendChild(fc);
-    }
-
-    var tUl = el("ul", "brief-list");
-    (ts.key_surfaces || []).slice(0, 3).forEach(function (ks) {
-      var li = el("li");
-      appendFormattedText(li, (ks.kind ? ks.kind + ": " : "") + (ks.detail || ""));
-      tUl.appendChild(li);
-    });
-    if (aid.diff_actual) {
-      var liA = el("li");
-      appendFormattedText(liA, "Intent vs Diff: " + aid.diff_actual);
-      tUl.appendChild(liA);
-    }
-    if (tUl.childNodes.length) tBox.appendChild(tUl);
-    grid.appendChild(tBox);
-
-    body.appendChild(grid);
-    det.appendChild(body);
-    host.appendChild(det);
-  })();
-
-  /* Dual Scorecard: Code Quality vs Business Accuracy */
-  (function renderDualScorecard() {
-    var sc = data.scorecards;
-    var host = document.getElementById("c-dual-scorecard");
-    if (!sc || (!sc.code_quality && !sc.business_accuracy)) return;
-    host.hidden = false;
-
-    if (sc.code_quality) {
-      var cq = sc.code_quality;
-      var card1 = el("div", "sc-card");
-      var top1 = el("div", "sc-card__top");
-      top1.appendChild(el("span", "sc-card__label", "Code Quality"));
-      var g1 = String(cq.grade || "N/A");
-      var gCls1 = g1 === "N/A" ? "NA" : g1;
-      top1.appendChild(el("span", "sc-grade sc-grade--" + gCls1, g1 + (cq.score !== undefined && cq.score !== null ? " · " + cq.score : "")));
-      card1.appendChild(top1);
-      var sub1 = el("div", "sc-card__sub");
-      appendFormattedText(sub1, cq.summary || "");
-      card1.appendChild(sub1);
-      if (cq.dimensions && cq.dimensions.length) {
-        var dims = el("div", "sc-dims");
-        cq.dimensions.forEach(function (d) {
-          dims.appendChild(el("span", "sc-dim sc-dim--" + (d.status || "PASS"), d.name + ": " + d.score));
-        });
-        if (sc.merge_hygiene && sc.merge_hygiene.count > 0) {
-          var mhCls = sc.merge_hygiene.status === "BLOCKED" ? "FAIL" : "WARN";
-          dims.appendChild(el("span", "sc-dim sc-dim--" + mhCls, "Merge Hygiene: " + sc.merge_hygiene.status + " (" + sc.merge_hygiene.count + ")"));
-        }
-        card1.appendChild(dims);
-      }
-      host.appendChild(card1);
-    }
-
-    if (sc.business_accuracy) {
-      var bz = sc.business_accuracy;
-      var card2 = el("div", "sc-card");
-      var top2 = el("div", "sc-card__top");
-      top2.appendChild(el("span", "sc-card__label", "Business Accuracy (Spec)"));
-      var g2 = String(bz.grade || "N/A");
-      var gCls2 = g2 === "N/A" ? "NA" : g2;
-      var gTxt2 = g2 === "N/A"
-        ? (bz.status === "PENDING_AUDIT" ? "PENDING AUDIT" : "NO SPEC")
-        : (g2 + (bz.score !== undefined && bz.score !== null ? " · " + bz.score : ""));
-      top2.appendChild(el("span", "sc-grade sc-grade--" + gCls2, gTxt2));
-      card2.appendChild(top2);
-      var sub2 = el("div", "sc-card__sub");
-      appendFormattedText(sub2, bz.summary || "");
-      card2.appendChild(sub2);
-      if (bz.status !== "NO_SPEC" && bz.status !== "PENDING_AUDIT") {
-        var bdims = el("div", "sc-dims");
-        bdims.appendChild(el("span", "sc-dim sc-dim--PASS", "Khớp: " + (bz.matched_reqs || 0) + "/" + (bz.total_reqs || 0)));
-        if (bz.drift_reqs) bdims.appendChild(el("span", "sc-dim sc-dim--FAIL", "Lệch: " + bz.drift_reqs));
-        if (bz.missing_reqs) bdims.appendChild(el("span", "sc-dim sc-dim--FAIL", "Thiếu: " + bz.missing_reqs));
-        if (bz.scope_creep_count) bdims.appendChild(el("span", "sc-dim sc-dim--WARN", "Ngoài spec: " + bz.scope_creep_count));
-        card2.appendChild(bdims);
-      }
-      host.appendChild(card2);
-    }
-  })();
-
-  (function renderSecurityPostureStrip() {
-    var sp = data.security_posture;
-    var strip = document.getElementById("c-sec-strip");
-    if (!sp || !strip) return;
-    var hasSecSignal = (sp.total_security_findings || 0) > 0 || (sp.triggers && sp.triggers.length > 0) || (sp.sarif_out_of_diff_filtered || 0) > 0;
-    if (!hasSecSignal) return;
-    strip.hidden = false;
-
-    strip.appendChild(el("span", "sec-strip__lbl", "🛡 Security Layers"));
-    var surfCls = (sp.surface_score || 0) >= 60 ? "FAIL" : ((sp.surface_score || 0) >= 25 ? "WARN" : "PASS");
-    strip.appendChild(el("span", "sc-dim sc-dim--" + surfCls, "Surface " + (sp.surface_score || 0) + "/100"));
-
-    (sp.scanners || []).forEach(function (s) {
-      if (!s || !s.scanner) return;
-      var st = String(s.status || "");
-      if (st.indexOf("ran") === 0) {
-        var extra = (s.findings || 0) > 0 ? " (" + s.findings + ")" : " ✓";
-        strip.appendChild(el("span", "badge badge--scanner", s.scanner + extra));
-      }
-    });
-    if (sp.ai_sec_lens_ran) {
-      strip.appendChild(el("span", "badge badge--scanner", "rk-sec AI ✓"));
-    }
-    if (sp.exploit_judge_ran) {
-      strip.appendChild(el("span", "badge badge--tier-high", "Exploit Judge ✓"));
-    }
-    if ((sp.sarif_out_of_diff_filtered || 0) > 0) {
-      strip.appendChild(el("span", "badge badge--muted", "SARIF diff-filtered -" + sp.sarif_out_of_diff_filtered));
-    }
-    var cwes = sp.cwe_counts || {};
-    Object.keys(cwes).slice(0, 5).forEach(function (ck) {
-      strip.appendChild(el("span", "badge badge--cwe", ck + " ×" + cwes[ck]));
-    });
-  })();
-
-  var mc = document.getElementById("c-must-check");
-  (verdict.human_must_check || []).forEach(function (item) {
-    var li = el("li");
-    appendFormattedText(li, item);
-    mc.appendChild(li);
-  });
-
-  /* 4-Axis Impact Vector (Risk Intensity, distinct from defect Severity) */
-  var riskColor = {
-    HIGH_RISK: "#b8421b", ELEVATED: "#c97218", MODERATE: "#3c7ea6", LOW: "#2f6b4f",
-    BLOCKER: "#b8421b", CRITICAL: "#b8421b", HIGH: "#c97218", MEDIUM: "#3c7ea6"
-  };
-  var riskLabel = {
-    HIGH_RISK: "HIGH RISK", ELEVATED: "ELEVATED", MODERATE: "MODERATE", LOW: "LOW"
-  };
-  var vecWrap = document.getElementById("c-impact-vec");
-  (data.impact_vector || []).forEach(function (v) {
-    var lvl = v.level || "LOW";
-    var clsLvl = riskLabel[lvl] ? lvl : (lvl === "BLOCKER" || lvl === "CRITICAL" ? "HIGH_RISK" : (lvl === "HIGH" ? "ELEVATED" : "MODERATE"));
-    var box = el("div", "vec-item");
-    var top = el("div", "vec-item__top");
-    top.appendChild(el("span", "", v.label));
-    top.appendChild(el("span", "badge badge--risk-" + clsLvl, (riskLabel[clsLvl] || lvl) + " " + v.score));
-    box.appendChild(top);
-    var bar = el("div", "vec-bar");
-    var fill = el("div", "vec-bar__fill");
-    fill.style.width = Math.max(6, Math.min(100, v.score || 0)) + "%";
-    fill.style.background = riskColor[clsLvl] || "#3c7ea6";
-    bar.appendChild(fill);
-    box.appendChild(bar);
-    box.appendChild(el("div", "vec-item__sub", v.detail || ""));
-    vecWrap.appendChild(box);
-  });
-
-  /* Inline SVG Architecture Heatmap with wide boxes + clipPath (zero text overflow) */
-  function renderFlowSvg() {
-    var host = document.getElementById("c-flow-svg");
-    var nodes = data.architecture_flow || [];
-    var ns = "http://www.w3.org/2000/svg";
-    var nw = 114, nh = 68, gap = 12, startX = 8, y = 14;
-    var w = startX * 2 + nodes.length * nw + Math.max(0, nodes.length - 1) * gap;
-    var h = nh + 28;
-    var svg = document.createElementNS(ns, "svg");
-    svg.setAttribute("viewBox", "0 0 " + w + " " + h);
-    svg.setAttribute("role", "img");
-    svg.setAttribute("aria-label", "Architecture Impact Heatmap");
-
-    var defs = document.createElementNS(ns, "defs");
-    var colMap = {
-      BLOCKER: "#8b1122", CRITICAL: "#c0392b", HIGH: "#d35400",
-      MEDIUM: "#b5791c", LOW: "#2f6688", CLEAN: "#2f6b4f"
-    };
-
-    nodes.forEach(function (nd, i) {
-      var x = startX + i * (nw + gap);
-      var cp = document.createElementNS(ns, "clipPath");
-      cp.setAttribute("id", "aclip-" + nd.id);
-      var cr = document.createElementNS(ns, "rect");
-      cr.setAttribute("x", x + 6); cr.setAttribute("y", y + 4);
-      cr.setAttribute("width", nw - 12); cr.setAttribute("height", nh - 8);
-      cp.appendChild(cr);
-      defs.appendChild(cp);
-    });
-    svg.appendChild(defs);
-
-    nodes.forEach(function (nd, i) {
-      var x = startX + i * (nw + gap);
-      if (i > 0) {
-        var line = document.createElementNS(ns, "line");
-        line.setAttribute("x1", x - gap + 1); line.setAttribute("y1", y + nh / 2);
-        line.setAttribute("x2", x - 2); line.setAttribute("y2", y + nh / 2);
-        line.setAttribute("stroke", "#9c8a6c"); line.setAttribute("stroke-width", "2");
-        svg.appendChild(line);
-      }
-      var g = document.createElementNS(ns, "g");
-      g.setAttribute("id", "arch-" + nd.id);
-      var stroke = nd.touched ? (colMap[nd.severity] || "#2f6b4f") : "#ddc89c";
-      var fill = nd.touched ? "#fffdf7" : "#f0e3c4";
-
-      var rect = document.createElementNS(ns, "rect");
-      rect.setAttribute("x", x); rect.setAttribute("y", y);
-      rect.setAttribute("width", nw); rect.setAttribute("height", nh);
-      rect.setAttribute("rx", "9"); rect.setAttribute("fill", fill);
-      rect.setAttribute("stroke", stroke);
-      rect.setAttribute("stroke-width", nd.touched ? "2.4" : "1.2");
-      g.appendChild(rect);
-
-      var dot = document.createElementNS(ns, "circle");
-      dot.setAttribute("cx", x + nw - 12); dot.setAttribute("cy", y + 13);
-      dot.setAttribute("r", "4.5");
-      dot.setAttribute("fill", nd.touched ? stroke : "#c7b89a");
-      g.appendChild(dot);
-
-      var tg = document.createElementNS(ns, "g");
-      tg.setAttribute("clip-path", "url(#aclip-" + nd.id + ")");
-
-      var t1 = document.createElementNS(ns, "text");
-      t1.setAttribute("x", x + 9); t1.setAttribute("y", y + 32);
-      t1.setAttribute("font-size", "12"); t1.setAttribute("font-weight", "800");
-      t1.setAttribute("fill", nd.touched ? "#241c14" : "#6f5e46");
-      t1.textContent = nd.label;
-      tg.appendChild(t1);
-
-      var t2 = document.createElementNS(ns, "text");
-      t2.setAttribute("x", x + 9); t2.setAttribute("y", y + 51);
-      t2.setAttribute("font-size", "10"); t2.setAttribute("font-family", "monospace");
-      t2.setAttribute("font-weight", "700");
-      t2.setAttribute("fill", nd.touched ? stroke : "#9c8a6c");
-      t2.textContent = nd.touched ? (nd.severity === "CLEAN" ? "TOUCHED" : nd.severity) : "untouched";
-      tg.appendChild(t2);
-
-      g.appendChild(tg);
-      var tt = document.createElementNS(ns, "title");
-      tt.textContent = nd.label + ": " + (nd.sub || "") + " (" + nd.severity + ")";
-      g.appendChild(tt);
-      svg.appendChild(g);
-    });
-    host.appendChild(svg);
-  }
-  renderFlowSvg();
-
-  /* Severity summary pills — zero counts softly muted so non-zero pops immediately */
-  var ss = document.getElementById("c-sev-summary");
-  ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"].forEach(function (s) {
-    var cnt = sevCounts[s] || 0;
-    ss.appendChild(el("span", "badge " + (cnt > 0 ? ("badge--" + s) : "badge--zero"), s + ": " + cnt));
-  });
-
-  /* Diff Composition Stacked Bar + Layer Breakdown (eliminates hero whitespace!) */
-  var comp = document.getElementById("c-comp-box");
-  var totalLoc = Math.max(1, prodLoc + testLoc + genLoc);
-  var pPct = Math.round((prodLoc / totalLoc) * 100);
-  var tPct = Math.round((testLoc / totalLoc) * 100);
-  var gPct = Math.max(0, 100 - pPct - tPct);
-
-  comp.appendChild(el("div", "mono", "Phân bổ " + (prodLoc + testLoc + genLoc).toLocaleString() + " LOC thay đổi (" + (summary.logic_files || 0) + " logic + " + (summary.generated_files || 0) + " generated)"));
-  var cbar = el("div", "comp-bar");
-  var cb1 = el("div", "comp-bar__prod"); cb1.style.width = pPct + "%";
-  var cb2 = el("div", "comp-bar__test"); cb2.style.width = tPct + "%";
-  var cb3 = el("div", "comp-bar__gen");  cb3.style.width = gPct + "%";
-  cbar.appendChild(cb1); cbar.appendChild(cb2); cbar.appendChild(cb3);
-  comp.appendChild(cbar);
-
-  var leg = el("div", "comp-legend");
-  leg.appendChild(el("span", "", "■ Prod: " + prodLoc.toLocaleString() + " (" + pPct + "%)"));
-  var l2 = el("span", "", "■ Tests/Docs: " + testLoc.toLocaleString() + " (" + tPct + "%)"); l2.style.color = "#2f6688";
-  var l3 = el("span", "", "■ Gen stripped: " + genLoc.toLocaleString() + " (" + gPct + "%)"); l3.style.color = "#6f5e46";
-  leg.appendChild(l2); leg.appendChild(l3);
-  comp.appendChild(leg);
-
-  var lchips = el("div", "layer-chips");
-  var lfc = summary.layer_file_counts || {};
-  var lloc = summary.layer_loc || {};
-  ["L0", "L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"].forEach(function (lid) {
-    if (!lfc[lid]) return;
-    lchips.appendChild(el("span", "layer-chip", lid + ": " + lfc[lid] + "f · " + (lloc[lid] || 0) + " LOC"));
-  });
-  comp.appendChild(lchips);
-
-  /* Left Rail Guided Reading Tour */
-  document.getElementById("c-est-mins").textContent = "~" + (summary.est_review_minutes || 0) + " min";
-  document.getElementById("c-tab-tcount").textContent = tour.length;
-  document.getElementById("c-tab-fcount").textContent = findings.length;
-  document.getElementById("c-tab-scount").textContent = (data.spec_coverage || []).length;
-  var briefLineageCount = (data.ticket_brief && data.ticket_brief.context_lineage) ? data.ticket_brief.context_lineage.length : 0;
-  var bCntEl = document.getElementById("c-tab-bcount");
-  if (bCntEl) bCntEl.textContent = briefLineageCount;
-
-  function updateProgress() {
-    var done = tour.filter(function (s) { return !!state.readStops[s.id]; }).length;
-    var pct = tour.length ? Math.round((done / tour.length) * 100) : 100;
-    document.getElementById("c-prog-bar").style.width = pct + "%";
-    document.getElementById("c-progress-pill").textContent = done + " / " + tour.length + " stops (" + pct + "%)";
-  }
-
-  function renderRail() {
-    var host = document.getElementById("c-rail-stops");
-    host.innerHTML = "";
-    if (!tour.length) {
-      host.appendChild(el("div", "card__body mono", "Không có file logic nào để đọc."));
-      updateProgress();
-      return;
-    }
-    tour.forEach(function (stop) {
-      var row = el("div", "stop-item" + (state.readStops[stop.id] ? " is-done" : ""));
-      var cb = document.createElement("input");
-      cb.type = "checkbox";
-      cb.checked = !!state.readStops[stop.id];
-      cb.setAttribute("aria-label", "Đánh dấu đã đọc " + stop.title);
-      cb.addEventListener("click", function (e) { e.stopPropagation(); });
-      cb.addEventListener("change", function () {
-        state.readStops[stop.id] = cb.checked;
-        saveReadStops();
-        row.classList.toggle("is-done", cb.checked);
-        updateProgress();
-      });
-      row.appendChild(cb);
-
-      var body = el("div");
-      body.appendChild(el("div", "stop-item__title", stop.stop_no + ". [" + stop.layer_id + "] " + stop.title));
-      body.appendChild(el("div", "stop-item__meta", "~" + stop.est_minutes + "m · +" + stop.additions + "/-" + stop.deletions + " · " + (stop.files || []).length + "f"));
-      if (stop.highest_severity && stop.highest_severity !== "CLEAN") {
-        var b = el("span", "badge badge--" + stop.highest_severity, stop.highest_severity);
-        b.style.marginTop = "3px";
-        body.appendChild(b);
-      }
-      row.appendChild(body);
-      row.addEventListener("click", function () {
-        switchTab("tour");
-        var target = document.getElementById("tour-" + stop.id);
-        if (target) target.scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-      host.appendChild(row);
-    });
-    updateProgress();
-  }
-  renderRail();
-
-  /* Generated L8 card */
-  document.getElementById("c-gen-badge").textContent = genFiles.length + " file";
-  var gb = document.getElementById("c-gen-body");
-  if (!genFiles.length) {
-    gb.appendChild(el("div", "mono", "Không có file generated nào trong diff."));
-  } else {
-    var suspects = genFiles.filter(function (g) { return g.suspect_hand_edit; });
-    gb.appendChild(el("div", "mono", suspects.length
-      ? "CẢNH BÁO: " + suspects.length + " file tự sinh có dấu hiệu sửa tay!"
-      : "Đã kiểm chứng sạch — 0 dấu hiệu sửa tay (" + genLoc.toLocaleString() + " LOC)."));
-    var det = document.createElement("details");
-    det.style.marginTop = "6px";
-    var sum = el("summary", "mono", "Xem " + genFiles.length + " file tự sinh");
-    sum.style.cursor = "pointer";
-    det.appendChild(sum);
-    var ul = el("ul", "mono");
-    ul.style.paddingLeft = "16px";
-    genFiles.slice(0, 40).forEach(function (g) {
-      ul.appendChild(el("li", "", g.filename + " (+" + g.additions + "/-" + g.deletions + ")" + (g.suspect_hand_edit ? " [SUSPECT]" : "")));
-    });
-    det.appendChild(ul);
-    gb.appendChild(det);
-  }
-
-  /* Tabs + keyboard shortcuts 1-5 */
-  var tabOrder = ["findings", "brief", "tour", "impact", "spec"];
-  function switchTab(tab) {
-    state.tab = tab;
-    Array.prototype.forEach.call(document.querySelectorAll(".tab-btn"), function (b) {
-      b.classList.toggle("is-active", b.dataset.tab === tab);
-    });
-    tabOrder.forEach(function (t) {
-      var pnl = document.getElementById("panel-" + t);
-      if (pnl) pnl.hidden = (t !== tab);
-    });
-  }
-  Array.prototype.forEach.call(document.querySelectorAll(".tab-btn"), function (b) {
-    b.addEventListener("click", function () { switchTab(b.dataset.tab); });
-  });
-  function focusFindingAt(idx) {
-    if (!state.visibleFindingIds.length) return;
-    if (idx < 0) idx = state.visibleFindingIds.length - 1;
-    if (idx >= state.visibleFindingIds.length) idx = 0;
-    state.activeFindingIdx = idx;
-    Array.prototype.forEach.call(document.querySelectorAll(".finding.is-focused"), function (n) {
-      n.classList.remove("is-focused");
-    });
-    var fid = state.visibleFindingIds[idx];
-    var card = document.getElementById("finding-" + fid);
-    if (card) {
-      card.classList.add("is-focused");
-      card.scrollIntoView({ behavior: "smooth", block: "center" });
-    }
-  }
-
-  function setActiveFindingDisposition(disp) {
-    if (state.tab !== "findings" || state.activeFindingIdx < 0 || state.activeFindingIdx >= state.visibleFindingIds.length) return;
-    var fid = state.visibleFindingIds[state.activeFindingIdx];
-    if (!state.decisions[fid]) return;
-    state.decisions[fid].disposition = disp;
-    var sel = document.querySelector('select[name="disp_' + fid + '"]');
-    var ta = document.querySelector('textarea[name="note_' + fid + '"]');
-    if (sel) sel.value = disp;
-    if (ta) ta.hidden = (disp === "none");
-    updateActionSummary();
-    var status = document.getElementById("c-action-status");
-    if (status) status.textContent = fid + " -> " + disp;
-  }
-
-  document.addEventListener("keydown", function (e) {
-    var inField = e.target && (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA" || e.target.tagName === "SELECT");
-    if (e.key === "Escape") {
-      if (kbdModal && !kbdModal.hidden) { kbdModal.hidden = true; return; }
-      var sInp = document.getElementById("c-search-input");
-      if (inField && e.target === sInp) {
-        if (sInp.value) { sInp.value = ""; state.searchQuery = ""; renderFindings(); }
-        sInp.blur();
-      }
-      return;
-    }
-    if (inField || e.metaKey || e.ctrlKey || e.altKey) return;
-    var idx = ["1", "2", "3", "4", "5"].indexOf(e.key);
-    if (idx >= 0) { switchTab(tabOrder[idx]); return; }
-    if (e.key === "/") {
-      e.preventDefault();
-      switchTab("findings");
-      var inp = document.getElementById("c-search-input");
-      if (inp) { inp.focus(); inp.select(); }
-      return;
-    }
-    if (e.key === "t") {
-      applyTheme(document.documentElement.getAttribute("data-theme") === "dark" ? "light" : "dark");
-      return;
-    }
-    if (e.key === "?") {
-      if (kbdModal) kbdModal.hidden = !kbdModal.hidden;
-      return;
-    }
-    if (state.tab === "findings") {
-      if (e.key === "j") { e.preventDefault(); focusFindingAt(state.activeFindingIdx + 1); return; }
-      if (e.key === "k") { e.preventDefault(); focusFindingAt(state.activeFindingIdx <= 0 ? state.visibleFindingIds.length - 1 : state.activeFindingIdx - 1); return; }
-      if (e.key === "c") { setActiveFindingDisposition("comment"); return; }
-      if (e.key === "q") { setActiveFindingDisposition("question"); return; }
-      if (e.key === "d") { setActiveFindingDisposition("dismiss"); return; }
-      if (e.key === "f") { setActiveFindingDisposition("fix"); return; }
-    }
-  });
-
-  function jumpToFileInTour(repo, filename, prId) {
-    switchTab("tour");
-    var folds = document.querySelectorAll("details.file-fold");
-    for (var i = 0; i < folds.length; i++) {
-      if (folds[i].dataset.repo === repo && folds[i].dataset.file === filename && (!prId || !folds[i].dataset.pr || folds[i].dataset.pr === prId)) {
-        folds[i].open = true;
-        if (typeof folds[i]._ensureRendered === "function") folds[i]._ensureRendered();
-        folds[i].scrollIntoView({ behavior: "smooth", block: "start" });
-        return;
-      }
-    }
-  }
-
-  /* Findings & Disposition State */
-  findings.forEach(function (f) {
-    var defDisp = (f.severity === "BLOCKER" || f.severity === "CRITICAL")
-      ? ((perspective === "peer" && f.comment_kind === "question") ? "question" : "comment")
-      : "none";
-    state.decisions[f.id] = {
-      disposition: defDisp,
-      note: f.draft_comment || f.action || ""
-    };
-  });
-
-  if (perspective === "peer") {
-    var oaSel = document.getElementById("c-overall-action");
-    if (oaSel) oaSel.value = "draft_pending_review";
-  }
-
-  function updateActionSummary() {
-    var c = 0, q = 0, fx = 0, dis = 0, fu = 0;
-    Object.keys(state.decisions).forEach(function (k) {
-      var d = state.decisions[k].disposition;
-      if (d === "comment") c++;
-      else if (d === "question") q++;
-      else if (d === "fix") fx++;
-      else if (d === "dismiss") dis++;
-      else if (d === "followup") fu++;
-    });
-    document.getElementById("c-action-summary").textContent =
-      c + " comment · " + q + " question · " + fx + " fix · " + dis + " dismiss · " + fu + " follow-up";
-  }
-
-  function renderSevPills() {
-    var host = document.getElementById("c-sev-pills");
-    host.innerHTML = "";
-    var opts = [
-      { id: "IMPORTANT_PLUS", label: "Ưu tiên (Blocker..Med)" },
-      { id: "ALL", label: "Tất cả (" + findings.length + ")" },
-      { id: "BLOCKER", label: "BLOCKER (" + (sevCounts.BLOCKER || 0) + ")" },
-      { id: "CRITICAL", label: "CRITICAL (" + (sevCounts.CRITICAL || 0) + ")" },
-      { id: "HIGH", label: "HIGH (" + (sevCounts.HIGH || 0) + ")" },
-      { id: "MEDIUM", label: "MEDIUM (" + (sevCounts.MEDIUM || 0) + ")" },
-      { id: "LOW", label: "LOW (" + (sevCounts.LOW || 0) + ")" }
-    ];
-    opts.forEach(function (o) {
-      var b = el("button", "pill" + (state.sevFilter === o.id ? " is-active" : ""), o.label);
-      b.type = "button";
-      b.addEventListener("click", function () {
-        state.sevFilter = o.id;
-        renderSevPills();
-        renderFindings();
-      });
-      host.appendChild(b);
-    });
-  }
-
-  function tierClass(t) {
-    if (t === "T4" || t === "T5") return "badge--tier-high";
-    if (t === "T2" || t === "T3") return "badge--tier-mid";
-    return "badge--tier-low";
-  }
-
-  function jumpToReq(reqId) {
-    state.specFilter = "ALL";
-    renderSpecTab();
-    switchTab("spec");
-    var row = document.getElementById("req-" + reqId);
-    if (row) {
-      row.scrollIntoView({ behavior: "smooth", block: "center" });
-      row.classList.add("row-flash");
-      setTimeout(function () { row.classList.remove("row-flash"); }, 1400);
-    }
-  }
-
-  function jumpToFinding(fid) {
-    state.sevFilter = "ALL";
-    state.catFilter = "ALL";
-    state.searchQuery = "";
-    if (searchInput) searchInput.value = "";
-    renderSevPills();
-    renderCatPills();
-    renderFindings();
-    switchTab("findings");
-    var idx = state.visibleFindingIds.indexOf(fid);
-    if (idx >= 0) focusFindingAt(idx);
-  }
-
-  function renderCatPills() {
-    var host = document.getElementById("c-cat-pills");
-    host.innerHTML = "";
-    var catCounts = {};
-    findings.forEach(function (f) {
-      var c = f.category || "CORRECTNESS";
-      catCounts[c] = (catCounts[c] || 0) + 1;
-    });
-    var cats = ["ALL", "BIZ", "QUALITY", "IMPACT", "SECURITY", "CORRECTNESS", "TEST"];
-    var labels = {
-      ALL: "Mọi nhóm", BIZ: "Nghiệp vụ (BIZ)", QUALITY: "Code Quality",
-      IMPACT: "Blast/Impact", SECURITY: "Security", CORRECTNESS: "Correctness", TEST: "Tests"
-    };
-    cats.forEach(function (cid) {
-      if (cid !== "ALL" && !catCounts[cid]) return;
-      var cnt = cid === "ALL" ? findings.length : (catCounts[cid] || 0);
-      var b = el("button", "pill" + (state.catFilter === cid ? " is-active" : ""), labels[cid] + " (" + cnt + ")");
-      b.type = "button";
-      b.addEventListener("click", function () {
-        state.catFilter = cid;
-        renderCatPills();
-        renderFindings();
-      });
-      host.appendChild(b);
-    });
-  }
-
-  function renderDeltaBanner() {
-    var host = document.getElementById("c-delta-banner");
-    if (!host) return;
-    var ds = data.delta_summary;
-    var resolved = data.resolved_findings || [];
-    if (!ds) { host.hidden = true; return; }
-    host.hidden = false;
-    host.className = "delta-banner";
-    host.innerHTML = "";
-    var head = el("div", "delta-banner__head");
-    var left = el("span", "", "Round 2+ Delta (so với " + (ds.previous_review_id || "lần trước") + "): "
-      + (ds.resolved_count || 0) + " đã sửa · "
-      + (ds.still_open_count || 0) + " còn mở · "
-      + (ds.new_count || 0) + " phát sinh mới");
-    head.appendChild(left);
-    if (ds.prev_sha || ds.curr_sha) {
-      head.appendChild(el("span", "mono", (ds.prev_sha || "?") + " → " + (ds.curr_sha || "?")
-        + (ds.new_commits ? " (" + ds.new_commits + " commit)" : "")));
-    }
-    host.appendChild(head);
-    if (resolved.length) {
-      var det = document.createElement("details");
-      det.appendChild(el("summary", "", "Đã xử lý kể từ vòng trước (" + resolved.length + " mục — bấm để xem)"));
-      var ul = el("ul", "brief-list");
-      resolved.forEach(function (r) {
-        var li = document.createElement("li");
-        appendFormattedText(li, "[" + (r.severity || "MEDIUM") + "] `" + (r.repo || "") + "/" + (r.file || "") + ":" + (r.line || 1) + "` — " + (r.title || ""));
-        ul.appendChild(li);
-      });
-      det.appendChild(ul);
-      host.appendChild(det);
-    }
-  }
-  renderDeltaBanner();
-
-  var searchInput = document.getElementById("c-search-input");
-  if (searchInput) {
-    searchInput.addEventListener("input", function () {
-      state.searchQuery = String(searchInput.value || "").trim().toLowerCase();
-      renderFindings();
-    });
-  }
-
-  function renderFindings() {
-    var host = document.getElementById("c-findings-list");
-    host.innerHTML = "";
-    var q = state.searchQuery || "";
-    var visible = findings.filter(function (f) {
-      var sevOk = state.sevFilter === "ALL"
-        ? true
-        : (state.sevFilter === "IMPORTANT_PLUS" ? f.severity !== "LOW" : f.severity === state.sevFilter);
-      var catOk = state.catFilter === "ALL" ? true : ((f.category || "CORRECTNESS") === state.catFilter);
-      var qOk = !q || (
-        String(f.title || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.file || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.repo || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.rule_id || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.cwe || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.owasp || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.scanner || "").toLowerCase().indexOf(q) >= 0 ||
-        String(f.why || "").toLowerCase().indexOf(q) >= 0
-      );
-      return sevOk && catOk && qOk;
-    });
-    /* The keys c/q/d/f act on the finding in focus: keep it when the list changes, or drop it with the finding */
-    var focusedId = state.visibleFindingIds[state.activeFindingIdx];
-    state.visibleFindingIds = visible.map(function (f) { return f.id; });
-    state.activeFindingIdx = state.visibleFindingIds.indexOf(focusedId);
-    var cntEl = document.getElementById("c-search-count");
-    if (cntEl) cntEl.textContent = visible.length + "/" + findings.length + " hiển thị";
-    if (!visible.length) {
-      host.appendChild(el("div", "card__body mono", "Không có finding nào trong bộ lọc hiện tại."));
-      return;
-    }
-    visible.forEach(function (f) {
-      var card = el("article", "finding finding--" + f.severity + (f.id === focusedId ? " is-focused" : ""));
-      card.id = "finding-" + f.id;
-      var head = el("div", "finding__head");
-      var badges = el("div", "finding__badges");
-      badges.appendChild(el("span", "badge badge--" + f.severity, f.severity));
-      if (f.delta_status) {
-        badges.appendChild(el("span", "badge badge--delta-" + f.delta_status, f.delta_status === "NEW" ? "NEW" : "STILL OPEN"));
-      }
-      if (f.category) {
-        badges.appendChild(el("span", "badge badge--cat-" + f.category, f.category));
-      }
-      badges.appendChild(el("span", "badge badge--muted", f.id));
-      badges.appendChild(el("span", "badge badge--muted", f.pass_name));
-      if (f.cwe) {
-        badges.appendChild(el("span", "badge badge--cwe", f.cwe));
-      }
-      if (f.owasp) {
-        badges.appendChild(el("span", "badge badge--owasp", "OWASP " + f.owasp));
-      }
-      if (f.corroborated_by && f.corroborated_by.length > 1) {
-        badges.appendChild(el("span", "badge badge--scanner", "✓ " + f.corroborated_by.join("+")));
-      } else if (f.scanner && f.scanner !== "builtin") {
-        badges.appendChild(el("span", "badge badge--scanner", f.scanner));
-      }
-      badges.appendChild(el("span", "badge " + tierClass(f.evidence_tier), f.evidence_tier + (f.evidence_tier === "T1" ? " Claimed" : " Evidence")));
-      if (f.confidence !== undefined && f.confidence !== null) {
-        var vs = f.verification_status || (f.confidence >= 85 ? "PROVEN" : (f.confidence >= 65 ? "LIKELY" : "NEEDS_HUMAN_CHECK"));
-        var vsShort = vs === "NEEDS_HUMAN_CHECK" ? "CHECK" : vs;
-        badges.appendChild(el("span", "badge badge--v-" + vs, f.confidence + "% · " + vsShort));
-      }
-      if (f.rule_health && (f.rule_health.status === "noisy" || f.rule_health.status === "watch")) {
-        var pct = Math.round((f.rule_health.dismiss_rate || 0) * 100);
-        var rhBadge = el("span", "badge badge--health-" + f.rule_health.status,
-          (f.rule_health.status === "noisy" ? "⚠ Noisy " : "Watch ") + pct + "%");
-        rhBadge.title = "Rule telemetry: dismissed " + pct + "% across " + (f.rule_health.decided || 0) + " decision(s)";
-        badges.appendChild(rhBadge);
-      }
-      (f.req_ids || []).forEach(function (rid) {
-        var rc = el("button", "req-chip", rid + " ↗");
-        rc.type = "button";
-        rc.addEventListener("click", function () { jumpToReq(rid); });
-        badges.appendChild(rc);
-      });
-      head.appendChild(badges);
-
-      var right = el("div");
-      right.style.display = "flex"; right.style.alignItems = "center"; right.style.gap = "8px";
-      right.appendChild(el("span", "finding__loc", origin(f) + " · " + f.file + (f.line ? ":" + f.line : "")));
-      var jmp = el("button", "jump-btn", "Xem trong Tour →");
-      jmp.type = "button";
-      jmp.addEventListener("click", function () { jumpToFileInTour(f.repo, f.file, f.pr_id); });
-      right.appendChild(jmp);
-      head.appendChild(right);
-      card.appendChild(head);
-
-      var body = el("div", "finding__body");
-      var h3 = el("h3", "finding__title");
-      appendFormattedText(h3, f.title);
-      body.appendChild(h3);
-
-      var g = el("div", "finding__grid");
-      var b1 = el("div", "finding__box");
-      b1.appendChild(el("strong", "", "Tại sao quan trọng / Impact"));
-      appendFormattedText(b1, f.why);
-      var b2 = el("div", "finding__box");
-      b2.appendChild(el("strong", "", "Đề xuất xử lý"));
-      appendFormattedText(b2, f.action);
-      g.appendChild(b1); g.appendChild(b2);
-      body.appendChild(g);
-
-      if (f.exploit_scenario) {
-        var exn = el("div", "exploit-note");
-        exn.appendChild(el("strong", "", "Exploit Scenario"));
-        appendFormattedText(exn, f.exploit_scenario);
-        body.appendChild(exn);
-      }
-
-      if (f.challenge_note) {
-        var jn = el("div", "judge-note");
-        jn.appendChild(el("strong", "", "Adversarial Judge"));
-        appendFormattedText(jn, f.challenge_note);
-        body.appendChild(jn);
-      }
-
-      if (f.snippet) {
-        renderDiffBlock(body, f.snippet, f.file, f.line);
-      }
-
-      var ctrl = el("div", "finding__controls");
-      var sel = document.createElement("select");
-      sel.name = "disp_" + f.id;
-      var dispOpts = perspective === "peer"
-        ? [
-            ["none", "Bỏ qua / Không hành động"],
-            ["comment", "Draft PR Comment (GitHub Pending)"],
-            ["question", "Hỏi Author (Question Comment · GitHub Pending)"],
-            ["followup", "Đề xuất Follow-up Ticket"],
-            ["dismiss", "Dismiss (False Positive → Lưu Lesson)"],
-            ["fix", "Spawn Fix Crewmate (chỉ dùng cho PR của mình)"]
-          ]
-        : [
-            ["none", "Bỏ qua / Không hành động"],
-            ["comment", "Draft PR Comment (GitHub Pending)"],
-            ["question", "Hỏi Author (Question Comment · GitHub Pending)"],
-            ["fix", "Spawn Fix Crewmate (PR của mình)"],
-            ["dismiss", "Dismiss (False Positive → Lưu Lesson)"],
-            ["followup", "Tách Follow-up Ticket"]
-          ];
-      dispOpts.forEach(function (opt) {
-        var o = document.createElement("option");
-        o.value = opt[0]; o.textContent = opt[1];
-        if (state.decisions[f.id].disposition === opt[0]) o.selected = true;
-        sel.appendChild(o);
-      });
-      var ta = document.createElement("textarea");
-      ta.name = "note_" + f.id;
-      ta.placeholder = "Nội dung comment tiếng Anh ngắn gọn hoặc lý do dismiss...";
-      ta.value = state.decisions[f.id].note || "";
-      ta.hidden = state.decisions[f.id].disposition === "none";
-
-      sel.addEventListener("change", function () {
-        state.decisions[f.id].disposition = sel.value;
-        ta.hidden = sel.value === "none";
-        updateActionSummary();
-      });
-      ta.addEventListener("input", function () {
-        state.decisions[f.id].note = ta.value;
-      });
-
-      ctrl.appendChild(el("span", "mono", "Hành động:"));
-      ctrl.appendChild(sel);
-      ctrl.appendChild(ta);
-      body.appendChild(ctrl);
-
-      card.appendChild(body);
-      host.appendChild(card);
-    });
-    if ((data.low_omitted_count || 0) > 0) {
-      host.appendChild(el("div", "mono", "+ " + data.low_omitted_count + " LOW nit(s) đã được thu gọn để tránh nhiễu."));
-    }
-  }
-
-  function renderSuppressedDrawer() {
-    var box = document.getElementById("c-suppressed-box");
-    box.innerHTML = "";
-    var list = data.suppressed_findings || [];
-    if (!list.length) return;
-    var det = document.createElement("details");
-    det.className = "suppressed-box";
-    det.appendChild(el("summary", "", "Đã lọc nhiễu bởi Adversarial Judge / Grounding Gate (" + list.length + " mục — bấm để kiểm toán)"));
-    var tw = el("div", "tbl-wrap");
-    tw.style.marginTop = "8px";
-    var tbl = document.createElement("table");
-    tbl.innerHTML = "<thead><tr><th class='col-nowrap'>Rule</th><th class='col-nowrap'>Lý do lọc</th><th>Tiêu đề &amp; Vị trí</th><th>Ghi chú Judge</th></tr></thead>";
-    var tbody = document.createElement("tbody");
-    list.forEach(function (s) {
-      var tr = document.createElement("tr");
-      tr.appendChild(el("td", "mono col-nowrap", s.rule_id || s.id || "—"));
-      var tdR = el("td", "col-nowrap");
-      tdR.appendChild(el("span", "badge badge--muted", String(s.drop_reason || "dropped").replace(/_/g, " ")));
-      tr.appendChild(tdR);
-      var tdT = el("td");
-      appendFormattedText(tdT, (s.title || "") + " (`" + (s.file || "") + ":" + (s.line || 1) + "`)");
-      tr.appendChild(tdT);
-      var tdN = el("td");
-      appendFormattedText(tdN, s.challenge_note || "");
-      tr.appendChild(tdN);
-      tbody.appendChild(tr);
-    });
-    tbl.appendChild(tbody);
-    tw.appendChild(tbl);
-    det.appendChild(tw);
-    box.appendChild(det);
-  }
-
-  renderSevPills();
-  renderCatPills();
-  renderFindings();
-  renderSuppressedDrawer();
-  updateActionSummary();
-
-  /* Tab 2: Full Ticket Onboarding Brief (Biz + Tech + Figma + Author Questions + Discovery Lineage) */
-  function renderBriefTab() {
-    var host = document.getElementById("c-brief-detail");
-    if (!host) return;
-    host.innerHTML = "";
-    var tb = data.ticket_brief;
-    if (!tb) {
-      host.appendChild(el("div", "mono", "Chưa có dữ liệu Ticket Brief. Chạy `rk investigate` + `rk-brief` để tổng hợp Biz/Tech và nguồn spec/Figma."));
-      return;
-    }
-    var bz = tb.biz_summary || {};
-    var ts = tb.tech_summary || {};
-    var aid = ts.author_intent_vs_diff || {};
-
-    // Top metadata strip
-    var metaRow = el("div", "src-pills");
-    metaRow.style.marginBottom = "11px";
-    metaRow.appendChild(el("span", "badge " + (perspective === "peer" ? "badge--peer" : "badge--muted"),
-      perspective === "peer" ? "PEER REVIEW · @" + (tb.pr_author || "?") : "OWN PR · @" + (tb.pr_author || "?")));
-    if (tb.ticket_key) {
-      var tUrl2 = safeHttpUrl(tb.ticket_url);
-      if (tUrl2) {
-        var ta = el("a", "src-pill", "Jira: " + tb.ticket_key + " ↗");
-        ta.href = tUrl2; ta.target = "_blank"; ta.rel = "noopener noreferrer";
-        metaRow.appendChild(ta);
-      } else {
-        metaRow.appendChild(el("span", "src-pill", "Jira: " + tb.ticket_key));
-      }
-    }
-    if (tb.epic && tb.epic.key) {
-      var epLbl = "Epic: " + tb.epic.key + (tb.epic.title ? " — " + tb.epic.title : "");
-      var eUrl = safeHttpUrl(tb.epic.url);
-      if (eUrl) {
-        var ea = el("a", "src-pill", epLbl + " ↗");
-        ea.href = eUrl; ea.target = "_blank"; ea.rel = "noopener noreferrer";
-        metaRow.appendChild(ea);
-      } else {
-        metaRow.appendChild(el("span", "src-pill", epLbl));
-      }
-    }
-    (tb.screens || []).forEach(function (sc) {
-      metaRow.appendChild(el("span", "badge badge--cat-BIZ", "Screen: " + sc));
-    });
-    host.appendChild(metaRow);
-
-    // 2-Column Detailed Biz & Tech Brief
-    var grid = el("div", "brief-grid");
-
-    var bCol = el("div", "brief-box");
-    var bh = el("div", "brief-box__head");
-    bh.appendChild(el("span", "", "1. Tóm tắt Nghiệp vụ (Business Brief)"));
-    if (bz.user_actor) {
-      var bhAct = el("span");
-      appendFormattedText(bhAct, bz.user_actor);
-      bh.appendChild(bhAct);
-    }
-    bCol.appendChild(bh);
-    var pGoal = el("div", "brief-oneliner");
-    appendFormattedText(pGoal, bz.problem_and_goal || tb.one_liner || "");
-    bCol.appendChild(pGoal);
-
-    if ((bz.user_flow || []).length) {
-      bCol.appendChild(el("div", "mono", "Luồng nghiệp vụ / User Flow:"));
-      var ufl = el("ul", "brief-list");
-      bz.user_flow.forEach(function (s) { var li = el("li"); appendFormattedText(li, s); ufl.appendChild(li); });
-      bCol.appendChild(ufl);
-    }
-    if ((bz.key_business_rules || []).length) {
-      bCol.appendChild(el("div", "mono", "Quy tắc nghiệp vụ cốt lõi:"));
-      var rul = el("ul", "brief-list");
-      bz.key_business_rules.forEach(function (r) {
-        var li = el("li");
-        var txt = typeof r === "string" ? r : (r.rule || "");
-        var ref = typeof r === "object" && r.source_ref ? " (`" + r.source_ref + "`)" : "";
-        appendFormattedText(li, txt + ref);
-        rul.appendChild(li);
-      });
-      bCol.appendChild(rul);
-    }
-    if ((bz.in_scope || []).length || (bz.out_of_scope || []).length) {
-      var scUl = el("ul", "brief-list");
-      if ((bz.in_scope || []).length) {
-        var liIn = el("li"); appendFormattedText(liIn, "In-scope: " + bz.in_scope.join(" · ")); scUl.appendChild(liIn);
-      }
-      if ((bz.out_of_scope || []).length) {
-        var liOut = el("li"); appendFormattedText(liOut, "Out-of-scope: " + bz.out_of_scope.join(" · ")); scUl.appendChild(liOut);
-      }
-      bCol.appendChild(scUl);
-    }
-    grid.appendChild(bCol);
-
-    var tCol = el("div", "brief-box");
-    var th = el("div", "brief-box__head");
-    th.appendChild(el("span", "", "2. Tóm tắt Kỹ thuật (Technical Brief)"));
-    if (aid.status) th.appendChild(el("span", "badge badge--intent-" + aid.status, String(aid.status).replace(/_/g, " ")));
-    tCol.appendChild(th);
-    var tWhat = el("div", "brief-oneliner");
-    appendFormattedText(tWhat, ts.what_changed || "");
-    tCol.appendChild(tWhat);
-
-    if ((ts.data_flow || []).length) {
-      tCol.appendChild(el("div", "mono", "Luồng dữ liệu & thực thi:"));
-      var dfl = el("ul", "brief-list");
-      ts.data_flow.forEach(function (d) {
-        var li = el("li");
-        appendFormattedText(li, "`" + (d.step || "") + "` — " + (d.detail || ""));
-        dfl.appendChild(li);
-      });
-      tCol.appendChild(dfl);
-    }
-    if ((ts.key_surfaces || []).length) {
-      tCol.appendChild(el("div", "mono", "Bề mặt thay đổi chính:"));
-      var sfl = el("ul", "brief-list");
-      ts.key_surfaces.forEach(function (ks) {
-        var li = el("li");
-        appendFormattedText(li, (ks.kind ? ks.kind + ": " : "") + (ks.detail || ""));
-        sfl.appendChild(li);
-      });
-      tCol.appendChild(sfl);
-    }
-    if (aid.pr_claimed || aid.diff_actual) {
-      var aBox = el("div", "judge-note");
-      aBox.appendChild(el("strong", "", "Author Intent vs Diff"));
-      appendFormattedText(aBox, "PR mô tả: " + (aid.pr_claimed || "—") + " | Thực tế: " + (aid.diff_actual || "—"));
-      tCol.appendChild(aBox);
-    }
-    if ((aid.risk_callouts || []).length) {
-      var rcl = el("ul", "brief-list");
-      aid.risk_callouts.forEach(function (rc) { var li = el("li"); appendFormattedText(li, rc); rcl.appendChild(li); });
-      tCol.appendChild(rcl);
-    }
-    grid.appendChild(tCol);
-    host.appendChild(grid);
-
-    // 3. Figma Design Specs & States
-    var figList = bz.ui_figma_highlights || [];
-    if (figList.length) {
-      var fh = el("h3", "", "3. Thiết kế Figma & Trạng thái UI (" + figList.length + ")");
-      fh.style.margin = "16px 0 6px"; fh.style.fontSize = "0.92rem";
-      host.appendChild(fh);
-      var fgrid = el("div", "figma-grid");
-      figList.forEach(function (fg) {
-        var fc = el("div", "figma-card");
-        var top = el("div", "brief-box__head");
-        top.appendChild(el("span", "", (fg.screen || "Figma") + " · node " + (fg.node || "root")));
-        var st = String(fg.status || "unavailable").toLowerCase();
-        var stCls = st === "parsed" ? "badge--CLEAN" : (st === "pending_mcp" ? "badge--MEDIUM" : "badge--muted");
-        top.appendChild(el("span", "badge " + stCls, st.replace(/_/g, " ").toUpperCase()));
-        fc.appendChild(top);
-        var imgUri = safeImageDataUri(fg.screenshot_data_uri);
-        if (imgUri) {
-          var img = document.createElement("img");
-          img.className = "figma-thumb";
-          img.src = imgUri;
-          img.alt = "Figma frame " + (fg.screen || fg.node || "");
-          fc.appendChild(img);
-        }
-        var meta = el("div", "mono", "Labels: " + (fg.labels_checked || 0) + " · States: " + ((fg.states_checked && fg.states_checked.length) ? fg.states_checked.join(", ") : "—"));
-        fc.appendChild(meta);
-        if (fg.note) {
-          var fn = el("div"); fn.style.fontSize = "0.78rem"; fn.style.color = "#6f5e46";
-          appendFormattedText(fn, fg.note);
-          fc.appendChild(fn);
-        }
-        var fgUrl = safeHttpUrl(fg.url);
-        if (fgUrl) {
-          var fa = el("a", "src-pill", "Mở trực tiếp trên Figma ↗");
-          fa.href = fgUrl; fa.target = "_blank"; fa.rel = "noopener noreferrer";
-          fc.appendChild(fa);
-        }
-        fgrid.appendChild(fc);
-      });
-      host.appendChild(fgrid);
-    }
-
-    // 4. Reviewer Questions for Author
-    var qList = tb.reviewer_questions || [];
-    if (qList.length) {
-      var qh = el("h3", "", "4. Câu hỏi cần xác nhận với Author (" + qList.length + ")");
-      qh.style.margin = "16px 0 7px"; qh.style.fontSize = "0.92rem";
-      host.appendChild(qh);
-      qList.forEach(function (q) {
-        var qc = el("div", "q-card");
-        var qtop = el("div", "brief-box__head");
-        var ql = el("div");
-        ql.style.display = "flex"; ql.style.alignItems = "center"; ql.style.gap = "6px";
-        ql.appendChild(el("span", "badge badge--" + (q.priority || "MEDIUM"), q.priority || "MEDIUM"));
-        ql.appendChild(el("strong", "", q.topic || "Question"));
-        qtop.appendChild(ql);
-        if (q.draft_en) {
-          var cpBtn = el("button", "jump-btn", "Copy EN");
-          cpBtn.type = "button";
-          cpBtn.addEventListener("click", function () {
-            if (navigator.clipboard && navigator.clipboard.writeText) {
-              navigator.clipboard.writeText(q.draft_en).then(function () {
-                cpBtn.textContent = "Đã copy ✓";
-                setTimeout(function () { cpBtn.textContent = "Copy EN"; }, 1500);
-              });
-            }
-          });
-          qtop.appendChild(cpBtn);
-        }
-        qc.appendChild(qtop);
-        if (q.question_vi) {
-          var qvi = el("div"); qvi.style.fontSize = "0.82rem";
-          appendFormattedText(qvi, q.question_vi + (q.source_ref ? " (`" + q.source_ref + "`)" : ""));
-          qc.appendChild(qvi);
-        }
-        if (q.draft_en) {
-          qc.appendChild(el("div", "q-card__en", q.draft_en));
-        }
-        host.appendChild(qc);
-      });
-    }
-
-    // 5. Context Discovery Lineage Table
-    var lin = tb.context_lineage || [];
-    var lh = el("h3", "", "5. Lịch sử điều tra tài liệu (Jira · Confluence · Figma · Drive — " + lin.length + ")");
-    lh.style.margin = "16px 0 7px"; lh.style.fontSize = "0.92rem";
-    host.appendChild(lh);
-    if (!lin.length) {
-      host.appendChild(el("div", "mono", "Chưa có nguồn ngoài nào được điều tra."));
-      return;
-    }
-    var tw = el("div", "tbl-wrap");
-    var tbl = document.createElement("table");
-    tbl.innerHTML = "<thead><tr><th class='col-nowrap'>Hop</th><th class='col-nowrap'>Loại</th><th>Tài liệu</th><th>Cách tìm thấy</th><th class='col-nowrap'>Điểm</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
-    var tbody = document.createElement("tbody");
-    lin.forEach(function (r) {
-      var tr = document.createElement("tr");
-      tr.appendChild(el("td", "mono col-nowrap", "Hop " + (r.hop || 1)));
-      tr.appendChild(el("td", "mono col-nowrap", String(r.source_type || "doc").toUpperCase()));
-      var tdT = el("td");
-      var rUrl = safeHttpUrl(r.ref);
-      if (rUrl) {
-        var a = el("a", "", (r.title || r.ref) + " ↗");
-        a.href = rUrl; a.target = "_blank"; a.rel = "noopener noreferrer";
-        tdT.appendChild(a);
-      } else {
-        appendFormattedText(tdT, r.title || r.ref || "—");
-      }
-      tr.appendChild(tdT);
-      var tdH = el("td"); appendFormattedText(tdH, r.how_found || ""); tr.appendChild(tdH);
-      tr.appendChild(el("td", "mono col-nowrap", (r.relevance !== undefined ? r.relevance : "—")));
-      var st = String(r.status || "discovered").toLowerCase();
-      var sCls = st === "parsed" ? "badge--CLEAN" : (st === "pending_mcp" ? "badge--MEDIUM" : "badge--muted");
-      var tdS = el("td", "col-nowrap"); tdS.appendChild(el("span", "badge " + sCls, st.replace(/_/g, " ").toUpperCase()));
-      tr.appendChild(tdS);
-      tbody.appendChild(tr);
-    });
-    tbl.appendChild(tbody);
-    tw.appendChild(tbl);
-    host.appendChild(tw);
-  }
-  renderBriefTab();
-
-  /* Tab 2: Reading Tour */
-  function renderTourTab() {
-    var host = document.getElementById("c-tour-list");
-    host.innerHTML = "";
-    tour.forEach(function (stop) {
-      var box = el("section", "tour-stop");
-      box.id = "tour-" + stop.id;
-      var hd = el("div", "tour-stop__head");
-      var left = el("div");
-      left.style.display = "flex"; left.style.flexWrap = "wrap"; left.style.alignItems = "center"; left.style.gap = "7px";
-      left.appendChild(el("span", "badge badge--" + (stop.highest_severity || "CLEAN"), stop.layer_id));
-      left.appendChild(el("strong", "", "Chặng " + stop.stop_no + ": " + stop.title));
-      (stop.finding_ids || []).forEach(function (fid) {
-        var jb = el("button", "jump-btn", "↗ " + fid);
-        jb.type = "button";
-        jb.addEventListener("click", function () { jumpToFinding(fid); });
-        left.appendChild(jb);
-      });
-      hd.appendChild(left);
-      hd.appendChild(el("span", "mono", "~" + stop.est_minutes + "m · +" + stop.additions + "/-" + stop.deletions));
-      box.appendChild(hd);
-
-      var bd = el("div", "tour-stop__body");
-      var ul = el("ul", "must-check");
-      (stop.focus_checks || []).forEach(function (c) {
-        var li = el("li");
-        appendFormattedText(li, c);
-        ul.appendChild(li);
-      });
-      bd.appendChild(ul);
-
-      (stop.files || []).forEach(function (f, idx) {
-        var det = document.createElement("details");
-        det.className = "file-fold";
-        det.dataset.repo = f.repo;
-        det.dataset.file = f.filename;
-        det.dataset.pr = f.pr_id || "";
-        var shouldOpen = (stop.stop_no <= 2 && idx === 0);
-        if (shouldOpen) det.open = true;
-        var sm = el("summary");
-        sm.appendChild(el("span", "", origin(f) + " / " + f.filename + " [" + f.status + "]"));
-        sm.appendChild(el("span", "", "+" + f.additions + " / -" + f.deletions));
-        det.appendChild(sm);
-        var inner = el("div");
-        inner.style.padding = "9px";
-        det.appendChild(inner);
-
-        /* Lazy DOM diff rendering: build diff lines only when expanded (cuts initial DOM by >90% on large PRs) */
-        det._ensureRendered = function () {
-          if (det.dataset.rendered === "1") return;
-          det.dataset.rendered = "1";
-          renderDiffBlock(inner, f.patch_preview, f.filename);
-        };
-        if (shouldOpen) {
-          det._ensureRendered();
-        } else {
-          det.addEventListener("toggle", function () {
-            if (det.open) det._ensureRendered();
-          });
-        }
-        bd.appendChild(det);
-      });
-      box.appendChild(bd);
-      host.appendChild(box);
-    });
-  }
-  renderTourTab();
-
-  /* Tab 3: Blast Radius & Variant Matrix */
-  function renderImpactTab() {
-    var host = document.getElementById("c-impact-detail");
-    var br = data.blast_radius || {};
-
-    function shortPath(p) {
-      var parts = String(p || "").split("/");
-      return parts.length > 3 ? "…/" + parts.slice(-3).join("/") : String(p || "");
-    }
-
-    function statusBadge(raw) {
-      var s = String(raw || "").toLowerCase();
-      var map = {
-        risk: ["badge--HIGH", "RISK"],
-        verify: ["badge--LOW", "VERIFY"],
-        pass: ["badge--CLEAN", "PASS"],
-        gap: ["badge--CRITICAL", "GAP"],
-        stub_not_updated: ["badge--CRITICAL", "STUB MISSING"],
-        both_touched_verify_parity: ["badge--MEDIUM", "VERIFY PARITY"],
-        impacted: ["badge--BLOCKER", "IMPACTED"],
-        missing_counterpart: ["badge--HIGH", "MISSING"],
-        unconfirmed: ["badge--muted", "UNCONFIRMED"],
-        checked_additive: ["badge--LOW", "ADDITIVE"],
-        check_downstream: ["badge--HIGH", "CHECK DOWNSTREAM"],
-        found: ["badge--CLEAN", "FOUND"]
-      };
-      var hit = map[s] || ["badge--muted", String(raw || "").replace(/_/g, " ").toUpperCase()];
-      return el("span", "badge " + hit[0], hit[1]);
-    }
-
-    function renderTopologySvg(topo) {
-      if (!topo || !topo.nodes || !topo.nodes.length || !topo.edges || !topo.edges.length) return;
-      var h = el("h3", "", "Workspace Dependency Topology (Touched Repos & 1-Hop Downstream)");
-      h.style.margin = "4px 0 7px"; h.style.fontSize = "0.92rem";
-      host.appendChild(h);
-
-      var wrap = el("div", "topo-wrap");
-      var nodes = topo.nodes;
-      var edges = topo.edges;
-      var colW = 196, nodeW = 152, nodeH = 54, padX = 20, padY = 26;
-      var svgW = Math.max(540, padX * 2 + nodes.length * colW - (colW - nodeW));
-      var svgH = 148 + Math.min(4, edges.length) * 18;
-      var ns = "http://www.w3.org/2000/svg";
-      var svg = document.createElementNS(ns, "svg");
-      svg.setAttribute("viewBox", "0 0 " + svgW + " " + svgH);
-      svg.setAttribute("width", String(svgW));
-      svg.setAttribute("height", String(svgH));
-
-      var defs = document.createElementNS(ns, "defs");
-      var mk = document.createElementNS(ns, "marker");
-      mk.setAttribute("id", "topo-arrow");
-      mk.setAttribute("viewBox", "0 0 10 10");
-      mk.setAttribute("refX", "8"); mk.setAttribute("refY", "5");
-      mk.setAttribute("markerWidth", "6"); mk.setAttribute("markerHeight", "6");
-      mk.setAttribute("orient", "auto-start-reverse");
-      var mp = document.createElementNS(ns, "path");
-      mp.setAttribute("d", "M 0 1 L 10 5 L 0 9 z");
-      mp.setAttribute("fill", "#64748b");
-      mk.appendChild(mp); defs.appendChild(mk); svg.appendChild(defs);
-
-      var pos = {};
-      var sevStroke = { BLOCKER: "#8b1122", CRITICAL: "#c0392b", HIGH: "#d35400", MEDIUM: "#b5791c", LOW: "#2f6688", CLEAN: "#2f6b4f" };
-      nodes.forEach(function (n, idx) {
-        var x = padX + idx * colW;
-        var y = padY;
-        pos[n.name] = { x: x, y: y, cx: x + nodeW / 2, cy: y + nodeH / 2, bottom: y + nodeH };
-      });
-
-      edges.forEach(function (e, eIdx) {
-        var pFrom = pos[e.from];
-        var pTo = pos[e.to];
-        if (!pFrom || !pTo) return;
-        var arcY = padY + nodeH + 22 + (eIdx % 4) * 24;
-        var path = document.createElementNS(ns, "path");
-        var d = "M " + pFrom.cx + " " + pFrom.bottom
-          + " C " + pFrom.cx + " " + arcY + ", " + pTo.cx + " " + arcY + ", " + pTo.cx + " " + pTo.bottom;
-        path.setAttribute("d", d);
-        path.setAttribute("fill", "none");
-        path.setAttribute("stroke", e.touched ? "#2f6688" : "#94a3b8");
-        path.setAttribute("stroke-width", e.touched ? "2" : "1.4");
-        path.setAttribute("marker-end", "url(#topo-arrow)");
-        svg.appendChild(path);
-
-        var lbl = document.createElementNS(ns, "text");
-        lbl.setAttribute("x", String((pFrom.cx + pTo.cx) / 2));
-        lbl.setAttribute("y", String(arcY - 4));
-        lbl.setAttribute("text-anchor", "middle");
-        lbl.setAttribute("font-size", "10");
-        lbl.setAttribute("font-family", "ui-monospace, monospace");
-        lbl.setAttribute("fill", "var(--ink-700)");
-        lbl.textContent = e.kind || "dep";
-        svg.appendChild(lbl);
-      });
-
-      nodes.forEach(function (n) {
-        var p = pos[n.name];
-        var g = document.createElementNS(ns, "g");
-        g.style.cursor = "pointer";
-        g.addEventListener("click", function () {
-          var sInp = document.getElementById("c-search-input");
-          if (sInp) {
-            sInp.value = n.name;
-            state.searchQuery = String(n.name || "").toLowerCase();
-            state.sevFilter = "ALL";
-            renderSevPills();
-            renderFindings();
-            switchTab("findings");
-          }
-        });
-        var rect = document.createElementNS(ns, "rect");
-        rect.setAttribute("x", String(p.x)); rect.setAttribute("y", String(p.y));
-        rect.setAttribute("width", String(nodeW)); rect.setAttribute("height", String(nodeH));
-        rect.setAttribute("rx", "9");
-        rect.setAttribute("fill", n.touched ? "var(--white)" : "var(--paper-200)");
-        rect.setAttribute("stroke", n.touched ? (sevStroke[n.severity] || "#2f6b4f") : "var(--cream-line)");
-        rect.setAttribute("stroke-width", n.touched ? "2.4" : "1.4");
-        g.appendChild(rect);
-
-        var t1 = document.createElementNS(ns, "text");
-        t1.setAttribute("x", String(p.cx)); t1.setAttribute("y", String(p.y + 22));
-        t1.setAttribute("text-anchor", "middle");
-        t1.setAttribute("font-size", "11.5"); t1.setAttribute("font-weight", "700");
-        t1.setAttribute("fill", "var(--ink-900)");
-        t1.textContent = String(n.name || "").slice(0, 20);
-        g.appendChild(t1);
-
-        var t2 = document.createElementNS(ns, "text");
-        t2.setAttribute("x", String(p.cx)); t2.setAttribute("y", String(p.y + 39));
-        t2.setAttribute("text-anchor", "middle");
-        t2.setAttribute("font-size", "9.5"); t2.setAttribute("font-family", "ui-monospace, monospace");
-        t2.setAttribute("fill", n.touched ? (sevStroke[n.severity] || "#2f6b4f") : "var(--ink-500)");
-        t2.textContent = (n.role || "repo") + (n.touched ? " · " + (n.severity || "CLEAN") : " · neighbor");
-        g.appendChild(t2);
-        svg.appendChild(g);
-      });
-
-      wrap.appendChild(svg);
-      host.appendChild(wrap);
-    }
-
-    renderTopologySvg(br.workspace_topology);
-
-    function pathListEl(items) {
-      var wrap = el("div", "path-stack");
-      (items || []).forEach(function (it) {
-        var c = el("span", "path-chip", shortPath(it));
-        c.title = String(it || "");
-        wrap.appendChild(c);
-      });
-      return wrap;
-    }
-
-    function addSection(title, rows, cols) {
-      var h = el("h3", "", title);
-      h.style.margin = "14px 0 7px"; h.style.fontSize = "0.92rem";
-      host.appendChild(h);
-      if (!rows || !rows.length) {
-        host.appendChild(el("div", "mono", "Không phát hiện mục nào."));
-        return;
-      }
-      var tw = el("div", "tbl-wrap");
-      var tbl = document.createElement("table");
-      var thead = document.createElement("thead");
-      var trH = document.createElement("tr");
-      cols.forEach(function (c) {
-        trH.appendChild(el("th", c.nowrap ? "col-nowrap" : "", c.label));
-      });
-      thead.appendChild(trH); tbl.appendChild(thead);
-      var tbody = document.createElement("tbody");
-      rows.forEach(function (r) {
-        var tr = document.createElement("tr");
-        cols.forEach(function (c) {
-          var td = el("td", (c.mono ? "mono " : "") + (c.nowrap ? "col-nowrap" : ""));
-          if (c.render) {
-            td.appendChild(c.render(r));
-          } else {
-            appendFormattedText(td, c.get(r));
-          }
-          tr.appendChild(td);
-        });
-        tbody.appendChild(tr);
-      });
-      tbl.appendChild(tbody);
-      tw.appendChild(tbl);
-      host.appendChild(tw);
-    }
-
-    addSection("Data Variant Matrix (Data-Changing Rules)", data.variant_matrix || [], [
-      { label: "Variant", get: function (r) { return r.variant; } },
-      { label: "Scope", mono: true, nowrap: true, get: function (r) { return r.scope; } },
-      { label: "Status", nowrap: true, render: function (r) { return statusBadge(r.status); } },
-      { label: "Cần xác minh", get: function (r) { return r.check; } }
-    ]);
-
-    addSection("Cross-Repo Platform & Deploy Couplings", br.platform_checks || [], [
-      { label: "Plane", mono: true, nowrap: true, get: function (r) { return r.plane || r.kind || "topology"; } },
-      { label: "Target Repo", mono: true, nowrap: true, get: function (r) { return r.repo; } },
-      { label: "Status", nowrap: true, render: function (r) { return statusBadge(r.status); } },
-      { label: "Chi tiết", get: function (r) { return r.detail; } }
-    ]);
-
-    addSection("SQL vs In-Memory Stub Parity", br.sql_stub_pairs || [], [
-      { label: "SQL / Repo File", render: function (r) { return pathListEl([r.sql_or_repo_file]); } },
-      { label: "Matching Stubs", render: function (r) { return pathListEl(r.stubs || []); } },
-      { label: "Parity", nowrap: true, render: function (r) { return statusBadge(r.parity_status); } }
-    ]);
-
-    addSection("Cross-Repo Symbol Consumers (In-Slice & Local Main)", br.cross_repo_consumers || [], [
-      { label: "Symbol", mono: true, nowrap: true, get: function (r) { return r.kind + ": " + r.symbol; } },
-      { label: "Consumer", mono: true, nowrap: true, get: function (r) { return r.consumer_repo + " (" + r.hit_count + ")"; } },
-      { label: "Files", render: function (r) { return pathListEl(r.sample_hits || []); } }
-    ]);
-
-    addSection("Codebase-Memory Call Graph Traces", br.codebase_memory_traces || [], [
-      { label: "Symbol", mono: true, nowrap: true, get: function (r) { return r.symbol || ""; } },
-      { label: "Direction / Risk", mono: true, nowrap: true, get: function (r) { return (r.direction || "") + " " + (r.risk || ""); } },
-      { label: "Callers / Callees", render: function (r) { return pathListEl(r.paths || []); } }
-    ]);
-
-    addSection("Proven Safety Facts (Blast-Radius Tier T1–T5)", br.safety_facts || [], [
-      { label: "Fact", get: function (r) { return r.fact || ""; } },
-      { label: "Tier", nowrap: true, render: function (r) { return el("span", "badge badge--tier-high", r.tier || "T1"); } },
-      { label: "Proof / Command", mono: true, get: function (r) { return r.proof || ""; } }
-    ]);
-  }
-  renderImpactTab();
-
-  /* Tab 4: Business Accuracy, Bidirectional RTM, Truth Table & Field Mapping */
-  function renderSpecTab() {
-    var host = document.getElementById("c-spec-detail");
-    host.innerHTML = "";
-    var sources = data.spec_sources || [];
-    var rows = data.spec_coverage || [];
-    var truthRows = data.business_truth_table || [];
-    var mapRows = data.field_mapping_checks || [];
-
-    function specBadge(raw) {
-      var s = String(raw || "").toUpperCase();
-      var m = {
-        MATCH: ["badge--CLEAN", "MATCH"],
-        PASS: ["badge--CLEAN", "MATCH"],
-        COVERED: ["badge--CLEAN", "MATCH"],
-        DRIFT: ["badge--CRITICAL", "DRIFT"],
-        MISSING: ["badge--BLOCKER", "MISSING"],
-        GAP: ["badge--BLOCKER", "MISSING"],
-        PARTIAL: ["badge--HIGH", "PARTIAL"],
-        SCOPE_CREEP: ["badge--MEDIUM", "SCOPE CREEP"],
-        UNTESTED: ["badge--HIGH", "UNTESTED"],
-        UNVERIFIABLE: ["badge--muted", "PENDING"]
-      };
-      var hit = m[s] || ["badge--muted", s || "—"];
-      return el("span", "badge " + hit[0], hit[1]);
-    }
-
-    if (sources.length) {
-      var sh = el("h3", "", "Nguồn tài liệu Spec đầu vào (" + sources.length + ")");
-      sh.style.margin = "0 0 7px"; sh.style.fontSize = "0.9rem";
-      host.appendChild(sh);
-      var strip = el("div", "spec-src-strip");
-      sources.forEach(function (src) {
-        var ok = src.status === "parsed";
-        var chip = el("span", "badge " + (ok ? "badge--tier-high" : "badge--muted"),
-          "[" + String(src.type || "doc").toUpperCase() + "] " + (src.title || src.ref || "") + (ok ? " ✓" : " (UNAVAILABLE)"));
-        chip.title = (src.ref || "") + (src.note ? " — " + src.note : "");
-        strip.appendChild(chip);
-      });
-      host.appendChild(strip);
-    }
-
-    if (!rows.length && !truthRows.length && !mapRows.length) {
-      host.appendChild(el("div", "mono", "Chưa có dữ liệu đối chiếu nghiệp vụ. Hãy chạy `rk spec` + `rk-biz` (đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma / .md) để điền Bidirectional Traceability Matrix."));
-      return;
-    }
-
-    if (rows.length) {
-      var h1 = el("h3", "", "Bidirectional Requirement Traceability Matrix (REQ ↔ Code ↔ Test)");
-      h1.style.margin = "10px 0 7px"; h1.style.fontSize = "0.92rem";
-      host.appendChild(h1);
-
-      var fp = el("div", "sev-pills");
-      ["ALL", "MISSING", "DRIFT", "PARTIAL", "SCOPE_CREEP", "UNTESTED", "MATCH"].forEach(function (st) {
-        var cnt = st === "ALL" ? rows.length : rows.filter(function (r) { return String(r.status || "").toUpperCase() === st; }).length;
-        if (st !== "ALL" && !cnt) return;
-        var pb = el("button", "pill" + (state.specFilter === st ? " is-active" : ""), st.replace("_", " ") + " (" + cnt + ")");
-        pb.type = "button";
-        pb.addEventListener("click", function () { state.specFilter = st; renderSpecTab(); });
-        fp.appendChild(pb);
-      });
-      host.appendChild(fp);
-
-      var visRows = rows.filter(function (r) {
-        return state.specFilter === "ALL" || String(r.status || "").toUpperCase() === state.specFilter;
-      });
-      var tw = el("div", "tbl-wrap");
-      var tbl = document.createElement("table");
-      tbl.innerHTML = "<thead><tr><th class='col-nowrap'>REQ ID</th><th>Yêu cầu &amp; Nguồn</th><th class='col-nowrap'>Trạng thái</th><th>Code &amp; Test Evidence</th><th class='col-nowrap'>Findings</th></tr></thead>";
-      var tbody = document.createElement("tbody");
-      visRows.forEach(function (r) {
-        var tr = document.createElement("tr");
-        var rid = r.req_id || "";
-        if (rid) tr.id = "req-" + rid;
-        tr.appendChild(el("td", "mono col-nowrap", rid || "—"));
-        var tdReq = el("td");
-        appendFormattedText(tdReq, r.requirement || "");
-        if (r.source_ref) {
-          var sref = el("div", "mono", "Nguồn: " + r.source_ref);
-          sref.style.color = "#6f5e46"; sref.style.marginTop = "3px";
-          tdReq.appendChild(sref);
-        }
-        if (r.note) {
-          var snt = el("div");
-          snt.style.fontSize = "0.76rem"; snt.style.color = "#6f5e46"; snt.style.marginTop = "2px";
-          appendFormattedText(snt, r.note);
-          tdReq.appendChild(snt);
-        }
-        tr.appendChild(tdReq);
-        var tdSt = el("td", "col-nowrap");
-        tdSt.appendChild(specBadge(r.status));
-        tr.appendChild(tdSt);
-        var tdEv = el("td", "mono");
-        var codeEv = r.code_evidence || r.evidence || "—";
-        appendFormattedText(tdEv, "Code: " + codeEv);
-        if (r.test_evidence) {
-          var tev = el("div", "mono");
-          tev.style.marginTop = "3px";
-          appendFormattedText(tev, "Test: " + r.test_evidence);
-          tdEv.appendChild(tev);
-        }
-        tr.appendChild(tdEv);
-        var tdF = el("td", "col-nowrap");
-        (r.finding_ids || []).forEach(function (fid) {
-          var jb = el("button", "jump-btn", "↗ " + fid);
-          jb.type = "button";
-          jb.style.marginRight = "4px";
-          jb.addEventListener("click", function () { jumpToFinding(fid); });
-          tdF.appendChild(jb);
-        });
-        if (!(r.finding_ids || []).length) tdF.textContent = "—";
-        tr.appendChild(tdF);
-        tbody.appendChild(tr);
-      });
-      tbl.appendChild(tbody);
-      tw.appendChild(tbl);
-      host.appendChild(tw);
-    }
-
-    if (truthRows.length) {
-      var h2 = el("h3", "", "Business Rule Truth Table (Boundary & Edge Cases)");
-      h2.style.margin = "16px 0 7px"; h2.style.fontSize = "0.92rem";
-      host.appendChild(h2);
-      var tw2 = el("div", "tbl-wrap");
-      var tbl2 = document.createElement("table");
-      tbl2.innerHTML = "<thead><tr><th class='col-nowrap'>Rule</th><th>Case / Điều kiện</th><th>Spec kỳ vọng</th><th>Code thực tế</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
-      var tb2 = document.createElement("tbody");
-      truthRows.forEach(function (r) {
-        var tr = document.createElement("tr");
-        tr.appendChild(el("td", "mono col-nowrap", (r.rule_id || "") + (r.rule_name ? " · " + r.rule_name : "")));
-        var tdC = el("td"); appendFormattedText(tdC, (r.case_label ? r.case_label + ": " : "") + (r.input_condition || "")); tr.appendChild(tdC);
-        var tdE = el("td"); appendFormattedText(tdE, r.spec_expected || ""); tr.appendChild(tdE);
-        var tdA = el("td"); appendFormattedText(tdA, (r.code_actual || "") + (r.evidence ? " (`" + r.evidence + "`)" : "")); tr.appendChild(tdA);
-        var tdS = el("td", "col-nowrap"); tdS.appendChild(specBadge(r.status)); tr.appendChild(tdS);
-        tb2.appendChild(tr);
-      });
-      tbl2.appendChild(tb2);
-      tw2.appendChild(tbl2);
-      host.appendChild(tw2);
-    }
-
-    if (mapRows.length) {
-      var h3 = el("h3", "", "Field-to-DB Mapping Audit (Screen / API ↔ DB)");
-      h3.style.margin = "16px 0 7px"; h3.style.fontSize = "0.92rem";
-      host.appendChild(h3);
-      var tw3 = el("div", "tbl-wrap");
-      var tbl3 = document.createElement("table");
-      tbl3.innerHTML = "<thead><tr><th>Screen / API Item</th><th class='col-nowrap'>DB Target</th><th class='col-nowrap'>Required</th><th>Code Mapping &amp; Ghi chú</th><th class='col-nowrap'>Trạng thái</th></tr></thead>";
-      var tb3 = document.createElement("tbody");
-      mapRows.forEach(function (r) {
-        var tr = document.createElement("tr");
-        tr.appendChild(el("td", "", r.screen_item || ""));
-        tr.appendChild(el("td", "mono col-nowrap", r.db_target || "—"));
-        tr.appendChild(el("td", "mono col-nowrap", r.required_spec || "—"));
-        var tdM = el("td"); appendFormattedText(tdM, (r.code_mapping || "") + (r.note ? " — " + r.note : "")); tr.appendChild(tdM);
-        var tdS = el("td", "col-nowrap"); tdS.appendChild(specBadge(r.status)); tr.appendChild(tdS);
-        tb3.appendChild(tr);
-      });
-      tbl3.appendChild(tb3);
-      tw3.appendChild(tbl3);
-      host.appendChild(tw3);
-    }
-  }
-  renderSpecTab();
-
-  /* Build structured decisions payload */
-  function collectDecisionPayload() {
-    var items = [];
-    findings.forEach(function (f) {
-      var d = state.decisions[f.id] || { disposition: "none", note: "" };
-      if (d.disposition === "none") return;
-      items.push({
-        id: f.id,
-        severity: f.severity,
-        repo: f.repo,
-        pr_id: f.pr_id || "",
-        file: f.file,
-        line: f.line || 1,
-        label: f.title,
-        disposition: d.disposition,
-        note: d.note || ""
-      });
-    });
+  /* ---- Data */
+  const data = JSON.parse(document.getElementById("rk-data").textContent);
+  const brand = data.project_brand || {}, brief = data.ticket_brief || {}, verdict = data.verdict || {}, prs = data.prs || [];
+  const language = String(brand.ui_lang || "vi").toLowerCase().startsWith("en") ? "en" : "vi";
+  const t = (key, ...values) => TEXT[language][key].replace(/\{(\d)\}/g, (_, i) => values[i]);
+  // The word for a value of the board. A value that the page does not know is shown as it is.
+  const word = (group, value) => TEXT[language][`${group}.${value}`] || String(value || "").replace(/_/g, " ").toLowerCase();
+
+  const SEVERITIES = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"];
+  const VERDICT_COLOUR = { DO_NOT_MERGE: "BLOCKER", NEEDS_CHANGES: "CRITICAL", APPROVE_WITH_NOTES: "MEDIUM", LOOKS_GOOD: "LOW" };
+  const KEY_OF = { comment: "c", question: "q", none: "x", dismiss: "d", followup: "u", fix: "f" };
+  const peer = (data.review_perspective || brief.perspective || "self") === "peer";
+  const nameOf = (severity) => severity[0] + severity.slice(1).toLowerCase();
+  const base = (path) => String(path || "").split("/").pop();
+
+  const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity));
+  const files = (data.reading_tour || []).flatMap((stop) => (stop.files || []).map((file, i) => ({ ...file, stop, key: `${stop.id}/${i}` })));
+  const samePr = (a, b) => a.repo === b.repo && (!a.pr_id || !b.pr_id || a.pr_id === b.pr_id);
+  const fileOf = (f) => files.find((file) => file.filename === f.file && samePr(file, f));
+
+  /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `text` is there once the reviewer has typed. */
+  const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
+  const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, text: "" }]));
+  const isDone = (f) => decisions.get(f.id).done;
+  const state = { list: "finding", kind: "home", id: "", query: "", overall: "draft_pending_review" };
+
+  // The text that goes with a decision. Without one, `rk action` uses its own for a dismissal, a ticket and a fix.
+  const draftOf = (f, act) => (["comment", "question"].includes(act) ? f.draft_comment || f.action || "" : "");
+  const noteFor = (f, act) => decisions.get(f.id).text || draftOf(f, act);
+
+  function payload() {
+    const chosen = findings.filter((f) => decisions.get(f.id).act !== "none");
     return {
       schema: "review-kit.decisions.v1",
       review_id: data.review_id,
-      overall_action: document.getElementById("c-overall-action").value,
-      items: items
+      overall_action: state.overall,
+      items: chosen.map((f) => {
+        const { act } = decisions.get(f.id);
+        return { id: f.id, severity: f.severity, repo: f.repo, pr_id: f.pr_id || "", file: f.file, line: f.line || 1, label: f.title, disposition: act, note: noteFor(f, act) };
+      }),
     };
   }
 
-  document.getElementById("c-decision-form").addEventListener("submit", function (e) {
-    e.preventDefault();
-    var payload = collectDecisionPayload();
-    var status = document.getElementById("c-action-status");
-    if (window.lavish && window.lavish.queuePrompt) {
-      window.lavish.queuePrompt(
-        "Process these review decisions using `rk action` (safe Pending Draft review + handoff artifacts). Account for every submitted finding ID in your completion receipt.",
-        {
-          tag: "tracked-batch",
-          text: "Review " + data.review_id + ": " + payload.overall_action + " (" + payload.items.length + " finding action(s))",
-          element: e.currentTarget,
-          queueKey: "review-kit." + data.review_id,
-          data: payload
-        }
-      );
-      status.textContent = "Đã queue " + payload.items.length + " quyết định — bấm Send to Agent trên Lavish!";
-    } else {
-      status.textContent = "Dùng nút JSON hoặc Copy bên cạnh.";
+  /* ---- Nodes. Text from a pull request only ever becomes a text node. */
+  // `on` holds listeners and `sev` the severity whose colour the node takes. Kids that are null, false or empty are left out.
+  function h(tag, props, ...kids) {
+    const node = document.createElement(tag);
+    for (const [name, value] of Object.entries(props || {})) {
+      if (value === undefined || value === null || value === false) continue;
+      if (name === "on") Object.entries(value).forEach(([type, listener]) => node.addEventListener(type, listener));
+      else if (name === "sev") node.style.setProperty("--sev", `var(--${value})`);
+      else if (name in node) node[name] = value;
+      else node.setAttribute(name, value);
     }
-  });
-
-  document.getElementById("c-download-btn").addEventListener("click", function () {
-    var payload = collectDecisionPayload();
-    var blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
-    var a = document.createElement("a");
-    a.href = URL.createObjectURL(blob);
-    a.download = (data.review_id || "review-kit") + "-decisions.json";
-    a.click();
-    document.getElementById("c-action-status").textContent = "Đã tải decisions.json";
-  });
-
-  function buildMarkdownSummary() {
-    var lines = [];
-    lines.push("## " + (brand.name || "Review Kit") + " — " + (data.title || data.review_id || "PR Review"));
-    lines.push("");
-    lines.push("- **Verdict:** `" + (verdict.status || "UNKNOWN") + "` — " + (verdict.headline || ""));
-    lines.push("- **Scope:** " + (summary.prod_loc || summary.real_loc || 0) + " prod LOC · " + (summary.logic_files || 0) + " logic file(s) · ~" + (summary.est_review_minutes || 0) + " min");
-    if (data.delta_summary) {
-      var ds = data.delta_summary;
-      lines.push("- **Delta:** " + (ds.resolved_count || 0) + " resolved · " + (ds.still_open_count || 0) + " still open · " + (ds.new_count || 0) + " new");
-    }
-    lines.push("");
-    lines.push("### Verified Findings (" + findings.length + ")");
-    if (!findings.length) {
-      lines.push("_No blocking or quality findings reported._");
-    } else {
-      lines.push("| Sev | Cat | Location | Finding | Action |");
-      lines.push("|---|---|---|---|---|");
-      findings.slice(0, 30).forEach(function (f) {
-        var dtag = f.delta_status ? " `" + f.delta_status + "`" : "";
-        var loc = "`" + (f.repo || "") + "/" + (f.file || "") + ":" + (f.line || 1) + "`";
-        var act = String(f.draft_comment || f.action || "").replace(/\|/g, "\\|").replace(/\n/g, " ").slice(0, 160);
-        lines.push("| **" + f.severity + "**" + dtag + " | `" + (f.category || "QUALITY") + "` | " + loc + " | " + String(f.title || "").replace(/\|/g, "\\|") + " | " + act + " |");
-      });
-    }
-    return lines.join("\n") + "\n";
+    node.append(...kids.flat(Infinity).filter((kid) => kid !== undefined && kid !== null && kid !== false && kid !== ""));
+    return node;
   }
+  const button = (className, label, click, props) => h("button", { type: "button", className, on: { click }, ...props }, label);
+  // Text with `code` in it
+  const rich = (text) => String(text || "").split(/`([^`]+)`/).map((part, i) => (i % 2 ? h("code", {}, part) : part));
+  const safeUrl = (url) => (/^https?:\/\/\S+$/i.test(String(url || "").trim()) ? String(url).trim() : "");
+  const link = (label, url, title) => (safeUrl(url) ? h("a", { href: safeUrl(url), target: "_blank", rel: "noopener noreferrer", title }, label) : h("span", { title }, label));
 
-  var copyMdBtn = document.getElementById("c-copy-md-btn");
-  if (copyMdBtn) {
-    copyMdBtn.addEventListener("click", function () {
-      var md = buildMarkdownSummary();
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(md).then(function () {
-          document.getElementById("c-action-status").textContent = "Đã copy Markdown review summary!";
-        });
+  /* ---- Code */
+  // The lines of a diff: `a` and `b` are the old and the new line number. A `gap` stands for lines that are not there.
+  function parse(patch) {
+    const lines = [];
+    let a = 0, b = 0;
+    for (const raw of String(patch || "").replace(/\n$/, "").split("\n")) {
+      const hunk = /^@@ -(\d+)(?:,\d+)? \+(\d+)(?:,\d+)? @@ ?(.*)$/.exec(raw), cut = /^\.\.\. \((\d+) more diff lines omitted\)$/.exec(raw);
+      if (hunk) {
+        [a, b] = [+hunk[1], +hunk[2]];
+        if (lines.length || b > 1) lines.push({ gap: hunk[3] || "…" });
+      } else if (cut) lines.push({ gap: t("cut", cut[1]) });
+      else if (raw[0] === "\\" || (!a && !b && /^(---|\+\+\+|diff|index) /.test(raw))) continue;
+      else {
+        const sign = raw[0] === "+" || raw[0] === "-" ? raw[0] : "", numbered = a || b;
+        lines.push({ sign, a: numbered && sign !== "+" ? a++ : "", b: numbered && sign !== "-" ? b++ : "", text: raw.slice(1) });
       }
-    });
+    }
+    return lines[0] && lines[0].text === "" && lines.length === 1 ? [] : lines;
   }
 
-  document.getElementById("c-copy-btn").addEventListener("click", function () {
-    var payload = collectDecisionPayload();
-    var text = JSON.stringify(payload, null, 2);
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(function () {
-        document.getElementById("c-action-status").textContent = "Đã copy JSON quyết định!";
-      });
+  // Comments, strings, keywords and numbers, one line at a time: enough to read a diff.
+  const KEYWORDS = "abstract|as|async|await|break|case|catch|class|const|continue|def|default|defer|del|do|elif|else|enum|except|export|extends|false|False|finally|fn|for|from|func|function|go|if|impl|implements|import|in|interface|is|lambda|let|match|mut|namespace|new|nil|None|not|null|of|or|package|pass|private|protected|public|pub|raise|readonly|return|self|static|struct|super|switch|this|throw|throws|true|True|try|type|typeof|undefined|use|var|void|while|with|yield"
+    + "|ADD|ALTER|AND|AS|BEGIN|BY|COLUMN|COMMIT|CONSTRAINT|CREATE|DEFAULT|DELETE|DESC|DROP|EXISTS|FOREIGN|FROM|GROUP|IF|IN|INDEX|INSERT|INTO|JOIN|KEY|LEFT|LIMIT|NOT|NULL|ON|OR|ORDER|PRIMARY|REFERENCES|SELECT|SET|TABLE|UNIQUE|UPDATE|VALUES|WHERE";
+  function syntaxOf(path) {
+    if (/\.(md|txt|csv|html?|xml|svg)$/i.test(path)) return null;
+    const comment = /\.(py|rb|sh|bash|zsh|ya?ml|toml|tf|ini|env|exs?)$|(^|\/)(Dockerfile|Makefile)[^/]*$/i.test(path) ? "(?:^|\\s)#.*" : /\.(sql|lua)$/i.test(path) ? "--.*" : "\\/\\/.*|\\/\\*.*?(?:\\*\\/|$)|^\\s*\\*(?:\\s.*)?$";
+    return new RegExp(`(${comment})|("(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|\`(?:\\\\.|[^\`\\\\])*\`)|\\b(${KEYWORDS})\\b|\\b(\\d+(?:\\.\\d+)?)\\b`, "g");
+  }
+  function paint(text, syntax) {
+    if (!syntax || text.length > 500) return [text];
+    const parts = [];
+    let at = 0;
+    for (const m of text.matchAll(syntax)) {
+      parts.push(text.slice(at, m.index), h("span", { className: m[1] ? "t-c" : m[2] ? "t-s" : m[3] ? "t-k" : "t-n" }, m[0]));
+      at = m.index + m[0].length;
     }
+    return [...parts, text.slice(at)];
+  }
+
+  // The diff of `file` with the line of `target` in the colour of `sev`, or the snippet when the stored diff does not have that line.
+  function stage(file, target, sev, snippet) {
+    const whole = file ? parse(file.patch_preview) : [], excerpt = !!target && !!snippet && !whole.some((line) => line.b === target.line);
+    const lines = excerpt ? parse(snippet) : whole, place = file || target || {}, path = String(place.filename || place.file || "");
+    const pr = prs.find((p) => p.id === place.pr_id) || prs.find((p) => p.repo === place.repo) || {};
+    const oneSided = !excerpt && ["added", "removed"].includes(place.status), syntax = syntaxOf(path);
+    const others = findings.filter((f) => f.file === path && samePr(f, place));
+    const row = ({ gap, sign, a, b, text }) => {
+      if (gap) return h("div", { className: "ln ln--gap" }, h("span", {}, gap));
+      const hit = !!target && b !== "" && b === target.line, here = b === "" ? [] : others.filter((f) => f.line === b), next = here.find((f) => f.id !== state.id) || here[0];
+      const dot = next && button("dot", "", () => go("finding", next.id), { sev: next.severity, title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
+      return h("div", { className: "ln" + (hit ? " ln--hit" : oneSided || !sign ? "" : sign === "+" ? " ln--add" : " ln--del"), sev: hit && sev },
+        h("span", { className: "ln__no" }, a), h("span", { className: "ln__no" }, b), h("span", { className: "ln__dot" }, dot),
+        h("span", { className: "ln__sign" }, !oneSided && sign), h("span", { className: "ln__text" }, paint(text, syntax)));
+    };
+    return h("section", { className: "stage" },
+      h("div", { className: "stage__head" },
+        h("span", { className: "stage__path", title: path }, h("bdi", {}, h("span", { className: "muted" }, path.slice(0, path.length - base(path).length)), h("b", {}, base(path)))),
+        TEXT[language][`file.${place.status}`] && h("span", { className: "muted" }, word("file", place.status)),
+        excerpt && h("span", { className: "muted" }, t("excerpt")),
+        h("span", { className: "muted" }, link(prs.length > 1 || !safeUrl(pr.url) ? pr.id || place.repo || "" : t("on_github"), pr.url && `${pr.url}/files`))),
+      h("div", { className: "diff" + (oneSided ? ` diff--${place.status}` : ""), on: { scroll: leader } }, lines.length ? lines.map(row) : h("p", { className: "muted" }, t("no_diff"))));
+  }
+
+  /* ---- Lists: groups of rows. A row with an id can be opened. */
+  const matches = (...texts) => state.query.split(/\s+/).every((part) => texts.join(" ").toLowerCase().includes(part));
+  const LISTS = {
+    finding: () => SEVERITIES.map((severity) => ({
+      name: nameOf(severity), sev: severity,
+      rows: findings.filter((f) => f.severity === severity && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status)))
+        .map((f) => ({ id: f.id, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) })),
+    })),
+  };
+
+  /* ---- A finding: why it matters, and the decision */
+  const facts = (pairs) => h("dl", { className: "facts" }, pairs.filter(([, value]) => value).map(([name, value]) => [h("dt", {}, name), h("dd", {}, rich(value))]));
+
+  function findingNote(f) {
+    const { act, done } = decisions.get(f.id), kind = act === "none" ? "comment" : act, noise = f.rule_health;
+    const main = peer ? ["comment", "question", "none"] : ["fix", "comment", "none"], more = Object.keys(KEY_OF).filter((other) => !main.includes(other));
+    const choice = (className) => (other) => button(className + (act !== other ? "" : done ? " is-chosen" : other === "none" ? "" : " is-hint"), [word("act", other), h("kbd", {}, KEY_OF[other])], () => decide(other), { "aria-pressed": done && act === other ? "true" : "false" });
+    const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
+    return h("aside", { className: "note" }, h("i", { className: "leader", sev: f.severity }),
+      h("div", { className: "note__text" },
+        h("div", { className: "note__kind" }, h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)),
+          f.delta_status && h("span", {}, word("delta", f.delta_status)),
+          h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)),
+        h("h2", { tabIndex: -1 }, rich(f.title)),
+        h("p", {}, rich(f.why)),
+        f.exploit_scenario && h("div", {}, h("h3", {}, t("exploit")), h("p", {}, rich(f.exploit_scenario))),
+        f.action && h("div", {}, h("h3", {}, t("action")), h("p", {}, rich(f.action))),
+        h("details", {}, h("summary", {}, checked), facts([
+          [t("proof.judge"), f.challenge_note],
+          [t("proof.tier"), f.evidence_tier],
+          [t("proof.rule"), f.rule_id],
+          [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
+          [t("proof.standard"), [f.cwe, f.owasp && `OWASP ${f.owasp}`].filter(Boolean).join(", ")],
+          [t("proof.noise"), noise && ["noisy", "watch"].includes(noise.status) && t("noise", Math.round((noise.dismiss_rate || 0) * 100), noise.decided || 0)],
+          [t("proof.id"), f.id],
+        ]))),
+      h("div", { className: "decide" }, h("label", { htmlFor: "draft" }, word("label", kind)),
+        h("textarea", { id: "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: (e) => { decisions.get(f.id).text = e.target.value; } } }),
+        h("div", { className: "decide__main" }, main.map(choice("btn"))),
+        h("div", { className: "decide__more" }, more.map(choice("text-btn")))));
+  }
+
+  // The bar on the border of code and note: it ties the title to its line while the code scrolls.
+  function leader() {
+    const [bar, hit, title, code] = [".leader", ".ln--hit", "h2", ".diff"].map((selector) => ui.main.querySelector(selector));
+    if (!bar) return;
+    bar.hidden = !hit;
+    if (!hit) return;
+    const top = bar.parentNode.getBoundingClientRect().top, frame = code.getBoundingClientRect(), head = title.getBoundingClientRect();
+    const line = Math.max(frame.top, Math.min(frame.bottom, hit.getBoundingClientRect().bottom));
+    bar.style.top = `${Math.min(line, head.top) - top}px`;
+    bar.style.height = `${Math.max(line, head.bottom) - Math.min(line, head.top)}px`;
+  }
+
+  /* ---- The overview */
+  const home = () => h("section", { className: "home" }, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)));
+
+  /* ---- What will be sent */
+  function openSend() {
+    const { items } = payload(), lavish = window.lavish && window.lavish.queuePrompt;
+    ui.send.replaceChildren(h("h2", {}, t("panel.title", items.length)), button("btn btn--pen", t(lavish ? "panel.agent" : "panel.download"), send, { "data-k": "send-now", disabled: !items.length }));
+    if (!ui.send.open) ui.send.showModal();
+  }
+  function send() {
+    const decided = payload();
+    if (window.lavish && window.lavish.queuePrompt) {
+      window.lavish.queuePrompt("Process these review decisions using `rk action` (safe Pending Draft review + handoff artifacts). Account for every submitted finding ID in your completion receipt.", {
+        tag: "tracked-batch",
+        text: `Review ${data.review_id}: ${decided.overall_action} (${decided.items.length} finding action(s))`,
+        element: ui.send,
+        queueKey: `review-kit.${data.review_id}`,
+        data: decided,
+      });
+    } else {
+      const url = URL.createObjectURL(new Blob([JSON.stringify(decided, null, 2)], { type: "application/json" }));
+      h("a", { href: url, download: `${data.review_id || "review-kit"}-decisions.json` }).click();
+    }
+  }
+
+  /* ---- The frame */
+  const ui = {
+    top: h("header", { className: "top" }),
+    home: button("list__home", [t("overview"), h("kbd", {}, "o")], () => go("home")),
+    lists: h("div", { className: "switch", role: "group" }),
+    search: h("input", { className: "search", type: "search", placeholder: t("search"), "aria-label": t("search"), on: { input: (e) => { state.query = e.target.value.trim().toLowerCase(); renderRows(); } } }),
+    rows: h("nav", { className: "rows" }),
+    main: h("main", { className: "main" }),
+    send: h("dialog", { className: "send" }),
+  };
+  let rows = [];  // the rows of the list that can be opened, in their order
+
+  function renderTop() {
+    const title = brief.ticket_title || (brief.ticket_key ? "" : data.title), author = brief.pr_author || (prs[0] || {}).author;
+    ui.top.replaceChildren(
+      h("span", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)),
+      h("h1", {}, brief.ticket_key && [link(brief.ticket_key, brief.ticket_url), " "], title),
+      h("div", { className: "top__prs" }, prs.map((p) => link(p.id, p.url, [p.title, p.base && p.head && `${p.base} ← ${p.head}`].filter(Boolean).join("\n"))), author && h("span", {}, `@${author}`)),
+      h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: f.severity, title: `${nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
+      h("span", { className: "muted" }, t("decided", findings.filter(isDone).length, findings.length)),
+      button("btn btn--pen", t("send"), openSend, { "data-k": "send" }),
+      button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }));
+  }
+  function renderRows() {
+    const groups = LISTS[state.list]().filter((group) => group.rows.length), isOpen = (row) => state.kind === state.list && state.id === row.id;
+    const draw = (row) => h(row.id ? "button" : "div", { className: "row" + (isOpen(row) ? " is-open" : "") + (row.done ? " is-done" : ""), title: row.tip, "aria-current": isOpen(row) && "true", on: row.id && { click: () => go(state.list, row.id) } },
+      h("span", { className: "row__title" }, rich(row.title)), h("span", { className: "row__meta" }, h("span", {}, row.meta), row.mark && h("span", { className: "row__mark", sev: row.sev }, row.mark)));
+    rows = groups.flatMap((group) => group.rows).filter((row) => row.id);
+    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map(draw)]) : [h("p", { className: "muted" }, t("no_match"))]));
+  }
+  function renderList() {
+    const pick = (list, count) => button(state.list === list ? "is-open" : "", `${t(`list.${list}`)} ${count}`, () => { state.list = list; renderList(); }, { "aria-pressed": state.list === list ? "true" : "false" });
+    ui.home.className = "list__home" + (state.kind === "home" ? " is-open" : "");
+    ui.lists.replaceChildren(pick("finding", findings.length));
+    renderRows();
+  }
+  function renderMain() {
+    if (state.kind === "home") return ui.main.replaceChildren(home());
+    const f = openFinding();
+    ui.main.replaceChildren(stage(fileOf(f), f, f.severity, f.snippet), findingNote(f));
+    const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff");
+    if (hit) code.scrollTop = hit.offsetTop - code.clientHeight * 0.3;
+    leader();
+  }
+
+  function go(kind, id = "") {
+    Object.assign(state, { kind, id });
+    if (kind !== "home") state.list = kind;
+    renderTop();
+    renderList();
+    renderMain();
+    const row = ui.rows.querySelector(".is-open");
+    if (row) row.scrollIntoView({ block: "nearest" });
+  }
+  function step(by) {
+    if (!rows.length) return;
+    const at = state.kind === state.list ? rows.findIndex((row) => row.id === state.id) : -1;
+    go(state.list, rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : (at + by + rows.length) % rows.length].id);
+  }
+
+  const openFinding = () => (state.kind === "finding" ? findings.find((f) => f.id === state.id) : undefined);
+  function decide(act) {
+    const f = openFinding();
+    if (!f) return;
+    Object.assign(decisions.get(f.id), { act, done: true });
+    const next = nextUndecided(f);
+    go("finding", (next || f).id);
+    if (!next) openSend();
+  }
+  // The next finding without a decision: first in what the search shows, then in the whole review
+  function nextUndecided(f) {
+    const after = (all) => { const at = all.indexOf(f); return [...all.slice(at + 1), ...all.slice(0, Math.max(at, 0))].find((other) => !isDone(other)); };
+    const found = state.query && after(findings.filter((other) => rows.some((row) => row.id === other.id)));
+    if (!found) state.query = ui.search.value = "";
+    return found || after(findings);
+  }
+
+  /* ---- Theme and keys */
+  let dark = false;
+  function toggleTheme() {
+    dark = !dark;
+    document.documentElement.setAttribute("data-theme", dark ? "dark" : "light");
+    try { localStorage.setItem("review-kit-theme", dark ? "dark" : "light"); } catch (e) { /* the page works without storage */ }
+  }
+  try { if (localStorage.getItem("review-kit-theme") === "dark") toggleTheme(); } catch (e) { /* the page works without storage */ }
+
+  const KEYS = {
+    j: () => step(1), k: () => step(-1), o: () => go("home"), s: openSend, t: toggleTheme,
+    "/": () => ui.search.focus(),
+    e: () => { const draft = ui.main.querySelector("textarea"); if (draft) draft.focus(); },
+    ...Object.fromEntries(Object.entries(KEY_OF).map(([act, key]) => [key, () => decide(act)])),
+  };
+  document.addEventListener("keydown", (e) => {
+    const key = String(e.key), typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName);
+    if (typing && key === "Escape") return e.target.blur();
+    if (e.target === ui.search && key === "Enter") { ui.search.blur(); return step(1); }
+    const run = KEYS[key.toLowerCase()];
+    if (!run || typing || ui.send.open || e.metaKey || e.ctrlKey || e.altKey) return;
+    e.preventDefault();
+    run();
   });
+  window.addEventListener("resize", leader);
+
+  document.title = data.title || `${brand.name || "PR"} Review Cockpit`;
+  document.documentElement.lang = language;
+  document.body.append(h("div", { className: "frame" }, ui.top, h("aside", { className: "list" }, h("div", { className: "list__top" }, ui.home, ui.lists, ui.search), ui.rows), ui.main), ui.send);
+  go("home");
 })();
 </script>
 </body>

@@ -732,8 +732,7 @@ def slice_entries(
     entries: List[Tuple[Dict[str, Any], List[Dict[str, Any]]]],
     rules: Dict[str, Any],
     *,
-    max_patch_lines_per_file: int = 240,
-    max_test_patch_lines_per_file: int = 60,
+    max_patch_lines_per_file: int = 1000,
     perspective: str = "auto",
     reviewer_login: Optional[str] = None,
 ) -> Dict[str, Any]:
@@ -856,11 +855,10 @@ def slice_entries(
                 total_prod_loc += loc
                 pr_prod += loc
             patch_lines = rk.split_diff_lines(patch)
-            cap = max_test_patch_lines_per_file if lid == "L7" else max_patch_lines_per_file
-            truncated = len(patch_lines) > cap
-            display_patch = "\n".join(patch_lines[:cap])
+            truncated = len(patch_lines) > max_patch_lines_per_file
+            display_patch = "\n".join(patch_lines[:max_patch_lines_per_file])
             if truncated:
-                display_patch += f"\n... ({len(patch_lines) - cap} more diff lines omitted)"
+                display_patch += f"\n... ({len(patch_lines) - max_patch_lines_per_file} more diff lines omitted)"
             tour_previews[(pr_meta["id"], fname)] = (display_patch, truncated)
 
             classified_files.append(

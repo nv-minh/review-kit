@@ -323,10 +323,8 @@ class SecurityArchitectureV34Tests(unittest.TestCase):
             self.assertIn("CWE-295", board["security_posture"]["cwe_counts"])
             self.assertIn("CWE-918", board["security_posture"]["cwe_counts"])
 
-            # Cockpit HTML includes Security Layers strip, CWE badges & Exploit Scenario
+            # The cockpit has the CWE of the finding
             html, _ = render_board.render_html(board, rules=self.default_rules)
-            self.assertIn("c-sec-strip", html)
-            self.assertIn("Exploit Scenario", html)
             self.assertIn("CWE-295", html)
 
             # Monthly audit ledger aggregates security CWEs cleanly

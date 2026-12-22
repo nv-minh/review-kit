@@ -1,4 +1,4 @@
-"""What a person does in the cockpit must act on the finding that they look at. Needs `node`."""
+"""What a person sees and does in the cockpit, played by `cockpit_page.js`. Needs `node`."""
 
 from __future__ import annotations
 
@@ -8,71 +8,125 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 from core import render_board
 from test_multi_pr import change, finding, pr, review
 
-PAGE = Path(__file__).with_name("cockpit_page.js")
+HERE = Path(__file__).parent
 
 
 @unittest.skipUnless(shutil.which("node"), "node is not installed")
-class CockpitActionTests(unittest.TestCase):
+class CockpitTestCase(unittest.TestCase):
+    board: dict
+    full: dict
+    old: dict
+
     @classmethod
     def setUpClass(cls) -> None:
         entries = [(pr(1), change("svc/a.py", 10, "y = 1")), (pr(2), change("svc/a.py", 200, "k = 1") + change("svc/b.py", 10, "k = 1"))]
-        found = [
+        cls.board = review(entries, [
             finding("svc/a.py", 11, id="F-1", title="First", severity="HIGH"),
             finding("svc/a.py", 201, id="F-2", title="Second", severity="MEDIUM"),
             finding("svc/b.py", 11, id="F-3", title="Third", severity="MEDIUM"),
-        ]
+        ])
+        cls.full = json.loads((HERE / "board-full.json").read_text(encoding="utf-8"))  # every section has something in it
+        cls.old = json.loads((HERE / "board-v3.4.1.json").read_text(encoding="utf-8"))
         cls.tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.tmp.cleanup)
-        cls.html = Path(cls.tmp.name) / "cockpit.html"
-        cls.html.write_text(render_board.render_html(review(entries, found))[0], encoding="utf-8")
 
-    def play(self, *scenarios: list, html: Optional[Path] = None) -> list:
-        run = subprocess.run(["node", str(PAGE), str(html or self.html), json.dumps(scenarios)], capture_output=True, text=True, timeout=60)
+    def play(self, *scenarios: list, board: Optional[dict] = None, lavish: bool = True, storage: Union[dict, str, None] = None, hash: str = "", timeout: int = 60) -> list:
+        """What the page shows and sends after the steps of each scenario; `cockpit_page.js` lists the steps."""
+        html = Path(self.tmp.name) / "cockpit.html"
+        html.write_text(render_board.render_html(board or self.board)[0], encoding="utf-8")
+        job = {"html": str(html), "scenarios": scenarios, "lavish": lavish, "storage": storage or {}, "hash": hash}
+        run = subprocess.run(["node", str(HERE / "cockpit_page.js")], input=json.dumps(job), capture_output=True, encoding="utf-8", timeout=timeout)
         self.assertEqual(run.returncode, 0, run.stderr[-1500:])
         return json.loads(run.stdout)
 
+
+class DecisionTests(CockpitTestCase):
     def check_decisions(self, *cases: tuple) -> None:
         """Each case: the steps, and the decisions that must be sent afterwards."""
         for (steps, expected), result in zip(cases, self.play(*(steps for steps, _ in cases))):
             self.assertEqual({item["id"]: item["disposition"] for item in result["items"]}, expected, steps)
 
-    def test_a_key_acts_on_the_finding_in_focus(self) -> None:
+    def test_a_key_decides_the_finding_that_is_open(self) -> None:
         j, d = ("key", "j"), ("key", "d")
         self.check_decisions(
-            ([j, j, d], {"F-2": "dismiss"}),
-            # a filter keeps the focus on the finding, or drops it with the finding
-            ([j, j, ("click", "MEDIUM"), d], {"F-2": "dismiss"}),
-            ([j, j, ("type", "second"), d], {"F-2": "dismiss"}),
-            ([j, ("click", "MEDIUM"), d], {}),
-            ([j, ("type", "third"), d], {}),
-            # a link to a finding moves the focus there
-            ([j, ("click", "↗ F-3"), d], {"F-3": "dismiss"}),
-            ([("type", "first"), ("click", "↗ F-3"), d], {"F-3": "dismiss"}),
+            ([d], {}),                                             # the overview is open
+            ([j, d], {"F-1": "dismiss"}),
+            ([j, d, d], {"F-1": "dismiss", "F-2": "dismiss"}),     # a decision opens the next undecided finding
+            ([j, j, ("search", "third"), d], {"F-2": "dismiss"}),  # a search does not change what is open
+            ([("search", "third"), j, d], {"F-3": "dismiss"}),
+            ([j, ("key", "d", "TEXTAREA")], {}),                   # typing is not deciding
+            ([j, ("key", "s"), d], {}),                            # the send panel is open
         )
 
-    def test_findings_and_files_belong_to_their_pr(self) -> None:
-        card, second, first = self.play(
-            [("key", "j"), ("key", "j")],
-            [("type", "second"), ("click", "Xem trong Tour")],
-            [("type", "first"), ("click", "Xem trong Tour")],
+    def test_a_decision_goes_on_with_what_is_left(self) -> None:
+        d, x = ("key", "d"), ("key", "x")
+        found, rest, done = self.play(
+            [("search", "second"), ("key", "j"), d],  # nothing is left in the search, but in the review
+            [("key", "k"), d],                        # from the last finding on to the first
+            [("key", "j"), x, x, x],
         )
-        self.assertIn("app#2 · svc/a.py:201", card["shown"]["text"])
-        self.assertRegex(second["shown"]["text"], r"app#2 / svc/a\.py.*k = 1")
-        self.assertRegex(first["shown"]["text"], r"app#1 / svc/a\.py.*y = 1")
+        self.assertIn("Third", found["note"])
+        self.assertEqual(len(found["rows"]), 3)
+        self.assertIn("First", rest["note"])
+        self.assertIn("3/3", done["header"])
+        self.assertEqual(done["items"], [])  # skipped is decided, and nothing is sent for it
+
+    def test_only_a_comment_or_an_edited_text_is_sent_as_note(self) -> None:
+        j = ("key", "j")
+        runs = self.play([j, ("key", "c")], [j, ("key", "d")], [j, ("key", "f")], [j, ("note", "Same as #12"), ("key", "d")])
+        self.assertEqual([r["items"][0]["note"] for r in runs], ["please check", "", "", "Same as #12"])
+
+    def test_blockers_are_suggested_for_a_comment_and_marked_as_undecided(self) -> None:
+        result = self.play([])[0], self.play([], board=self.full)[0]
+        self.assertEqual(result[0]["items"], [])
+        self.assertEqual({i["id"]: i["disposition"] for i in result[1]["items"]}, {"S-01": "comment", "B-01": "comment"})
+        self.assertIn("0/12", result[1]["header"])
+
+
+class CodeTests(CockpitTestCase):
+    def test_the_code_next_to_a_finding_is_its_line_in_its_pr(self) -> None:
+        first, second = self.play([("key", "j")], [("key", "j"), ("key", "j")])
+        self.assertEqual([first["hit"], second["hit"]], ["y = 1", "k = 1"])
+        self.assertIn("app#1", first["code"])
+        self.assertIn("app#2", second["code"])
 
     def test_a_removed_sql_comment_keeps_the_line_numbers(self) -> None:
         patch = "@@ -10,3 +10,4 @@\n SELECT 1;\n--- old comment\n+-- new comment\n+++ x;\n SELECT 2;\n"
         diff = f"diff --git a/db/q.sql b/db/q.sql\n--- a/db/q.sql\n+++ b/db/q.sql\n{patch}"
         board = review([(pr(1), diff)], [finding("db/q.sql", 11, id="F-1", title="First", severity="HIGH")])
-        html = self.html.with_name("sql.html")
-        html.write_text(render_board.render_html(board)[0], encoding="utf-8")
-        shown = self.play([("click", "Xem trong Tour")], html=html)[0]["shown"]["text"]
-        self.assertIn("1010 SELECT 1;11--- old comment11+-- new comment12+++ x;1213 SELECT 2;", shown)
+        self.assertEqual(self.play([("key", "j")], board=board)[0]["lines"], [
+            ["10", "10", "", "SELECT 1;"], ["11", "", "-", "-- old comment"], ["", "11", "+", "-- new comment"],
+            ["", "12", "+", "++ x;"], ["12", "13", "", "SELECT 2;"],
+        ])
+
+    def test_a_finding_outside_the_stored_diff_shows_its_snippet(self) -> None:
+        first, second, third = self.board["findings"]
+        late = {**first, "line": 5000, "snippet": "@@ -5000,1 +5000,1 @@\n+late = 1"}
+        generated = {**second, "file": "gen/api.ts", "line": 1, "snippet": "@@ -0,0 +1,1 @@\n+gen = 1"}
+        package = {**third, "file": "requirements.txt", "line": 1, "snippet": "+ 1: django @ 2.2.0 (PyPI)"}  # not a diff
+        j = ("key", "j")
+        a, b, c = self.play([j], [j, j], [j, j, j], board={**self.board, "findings": [late, generated, package]})
+        self.assertEqual([a["hit"], b["hit"]], ["late = 1", "gen = 1"])
+        self.assertIn("django @ 2.2.0", c["code"])
+        for result in (a, b, c):
+            self.assertIn("Trích đoạn", result["code"])
+
+    def test_text_of_a_pull_request_stays_text(self) -> None:
+        evil = "<img src=x onerror=alert(1)>"
+        bad = {**self.board["findings"][0], "title": evil, "file": evil, "snippet": "@@ -0,0 +11,1 @@\n+" + "/*" * 100_000}
+        result = self.play([("key", "j")], board={**self.board, "title": evil, "findings": [bad]}, timeout=10)[0]
+        self.assertIn(evil, result["note"])
+        self.assertNotIn("IMG", result["tags"])
+
+    def test_a_finding_tells_how_sure_it_is(self) -> None:
+        note = self.play([("key", "j")], board=self.full)[0]["note"]
+        for text in ("96%", "CWE-862", "A01:2021"):
+            self.assertIn(text, note)
 
 
 if __name__ == "__main__":

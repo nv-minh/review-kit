@@ -1,0 +1,1517 @@
+{
+ "schema": "review-kit.board.v1",
+ "profile_id": "default",
+ "project_brand": {
+  "name": "Orders",
+  "short": "OR",
+  "ui_lang": "vi"
+ },
+ "review_id": "ord-412-2prs-b62551a",
+ "generated_at": "2026-12-22T14:09:35Z",
+ "title": "ORD-412 Cross-Repo Review (2 PRs)",
+ "mode": "verified-ai-review",
+ "review_tier": "deep",
+ "review_perspective": "peer",
+ "ticket_brief": {
+  "schema": "review-kit.brief.v1",
+  "perspective": "peer",
+  "pr_author": "linh",
+  "reviewer": "",
+  "ticket_key": "ORD-412",
+  "ticket_title": "Partial refund for paid orders",
+  "ticket_url": "https://acme.atlassian.net/browse/ORD-412",
+  "epic": {
+   "key": "ORD-380",
+   "title": "Refund self-service",
+   "url": "https://acme.atlassian.net/browse/ORD-380"
+  },
+  "screens": [
+   "Order detail",
+   "Refund dialog"
+  ],
+  "one_liner": "Cho nhân viên CS hoàn một phần tiền của đơn đã thanh toán, ngay trên trang chi tiết đơn.",
+  "biz_summary": {
+   "problem_and_goal": "Hiện CS phải nhờ kế toán hoàn tiền thủ công. Ticket cho phép CS tự hoàn toàn bộ hoặc một phần, có giới hạn quyền và lưu lịch sử.",
+   "user_actor": "Nhân viên CS, CS Manager",
+   "user_flow": [
+    "CS mở chi tiết đơn đã thanh toán",
+    "Bấm Refund, nhập số tiền và lý do",
+    "Hệ thống gọi cổng thanh toán",
+    "Đơn đổi trạng thái và khách nhận email"
+   ],
+   "key_business_rules": [
+    {
+     "rule": "Tổng các lần hoàn không vượt quá tổng tiền đơn",
+     "source_ref": "AC2"
+    },
+    {
+     "rule": "Trên 500 USD chỉ CS Manager được hoàn",
+     "source_ref": "AC3"
+    },
+    {
+     "rule": "Hoàn một phần → PARTIALLY_REFUNDED",
+     "source_ref": "§2.1"
+    }
+   ],
+   "in_scope": [
+    "Hoàn một phần",
+    "Lịch sử hoàn"
+   ],
+   "out_of_scope": [
+    "Hoàn phí vận chuyển"
+   ],
+   "ui_figma_highlights": [
+    {
+     "screen": "Refund dialog",
+     "node": "12:480",
+     "url": "https://www.figma.com/design/x?node-id=12-480",
+     "status": "parsed",
+     "labels_checked": 9,
+     "states_checked": [
+      "default",
+      "error",
+      "loading"
+     ],
+     "note": "Thiết kế có trạng thái lỗi và loading; code chưa có."
+    }
+   ]
+  },
+  "tech_summary": {
+   "what_changed": "Thêm module `refund` ở orders-api (controller, service, repository, migration) và dialog ở orders-web.",
+   "data_flow": [
+    {
+     "step": "RefundDialog",
+     "detail": "nhập số tiền"
+    },
+    {
+     "step": "useCreateRefund",
+     "detail": "gọi SDK"
+    },
+    {
+     "step": "RefundController",
+     "detail": "POST /orders/:id/refunds"
+    },
+    {
+     "step": "RefundService",
+     "detail": "gọi cổng, lưu DB"
+    },
+    {
+     "step": "refunds",
+     "detail": "bảng mới"
+    }
+   ],
+   "key_surfaces": [
+    {
+     "kind": "API",
+     "detail": "`POST /orders/:id/refunds`, `GET /orders/:id/refunds`"
+    },
+    {
+     "kind": "DB",
+     "detail": "bảng `refunds`, cột `orders.refunded_total`"
+    },
+    {
+     "kind": "UI",
+     "detail": "`RefundDialog`"
+    }
+   ],
+   "author_intent_vs_diff": {
+    "status": "DRIFT_DETECTED",
+    "pr_claimed": "Hoàn một phần cho đơn đã thanh toán.",
+    "diff_actual": "Có thêm thay đổi điều kiện huỷ đơn (`canCancel`) không nêu trong mô tả.",
+    "risk_callouts": [
+     "`canCancel` cho phép huỷ đơn đã hoàn tiền."
+    ]
+   }
+  },
+  "reviewer_questions": [
+   {
+    "priority": "HIGH",
+    "topic": "Huỷ đơn đã hoàn",
+    "question_vi": "Vì sao `canCancel` cho phép huỷ đơn `REFUNDED`? Ticket không nhắc tới.",
+    "draft_en": "Why can a `REFUNDED` order be cancelled now? The ticket does not mention it.",
+    "source_ref": "order.service.ts:89"
+   },
+   {
+    "priority": "HIGH",
+    "topic": "Email",
+    "question_vi": "Email cho khách (REQ-005) sẽ làm ở PR khác?",
+    "draft_en": "Is the customer email (spec §2.3) planned for another PR?",
+    "source_ref": "Refund spec §2.3"
+   },
+   {
+    "priority": "MEDIUM",
+    "topic": "Webhook",
+    "question_vi": "`REFUND_WEBHOOK_URL` dùng ở đâu?",
+    "draft_en": "Where is `REFUND_WEBHOOK_URL` used? I could not find a reader in this PR.",
+    "source_ref": "deploy/values.yaml:41"
+   }
+  ],
+  "context_lineage": [
+   {
+    "hop": 1,
+    "source_type": "jira",
+    "title": "ORD-412",
+    "ref": "https://acme.atlassian.net/browse/ORD-412",
+    "how_found": "Input spec",
+    "status": "parsed",
+    "relevance": 90
+   },
+   {
+    "hop": 1,
+    "source_type": "confluence",
+    "title": "Refund spec",
+    "ref": "https://acme.atlassian.net/wiki/spaces/ORD/pages/1",
+    "how_found": "Input spec",
+    "status": "parsed",
+    "relevance": 90
+   },
+   {
+    "hop": 1,
+    "source_type": "figma",
+    "title": "Refund dialog",
+    "ref": "https://www.figma.com/design/x",
+    "how_found": "Input spec",
+    "status": "parsed",
+    "relevance": 90
+   },
+   {
+    "hop": 1,
+    "source_type": "drive",
+    "title": "Finance export mapping.xlsx",
+    "ref": "",
+    "how_found": "Input spec",
+    "status": "unavailable",
+    "relevance": 50
+   }
+  ]
+ },
+ "verdict": {
+  "status": "DO_NOT_MERGE",
+  "highest_severity": "BLOCKER",
+  "headline": "Chặn merge — 1 BLOCKER cần xử lý dứt điểm",
+  "human_must_check": [
+   "Quyền hoàn tiền: ai được gọi API, và ngưỡng 500 USD ở đâu",
+   "Tổng nhiều lần hoàn không vượt tiền đơn",
+   "Tiền đã hoàn nhưng DB lỗi thì xử lý thế nào",
+   "`canCancel` cho phép huỷ đơn đã hoàn",
+   "[BLOCKER · SECURITY · 96%] API hoàn tiền không kiểm tra quyền — `src/modules/refund/refund.controller.ts:11`"
+  ]
+ },
+ "scorecards": {
+  "code_quality": {
+   "grade": "F",
+   "score": 0,
+   "status": "FAIL",
+   "summary": "Grade F (0/100) · 9 finding(s) về chất lượng/bảo mật/logic",
+   "dimensions": [
+    {
+     "name": "Correctness & Data",
+     "score": 62,
+     "status": "FAIL",
+     "detail": "4 finding(s)"
+    },
+    {
+     "name": "Security & Authz",
+     "score": 54,
+     "status": "FAIL",
+     "detail": "2 finding(s)"
+    },
+    {
+     "name": "Architecture & Standards",
+     "score": 87,
+     "status": "WARN",
+     "detail": "2 finding(s)"
+    },
+    {
+     "name": "Test Adequacy",
+     "score": 95,
+     "status": "WARN",
+     "detail": "1 finding(s)"
+    }
+   ]
+  },
+  "business_accuracy": {
+   "grade": "F",
+   "score": 0,
+   "status": "FAIL",
+   "summary": "Grade F (0/100) · 2/8 REQ khớp · 2 DRIFT · 2 MISSING",
+   "spec_sources_count": 3,
+   "total_reqs": 8,
+   "matched_reqs": 2,
+   "drift_reqs": 2,
+   "missing_reqs": 2,
+   "partial_reqs": 1,
+   "unverified_reqs": 0,
+   "scope_creep_count": 0
+  },
+  "merge_hygiene": {
+   "status": "CLEAN",
+   "count": 0,
+   "summary": "Nhánh & protobuf pins sạch"
+  }
+ },
+ "security_posture": {
+  "surface_score": 100,
+  "triggers": [
+   "L2_AUTH_INFRA",
+   "API_ENDPOINT",
+   "DB_QUERY",
+   "STATIC_SEC_HIT"
+  ],
+  "scanners": [
+   {
+    "scanner": "builtin-diff-sec",
+    "kind": "builtin",
+    "status": "ran"
+   }
+  ],
+  "total_security_findings": 2,
+  "cwe_counts": {
+   "CWE-862": 1,
+   "CWE-89": 1
+  },
+  "owasp_counts": {
+   "A01:2021": 1,
+   "A03:2021": 1
+  },
+  "scanner_counts": {
+   "builtin": 1,
+   "sec": 1
+  },
+  "sca_vulns_count": 0,
+  "sarif_out_of_diff_filtered": 0,
+  "ai_sec_lens_ran": true,
+  "exploit_judge_ran": true
+ },
+ "prs": [
+  {
+   "id": "orders-api#482",
+   "repo": "orders-api",
+   "number": 482,
+   "url": "https://github.com/acme/orders-api/pull/482",
+   "title": "feat(refund): ORD-412 partial refund",
+   "author": "linh",
+   "base": "develop",
+   "head": "feature/ORD-412-partial-refund",
+   "sha": "482abcdef12",
+   "jira_keys": [
+    "ORD-412"
+   ],
+   "real_loc": 116,
+   "generated_loc": 0,
+   "noise_pct": 0.0
+  },
+  {
+   "id": "orders-web#219",
+   "repo": "orders-web",
+   "number": 219,
+   "url": "https://github.com/acme/orders-web/pull/219",
+   "title": "feat(refund): ORD-412 refund dialog",
+   "author": "linh",
+   "base": "develop",
+   "head": "feature/ORD-412-partial-refund",
+   "sha": "219abcdef12",
+   "jira_keys": [
+    "ORD-412"
+   ],
+   "real_loc": 36,
+   "generated_loc": 422,
+   "noise_pct": 92.1
+  }
+ ],
+ "summary": {
+  "pr_count": 2,
+  "logic_files": 12,
+  "generated_files": 1,
+  "suspect_generated_files": 0,
+  "prod_loc": 142,
+  "test_loc": 10,
+  "real_loc": 152,
+  "generated_loc": 422,
+  "total_loc": 574,
+  "noise_stripped_pct": 73.5,
+  "est_review_minutes": 6.8,
+  "layer_loc": {
+   "L0": 11,
+   "L2": 1,
+   "L3": 47,
+   "L4": 14,
+   "L5": 33,
+   "L6": 36,
+   "L7": 10,
+   "L8": 422
+  },
+  "layer_file_counts": {
+   "L0": 1,
+   "L2": 1,
+   "L3": 3,
+   "L4": 1,
+   "L5": 2,
+   "L6": 3,
+   "L7": 1,
+   "L8": 1
+  },
+  "severity_counts": {
+   "BLOCKER": 1,
+   "CRITICAL": 1,
+   "HIGH": 6,
+   "MEDIUM": 3,
+   "LOW": 1
+  },
+  "category_counts": {
+   "BIZ": 3,
+   "QUALITY": 1,
+   "IMPACT": 1,
+   "SECURITY": 2,
+   "CORRECTNESS": 4,
+   "TEST": 1
+  },
+  "low_omitted_count": 0,
+  "suppressed_count": 1,
+  "total_findings": 12
+ },
+ "impact_vector": [
+  {
+   "id": "blast_radius",
+   "label": "Blast Radius (Callers & Consumers)",
+   "score": 100,
+   "level": "HIGH_RISK",
+   "detail": "4 cross-repo consumer(s); 11 prod file(s)"
+  },
+  {
+   "id": "cross_repo",
+   "label": "Cross-Repo & Platform Ripple",
+   "score": 50,
+   "level": "ELEVATED",
+   "detail": "2 PR(s); 0 platform check(s)"
+  },
+  {
+   "id": "data_risk",
+   "label": "Data & Business Rule Risk",
+   "score": 12,
+   "level": "LOW",
+   "detail": "No data-variant trigger detected; 0 SQL/stub pair(s)"
+  },
+  {
+   "id": "cognitive_load",
+   "label": "Production Diff Complexity",
+   "score": 18,
+   "level": "LOW",
+   "detail": "142 prod LOC (+10 test, 422 gen stripped) · ~6.8m"
+  }
+ ],
+ "architecture_flow": [
+  {
+   "id": "db",
+   "label": "DB & Data",
+   "sub": "1 migration · 1 repo/SQL",
+   "touched": true,
+   "severity": "HIGH"
+  },
+  {
+   "id": "contracts",
+   "label": "Contracts",
+   "sub": "0 API/schema/pkg file(s)",
+   "touched": false,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "domain",
+   "label": "Core Domain",
+   "sub": "3 service/domain file(s)",
+   "touched": true,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "transport",
+   "label": "API / Transport",
+   "sub": "2 handler/route file(s)",
+   "touched": true,
+   "severity": "CLEAN"
+  },
+  {
+   "id": "ui",
+   "label": "Frontend / UI",
+   "sub": "3 UI/component file(s)",
+   "touched": true,
+   "severity": "HIGH"
+  },
+  {
+   "id": "infra",
+   "label": "Authz & Infra",
+   "sub": "1 security/infra · 0 check(s)",
+   "touched": true,
+   "severity": "CLEAN"
+  }
+ ],
+ "reading_tour": [
+  {
+   "stop_no": 1,
+   "id": "STOP-01",
+   "layer_id": "L0",
+   "layer_short": "DB & Schema",
+   "scope": "orders-api",
+   "title": "DB & Schema · orders-api",
+   "why_read": "Schema changes ripple to running services, are hard to roll back, and can break downstream analytics or ORM models.",
+   "est_minutes": 0.5,
+   "additions": 11,
+   "deletions": 0,
+   "real_loc": 11,
+   "focus_checks": [
+    "[HIGH · IMPACT] Thêm cột NOT NULL không có DEFAULT sẽ làm migration lỗi (20261218_create_refunds.sql:11)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "db/migrations/20261218_create_refunds.sql",
+     "status": "added",
+     "additions": 11,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,11 @@\n+CREATE TABLE refunds (\n+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),\n+  order_id uuid NOT NULL REFERENCES orders(id),\n+  amount numeric(12, 2) NOT NULL,\n+  reason text,\n+  gateway_id text NOT NULL,\n+  status text NOT NULL,\n+  created_at timestamptz NOT NULL DEFAULT now()\n+);\n+\n+ALTER TABLE orders ADD COLUMN refunded_total numeric(12, 2) NOT NULL;",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "I-01"
+   ],
+   "highest_severity": "HIGH"
+  },
+  {
+   "stop_no": 2,
+   "id": "STOP-02",
+   "layer_id": "L2",
+   "layer_short": "Authz & Infra",
+   "scope": "orders-api/deploy",
+   "title": "Authz & Infra · orders-api/deploy",
+   "why_read": "Authorization guards, secrets, IaC, Helm/K8s manifests, and CI workflows carry direct security and deployment blast radius.",
+   "est_minutes": 0.5,
+   "additions": 1,
+   "deletions": 0,
+   "real_loc": 1,
+   "focus_checks": [
+    "Authorization guards, secrets, IaC, Helm/K8s manifests, and CI workflows carry direct security and deployment blast radius."
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "deploy/values.yaml",
+     "status": "modified",
+     "additions": 1,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -40,2 +40,3 @@\n env:\n+  REFUND_WEBHOOK_URL: http://refund-hook.internal\n   LOG_LEVEL: info",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [],
+   "highest_severity": "CLEAN"
+  },
+  {
+   "stop_no": 3,
+   "id": "STOP-03",
+   "layer_id": "L3",
+   "layer_short": "Domain Logic",
+   "scope": "orders-api/src/modules",
+   "title": "Domain Logic · orders-api/src/modules",
+   "why_read": "Houses core business invariants, workflows, calculations, and state transitions.",
+   "est_minutes": 1.8,
+   "additions": 45,
+   "deletions": 1,
+   "real_loc": 46,
+   "focus_checks": [
+    "[CRITICAL · BIZ] Refund có thể lớn hơn số tiền còn lại của đơn hàng (refund.service.ts:25)",
+    "[HIGH · BIZ] Đơn hoàn một phần bị chuyển thẳng sang REFUNDED (refund.service.ts:37)",
+    "[HIGH · CORRECTNESS] Bấm hai lần tạo hai khoản hoàn (refund.service.ts:23)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/modules/refund/refund.service.ts",
+     "status": "added",
+     "additions": 44,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,44 @@\n+import { Injectable } from '@nestjs/common';\n+import { DataSource } from 'typeorm';\n+import { OrderRepository } from '../order/order.repository';\n+import { PaymentGateway } from '../payment/payment.gateway';\n+import { RefundRepository } from './refund.repository';\n+import { CreateRefundDto } from './dto/create-refund.dto';\n+\n+@Injectable()\n+export class RefundService {\n+  constructor(\n+    private readonly dataSource: DataSource,\n+    private readonly orders: OrderRepository,\n+    private readonly refunds: RefundRepository,\n+    private readonly gateway: PaymentGateway,\n+  ) {}\n+\n+  createRefund = async (orderId: string, dto: CreateRefundDto) => {\n+    const order = await this.orders.findById(orderId);\n+    if (!order) {\n+      throwStandardError('ORDER_NOT_FOUND');\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({\n+      orderId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+      gatewayId: payment.id,\n+      status: 'SUCCEEDED',\n+    });\n+\n+    await this.orders.updateStatus(orderId, 'REFUNDED');\n+    return refund;\n+  };\n+\n+  listRefunds = async (orderId: string) => {\n+    return this.refunds.findByOrder(orderId);\n+  };\n+}",
+     "patch_truncated": false
+    },
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/modules/order/order.service.ts",
+     "status": "modified",
+     "additions": 1,
+     "deletions": 1,
+     "hunk_count": 1,
+     "patch_preview": "@@ -88,4 +88,4 @@\n   canCancel = (order: Order) => {\n-    return order.status === 'PAID';\n+    return order.status === 'PAID' || order.status === 'REFUNDED';\n   };\n ",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "B-01",
+    "B-02",
+    "A-01",
+    "A-02"
+   ],
+   "highest_severity": "CRITICAL"
+  },
+  {
+   "stop_no": 4,
+   "id": "STOP-04",
+   "layer_id": "L3",
+   "layer_short": "Domain Logic",
+   "scope": "orders-api",
+   "title": "Domain Logic · orders-api",
+   "why_read": "Houses core business invariants, workflows, calculations, and state transitions.",
+   "est_minutes": 0.5,
+   "additions": 1,
+   "deletions": 0,
+   "real_loc": 1,
+   "focus_checks": [
+    "Houses core business invariants, workflows, calculations, and state transitions."
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/app.module.ts",
+     "status": "modified",
+     "additions": 1,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -21,2 +21,3 @@\n     PaymentModule,\n+    RefundModule,\n   ],",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [],
+   "highest_severity": "CLEAN"
+  },
+  {
+   "stop_no": 5,
+   "id": "STOP-05",
+   "layer_id": "L4",
+   "layer_short": "SQL & Data",
+   "scope": "orders-api/src/modules",
+   "title": "SQL & Data · orders-api/src/modules",
+   "why_read": "High-risk data integrity surface: SQL filters, pagination stability, soft-delete guards, transactions, and wildcard escaping.",
+   "est_minutes": 0.5,
+   "additions": 14,
+   "deletions": 0,
+   "real_loc": 14,
+   "focus_checks": [
+    "[HIGH · SECURITY] Dynamic SQL string interpolation / concatenation (SQL Injection risk) (refund.repository.ts:13)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/modules/refund/refund.repository.ts",
+     "status": "added",
+     "additions": 14,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,14 @@\n+import { Injectable } from '@nestjs/common';\n+import { InjectRepository } from '@nestjs/typeorm';\n+import { Repository } from 'typeorm';\n+import { RefundEntity } from './refund.entity';\n+\n+@Injectable()\n+export class RefundRepository {\n+  constructor(@InjectRepository(RefundEntity) private readonly repo: Repository<RefundEntity>) {}\n+\n+  save = (data: Partial<RefundEntity>) => this.repo.save(data);\n+\n+  findByOrder = (orderId: string) =>\n+    this.repo.query(`SELECT * FROM refunds WHERE order_id = '${orderId}' ORDER BY created_at DESC`);\n+}",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "P-01"
+   ],
+   "highest_severity": "HIGH"
+  },
+  {
+   "stop_no": 6,
+   "id": "STOP-06",
+   "layer_id": "L5",
+   "layer_short": "API & Transport",
+   "scope": "orders-api/src/modules",
+   "title": "API & Transport · orders-api/src/modules",
+   "why_read": "Boundary validation, authorization enforcement, error code mapping, and request/response serialization.",
+   "est_minutes": 1.0,
+   "additions": 33,
+   "deletions": 0,
+   "real_loc": 33,
+   "focus_checks": [
+    "[BLOCKER · SECURITY] API hoàn tiền không kiểm tra quyền (refund.controller.ts:11)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/modules/refund/refund.controller.ts",
+     "status": "added",
+     "additions": 20,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,20 @@\n+import { Body, Controller, Get, Param, Post } from '@nestjs/common';\n+import { ApiTags } from '@nestjs/swagger';\n+import { CreateRefundDto } from './dto/create-refund.dto';\n+import { RefundService } from './refund.service';\n+\n+@ApiTags('refunds')\n+@Controller('orders/:orderId/refunds')\n+export class RefundController {\n+  constructor(private readonly service: RefundService) {}\n+\n+  @Post()\n+  create(@Param('orderId') orderId: string, @Body() dto: CreateRefundDto) {\n+    return this.service.createRefund(orderId, dto);\n+  }\n+\n+  @Get()\n+  list(@Param('orderId') orderId: string) {\n+    return this.service.listRefunds(orderId);\n+  }\n+}",
+     "patch_truncated": false
+    },
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "src/modules/refund/dto/create-refund.dto.ts",
+     "status": "added",
+     "additions": 13,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,13 @@\n+import { ApiProperty } from '@nestjs/swagger';\n+import { IsNumber, IsOptional, IsString } from 'class-validator';\n+\n+export class CreateRefundDto {\n+  @ApiProperty()\n+  @IsNumber()\n+  amount: number;\n+\n+  @ApiProperty({ required: false })\n+  @IsOptional()\n+  @IsString()\n+  reason?: string;\n+}",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "S-01"
+   ],
+   "highest_severity": "BLOCKER"
+  },
+  {
+   "stop_no": 7,
+   "id": "STOP-07",
+   "layer_id": "L6",
+   "layer_short": "Frontend UI",
+   "scope": "orders-web/src/pages",
+   "title": "Frontend UI · orders-web/src/pages",
+   "why_read": "Client state, API hooks, error handling, loading/empty states, accessibility, and design-system compliance.",
+   "est_minutes": 1.0,
+   "additions": 26,
+   "deletions": 0,
+   "real_loc": 26,
+   "focus_checks": [
+    "[MEDIUM · BIZ] Danh sách lý do thiếu “Customer changed mind” (RefundDialog.tsx:5)",
+    "[MEDIUM · CORRECTNESS] Lỗi từ API không được hiển thị (RefundDialog.tsx:13)",
+    "[LOW · QUALITY] Nút Refund không khoá khi đang gửi (RefundDialog.tsx:20)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-web#219",
+     "repo": "orders-web",
+     "filename": "src/pages/orders/RefundDialog.tsx",
+     "status": "added",
+     "additions": 24,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,24 @@\n+import { Button, InputNumber, Modal, Select } from 'antd';\n+import { useState } from 'react';\n+import { useCreateRefund } from '../../hooks/useCreateRefund';\n+\n+const REASONS = ['Damaged', 'Wrong item', 'Other'];\n+\n+export const RefundDialog = ({ order, open, onClose }: Props) => {\n+  const [amount, setAmount] = useState(order.total);\n+  const [reason, setReason] = useState<string>();\n+  const { mutateAsync } = useCreateRefund(order.id);\n+\n+  const submit = async () => {\n+    await mutateAsync({ amount, reason });\n+    onClose();\n+  };\n+\n+  return (\n+    <Modal open={open} onCancel={onClose} title=\"Refund order\" footer={null}>\n+      <InputNumber value={amount} onChange={(v) => setAmount(Number(v))} />\n+      <Select options={REASONS.map((value) => ({ value }))} onChange={setReason} />\n+      <Button type=\"primary\" onClick={submit}>Refund</Button>\n+    </Modal>\n+  );\n+};",
+     "patch_truncated": false
+    },
+    {
+     "pr_id": "orders-web#219",
+     "repo": "orders-web",
+     "filename": "src/pages/orders/OrderDetail.tsx",
+     "status": "modified",
+     "additions": 2,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -54,2 +54,4 @@\n         <OrderSummary order={order} />\n+        <Button onClick={() => setRefundOpen(true)}>Refund</Button>\n+        <RefundDialog order={order} open={refundOpen} onClose={() => setRefundOpen(false)} />\n       </Card>",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "B-03",
+    "A-03",
+    "A-05"
+   ],
+   "highest_severity": "MEDIUM"
+  },
+  {
+   "stop_no": 8,
+   "id": "STOP-08",
+   "layer_id": "L6",
+   "layer_short": "Frontend UI",
+   "scope": "orders-web/src/hooks",
+   "title": "Frontend UI · orders-web/src/hooks",
+   "why_read": "Client state, API hooks, error handling, loading/empty states, accessibility, and design-system compliance.",
+   "est_minutes": 0.5,
+   "additions": 10,
+   "deletions": 0,
+   "real_loc": 10,
+   "focus_checks": [
+    "[HIGH · CORRECTNESS] GraphQL mutation hook added without visible error handling in diff (useCreateRefund.ts:6)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-web#219",
+     "repo": "orders-web",
+     "filename": "src/hooks/useCreateRefund.ts",
+     "status": "added",
+     "additions": 10,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,10 @@\n+import { useMutation, useQueryClient } from '@tanstack/react-query';\n+import { refundsApi } from '../libs/orders-sdk';\n+\n+export const useCreateRefund = (orderId: string) => {\n+  const client = useQueryClient();\n+  return useMutation({\n+    mutationFn: (body: { amount: number; reason?: string }) => refundsApi.create(orderId, body),\n+    onSuccess: () => client.invalidateQueries({ queryKey: ['orders'] }),\n+  });\n+};",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "P-02"
+   ],
+   "highest_severity": "HIGH"
+  },
+  {
+   "stop_no": 9,
+   "id": "STOP-09",
+   "layer_id": "L7",
+   "layer_short": "Tests & Docs",
+   "scope": "orders-api",
+   "title": "Tests & Docs · orders-api",
+   "why_read": "Verify AC coverage, negative/authz test paths, and real-behavior assertions.",
+   "est_minutes": 0.5,
+   "additions": 10,
+   "deletions": 0,
+   "real_loc": 10,
+   "focus_checks": [
+    "[MEDIUM · TEST] Chưa có test cho hoàn nhiều lần và cổng lỗi (refund.service.spec.ts:2)"
+   ],
+   "files": [
+    {
+     "pr_id": "orders-api#482",
+     "repo": "orders-api",
+     "filename": "test/refund.service.spec.ts",
+     "status": "added",
+     "additions": 10,
+     "deletions": 0,
+     "hunk_count": 1,
+     "patch_preview": "@@ -0,0 +1,10 @@\n+describe('RefundService', () => {\n+  it('creates a refund for a paid order', async () => {\n+    const refund = await service.createRefund('o-1', { amount: 50 });\n+    expect(refund.status).toBe('SUCCEEDED');\n+  });\n+\n+  it('throws when the order does not exist', async () => {\n+    await expect(service.createRefund('missing', { amount: 1 })).rejects.toThrow('ORDER_NOT_FOUND');\n+  });\n+});",
+     "patch_truncated": false
+    }
+   ],
+   "finding_ids": [
+    "A-04"
+   ],
+   "highest_severity": "MEDIUM"
+  }
+ ],
+ "generated_files": [
+  {
+   "pr_id": "orders-web#219",
+   "repo": "orders-web",
+   "filename": "src/libs/orders-sdk/__generated__/api.ts",
+   "status": "added",
+   "additions": 422,
+   "deletions": 0,
+   "loc": 422,
+   "suspect_hand_edit": false,
+   "suspect_reasons": []
+  }
+ ],
+ "diff_lines": {
+  "orders-api#482": {
+   "db/migrations/20261218_create_refunds.sql": [
+    [
+     1,
+     11
+    ]
+   ],
+   "src/modules/refund/refund.service.ts": [
+    [
+     1,
+     44
+    ]
+   ],
+   "src/modules/refund/refund.controller.ts": [
+    [
+     1,
+     20
+    ]
+   ],
+   "src/modules/refund/dto/create-refund.dto.ts": [
+    [
+     1,
+     13
+    ]
+   ],
+   "src/modules/refund/refund.repository.ts": [
+    [
+     1,
+     14
+    ]
+   ],
+   "src/modules/order/order.service.ts": [
+    [
+     88,
+     91
+    ]
+   ],
+   "src/app.module.ts": [
+    [
+     21,
+     23
+    ]
+   ],
+   "deploy/values.yaml": [
+    [
+     40,
+     42
+    ]
+   ],
+   "test/refund.service.spec.ts": [
+    [
+     1,
+     10
+    ]
+   ]
+  },
+  "orders-web#219": {
+   "src/pages/orders/RefundDialog.tsx": [
+    [
+     1,
+     24
+    ]
+   ],
+   "src/hooks/useCreateRefund.ts": [
+    [
+     1,
+     10
+    ]
+   ],
+   "src/pages/orders/OrderDetail.tsx": [
+    [
+     54,
+     57
+    ]
+   ],
+   "src/libs/orders-sdk/__generated__/api.ts": [
+    [
+     1,
+     422
+    ]
+   ]
+  }
+ },
+ "findings": [
+  {
+   "id": "S-01",
+   "rule_id": "LLM-S-01",
+   "severity": "BLOCKER",
+   "category": "SECURITY",
+   "pass_name": "Security",
+   "evidence_tier": "T4",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.controller.ts",
+   "line": 11,
+   "title": "API hoàn tiền không kiểm tra quyền",
+   "why": "Controller không có `@Roles` hay guard nào. Mọi tài khoản đã đăng nhập đều hoàn được tiền của đơn bất kỳ, trong khi REQ-003 chỉ cho CS Manager hoàn trên 500 USD.",
+   "action": "Thêm `RolesGuard` cho cả controller và kiểm tra ngưỡng 500 USD trong service.",
+   "comment_kind": "blocking",
+   "draft_comment": "This endpoint has no role check, so any signed-in user can refund any order. Could we add `RolesGuard` here and enforce the 500 USD limit from REQ-003?",
+   "cwe": "CWE-862",
+   "owasp": "A01:2021",
+   "req_ids": [
+    "REQ-003"
+   ],
+   "exploit_scenario": "Khách hàng đăng nhập, gọi `POST /orders/<id của người khác>/refunds` với `amount` tuỳ ý và nhận tiền hoàn.",
+   "origin": "llm",
+   "source": "sec",
+   "pr_id": "orders-api#482",
+   "confidence": 96,
+   "scanner": "sec",
+   "verification_status": "PROVEN",
+   "challenge_note": "Các controller khác có `@UseGuards(RolesGuard)`, và `app.module.ts` không đăng ký guard toàn cục.",
+   "snippet": "@@ -0 +7 @@\n+@Controller('orders/:orderId/refunds')\n+export class RefundController {\n+  constructor(private readonly service: RefundService) {}\n+\n+  @Post()\n+  create(@Param('orderId') orderId: string, @Body() dto: CreateRefundDto) {\n+    return this.service.createRefund(orderId, dto);\n+  }\n+"
+  },
+  {
+   "id": "B-01",
+   "rule_id": "LLM-B-01",
+   "severity": "CRITICAL",
+   "category": "BIZ",
+   "pass_name": "Business Accuracy",
+   "evidence_tier": "T4",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.service.ts",
+   "line": 25,
+   "title": "Refund có thể lớn hơn số tiền còn lại của đơn hàng",
+   "why": "REQ-002 yêu cầu tổng các lần hoàn không vượt quá `order.total`. `dto.amount` lấy thẳng từ request và gửi sang cổng thanh toán mà không so với phần còn lại, nên hoàn 2 lần 60 trên đơn 100 vẫn thành công.",
+   "action": "Tính `remaining = order.total - refundedTotal` trong transaction và từ chối khi `dto.amount > remaining`, trước khi gọi `gateway.refund`.",
+   "comment_kind": "blocking",
+   "draft_comment": "Could we check `dto.amount` against the remaining refundable amount before calling the gateway? REQ-002 says the total of all refunds must not exceed the order total, and two refunds of 60 on an order of 100 both succeed here.",
+   "req_ids": [
+    "REQ-002"
+   ],
+   "origin": "llm",
+   "source": "biz",
+   "pr_id": "orders-api#482",
+   "confidence": 95,
+   "verification_status": "PROVEN",
+   "challenge_note": "Không có chỗ nào trong service hay repository đọc tổng đã hoàn; `refunded_total` cũng không được cập nhật.",
+   "snippet": "@@ -0 +21 @@\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({"
+  },
+  {
+   "id": "B-02",
+   "rule_id": "LLM-B-02",
+   "severity": "HIGH",
+   "category": "BIZ",
+   "pass_name": "Business Accuracy",
+   "evidence_tier": "T4",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.service.ts",
+   "line": 37,
+   "title": "Đơn hoàn một phần bị chuyển thẳng sang REFUNDED",
+   "why": "REQ-004 tách `PARTIALLY_REFUNDED` và `REFUNDED`. Code đặt `REFUNDED` cho mọi lần hoàn, nên màn hình đơn hàng khoá nút hoàn tiền sau lần đầu.",
+   "action": "Đặt `PARTIALLY_REFUNDED` khi tổng đã hoàn nhỏ hơn `order.total`.",
+   "comment_kind": "blocking",
+   "draft_comment": "Should this be `PARTIALLY_REFUNDED` when the refunded total is still below the order total (REQ-004)?",
+   "req_ids": [
+    "REQ-004"
+   ],
+   "origin": "llm",
+   "source": "biz",
+   "pr_id": "orders-api#482",
+   "confidence": 92,
+   "verification_status": "PROVEN",
+   "snippet": "@@ -0 +33 @@\n+      gatewayId: payment.id,\n+      status: 'SUCCEEDED',\n+    });\n+\n+    await this.orders.updateStatus(orderId, 'REFUNDED');\n+    return refund;\n+  };\n+\n+  listRefunds = async (orderId: string) => {"
+  },
+  {
+   "id": "I-01",
+   "rule_id": "LLM-I-01",
+   "severity": "HIGH",
+   "category": "IMPACT",
+   "pass_name": "Impact",
+   "evidence_tier": "T4",
+   "repo": "orders-api",
+   "file": "db/migrations/20261218_create_refunds.sql",
+   "line": 11,
+   "title": "Thêm cột NOT NULL không có DEFAULT sẽ làm migration lỗi",
+   "why": "Bảng `orders` đã có dữ liệu, nên `ADD COLUMN … NOT NULL` không có `DEFAULT` bị PostgreSQL từ chối.",
+   "action": "Thêm `DEFAULT 0`.",
+   "comment_kind": "blocking",
+   "draft_comment": "`ADD COLUMN ... NOT NULL` without a default fails on a table with rows. Could we add `DEFAULT 0`?",
+   "origin": "llm",
+   "source": "impact",
+   "pr_id": "orders-api#482",
+   "req_ids": [],
+   "confidence": 97,
+   "verification_status": "PROVEN",
+   "snippet": "@@ -0 +7 @@\n+  status text NOT NULL,\n+  created_at timestamptz NOT NULL DEFAULT now()\n+);\n+\n+ALTER TABLE orders ADD COLUMN refunded_total numeric(12, 2) NOT NULL;"
+  },
+  {
+   "id": "A-01",
+   "rule_id": "LLM-A-01",
+   "severity": "HIGH",
+   "category": "CORRECTNESS",
+   "pass_name": "Correctness",
+   "evidence_tier": "T3",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.service.ts",
+   "line": 23,
+   "title": "Bấm hai lần tạo hai khoản hoàn",
+   "why": "`gateway.refund` không có idempotency key và không khoá đơn hàng. Hai request song song cùng đọc `PAID` rồi cùng hoàn.",
+   "action": "Khoá dòng `orders` bằng `SELECT … FOR UPDATE` và truyền `idempotencyKey` sang cổng.",
+   "comment_kind": "blocking",
+   "draft_comment": "Two parallel requests can both pass here. Could we lock the order row and send an idempotency key to the gateway?",
+   "origin": "llm",
+   "source": "audit",
+   "pr_id": "orders-api#482",
+   "req_ids": [],
+   "confidence": 88,
+   "verification_status": "PROVEN",
+   "challenge_note": "`dataSource` được inject nhưng không dùng, nên không có transaction.",
+   "snippet": "@@ -0 +19 @@\n+    if (!order) {\n+      throwStandardError('ORDER_NOT_FOUND');\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });"
+  },
+  {
+   "id": "A-02",
+   "rule_id": "LLM-A-02",
+   "severity": "HIGH",
+   "category": "CORRECTNESS",
+   "pass_name": "Correctness",
+   "evidence_tier": "T3",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.service.ts",
+   "line": 29,
+   "title": "Tiền đã hoàn nhưng không có bản ghi khi `save` lỗi",
+   "why": "Cổng thanh toán được gọi trước khi ghi DB và cả hai bước không nằm trong transaction. Nếu `refunds.save` lỗi thì khách đã nhận tiền mà hệ thống không biết.",
+   "action": "Ghi bản ghi `PENDING` trước, gọi cổng, rồi cập nhật thành `SUCCEEDED` hoặc `FAILED`.",
+   "comment_kind": "blocking",
+   "draft_comment": "If `refunds.save` fails, the money is already refunded but we have no record. Could we store a `PENDING` row before calling the gateway?",
+   "req_ids": [
+    "REQ-008"
+   ],
+   "origin": "llm",
+   "source": "audit",
+   "pr_id": "orders-api#482",
+   "confidence": 86,
+   "verification_status": "PROVEN",
+   "snippet": "@@ -0 +25 @@\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({\n+      orderId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+      gatewayId: payment.id,"
+  },
+  {
+   "id": "P-01",
+   "severity": "HIGH",
+   "pass_name": "Security",
+   "rule_id": "REV-SQL-INJECTION",
+   "evidence_tier": "T3",
+   "pr_id": "orders-api#482",
+   "repo": "orders-api",
+   "file": "src/modules/refund/refund.repository.ts",
+   "line": 13,
+   "title": "Dynamic SQL string interpolation / concatenation (SQL Injection risk)",
+   "why": "Interpolating variables directly into SQL strings (`fmt.Sprintf`, f-strings, `+`, or untagged template literals) exposes SQL injection vulnerabilities.",
+   "action": "Use parameterized placeholders (`$1`, `?`, `:name`) or a vetted typed query builder / tagged SQL template.",
+   "snippet": "@@ -0 +9 @@\n+\n+  save = (data: Partial<RefundEntity>) => this.repo.save(data);\n+\n+  findByOrder = (orderId: string) =>\n+    this.repo.query(`SELECT * FROM refunds WHERE order_id = '${orderId}' ORDER BY created_at DESC`);\n+}",
+   "draft_comment": "This SQL query interpolates variables directly into the query string. Please switch to parameterized placeholders (`$1`/`?`) to prevent SQL injection.",
+   "source": "probe",
+   "req_ids": [],
+   "category": "SECURITY",
+   "cwe": "CWE-89",
+   "owasp": "A03:2021",
+   "scanner": "builtin",
+   "verification_status": "LIKELY",
+   "origin": "tool",
+   "confidence": 75
+  },
+  {
+   "id": "P-02",
+   "severity": "HIGH",
+   "pass_name": "Correctness",
+   "rule_id": "FE-MUTATION-ERROR",
+   "evidence_tier": "T2",
+   "pr_id": "orders-web#219",
+   "repo": "orders-web",
+   "file": "src/hooks/useCreateRefund.ts",
+   "line": 6,
+   "title": "GraphQL mutation hook added without visible error handling in diff",
+   "why": "Mutations without `onError` / `try-catch` / user-facing error notification fail silently when the backend returns validation or server errors.",
+   "action": "Verify the mutation caller catches failures and surfaces an appropriate user-facing error message.",
+   "snippet": "@@ -0 +2 @@\n+import { refundsApi } from '../libs/orders-sdk';\n+\n+export const useCreateRefund = (orderId: string) => {\n+  const client = useQueryClient();\n+  return useMutation({\n+    mutationFn: (body: { amount: number; reason?: string }) => refundsApi.create(orderId, body),\n+    onSuccess: () => client.invalidateQueries({ queryKey: ['orders'] }),\n+  });\n+};",
+   "draft_comment": "Does this mutation handle failure cases (e.g. `onError` or `try/catch` + error toast) so failures aren't silent?",
+   "source": "probe",
+   "req_ids": [],
+   "category": "CORRECTNESS",
+   "verification_status": "LIKELY",
+   "origin": "tool",
+   "confidence": 70
+  },
+  {
+   "id": "B-03",
+   "rule_id": "LLM-B-03",
+   "severity": "MEDIUM",
+   "category": "BIZ",
+   "pass_name": "Business Accuracy",
+   "evidence_tier": "T3",
+   "repo": "orders-web",
+   "file": "src/pages/orders/RefundDialog.tsx",
+   "line": 5,
+   "title": "Danh sách lý do thiếu “Customer changed mind”",
+   "why": "REQ-006 và Figma node 12:480 có 4 lý do, dialog chỉ có 3.",
+   "action": "Thêm lý do còn thiếu và lấy danh sách từ API.",
+   "comment_kind": "question",
+   "draft_comment": "The spec lists four reasons, and `Customer changed mind` is missing here. Is that intended?",
+   "req_ids": [
+    "REQ-006"
+   ],
+   "origin": "llm",
+   "source": "biz",
+   "pr_id": "orders-web#219",
+   "confidence": 88,
+   "verification_status": "PROVEN",
+   "snippet": "@@ -0 +1 @@\n+import { Button, InputNumber, Modal, Select } from 'antd';\n+import { useState } from 'react';\n+import { useCreateRefund } from '../../hooks/useCreateRefund';\n+\n+const REASONS = ['Damaged', 'Wrong item', 'Other'];\n+\n+export const RefundDialog = ({ order, open, onClose }: Props) => {\n+  const [amount, setAmount] = useState(order.total);\n+  const [reason, setReason] = useState<string>();"
+  },
+  {
+   "id": "A-03",
+   "rule_id": "LLM-A-03",
+   "severity": "MEDIUM",
+   "category": "CORRECTNESS",
+   "pass_name": "Correctness",
+   "evidence_tier": "T3",
+   "repo": "orders-web",
+   "file": "src/pages/orders/RefundDialog.tsx",
+   "line": 13,
+   "title": "Lỗi từ API không được hiển thị",
+   "why": "`submit` không bắt lỗi của `mutateAsync`, người dùng thấy dialog đứng yên.",
+   "action": "Bắt lỗi và hiện thông báo theo mã lỗi.",
+   "comment_kind": "question",
+   "draft_comment": "What does the user see when the API returns an error? `mutateAsync` rejects and nothing is shown.",
+   "origin": "llm",
+   "source": "audit",
+   "pr_id": "orders-web#219",
+   "req_ids": [],
+   "confidence": 80,
+   "verification_status": "LIKELY",
+   "snippet": "@@ -0 +9 @@\n+  const [reason, setReason] = useState<string>();\n+  const { mutateAsync } = useCreateRefund(order.id);\n+\n+  const submit = async () => {\n+    await mutateAsync({ amount, reason });\n+    onClose();\n+  };\n+\n+  return ("
+  },
+  {
+   "id": "A-04",
+   "rule_id": "LLM-A-04",
+   "severity": "MEDIUM",
+   "category": "TEST",
+   "pass_name": "Tests",
+   "evidence_tier": "T3",
+   "repo": "orders-api",
+   "file": "test/refund.service.spec.ts",
+   "line": 2,
+   "title": "Chưa có test cho hoàn nhiều lần và cổng lỗi",
+   "why": "Hai test hiện có chỉ phủ đường thành công và đơn không tồn tại.",
+   "action": "Thêm test cho hoàn vượt tổng, hoàn hai lần và cổng trả lỗi.",
+   "comment_kind": "suggestion",
+   "draft_comment": "Could we add tests for a second refund above the remaining amount and for a gateway error?",
+   "origin": "llm",
+   "source": "audit",
+   "pr_id": "orders-api#482",
+   "req_ids": [],
+   "confidence": 78,
+   "verification_status": "LIKELY",
+   "snippet": "@@ -0 +1 @@\n+describe('RefundService', () => {\n+  it('creates a refund for a paid order', async () => {\n+    const refund = await service.createRefund('o-1', { amount: 50 });\n+    expect(refund.status).toBe('SUCCEEDED');\n+  });\n+"
+  },
+  {
+   "id": "A-05",
+   "rule_id": "LLM-A-05",
+   "severity": "LOW",
+   "category": "QUALITY",
+   "pass_name": "Quality",
+   "evidence_tier": "T3",
+   "repo": "orders-web",
+   "file": "src/pages/orders/RefundDialog.tsx",
+   "line": 20,
+   "title": "Nút Refund không khoá khi đang gửi",
+   "why": "Bấm nhiều lần sẽ gửi nhiều request.",
+   "action": "Truyền `loading` của mutation vào `Button`.",
+   "comment_kind": "nit",
+   "draft_comment": "Nit: pass `loading` to the button so that it cannot be clicked twice.",
+   "origin": "llm",
+   "source": "audit",
+   "pr_id": "orders-web#219",
+   "req_ids": [],
+   "confidence": 75,
+   "verification_status": "LIKELY",
+   "snippet": "@@ -0 +16 @@\n+\n+  return (\n+    <Modal open={open} onCancel={onClose} title=\"Refund order\" footer={null}>\n+      <InputNumber value={amount} onChange={(v) => setAmount(Number(v))} />\n+      <Select options={REASONS.map((value) => ({ value }))} onChange={setReason} />\n+      <Button type=\"primary\" onClick={submit}>Refund</Button>\n+    </Modal>\n+  );\n+};"
+  }
+ ],
+ "suppressed_findings": [
+  {
+   "id": "A-06",
+   "rule_id": "LLM-A-06",
+   "category": "QUALITY",
+   "severity": "MEDIUM",
+   "repo": "orders-web",
+   "file": "src/hooks/useCreateRefund.ts",
+   "line": 8,
+   "title": "Làm mới toàn bộ danh sách đơn sau mỗi lần hoàn",
+   "drop_reason": "disproved_by_judge",
+   "challenge_note": "Danh sách chỉ có một trang và cần làm mới vì trạng thái đơn đổi."
+  }
+ ],
+ "low_omitted_count": 3,
+ "blast_radius": {
+  "cross_repo_consumers": [
+   {
+    "symbol": "orders",
+    "kind": "table",
+    "source_file": "db/migrations/20261218_create_refunds.sql",
+    "consumer_repo": "orders-api (in-slice)",
+    "hit_count": 2,
+    "sample_hits": [
+     "orders-api#482:src/modules/refund/refund.service.ts",
+     "orders-api#482:src/modules/refund/refund.controller.ts"
+    ]
+   },
+   {
+    "symbol": "orders",
+    "kind": "table",
+    "source_file": "db/migrations/20261218_create_refunds.sql",
+    "consumer_repo": "orders-web (in-slice)",
+    "hit_count": 1,
+    "sample_hits": [
+     "orders-web#219:src/hooks/useCreateRefund.ts"
+    ]
+   },
+   {
+    "symbol": "refunds",
+    "kind": "table",
+    "source_file": "db/migrations/20261218_create_refunds.sql",
+    "consumer_repo": "orders-api (in-slice)",
+    "hit_count": 3,
+    "sample_hits": [
+     "orders-api#482:src/modules/refund/refund.service.ts",
+     "orders-api#482:src/modules/refund/refund.repository.ts",
+     "orders-api#482:src/modules/refund/refund.controller.ts"
+    ]
+   },
+   {
+    "symbol": "refunds",
+    "kind": "table",
+    "source_file": "db/migrations/20261218_create_refunds.sql",
+    "consumer_repo": "orders-web (in-slice)",
+    "hit_count": 1,
+    "sample_hits": [
+     "orders-web#219:src/hooks/useCreateRefund.ts"
+    ]
+   }
+  ],
+  "platform_checks": [
+   {
+    "plane": "deploy/deploy_helm",
+    "repo": "orders-infra",
+    "source_repo": "orders-api",
+    "layer_id": "L2",
+    "kind": "deploy_helm",
+    "status": "CHECK_DOWNSTREAM",
+    "detail": "orders-api touched L2; verify downstream deploy_helm in orders-infra (values.yaml).",
+    "evidence": []
+   },
+   {
+    "plane": "data",
+    "repo": "finance-report",
+    "status": "impacted",
+    "trigger_file": "db/migrations/20261218_create_refunds.sql",
+    "detail": "The nightly export reads `orders.status`."
+   }
+  ],
+  "sql_stub_pairs": [
+   {
+    "sql_or_repo_file": "src/modules/refund/refund.repository.ts",
+    "stubs": [
+     "test/stubs/refund.repository.stub.ts"
+    ],
+    "parity_status": "stub_not_updated"
+   }
+  ],
+  "codebase_memory_traces": [
+   {
+    "symbol": "canCancel",
+    "direction": "callers",
+    "risk": "MEDIUM",
+    "paths": [
+     "orders-api/src/modules/order/order.controller.ts:61",
+     "orders-api/src/jobs/auto-cancel.job.ts:33"
+    ]
+   }
+  ],
+  "safety_facts": [
+   {
+    "fact": "Endpoint mới, không đổi hợp đồng cũ của orders-api.",
+    "tier": "T3",
+    "proof": "git grep '/refunds' orders-web → 0"
+   }
+  ],
+  "workspace_topology": {
+   "nodes": [
+    {
+     "name": "orders-api",
+     "role": "backend",
+     "stack_order": 2,
+     "touched": true,
+     "severity": "HIGH"
+    },
+    {
+     "name": "finance-report",
+     "role": "backend",
+     "stack_order": 3,
+     "touched": false,
+     "severity": "CLEAN"
+    },
+    {
+     "name": "orders-web",
+     "role": "frontend",
+     "stack_order": 4,
+     "touched": true,
+     "severity": "HIGH"
+    }
+   ],
+   "edges": [
+    {
+     "from": "orders-web",
+     "to": "orders-api",
+     "kind": "openapi",
+     "mechanism": "sdk",
+     "trigger_layers": [],
+     "touched": true
+    },
+    {
+     "from": "finance-report",
+     "to": "orders-api",
+     "kind": "db_read",
+     "mechanism": "replica",
+     "trigger_layers": [
+      "L0",
+      "L2"
+     ],
+     "touched": true
+    }
+   ]
+  }
+ },
+ "variant_matrix": [
+  {
+   "variant": "Đơn trả góp",
+   "scope": "orders",
+   "status": "verify",
+   "check": "Hoàn một phần có đóng khoản trả góp không?"
+  }
+ ],
+ "spec_sources": [
+  {
+   "type": "jira",
+   "title": "ORD-412",
+   "ref": "https://acme.atlassian.net/browse/ORD-412",
+   "status": "parsed"
+  },
+  {
+   "type": "confluence",
+   "title": "Refund spec",
+   "ref": "https://acme.atlassian.net/wiki/spaces/ORD/pages/1",
+   "status": "parsed"
+  },
+  {
+   "type": "figma",
+   "title": "Refund dialog",
+   "ref": "https://www.figma.com/design/x",
+   "status": "parsed"
+  },
+  {
+   "type": "drive",
+   "title": "Finance export mapping.xlsx",
+   "ref": "",
+   "status": "unavailable"
+  }
+ ],
+ "spec_coverage": [
+  {
+   "req_id": "REQ-001",
+   "requirement": "CS có thể hoàn một phần tiền của đơn đã thanh toán.",
+   "source_ref": "ORD-412 · AC1",
+   "status": "MATCH",
+   "code_evidence": "refund.service.ts:17",
+   "test_evidence": "creates a refund for a paid order",
+   "finding_ids": []
+  },
+  {
+   "req_id": "REQ-002",
+   "requirement": "Tổng các lần hoàn không vượt quá tổng tiền đơn hàng.",
+   "source_ref": "ORD-412 · AC2",
+   "status": "DRIFT",
+   "code_evidence": "refund.service.ts:25 không so sánh",
+   "test_evidence": "—",
+   "finding_ids": [
+    "B-01"
+   ]
+  },
+  {
+   "req_id": "REQ-003",
+   "requirement": "Chỉ CS Manager được hoàn trên 500 USD.",
+   "source_ref": "ORD-412 · AC3",
+   "status": "MISSING",
+   "code_evidence": "—",
+   "test_evidence": "—",
+   "finding_ids": [
+    "S-01"
+   ]
+  },
+  {
+   "req_id": "REQ-004",
+   "requirement": "Đơn hoàn một phần có trạng thái PARTIALLY_REFUNDED.",
+   "source_ref": "Refund spec §2.1",
+   "status": "DRIFT",
+   "code_evidence": "refund.service.ts:37",
+   "test_evidence": "—",
+   "finding_ids": [
+    "B-02"
+   ]
+  },
+  {
+   "req_id": "REQ-005",
+   "requirement": "Gửi email cho khách sau khi hoàn thành công.",
+   "source_ref": "Refund spec §2.3",
+   "status": "MISSING",
+   "code_evidence": "—",
+   "test_evidence": "—",
+   "finding_ids": []
+  },
+  {
+   "req_id": "REQ-006",
+   "requirement": "Dialog có 4 lý do hoàn tiền.",
+   "source_ref": "Figma 12:480",
+   "status": "PARTIAL",
+   "code_evidence": "RefundDialog.tsx:5",
+   "test_evidence": "—",
+   "finding_ids": [
+    "B-03"
+   ]
+  },
+  {
+   "req_id": "REQ-007",
+   "requirement": "Lịch sử hoàn hiển thị mới nhất trước.",
+   "source_ref": "Refund spec §3",
+   "status": "MATCH",
+   "code_evidence": "refund.repository.ts:14",
+   "test_evidence": "—",
+   "finding_ids": []
+  },
+  {
+   "req_id": "REQ-008",
+   "requirement": "Báo lỗi rõ khi cổng thanh toán từ chối.",
+   "source_ref": "ORD-412 · AC5",
+   "status": "UNTESTED",
+   "code_evidence": "refund.service.ts:23",
+   "test_evidence": "—",
+   "finding_ids": [
+    "A-02"
+   ]
+  }
+ ],
+ "business_truth_table": [
+  {
+   "rule_id": "BR-1",
+   "rule_name": "Refund limit",
+   "case_label": "Hoàn 100% một lần",
+   "input_condition": "amount = total",
+   "spec_expected": "REFUNDED",
+   "code_actual": "REFUNDED",
+   "status": "MATCH",
+   "evidence": "refund.service.ts:37"
+  },
+  {
+   "rule_id": "BR-1",
+   "rule_name": "Refund limit",
+   "case_label": "Hoàn 2 lần vượt tổng",
+   "input_condition": "60 + 60 trên đơn 100",
+   "spec_expected": "Từ chối lần 2",
+   "code_actual": "Thành công",
+   "status": "DRIFT",
+   "evidence": "refund.service.ts:25"
+  },
+  {
+   "rule_id": "BR-1",
+   "rule_name": "Refund limit",
+   "case_label": "Số tiền 0 hoặc âm",
+   "input_condition": "amount <= 0",
+   "spec_expected": "422",
+   "code_actual": "Gửi sang cổng",
+   "status": "DRIFT",
+   "evidence": "create-refund.dto.ts:7"
+  },
+  {
+   "rule_id": "BR-2",
+   "rule_name": "Status",
+   "case_label": "Hoàn một phần",
+   "input_condition": "amount < total",
+   "spec_expected": "PARTIALLY_REFUNDED",
+   "code_actual": "REFUNDED",
+   "status": "DRIFT",
+   "evidence": "refund.service.ts:37"
+  }
+ ],
+ "field_mapping_checks": [
+  {
+   "screen_item": "Amount",
+   "db_target": "refunds.amount",
+   "required_spec": "required",
+   "code_mapping": "InputNumber → dto.amount",
+   "note": "không có min/max",
+   "status": "PARTIAL"
+  },
+  {
+   "screen_item": "Reason",
+   "db_target": "refunds.reason",
+   "required_spec": "required",
+   "code_mapping": "Select → dto.reason (optional)",
+   "note": "spec bắt buộc",
+   "status": "DRIFT"
+  },
+  {
+   "screen_item": "Refunded total",
+   "db_target": "orders.refunded_total",
+   "required_spec": "required",
+   "code_mapping": "không được cập nhật",
+   "note": "",
+   "status": "MISSING"
+  }
+ ]
+}
