@@ -894,16 +894,10 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
 
-    def _load_opt(p: Optional[str], label: str) -> Optional[Dict[str, Any]]:
-        if not p:
-            return None
-        path = Path(p)
-        if not path.is_file():
-            raise rk.ReviewKitError(f"{label} JSON not found: {path}")
-        return json.loads(path.read_text(encoding="utf-8"))
+    def _load_opt(path: Optional[str], label: str) -> Optional[Dict[str, Any]]:
+        return rk.load_json_object(path, f"{label} JSON") if path else None
 
-    slice_data = _load_opt(args.slice, "slice")
-    assert slice_data is not None
+    slice_data = rk.load_json_object(args.slice, "slice JSON")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,

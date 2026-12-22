@@ -33,7 +33,7 @@ def finding_signature(f: Dict[str, Any]) -> str:
 
 
 def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, Any]:
-    case = json.loads(case_path.read_text(encoding="utf-8"))
+    case = rk.load_json_object(case_path, "eval case")
     rules = default_rules
     if case.get("profile"):
         rules = rk.load_rules(profile=str(case["profile"]))

@@ -205,11 +205,7 @@ def build_delta_context(
     explicit_delta_files: Optional[Sequence[str]] = None,
 ) -> Dict[str, Any]:
     """Build a compact `review-kit.delta.v1` context linking current slice to a previous board."""
-    if not prev_review_path.is_file():
-        raise rk.ReviewKitError(f"previous review board not found: {prev_review_path}")
-    prev_board = json.loads(prev_review_path.read_text(encoding="utf-8"))
-    if not isinstance(prev_board, dict):
-        raise rk.ReviewKitError(f"invalid previous review board JSON: {prev_review_path}")
+    prev_board = rk.load_json_object(prev_review_path, "previous review board")
 
     prev_prs = [pp for pp in (prev_board.get("prs") or []) if isinstance(pp, dict)]
 

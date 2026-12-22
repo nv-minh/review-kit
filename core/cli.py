@@ -9,7 +9,7 @@ import json
 import os
 import sys
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional, Sequence, Tuple
+from typing import Callable, Dict, Optional, Sequence, Tuple
 
 from core import profile_loader as pl
 from core import rk_common as rk
@@ -54,21 +54,11 @@ def _print_help() -> None:
     print(f"  {'doctor':14s} Check environment, transports, rule health, state dirs, and profiles")
 
 
-def _read_draft(path: str) -> Dict[str, Any]:
-    p = Path(path).expanduser()
-    if not p.is_file():
-        raise rk.ReviewKitError(f"draft file not found: {p}")
-    try:
-        return json.loads(p.read_text(encoding="utf-8"))
-    except ValueError as exc:
-        raise rk.ReviewKitError(f"invalid JSON in {p}: {exc}") from exc
-
-
 def _profile_verify_draft(args: argparse.Namespace) -> int:
     from core import onboard_scanner as ob
 
     report = ob.verify_profile_draft(
-        _read_draft(args.draft),
+        rk.load_json_object(args.draft, "profile draft"),
         workspace_root=Path(args.workspace) if args.workspace else None,
         dry_run_rules=not args.no_dry_run,
     )
@@ -112,7 +102,7 @@ def _profile_verify_draft(args: argparse.Namespace) -> int:
 def _profile_apply_draft(args: argparse.Namespace) -> int:
     from core import onboard_scanner as ob
 
-    draft = _read_draft(args.draft)
+    draft = rk.load_json_object(args.draft, "profile draft")
 
     # Fail-closed gate before applying
     report = ob.verify_profile_draft(

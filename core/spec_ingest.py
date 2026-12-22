@@ -1983,13 +1983,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    slice_data = None
-    if args.slice:
-        sp = Path(args.slice)
-        if not sp.is_file():
-            raise rk.ReviewKitError(f"slice JSON not found: {sp}")
-        slice_data = json.loads(sp.read_text(encoding="utf-8"))
-
+    slice_data = rk.load_json_object(args.slice, "slice JSON") if args.slice else None
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,
@@ -1997,12 +1991,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pr_refs=(slice_data or {}).get("prs") or (),
     )
 
-    inv_data = None
-    if args.investigation:
-        ip = Path(args.investigation)
-        if not ip.is_file():
-            raise rk.ReviewKitError(f"investigation JSON not found: {ip}")
-        inv_data = json.loads(ip.read_text(encoding="utf-8"))
+    inv_data = rk.load_json_object(args.investigation, "investigation JSON") if args.investigation else None
 
     spec_id = args.spec_id or ""
     if not spec_id and slice_data:

@@ -19,7 +19,7 @@ import subprocess
 import tempfile
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
@@ -222,6 +222,22 @@ def read_json_file(path: Path) -> Optional[Any]:
         return json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
+
+
+def load_json_object(path: Union[str, Path], label: str) -> Dict[str, Any]:
+    """The JSON object in a file that the user names; `label` says which of their files is wrong."""
+    path = Path(path).expanduser()
+    if not path.is_file():
+        raise ReviewKitError(f"{label} not found: {path}")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except ValueError as exc:
+        raise ReviewKitError(f"{label} is not valid JSON: {path} ({exc})") from exc
+    except OSError as exc:
+        raise ReviewKitError(f"{label} cannot be read: {path} ({exc.strerror})") from exc
+    if not isinstance(data, dict):
+        raise ReviewKitError(f"{label} must be a JSON object: {path}")
+    return data
 
 
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:

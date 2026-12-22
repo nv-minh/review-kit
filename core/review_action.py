@@ -808,13 +808,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     review_path = Path(args.review)
     dec_path = Path(args.decisions)
-    if not review_path.is_file():
-        raise rk.ReviewKitError(f"review JSON not found: {review_path}")
-    if not dec_path.is_file():
-        raise rk.ReviewKitError(f"decisions JSON not found: {dec_path}")
-
-    review_data = json.loads(review_path.read_text(encoding="utf-8"))
-    dec_data = json.loads(dec_path.read_text(encoding="utf-8"))
+    review_data = rk.load_json_object(review_path, "review JSON")
+    dec_data = rk.load_json_object(dec_path, "decisions JSON")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,

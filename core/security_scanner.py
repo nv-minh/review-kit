@@ -944,10 +944,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    spath = Path(args.slice)
-    if not spath.is_file():
-        raise rk.ReviewKitError(f"slice JSON not found: {spath}")
-    slice_data = json.loads(spath.read_text(encoding="utf-8"))
+    slice_data = rk.load_json_object(args.slice, "slice JSON")
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,

@@ -1341,11 +1341,7 @@ def _load_previous_board(path: Optional[Path], delta_context: Optional[Dict[str,
         path = Path(str(delta_context["prev_review_path"]))
     if path is None or not path.is_file():
         return None
-    try:
-        board = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError) as exc:
-        raise rk.ReviewKitError(f"could not read the previous review {path}: {exc}") from exc
-    return board if isinstance(board, dict) else None
+    return rk.load_json_object(path, "previous review board")
 
 
 def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
@@ -1805,13 +1801,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     args = parse_args(argv)
 
-    def load_json_opt(p: Optional[str], label: str) -> Optional[Dict[str, Any]]:
-        if not p:
-            return None
-        path = Path(p)
-        if not path.is_file():
-            raise rk.ReviewKitError(f"{label} JSON not found: {path}")
-        return json.loads(path.read_text(encoding="utf-8"))
+    def load_json_opt(path: Optional[str], label: str) -> Optional[Dict[str, Any]]:
+        return rk.load_json_object(path, f"{label} JSON") if path else None
 
     slice_data = load_json_opt(args.slice, "slice")
     probe_data = load_json_opt(args.probe, "probe")
@@ -1837,8 +1828,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     lenses: List[Dict[str, Any]] = []
     for lp in args.lens:
-        ld = load_json_opt(lp, "lens")
-        assert ld is not None
+        ld = rk.load_json_object(lp, "lens JSON")
         lerrs = rk.validate_lens_output(ld)
         if lerrs:
             raise rk.ReviewKitError(f"invalid lens output ({lp}): " + "; ".join(lerrs))

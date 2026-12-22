@@ -350,11 +350,8 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    jpath = Path(args.json_path)
-    if not jpath.is_file():
-        raise rk.ReviewKitError(f"board JSON not found: {jpath}")
-    board = json.loads(jpath.read_text(encoding="utf-8"))
-    if not isinstance(board, dict) or not rk._schema_matches(board.get("schema"), "board"):
+    board = rk.load_json_object(args.json_path, "board JSON")
+    if not rk._schema_matches(board.get("schema"), "board"):
         raise rk.ReviewKitError(f"expected review-kit.board.v1 JSON, got schema={board.get('schema')!r}")
 
     if args.format == "sarif":

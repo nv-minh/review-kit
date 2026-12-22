@@ -119,6 +119,39 @@ class PrepareWarningTests(unittest.TestCase):
         self.assertEqual(json.loads(out)["warnings"], ["scanner semgrep failed: exit 2"])
 
 
+class InputFileTests(PipelineTestCase):
+    """Many input files are written by an AI lens or by hand: the message must say which one is wrong."""
+
+    def rk(self, *args):
+        err = io.StringIO()
+        with contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+            code = cli.main(list(args))
+        return code, err.getvalue()
+
+    def test_a_file_that_cannot_be_used_is_named(self):
+        good = str(self.write("slice.json", json.dumps({"schema": "review-kit.slice.v1", "review_id": "r", "title": "t", "prs": [], "logic_files": [], "reading_tour": [], "stats": {}})))
+        bad = {
+            str(self.write("broken.json", '{"schema": ')): "is not valid JSON",
+            str(self.write("list.json", "[1, 2]")): "must be a JSON object",
+            str(self.write("latin.json", "{}")): "is not valid JSON",
+            str(self.tmp / "missing.json"): "not found",
+            str(self.tmp): "not found",
+        }
+        (self.tmp / "latin.json").write_bytes(b'{"title": "caf\xe9"}')
+        for path, reason in bad.items():
+            for command in (
+                ("probe", path), ("quality", path), ("render", path), ("export", path), ("security", "--slice", path), ("investigate", "--slice", path),
+                ("spec", "--slice", path), ("spec", "--slice", good, "--investigation", path), ("pack", "--slice", path), ("pack", "--slice", good, "--probe", path),
+                ("action", "--review", path, "--decisions", good), ("action", "--review", good, "--decisions", path), ("profile", "verify-draft", path),
+                ("verify", "--slice", good, "--probe", good, "--lens", path), ("verify", "--slice", good, "--probe", good, "--judge", path),
+                ("verify", "--slice", good, "--probe", good, "--since-run", path),
+            ):
+                with self.subTest(command=" ".join(command[:-1]), reason=reason):
+                    code, err = self.rk(*command)
+                    self.assertEqual((code, reason in err, Path(path).name in err), (2, True, True), err)
+                    self.assertEqual(err.count("\n"), 1, err)
+
+
 class ProfileCommandTests(PipelineTestCase):
     def rk(self, *args):
         """Exit code, stdout and stderr of a command."""
@@ -155,7 +188,7 @@ class ProfileCommandTests(PipelineTestCase):
     def test_a_draft_that_cannot_be_read_is_an_error(self):
         self.write("bad.json", "{")
         for command in ("verify-draft", "apply-draft"):
-            for name, reason in (("missing.json", "not found"), ("bad.json", "invalid JSON")):
+            for name, reason in (("missing.json", "not found"), ("bad.json", "not valid JSON")):
                 code, _, err = self.rk("profile", command, str(self.tmp / name))
                 self.assertEqual(code, 2)
                 self.assertIn(reason, err)
