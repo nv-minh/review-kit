@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import functools
 import json
 import re
 import sys
@@ -41,6 +42,7 @@ from core import secret_patterns
 from core.file_changes import FileChange, change_at, index_changes
 
 
+PATH_WITH_LINE_RE = re.compile(r"(.+?)(?::|#L)(\d{1,9})(?:[-:,]L?\d+)*")  # `svc/user.go:39`, `svc/user.go#L39-L41`
 LINTER_OWNED_RE = re.compile(
     r"\b(gofmt|goimports|gci|tagalign|prettier|whitespace|trailing\s+space|semicolon|import\s+order|indentation\s+style)\b",
     re.IGNORECASE,
@@ -214,6 +216,8 @@ def normalize_finding_path(path: Any, *, known: Iterable[str] = ()) -> str:
     `a/` / `b/` git prefix only when the remainder is a file actually present in the diff.
     """
     known_set = known if isinstance(known, (set, frozenset)) else set(known)
+    if str(path or "") in known_set:  # a real name can start with a space or contain a backslash
+        return str(path)
     p = rk.normalize_repo_path(path)
     if p in known_set:
         return p
@@ -236,6 +240,16 @@ def _known_repo_label(label: str, known: Iterable[str]) -> str:
         return label
     short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
     return next((name for name in names if name.lower() == short), label)
+
+
+def _lens_name(output: Dict[str, Any], number: int) -> str:
+    return str(output.get("lens") or f"lens-{number}")
+
+
+def _finding_name(origin: str, source: str, fid: Any) -> str:
+    """How a judge verdict names a finding: `rk-audit:F-01` of a lens, `quality.json:F-01` of a scanner."""
+    source = source.lower()
+    return f"`{source}.json:{fid}`" if origin == "tool" else f"`rk-{source.replace('rk-', '')}:{fid}`"
 
 
 def _lens_names(name: str) -> Set[str]:
@@ -275,8 +289,7 @@ def _match_judge_verdicts(
         if not hits:
             warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: no finding has that id and lens.")
         else:
-            sources = [(str(candidates[i]["source"]).lower(), candidates[i]["origin"]) for i in hits]
-            options = ", ".join(f"`{src}.json:{fid}`" if origin == "tool" else f"`rk-{src.replace('rk-', '')}:{fid}`" for src, origin in sources)
+            options = ", ".join(_finding_name(candidates[i]["origin"], str(candidates[i]["source"]), fid) for i in hits)
             warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: it could mean {options}.")
     return by_index, warnings
 
@@ -286,14 +299,6 @@ def _tour_patch_key(patch: Any) -> str:
     if not isinstance(patch, dict):
         return ""
     return str(patch.get("stop_id") or patch.get("id") or "").strip()
-
-
-def _as_str_list(value: Any) -> List[str]:
-    if value is None or value == "":
-        return []
-    if isinstance(value, (list, tuple, set)):
-        return [str(x) for x in value if x not in (None, "")]
-    return [str(value)]
 
 
 def _snippet_matches_diff(snippet: str, hunks: Sequence[Dict[str, Any]]) -> bool:
@@ -818,6 +823,10 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
         for k in ("user_flow", "in_scope", "out_of_scope"):
             if isinstance(bz.get(k), list):
                 bz[k] = [_brief_text(x) for x in bz[k] if _brief_text(x)]
+        if "ui_figma_highlights" in bz:
+            bz["ui_figma_highlights"] = [x for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
+        if "key_business_rules" in bz:
+            bz["key_business_rules"] = [x for x in bz["key_business_rules"] if x]
         nb["biz_summary"] = bz
     if isinstance(nb.get("tech_summary"), dict):
         ts = dict(nb["tech_summary"])
@@ -826,11 +835,9 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
                 ts[k] = [ts[k]] if isinstance(ts[k], dict) else []
             if isinstance(ts.get(k), list):
                 ts[k] = [x for x in ts[k] if isinstance(x, dict)]
-        aid = ts.get("author_intent_vs_diff")
-        if isinstance(aid, dict) and "risk_callouts" in aid and not isinstance(aid["risk_callouts"], list):
-            aid = dict(aid)
-            aid["risk_callouts"] = [str(aid["risk_callouts"])] if aid["risk_callouts"] else []
-            ts["author_intent_vs_diff"] = aid
+        aid = ts.pop("author_intent_vs_diff", None)
+        if isinstance(aid, dict):
+            ts["author_intent_vs_diff"] = {**aid, "risk_callouts": rk.as_str_list(aid.get("risk_callouts"))}
         nb["tech_summary"] = ts
     rq = nb.get("reviewer_questions")
     if isinstance(rq, (str, dict)):
@@ -1020,7 +1027,7 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
         lines.append("| Hop | Loại | Tài liệu | Cách tìm thấy | Trạng thái |")
         lines.append("|---|---|---|---|---|")
         for row in tb["context_lineage"]:
-            ref = row.get("ref") or ""
+            ref = str(row.get("ref") or "")
             title = row.get("title") or ref
             link_cell = f"[{title}]({ref})" if ref.startswith("http") else title
             lines.append(
@@ -1059,30 +1066,35 @@ class _Firewall:
         self.min_dismissals = int(thresholds.get("dismiss_auto_suppress_min_count", 2))
         self.downgrade_noisy = bool(thresholds.get("auto_downgrade_noisy_rules", False))
         self.suppressed: List[Dict[str, Any]] = []
+        self.warnings: List[str] = []  # findings of a lens that do not fit the diff: the lens may have named the wrong place
 
     def change_of(self, f: Dict[str, Any]) -> Optional[FileChange]:
         return next((c for c in self.changes.get((f["repo"], f["file"]), ()) if c.pr_id == f["pr_id"]), None)
 
     def normalize(self, f: Dict[str, Any]) -> None:
         """Bring what a scanner or a model wrote into the form that the gates expect."""
-        # Model lenses and imported SARIF can quote the credential they report.
-        f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str)})
-        f["repo"] = str(f.get("repo") or "")
+        # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
+        # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
+        f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
+        f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
             f["repo"] = _known_repo_label(f["repo"], self.files_by_repo)
-        f["file"] = normalize_finding_path(f.get("file"), known=self.files_by_repo.get(f["repo"], set()))
-        f["line"] = rk.coerce_line(f.get("line"))
+        known = self.files_by_repo.get(f["repo"]) or set().union(*self.files_by_repo.values())
+        f["file"] = normalize_finding_path(f.get("file"), known=known)
+        f["line"] = rk.coerce_line(f.get("line"), default=1 if f["origin"] == "tool" else 0)  # 0: the lens named no line
+        place = PATH_WITH_LINE_RE.fullmatch(f["file"])
+        if place and f["file"] not in known and place.group(1) in known:
+            f["file"] = place.group(1)
+            f["line"] = f["line"] or int(place.group(2))
         f["pr_id"] = _pull_request_of(f, self.slice_data, self.changes.get((f["repo"], f["file"]), ()))
-        f["req_ids"] = _as_str_list(f.get("req_ids"))
+        f["req_ids"] = rk.as_str_list(f.get("req_ids"))
         severity = str(f.get("severity") or "").upper()
         f["severity"] = severity if severity in rk.SEVERITY_ORDER else "MEDIUM"
         if f.get("evidence_tier") not in rk.EVIDENCE_TIERS:
             f["evidence_tier"] = "T3"
-        if "confidence" in f:
-            try:
-                f["confidence"] = max(0, min(100, int(float(f["confidence"]))))
-            except (TypeError, ValueError):
-                del f["confidence"]
+        confidence = rk.percent(f.pop("confidence", None))
+        if confidence is not None:
+            f["confidence"] = confidence
 
     def admit(self, f: Dict[str, Any], verdict: Optional[Dict[str, Any]]) -> bool:
         """Run a finding through the gates, which correct it where needed. False when it must not reach the board."""
@@ -1161,9 +1173,14 @@ class _Firewall:
         change = self.change_of(f)
         if not self._may_be_outside_the_diff(f) and key not in self.changes and key not in self.suspect | self.generated:
             if not any(path == f["file"] for _repo, path in self.changes):
-                return "hallucinated_path", f"Path `{f['repo']}/{f['file']}` not present in PR diff."
+                note = f"Path `{f['repo']}/{f['file']}` not present in PR diff."
+                self._warn(f, f["severity"], f"dropped: {note}")
+                return "hallucinated_path", note
             # The path is under review, but in another repo than the finding says.
             self._doubt(f, f"Repo `{f['repo']}` is not part of this review, so the line was not checked.")
+        if not f["line"]:
+            f["line"] = min(change.added or change.shown or {1}) if change else 1
+            self._doubt(f, "The lens named no line; this is the first changed one.")
         if change and change.shown and f["line"] not in change.shown:
             nearest = min(change.shown, key=lambda line: abs(line - f["line"]))
             if abs(nearest - f["line"]) <= 3:
@@ -1183,9 +1200,15 @@ class _Firewall:
         if f["category"] == "BIZ" or f["severity"] in ("BLOCKER", "CRITICAL"):
             note = f"Line {f['line']} is outside changed hunks: severity kept, but the evidence is not proven (needs human check)."
         else:
+            if f["severity"] != "LOW":
+                self._warn(f, f["severity"], f"lowered to LOW: line {f['line']} is outside changed hunks.")
             f["severity"] = "LOW"
             note = f"Downgraded to LOW: line {f['line']} is outside changed hunks."
         self._doubt(f, note)
+
+    def _warn(self, f: Dict[str, Any], severity: str, what: str) -> None:
+        if f["origin"] == "llm":
+            self.warnings.append(f"Finding {_finding_name('llm', str(f['source']), f.get('id'))} ({severity}) was {what}")
 
     def _dismissed_before(self, f: Dict[str, Any]) -> Optional[Tuple[str, str]]:
         """What the team dismissed several times, or wrote down as a false alarm, is not reported again."""
@@ -1224,11 +1247,8 @@ class _Firewall:
         """
         locked = f["origin"] == "tool" or _is_protected_finding(f, self.rules)
         verdict = verdict or {}
-        if "confidence" in verdict:
-            try:
-                confidence = max(0, min(100, int(float(verdict["confidence"]))))
-            except (TypeError, ValueError):
-                confidence = f["confidence"]
+        confidence = rk.percent(verdict.get("confidence"))
+        if confidence is not None:
             f["confidence"] = max(self.min_confidence, min(f["confidence"], confidence)) if locked else confidence
         if verdict.get("challenge_note"):
             f["challenge_note"] = str(verdict["challenge_note"])
@@ -1259,43 +1279,92 @@ class _Firewall:
     # --- findings with the same cause ---------------------------------------
 
     def merge_same_cause(self, findings: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-        merged: List[Dict[str, Any]] = []
+        """One card for each problem. A finding that is merged into another is hidden, so in doubt both stay."""
+        by_file: Dict[Tuple[str, str], List[List[Dict[str, Any]]]] = {}
         for f in findings:
-            index = next((i for i, known in enumerate(merged) if self._same_cause(known, f)), None)
-            if index is None:
-                merged.append(f)
-            else:
-                merged[index] = _merge_pair(merged[index], f)
-        return merged
+            by_file.setdefault((f["repo"], f["file"]), []).append([f])
+        cards: List[Dict[str, Any]] = []
+        for groups in by_file.values():
+            # Reports about one line first: then a scanner's next line cannot take the place of its own report.
+            for reach in (0, 5):
+                merged: List[List[Dict[str, Any]]] = []
+                for group in groups:
+                    home = next((known for known in merged if self._same_problem(known, group, reach)), None)
+                    if home is None:
+                        merged.append(group)
+                    else:
+                        home.extend(group)
+                groups = merged
+            cards.extend(self._one_card(group) for group in groups)
+        return cards
+
+    def _same_problem(self, known: Sequence[Dict[str, Any]], group: Sequence[Dict[str, Any]], reach: int) -> bool:
+        pairs = [(a, b) for a in known for b in group]
+        return any(self._same_cause(a, b, reach) for a, b in pairs) and all(
+            self._same_cause(a, b, 5) for a, b in pairs if _reporter(a) == _reporter(b)
+        )
+
+    def _one_card(self, group: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+        card = functools.reduce(_merge_pair, group)
+        elsewhere = ", ".join(str(line) for line in sorted({f["line"] for f in group} - {card["line"]}))
+        if elsewhere:
+            is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
+            card["why"] = f"{card.get('why') or ''} ({'also on line' if is_en else 'cũng ở dòng'} {elsewhere})".strip()
+        return card
 
     def _new_code_at(self, f: Dict[str, Any]) -> str:
         change = self.change_of(f)
         return change.added.get(f["line"], "").strip() if change else ""
 
-    def _same_cause(self, a: Dict[str, Any], b: Dict[str, Any]) -> bool:
-        """The same rule within five lines, or two scanners that report the same weakness (CWE) there."""
-        if (a["repo"], a["file"]) != (b["repo"], b["file"]) or abs(a["line"] - b["line"]) > 5:
+    def _same_cause(self, a: Dict[str, Any], b: Dict[str, Any], reach: int) -> bool:
+        """True when two findings in one file, at most `reach` lines apart, report the same problem."""
+        if abs(a["line"] - b["line"]) > reach:
             return False
         if a["pr_id"] != b["pr_id"]:
             # Two PRs have two versions of a file, but one can contain the commits of the other.
             code = self._new_code_at(a)
             if not code or code != self._new_code_at(b):
                 return False
+        same_reporter, same_line = _reporter(a) == _reporter(b), a["line"] == b["line"]
+        rule_a, rule_b = str(a["rule_id"]).upper(), str(b["rule_id"]).upper()
         same_weakness = (
             a["category"] == b["category"] == "SECURITY"
             and bool(a.get("cwe"))
             and str(a["cwe"]) == str(b.get("cwe") or "")
-            and str(a.get("scanner") or "builtin") != str(b.get("scanner") or "builtin")
+            and (same_line or not same_reporter)
+            and (a["origin"] == b["origin"] == "tool" or same_line and not same_reporter)
         )
-        if str(a["rule_id"]).upper() != str(b["rule_id"]).upper() and not same_weakness:
+        if rule_a != rule_b and not same_weakness:
             return False
-        if "BIZ" not in (a["category"], b["category"]):
+        title_a, title_b = (" ".join(str(f.get("title") or "").lower().split()) for f in (a, b))
+        if "BIZ" in (a["category"], b["category"]):
+            # Business findings must also be about the same requirement; without one, the titles decide.
+            if set(a["req_ids"]) & set(b["req_ids"]):
+                return True
+            return not (a["req_ids"] and b["req_ids"]) and (not title_a or not title_b or title_a[:36] == title_b[:36])
+        if not _name_the_same_package(a, b):
+            return False
+        if title_a == title_b:
             return True
-        # Business findings must also be about the same requirement; without one, the titles decide.
-        if set(a["req_ids"]) & set(b["req_ids"]):
-            return True
-        title_a, title_b = (str(f.get("title") or "").strip().lower()[:36] for f in (a, b))
-        return not (a["req_ids"] and b["req_ids"]) and (not title_a or not title_b or title_a == title_b)
+        if rule_a == rule_b and rule_a.startswith("LLM-"):
+            return False  # no real rule: a lens has only the title to tell its findings apart
+        # Two reporters use their own words. One reporter that uses other words on another line means something else.
+        return same_line or not same_reporter
+
+
+def _reporter(f: Dict[str, Any]) -> str:
+    """Who reports a finding: a lens, a scanner or one of the kit's own checks."""
+    return str(f["source"] if f["origin"] == "llm" else f.get("scanner") or f["source"])
+
+
+def _name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
+    """False for vulnerable dependencies of different names. They share a rule and a CWE, often on neighbouring lines."""
+    for f, other in ((a, b), (b, a)):
+        package = (str(f.get("dependency") or "").split("|") + [""])[1]
+        text = " ".join(str(other.get(k) or "") for k in ("dependency", "title", "why"))
+        if package and not re.search(rf"(?<![\w-]){re.escape(package)}(?![\w-])", text, re.IGNORECASE):
+            return False
+    return True
 
 
 def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
@@ -1309,7 +1378,7 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
     winner["merged_from"] = [
         *(winner.get("merged_from") or []),
         *(loser.get("merged_from") or []),
-        {**{k: str(loser.get(k) or "") for k in ("id", "rule_id", "scanner", "origin", "severity", "title")}, "line": loser["line"]},
+        {**{k: str(loser.get(k) or "") for k in ("id", "rule_id", "scanner", "origin", "source", "severity", "title")}, "line": loser["line"]},
     ]
     if winner["category"] == "SECURITY":
         seen_by = [
@@ -1357,17 +1426,23 @@ def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
     )
 
 
-def _give_unique_ids(findings: Sequence[Dict[str, Any]]) -> None:
-    """Two lenses can both number their findings from `F-01`: the later ones get a free number."""
+def _give_unique_ids(findings: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str], str]:
+    """Two lenses can both number their findings from `F-01`: the later ones get a free number.
+
+    Returns where the findings of each lens are on the board: `(lens, its id)` and the id of the card.
+    """
     used: Set[str] = set()
     number = 1
+    cards: Dict[Tuple[str, str], str] = {}
     for f in findings:
-        fid = str(f.get("id", "")).strip()
-        if not fid or fid in used:
+        reported = [(str(part["source"]), str(part["id"])) for part in (f, *f.get("merged_from", ()))]
+        if not f["id"] or f["id"] in used:
             while f"F-{number:02d}" in used:
                 number += 1
-            fid = f["id"] = f"F-{number:02d}"
-        used.add(fid)
+            f["id"] = f"F-{number:02d}"
+        used.add(f["id"])
+        cards.update(dict.fromkeys(reported, f["id"]))
+    return cards
 
 
 def _plain_req_id(value: Any) -> str:
@@ -1375,10 +1450,21 @@ def _plain_req_id(value: Any) -> str:
     return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
 
 
-class _LensResults:
-    """What the lenses and `rk-brief` report besides findings."""
+def _table_rows(value: Any, field: str) -> List[Dict[str, Any]]:
+    """The rows that a model wrote for a table of the page. A plain text becomes a row with this one field."""
+    return [x if isinstance(x, dict) else {field: str(x)} for x in (value if isinstance(value, list) else [value]) if x]
 
-    def __init__(self, probe_data: Dict[str, Any], lens_outputs: Sequence[Dict[str, Any]], brief_data: Optional[Dict[str, Any]]) -> None:
+
+class _LensResults:
+    """What the lenses and `rk-brief` report besides findings. `cards` tells which card shows a finding of a lens."""
+
+    def __init__(
+        self,
+        probe_data: Dict[str, Any],
+        lens_outputs: Sequence[Dict[str, Any]],
+        brief_data: Optional[Dict[str, Any]],
+        cards: Dict[Tuple[str, str], str],
+    ) -> None:
         self.spec_coverage: List[Dict[str, Any]] = []
         self.business_truth_table: List[Dict[str, Any]] = []
         self.field_mapping_checks: List[Dict[str, Any]] = []
@@ -1393,20 +1479,24 @@ class _LensResults:
             "safety_facts": [],
             "workspace_topology": dict(probe_data.get("workspace_topology") or {}),
         }
-        for output in lens_outputs:
-            self.spec_coverage.extend(output.get("spec_coverage", []))
-            self.business_truth_table.extend(output.get("business_truth_table", []))
-            self.field_mapping_checks.extend(output.get("field_mapping_checks", []))
+        for n, output in enumerate(lens_outputs, 1):
+            name = _lens_name(output, n)
+            dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
+            for row in output.get("spec_coverage") or []:
+                ids = [cards.get((name, fid), fid) for fid in rk.as_str_list(row.get("finding_ids")) if fid not in dropped]
+                self.spec_coverage.append({**row, "finding_ids": list(dict.fromkeys(ids))})
+            self.business_truth_table.extend(output.get("business_truth_table") or [])
+            self.field_mapping_checks.extend(output.get("field_mapping_checks") or [])
             self.variant_matrix = list(output.get("variant_matrix") or self.variant_matrix)
             self.tour_patches.update(self._patches(output))
-            facts = output.get("blast_radius_patches")
-            if isinstance(facts, dict):
-                for name in ("codebase_memory_traces", "safety_facts"):
-                    self.blast_radius[name].extend(facts.get(name) or [])
-            self._add_must_check(output.get("human_must_check", []))
+            for facts in (output, output.get("blast_radius_patches")):
+                if isinstance(facts, dict):
+                    self.blast_radius["codebase_memory_traces"] += _table_rows(facts.get("codebase_memory_traces"), "symbol")
+                    self.blast_radius["safety_facts"] += _table_rows(facts.get("safety_facts"), "fact")
+            self._add_must_check(rk.as_str_list(output.get("human_must_check")))
         if isinstance(brief_data, dict):
             self.tour_patches = {**self._patches(brief_data), **self.tour_patches}
-            self._add_must_check(brief_data.get("human_must_check") or [])
+            self._add_must_check(rk.as_str_list(brief_data.get("human_must_check")))
 
     @staticmethod
     def _patches(output: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
@@ -1557,7 +1647,7 @@ def _link_reading_tour(
             for f in by_file.get((changed["repo"], changed["filename"]), [])
             if f["pr_id"] in ("", changed.get("pr_id"))
         ]
-        checks = list(patch.get("focus_checks") or stop.get("focus_checks", []))
+        checks = rk.as_str_list(patch.get("focus_checks")) or list(stop.get("focus_checks", []))
         for f in here[:3]:
             note = f"[{f['severity']} · {f['category']}] {f['title']} ({f['file'].split('/')[-1]}:{f['line']})"
             if note not in checks:
@@ -1624,7 +1714,7 @@ def verify_and_assemble(
 
     # `origin` and `source` are assigned here and can never be supplied by the JSON of a lens.
     sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
-    sources += [(output, "llm", str(output.get("lens") or f"lens-{n}")) for n, output in enumerate(lens_outputs, 1)]
+    sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
     candidates = [
         {**item, "origin": origin, "source": source}
         for data, origin, source in sources
@@ -1647,7 +1737,7 @@ def verify_and_assemble(
         change = firewall.change_of(f)
         _hydrate_finding_snippet(f, change.hunks if change else ())
     findings.sort(key=_importance)
-    _give_unique_ids(findings)
+    cards = _give_unique_ids(findings)
 
     # Compare with the previous round, if there is one.
     delta_context = slice_data["delta_context"] if isinstance(slice_data.get("delta_context"), dict) else None
@@ -1674,7 +1764,7 @@ def verify_and_assemble(
 
     brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
     is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
-    results = _LensResults(probe_data, lens_outputs, brief_data)
+    results = _LensResults(probe_data, lens_outputs, brief_data, cards)
     if spec_data:
         results.add_unverified_spec(spec_data, is_en)
     scorecards = compute_scorecards(
@@ -1771,8 +1861,8 @@ def verify_and_assemble(
         "business_truth_table": results.business_truth_table,
         "field_mapping_checks": results.field_mapping_checks,
     }
-    if warnings:
-        board["warnings"] = warnings
+    if warnings or firewall.warnings:
+        board["warnings"] = warnings + firewall.warnings
     if delta_summary is not None:
         board["delta_summary"] = delta_summary
         board["resolved_findings"] = resolved_findings
@@ -1837,22 +1927,17 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         recorded_id=(slice_data or {}).get("profile_id"),
         pr_refs=(slice_data or {}).get("prs") or (),
     )
-    if judge_data:
-        jerrs = rk.validate_judge_verdicts(judge_data)
-        if jerrs:
-            raise rk.ReviewKitError("invalid judge verdicts: " + "; ".join(jerrs))
-    if brief_data:
-        berrs = rk.validate_ticket_brief(brief_data)
-        if berrs:
-            raise rk.ReviewKitError("invalid ticket brief: " + "; ".join(berrs))
-
-    lenses: List[Dict[str, Any]] = []
-    for lp in args.lens:
-        ld = rk.load_json_object(lp, "lens JSON")
-        lerrs = rk.validate_lens_output(ld)
-        if lerrs:
-            raise rk.ReviewKitError(f"invalid lens output ({lp}): " + "; ".join(lerrs))
-        lenses.append(ld)
+    lenses = [rk.load_json_object(path, "lens JSON") for path in args.lens]
+    # These files can come from a model.
+    for label, path, data, validate in (
+        ("spec contract", args.spec, spec_data, rk.validate_spec_contract),
+        ("judge verdicts", args.judge, judge_data, rk.validate_judge_verdicts),
+        ("ticket brief", args.brief, brief_data, rk.validate_ticket_brief),
+        *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(args.lens, lenses)),
+    ):
+        errors = validate(data) if data is not None else []
+        if errors:
+            raise rk.ReviewKitError(f"invalid {label} ({path}): " + "; ".join(errors))
 
     dismissed_path = (
         Path(args.dismissed)

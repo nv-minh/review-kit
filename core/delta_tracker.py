@@ -378,7 +378,7 @@ def _doubt_about_fix(
     files = [f for key in ("logic_files", "generated_files") for f in (slice_data or {}).get(key) or [] if pr_id in ("", f.get("pr_id"))]
     if slice_data is not None and (prior.get("repo") or "", prior.get("file")) not in [(f.get("repo") or "", f.get("filename")) for f in files]:
         return ""  # the pull request no longer touches this file
-    if any(str(prior.get("id")) in [str(i) for i in lo.get("resolved_prior_findings") or []] for lo in lens_outputs):
+    if any(str(prior.get("id")) in rk.as_str_list(lo.get("resolved_prior_findings")) for lo in lens_outputs):
         return ""
     if not lens_outputs:
         return "no AI lens ran in this round"

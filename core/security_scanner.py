@@ -675,7 +675,10 @@ def _working_tree_warnings(
 
 
 def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """Collapse cross-scanner duplicates on same `(repo, file, ±4 lines)` with same CWE or rule_id."""
+    """Collapse findings with the same CWE or rule on one line.
+
+    `rk verify` compares neighbouring lines: two credentials or two packages there are two findings.
+    """
     deduped: List[Dict[str, Any]] = []
     for f in findings:
         repo = str(f.get("repo") or "")
@@ -687,7 +690,7 @@ def _deduplicate_security_findings(findings: List[Dict[str, Any]]) -> List[Dict[
         for idx, ex in enumerate(deduped):
             if str(ex.get("repo") or "") != repo or str(ex.get("file") or "") != fname:
                 continue
-            if abs(int(ex.get("line") or 1) - ln) > 4:
+            if int(ex.get("line") or 1) != ln:
                 continue
             # Dependency findings share one rule id and CWE, but different packages or advisories are different findings.
             if ex.get("dependency") and f.get("dependency") and (

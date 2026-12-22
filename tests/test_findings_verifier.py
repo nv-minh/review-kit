@@ -294,16 +294,35 @@ class JudgeLensNameTests(unittest.TestCase):
         titles, warnings = self.drop({"finding_id": "quality.json:Q-01"}, output, quality_data=tool)
         self.assertEqual((titles, warnings), (["From the lens", "From the scanner"], ""), "scanner findings are locked")
 
-    def test_rk_verify_prints_the_warning(self):
+    def rk_verify(self, **files):
+        """What `rk verify` prints to stderr."""
         with tempfile.TemporaryDirectory() as td:
-            files = {"slice": self.s, "probe": self.p, "lens": lens(finding(), name="audit"), "judge": judge({"finding_id": "A-99", "decision": "DROP"})}
             args = ["--no-audit-log", "--out", f"{td}/review.json"]
-            for name, payload in files.items():
+            for name, payload in {"slice": self.s, "probe": self.p, **files}.items():
                 Path(td, f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
                 args += [f"--{name}", f"{td}/{name}.json"]
             with contextlib.redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(fv.main(args), 0)
-        self.assertRegex(err.getvalue(), r"warning: .*A-99")
+        return err.getvalue()
+
+    def test_rk_verify_prints_the_warning(self):
+        said = self.rk_verify(lens=lens(finding(), name="audit"), judge=judge({"finding_id": "A-99", "decision": "DROP"}))
+        self.assertRegex(said, r"warning: .*A-99")
+
+    def test_rk_verify_names_the_file_and_the_field_that_are_wrong(self):
+        requirement = {"id": "REQ-1", "category": "functional", "title": "Limit", "statement": "Reject more than 500", "source_ref": "x"}
+        spec = {"schema": "review-kit.spec.v1", "spec_id": "s", "generated_at": "t", "sources": [], "requirements": [requirement]}
+        self.assertEqual(self.rk_verify(spec=spec), "")
+        for files, message in (
+            ({"spec": {**spec, "requirements": [{**requirement, "title": ""}]}}, r"spec\.json\): requirements\[0\] missing non-empty field 'title'"),
+            ({"spec": {**spec, "requirements": None}}, r"spec\.json\): requirements must be a list"),
+            ({"spec": {**spec, "requirements": [{**requirement, "id": ["REQ-1"]}]}}, r"spec\.json\): requirements\[0\]\.id must be a text"),
+            ({"lens": lens(spec_coverage="none")}, r"lens\.json\): spec_coverage must be a list"),
+            ({"judge": judge("x")}, r"judge\.json\): verdicts\[0\] must be an object"),
+            ({"brief": {"tech_summary": "x"}}, r"brief\.json\): ticket_brief\.tech_summary must be an object"),
+        ):
+            with self.assertRaisesRegex(rk.ReviewKitError, message):
+                self.rk_verify(**files)
 
 
 class ProvenanceTests(unittest.TestCase):
@@ -410,6 +429,14 @@ class PathNormalisationTests(unittest.TestCase):
             self.assertIsNotNone(out, variant)
             self.assertEqual(out["file"], "src/billing/export.py")
 
+    def test_a_path_that_looks_like_a_credential_or_is_oddly_written_keeps_its_findings(self):
+        """The author of the pull request chooses the names of folders and files."""
+        for path in ("src/AKIAIOSFODNN7ABCDEFG/run.py", "src/ghp_" + "a1B2" * 9 + "/run.py", " lead.py", "svc\\run.py", "trail .py"):
+            with self.subTest(path):
+                s, p = make_slice(DIFF.replace("src/billing/export.py", path))
+                for data in ({"lens_outputs": [lens(finding(file=path))]}, {"security_data": {"findings": [finding(file=path)]}}):
+                    self.assertEqual([(f["file"], f["line"], f["severity"]) for f in verify(s, p, **data)["findings"]], [(path, 42, "HIGH")])
+
     def test_dotfile_prefix_is_not_stripped_as_charset(self):
         self.assertEqual(fv.normalize_finding_path(".github/workflows/ci.yml", known=set()), ".github/workflows/ci.yml")
         self.assertEqual(fv.normalize_finding_path("./.env", known=set()), ".env")
@@ -461,18 +488,60 @@ class DedupTraceTests(unittest.TestCase):
         return verify(s, p, lens_outputs=[lens(*findings)] if findings else [], **data)["findings"]
 
     def test_the_worse_finding_wins_and_keeps_the_requirements_of_both(self):
-        low = finding(id="A-01", rule_id="R", severity="MEDIUM", req_ids=["REQ-1", "REQ-2"], title="a")
-        high = finding(id="A-02", rule_id="R", severity="HIGH", req_ids=["REQ-2", "REQ-3"], title="b", line=43)
+        low = finding(id="A-01", rule_id="R", severity="MEDIUM", req_ids=["REQ-1", "REQ-2"])
+        high = finding(id="A-02", rule_id="R", severity="HIGH", req_ids=["REQ-2", "REQ-3"], line=43)
         for pair in ((low, high), (high, low)):
             only, = self.merged(*pair)
             self.assertEqual((only["id"], sorted(only["req_ids"])), ("A-02", ["REQ-1", "REQ-2", "REQ-3"]))
             self.assertEqual([m["id"] for m in only["merged_from"]], ["A-01"])
 
     def test_findings_more_than_five_lines_apart_stay_apart(self):
-        pair = [finding(id="A-01", rule_id="R", line=40, title="a"), finding(id="A-02", rule_id="R", line=46, title="b")]
+        pair = [finding(id="A-01", rule_id="R", line=40), finding(id="A-02", rule_id="R", line=46)]
         self.assertEqual(len(self.merged(*pair)), 2)
         pair[1]["line"] = 45
         self.assertEqual(len(self.merged(*pair)), 1)
+
+    def test_different_problems_of_one_lens_stay_apart(self):
+        """`rk-audit` gives no rule id, and one `pass_name` for all of its findings."""
+        titles = ["Audit goroutine is not awaited", "Nil user is dereferenced", "Del does not check the owner"]
+        for rule in ({}, {"rule_id": "SEC-IDOR-USER"}):
+            trio = [finding(id=f"A-{n}", title=title, line=42 + n, **rule) for n, title in enumerate(titles)]
+            self.assertEqual(sorted(f["title"] for f in self.merged(*trio)), sorted(titles), rule)
+        same_line = [finding(id=f"A-{n}", title=title) for n, title in enumerate(titles)]
+        self.assertEqual(len(self.merged(*same_line)), 3)
+
+    def test_a_card_names_the_other_lines_of_its_problem(self):
+        only, = self.merged(finding(id="A-01"), finding(id="A-02", line=44), finding(id="A-03", line=43), finding(id="A-04"))
+        self.assertEqual((only["line"], only["why"]), (42, "amount*qty can overflow (cũng ở dòng 43, 44)"))
+        only, = self.merged(finding(id="A-01"), finding(id="A-02"))
+        self.assertEqual(only["why"], "amount*qty can overflow")
+
+    def test_a_lens_that_repeats_a_scanner_hit_is_merged_with_it_once(self):
+        probe = {"findings": [finding(id="P-1", rule_id="REV-SQL-INJECTION", category="SECURITY", title="SQL từ chuỗi", line=42, evidence_tier="T4")]}
+        repeated = finding(id="S-1", rule_id="REV-SQL-INJECTION", category="SECURITY", title="Query is built from user input", line=43)
+        another = finding(id="S-2", rule_id="REV-SQL-INJECTION", category="SECURITY", title="Sort column comes from the request", line=44)
+        self.assertEqual([f["id"] for f in self.merged(repeated, security_data=probe)], ["P-1"])
+        self.assertEqual(sorted(f["id"] for f in self.merged(repeated, another, security_data=probe)), ["P-1", "S-2"])
+
+    def test_each_vulnerable_package_has_its_own_card(self):
+        def advisory(package, line, vid, severity="HIGH", **kw):
+            fields = {"rule_id": "SEC-DEP-VULN", "scanner": "osv", "dependency": f"PyPI|{package}|1.0.0", **kw}
+            return finding(id=vid, category="SECURITY", cwe="CWE-1395", line=line, severity=severity,
+                           title=f"Vulnerable dependency `{package}@1.0.0` ({vid})", why="x", **fields)
+
+        hits = [advisory("django", 42, "V-1"), advisory("jinja2", 43, "V-2"), advisory("django", 42, "V-3", "CRITICAL"), advisory("pyyaml", 44, "V-4")]
+        self.assertEqual([f["id"] for f in self.merged(security_data={"findings": hits})], ["V-3", "V-2", "V-4"])
+        trivy = advisory("jinja2", 42, "V-5", scanner="trivy", rule_id="CVE-1", dependency=None)
+        both = self.merged(security_data={"findings": [hits[0], hits[1], trivy]})
+        self.assertEqual([(f["id"], f.get("corroborated_by")) for f in both], [("V-2", ["osv", "trivy"]), ("V-1", None)])
+
+    def test_each_credential_has_its_own_card(self):
+        def secret(fid, scanner, line, title):
+            return finding(id=fid, rule_id=f"{scanner}-secret", category="SECURITY", cwe="CWE-798", scanner=scanner, line=line, severity="BLOCKER", title=title)
+
+        hits = [secret("B-1", "builtin", 42, "Stripe key"), secret("G-2", "gitleaks", 43, "DB password"), secret("G-1", "gitleaks", 42, "Stripe key found")]
+        cards = self.merged(security_data={"findings": hits})
+        self.assertEqual(sorted((f["line"], tuple(f.get("corroborated_by") or ())) for f in cards), [(42, ("builtin", "gitleaks")), (43, ())])
 
     def test_business_findings_about_different_requirements_stay_apart(self):
         def biz(fid, title, *reqs):
@@ -496,12 +565,19 @@ class DedupTraceTests(unittest.TestCase):
         scan["findings"][1]["cwe"] = "CWE-79"
         self.assertEqual(len(self.merged(security_data=scan)), 2)
 
+    def test_two_rules_of_one_scanner_for_one_weakness_on_one_line_are_one_card(self):
+        def hit(rule, line):
+            return finding(id=rule, category="SECURITY", rule_id=rule, scanner="semgrep", cwe="CWE-78", title=rule, line=line)
+
+        self.assertEqual(len(self.merged(security_data={"findings": [hit("shell-true", 42), hit("dangerous-subprocess", 42)]})), 1)
+        self.assertEqual(len(self.merged(security_data={"findings": [hit("shell-true", 42), hit("dangerous-subprocess", 43)]})), 2)
+
     def test_dedup_loser_is_recorded_on_winner(self):
         s, p = make_slice()
         sec = {
             "findings": [
                 finding(id="S-1", rule_id="SEC-SECRET", category="SECURITY", severity="BLOCKER", evidence_tier="T5", line=42, title="Stripe key"),
-                finding(id="S-2", rule_id="SEC-SECRET", category="SECURITY", severity="BLOCKER", evidence_tier="T5", line=43, title="DB password"),
+                finding(id="S-2", rule_id="SEC-SECRET", category="SECURITY", severity="BLOCKER", evidence_tier="T5", line=42, title="DB password"),
             ]
         }
         board = verify(s, p, security_data=sec)
@@ -521,12 +597,69 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[lens(finding(line="42-44"))])
         self.assertEqual(by_id(board, "A-01")["line"], 42)
 
-    def test_missing_or_null_line_does_not_crash(self):
-        f = finding()
-        del f["line"]
-        g = finding(id="A-02", line=None, title="Other issue", rule_id="LLM-B")
-        board = verify(self.s, self.p, lens_outputs=[lens(f, g)])
-        self.assertEqual(len(board["findings"]) + len(board["suppressed_findings"]), 2)
+    def only(self, **fields):
+        found, = verify(self.s, self.p, lens_outputs=[lens({k: v for k, v in finding(**fields).items() if v != "missing"})])["findings"]
+        return found
+
+    def test_a_line_is_read_in_every_way_models_write_it(self):
+        path = "src/billing/export.py"
+        for fields in ({"line": "L42"}, {"line": [42, 44]}, {"line": "lines 42-44"}, {"line": 42.0}, {"file": f"{path}:42", "line": None},
+                       {"file": f"{path}#L42-L44", "line": "missing"}, {"file": f"./{path}:42:9", "line": 42}, {"file": f"{path}:900", "line": 42}):
+            got = self.only(**fields)
+            self.assertEqual((got["file"], got["line"], got["severity"], got["confidence"]), (path, 42, "HIGH", 75), fields)
+
+    def test_a_finding_without_a_line_keeps_its_severity(self):
+        for line in (None, "missing", "", 0, -3, "whole file", [], float("inf")):
+            got = self.only(line=line, confidence=90)
+            self.assertEqual((got["line"], got["severity"], got["verification_status"]), (42, "HIGH", "NEEDS_HUMAN_CHECK"), line)
+            self.assertIn("named no line", got["challenge_note"])
+
+    def test_a_confidence_between_0_and_1_is_a_fraction(self):
+        for written, expected in ((0.8, 80), (1, 100), (1.0, 100), (0.57, 57), (2, None), (80, 80), (0, None)):
+            found = verify(self.s, self.p, lens_outputs=[lens(finding(confidence=written))])["findings"]
+            self.assertEqual([f["confidence"] for f in found], [expected] if expected else [], written)
+        keep = judge({"finding_id": "A-01", "decision": "KEEP", "confidence": 0.9})
+        found = verify(self.s, self.p, lens_outputs=[lens(finding())], judge_data=keep)["findings"]
+        self.assertEqual([f["confidence"] for f in found], [90])
+
+    def test_a_finding_that_does_not_fit_the_diff_is_named_in_a_warning(self):
+        found = [finding(id="A-01", file="src/nope.py"), finding(id="A-02", line=900, title="far"), finding(id="A-03", line=900, severity="BLOCKER", title="x"), finding(id="A-04")]
+        warnings = verify(self.s, self.p, lens_outputs=[lens(*found)])["warnings"]
+        self.assertEqual(warnings, [
+            "Finding `rk-audit:A-01` (HIGH) was dropped: Path `svc/src/nope.py` not present in PR diff.",
+            "Finding `rk-audit:A-02` (HIGH) was lowered to LOW: line 900 is outside changed hunks.",
+        ])
+        self.assertNotIn("warnings", verify(self.s, self.p, lens_outputs=[lens(finding(severity="LOW", line=900))]))
+
+    def test_a_field_that_is_null_or_a_single_text_is_accepted(self):
+        optional = ("spec_coverage", "business_truth_table", "field_mapping_checks", "variant_matrix", "human_must_check",
+                    "reading_tour_patches", "resolved_prior_findings", "blast_radius_patches", "findings")
+        empty = lens(**{name: None for name in optional})
+        self.assertEqual(rk.validate_lens_output(empty), [])
+        self.assertEqual(verify(self.s, self.p, lens_outputs=[empty])["findings"], [])
+        row = {"req_id": "REQ-1", "requirement": "r", "status": "DRIFT", "finding_ids": "A-01"}
+        single = lens(finding(), human_must_check="Please check the owner", resolved_prior_findings="F-7", spec_coverage=[row, {**row, "finding_ids": None}])
+        self.assertEqual(rk.validate_lens_output(single), [])
+        for board in (verify(self.s, self.p, lens_outputs=[single]), verify(self.s, self.p, lens_outputs=[lens(finding())], brief_data={"human_must_check": "Please check the owner"})):
+            self.assertEqual(board["verdict"]["human_must_check"][0], "Please check the owner")
+        self.assertEqual([r["finding_ids"] for r in verify(self.s, self.p, lens_outputs=[single])["spec_coverage"]], [["A-01"], []])
+
+    def test_a_field_of_the_wrong_type_is_an_error_that_names_it(self):
+        for field, value, message in (
+            ("spec_coverage", "none", "spec_coverage must be a list"),
+            ("spec_coverage", ["REQ-1 ok"], "spec_coverage[0] must be an object"),
+            ("business_truth_table", {"rule_id": "R"}, "business_truth_table must be a list"),
+            ("field_mapping_checks", [None], "field_mapping_checks[0] must be an object"),
+            ("reading_tour_patches", [3], "reading_tour_patches[0] must be an object"),
+            ("human_must_check", [{"text": "x"}], "human_must_check[0] must be a text"),
+            ("resolved_prior_findings", 7, "resolved_prior_findings must be a list"),
+            ("blast_radius_patches", ["x"], "blast_radius_patches must be an object"),
+        ):
+            self.assertEqual(rk.validate_lens_output(lens(**{field: value})), [message], field)
+        for field, value in (("id", ["x"]), ("title", 7), ("title", {"vi": "x"}), ("why", ["a", "b"]), ("action", True), ("file", ["a.py"])):
+            self.assertEqual(rk.validate_lens_output(lens(finding(**{field: value}))), [f"findings[0].{field} must be a text"], field)
+        self.assertEqual(rk.validate_lens_output(lens(finding(id=7))), [])
+        self.assertEqual(self.only(id=7)["id"], "7")
 
     def test_unknown_values_become_the_defaults(self):
         f = finding(severity="urgent", evidence_tier="T9", confidence="high", rule_id=" ")
@@ -556,6 +689,20 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         self.assertIn("export only", md)
         self.assertIn("Why no test?", md)
 
+    def test_a_brief_part_of_another_type_is_left_out(self):
+        for brief in (
+            {"biz_summary": {"ui_figma_highlights": ["Settings screen", None, {"screen": "Export"}]}},
+            {"tech_summary": {"author_intent_vs_diff": "matches"}},
+            {"context_lineage": [{"title": "Spec", "ref": 7}, "x"]},
+            {"biz_summary": {"key_business_rules": [None, "", {"rule": "r"}]}},
+            {"biz_summary": None, "tech_summary": None, "reviewer_questions": None, "context_lineage": None, "human_must_check": None},
+        ):
+            self.assertEqual(rk.validate_ticket_brief(brief), [])
+            md = fv.render_ticket_brief_md(verify(self.s, self.p, brief_data=brief))
+            self.assertIn("Author Intent vs Diff (`SPARSE_PR_DESC`)", md)
+            self.assertEqual("Export" in md, "ui_figma_highlights" in str(brief))
+            self.assertNotIn("None", md)
+
 
 class TourPatchTests(unittest.TestCase):
     def setUp(self):
@@ -563,10 +710,10 @@ class TourPatchTests(unittest.TestCase):
 
     def test_stop_id_patch_from_lens_is_applied(self):
         stop = self.s["reading_tour"][0]
-        patch = {"stop_id": stop["id"], "title": "Patched title", "focus_checks": ["check A"]}
-        board = verify(self.s, self.p, lens_outputs=[lens(reading_tour_patches=[patch])])
-        self.assertEqual(board["reading_tour"][0]["title"], "Patched title")
-        self.assertEqual(board["reading_tour"][0]["focus_checks"], ["check A"])
+        for checks in (["check A"], "check A"):
+            patch = {"stop_id": stop["id"], "title": "Patched title", "focus_checks": checks}
+            patched = verify(self.s, self.p, lens_outputs=[lens(reading_tour_patches=[patch])])["reading_tour"][0]
+            self.assertEqual((patched["title"], patched["focus_checks"]), ("Patched title", ["check A"]))
 
     def test_stop_id_patch_from_brief_is_applied_and_legacy_id_still_works(self):
         stop = self.s["reading_tour"][0]
@@ -601,9 +748,32 @@ class LensResultTests(unittest.TestCase):
         second = lens(name="rk-biz", spec_coverage=[{**row, "req_id": "REQ-2"}], human_must_check=["check A", "check B"], blast_radius_patches="x", business_truth_table=[{"case": "c"}])
         board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
         self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
-        self.assertEqual(board["blast_radius"]["safety_facts"], ["no other caller"])
+        self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller"}])
         self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"field": "f"}], [{"case": "c"}]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
+        facts = {"safety_facts": [{"fact": "one caller", "tier": "T4"}, "no stub"], "codebase_memory_traces": "Export"}
+        for result in (lens(name="impact", **facts), lens(name="impact", blast_radius_patches=facts)):
+            shown = verify(self.s, self.p, lens_outputs=[result])["blast_radius"]
+            self.assertEqual(shown["safety_facts"], [{"fact": "one caller", "tier": "T4"}, {"fact": "no stub"}])
+            self.assertEqual(shown["codebase_memory_traces"], [{"symbol": "Export"}])
+
+    def test_a_requirement_points_to_the_finding_of_its_own_lens(self):
+        def row(*ids):
+            return {"req_id": "REQ-1", "requirement": "r", "status": "DRIFT", "finding_ids": list(ids)}
+
+        audit = lens(finding(id="F-01", severity="BLOCKER", title="Overflow"), finding(id="F-02", severity="BLOCKER", title="No limit", category="BIZ", rule_id="BIZ-LIMIT"))
+        biz = lens(
+            finding(id="F-01", title="Wrong currency", category="BIZ", rule_id="BIZ-CURRENCY"),
+            finding(id="F-02", severity="CRITICAL", title="No limit", category="BIZ", rule_id="BIZ-LIMIT"),
+            finding(id="F-03", title="In no file", file="src/nope.py"),
+            name="rk-biz", spec_coverage=[row("F-01"), row("F-02"), row("F-03"), row("F-09")],
+        )
+        board = verify(self.s, self.p, lens_outputs=[audit, biz])
+        titles = {f["id"]: f["title"] for f in board["findings"]}
+        self.assertEqual(sorted(titles.values()), ["No limit", "Overflow", "Wrong currency"])
+        self.assertEqual([[titles.get(i, i) for i in r["finding_ids"]] for r in board["spec_coverage"]], [["Wrong currency"], ["No limit"], [], ["F-09"]])
 
     def test_without_the_business_lens_requirements_and_fields_are_unverified(self):
         spec = {

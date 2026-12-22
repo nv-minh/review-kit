@@ -432,6 +432,15 @@ class DedupTests(unittest.TestCase):
         out = security_scanner._deduplicate_security_findings([dict(f), dict(f, scanner="osv-scanner")])
         self.assertEqual(len(out), 1)
 
+    def test_credentials_and_packages_on_neighbouring_lines_are_not_merged(self):
+        secret = {"repo": "a", "file": ".env", "cwe": "CWE-798", "rule_id": "generic-api-key", "severity": "HIGH", "scanner": "gitleaks"}
+        package = {"repo": "a", "file": "requirements.txt", "cwe": "CWE-79", "severity": "HIGH"}
+        for pair in (
+            [dict(secret, line=3), dict(secret, line=4)],
+            [dict(package, line=1, rule_id="SEC-DEP-VULN", scanner="osv", dependency="PyPI|django|2.2.0"), dict(package, line=2, rule_id="CVE-1", scanner="trivy")],
+        ):
+            self.assertEqual(len(security_scanner._deduplicate_security_findings(pair)), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

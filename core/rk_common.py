@@ -1037,15 +1037,35 @@ def infer_finding_category(finding: Dict[str, Any]) -> str:
 
 
 def coerce_line(value: Any, default: int = 1) -> int:
-    """Parse a finding line from untrusted JSON (`42`, `"42"`, `"42-44"`, `None`) into a positive int."""
+    """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
+    if isinstance(value, (list, tuple)):
+        value = value[0] if value else None
     if isinstance(value, bool):
         return default
     if isinstance(value, (int, float)):
-        return int(value) if value >= 1 else default
-    m = re.match(r"\s*(\d+)", str(value or ""))
-    if m and int(m.group(1)) >= 1:
-        return int(m.group(1))
-    return default
+        return int(value) if 1 <= value < 1e9 else default
+    m = re.search(r"\d{1,9}", str(value or ""))
+    return (int(m.group()) if m else 0) or default
+
+
+def percent(value: Any) -> Optional[int]:
+    """A confidence from untrusted JSON as 0..100. Models also write it as a fraction: `0.8`, or `1` when they are sure."""
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return None
+    if number != number:  # NaN
+        return None
+    return int(max(0.0, min(100.0, number * 100 if 0 < number <= 1 else number)) + 1e-9)  # 0.57 * 100 is 56.99…
+
+
+def as_str_list(value: Any) -> List[str]:
+    """A list of texts from untrusted JSON, where a single text or `null` may stand for the list."""
+    if value is None or value == "":
+        return []
+    if isinstance(value, (list, tuple, set)):
+        return [str(x) for x in value if x not in (None, "")]
+    return [str(value)]
 
 
 def normalize_repo_path(path: Any) -> str:
@@ -1101,18 +1121,44 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     if "requirements" in payload and not isinstance(payload["requirements"], list):
         errors.append("requirements must be a list")
     seen_req = set()
-    for idx, req in enumerate(payload.get("requirements", [])):
+    for idx, req in enumerate(payload["requirements"] if isinstance(payload.get("requirements"), list) else []):
         if not isinstance(req, dict):
             errors.append(f"requirements[{idx}] must be an object")
             continue
         for field in ("id", "category", "title", "statement", "source_ref"):
             if not req.get(field):
                 errors.append(f"requirements[{idx}] missing non-empty field {field!r}")
-        rid = req.get("id")
+            elif not isinstance(req[field], str):
+                errors.append(f"requirements[{idx}].{field} must be a text")
+        rid = str(req.get("id"))
         if rid in seen_req:
             errors.append(f"duplicate requirement id: {rid!r}")
         seen_req.add(rid)
     return errors
+
+
+# What a lens can report besides findings, and what the lists contain.
+LENS_LISTS = {
+    "spec_coverage": dict,
+    "business_truth_table": dict,
+    "field_mapping_checks": dict,
+    "variant_matrix": dict,
+    "reading_tour_patches": dict,
+    "human_must_check": str,
+    "resolved_prior_findings": str,
+}
+
+
+def _list_errors(payload: Dict[str, Any], name: str, kind: type) -> List[str]:
+    """What is wrong with an optional list. `null` stands for no list, and a single text for a list of texts."""
+    value = payload.get(name)
+    if value is None or (kind is str and isinstance(value, str)):
+        return []
+    if not isinstance(value, list):
+        return [f"{name} must be a list"]
+    if kind is str:
+        return [f"{name}[{i}] must be a text" for i, item in enumerate(value) if isinstance(item, (dict, list))]
+    return [f"{name}[{i}] must be an object" for i, item in enumerate(value) if not isinstance(item, dict)]
 
 
 def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
@@ -1125,7 +1171,11 @@ def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
         )
     if not payload.get("lens"):
         errors.append("missing non-empty 'lens'")
-    findings = payload.get("findings", [])
+    for name, kind in LENS_LISTS.items():
+        errors.extend(_list_errors(payload, name, kind))
+    if not isinstance(payload.get("blast_radius_patches") or {}, dict):
+        errors.append("blast_radius_patches must be an object")
+    findings = [] if payload.get("findings") is None else payload["findings"]
     if not isinstance(findings, list):
         errors.append("findings must be a list")
         return errors
@@ -1136,6 +1186,8 @@ def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
         for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
             if not f.get(req):
                 errors.append(f"findings[{idx}] missing non-empty field {req!r}")
+            elif not isinstance(f[req], (str, int) if req == "id" else str):
+                errors.append(f"findings[{idx}].{req} must be a text")
         if f.get("severity") not in SEVERITY_ORDER:
             errors.append(f"findings[{idx}].severity invalid: {f.get('severity')!r}")
         if f.get("evidence_tier") not in EVIDENCE_TIERS:
@@ -1218,11 +1270,13 @@ def validate_ticket_brief(payload: Dict[str, Any]) -> List[str]:
     if "perspective" in payload and payload["perspective"] not in REVIEW_PERSPECTIVES:
         errors.append(f"invalid ticket_brief.perspective: {payload['perspective']!r}")
     for obj_key in ("biz_summary", "tech_summary"):
-        if obj_key in payload and not isinstance(payload[obj_key], dict):
+        if not isinstance(payload.get(obj_key) or {}, dict):
             errors.append(f"ticket_brief.{obj_key} must be an object")
     for list_key in ("reviewer_questions", "context_lineage", "screens"):
-        if list_key in payload and not isinstance(payload[list_key], list):
+        if not isinstance(payload.get(list_key) or [], list):
             errors.append(f"ticket_brief.{list_key} must be a list")
+    for name in ("reading_tour_patches", "human_must_check"):
+        errors.extend(f"ticket_brief.{error}" for error in _list_errors(payload, name, LENS_LISTS[name]))
     return errors
 
 

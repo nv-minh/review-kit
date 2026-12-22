@@ -58,6 +58,13 @@ A review now says what it did not check, and a pull request can no longer hide f
 - `--auto-since` did not work with a reused run folder, as the README shows it.
 - Dismissing a finding could hide a different one of the same rule.
 
+**Findings of the AI lenses**
+
+- Two different problems within five lines became one card, and nothing showed the second one. Findings are merged only when they report the same problem, and the card names the other lines. This also applies to credentials on neighbouring lines and to vulnerable packages in one manifest.
+- A finding was dropped, or lowered to LOW, because of how its place was written: a path with a space or a backslash, `user.go:39`, the line `L39`, no line, or a confidence of `0.8`. `rk verify` now warns when it drops or lowers a finding that does not fit the diff.
+- `rk verify` ended with an internal error, or the cockpit stayed empty, when a model wrote `null` or a text instead of a list. A field of the wrong type is now named, with its file.
+- A row of the requirement table could link to the finding of another lens. What `rk-impact` reports about callers and safety was not shown.
+
 **Judge**
 
 - One verdict was applied to every finding with the same id, also to those of another lens, and `new_severity` was ignored. A verdict that matches no finding, or several, is now a warning.
@@ -98,7 +105,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 ### Security
 
 - **Code from a pull request.** The profile of the checkout (`.review-kit/profile.json`, or a folder called `default`) could run its own probes and hide files from the gate.
-- **Hidden changes.** `-diff` in `.gitattributes`, or a lone carriage return, could make code disappear from the diff.
+- **Hidden changes.** `-diff` in `.gitattributes`, or a lone carriage return, could make code disappear from the diff. Findings in a folder that is named like an access token were dropped.
 - **Requirements from strangers.** Anyone could link a spec with a comment on a public PR. Comments count only from owners, members, collaborators, and the author of the PR or issue.
 - **Credentials in local files.** The audit ledger kept several token formats, and a finding next to a token showed it. The scanner, findings, snippets and ledger now share one list. Every value that a rule recognises as a credential is masked.
 - **Long lines.** One line of about 20,000 characters could keep `rk` busy for more than 25 seconds. It now takes a fraction of a second.
