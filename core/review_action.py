@@ -19,7 +19,9 @@ from __future__ import annotations
 
 import argparse
 import datetime as dt
+import hashlib
 import json
+import re
 import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
@@ -27,59 +29,42 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
+from core.file_changes import index_changes
 
 
-def _index_review(review_data: Dict[str, Any]) -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
-    prs_by_id: Dict[str, Dict[str, Any]] = {}
-    for p in review_data.get("prs", []):
-        prs_by_id[p["id"]] = p
-    findings_by_id: Dict[str, Dict[str, Any]] = {}
-    for f in review_data.get("findings", []):
-        findings_by_id[f["id"]] = f
-    return prs_by_id, findings_by_id
-
-
-def _index_valid_diff_lines(review_data: Dict[str, Any]) -> Dict[Tuple[str, str], Set[int]]:
-    """Collect valid RIGHT-side diff lines per (repo, file) from reading_tour patches to prevent GitHub HTTP 422."""
-    valid: Dict[Tuple[str, str], Set[int]] = {}
-    for stop in review_data.get("reading_tour") or []:
-        if not isinstance(stop, dict):
-            continue
-        for f in stop.get("files") or []:
-            if not isinstance(f, dict):
-                continue
-            repo = str(f.get("repo") or "")
-            fname = str(f.get("filename") or "")
-            patch = str(f.get("patch") or f.get("patch_preview") or "")
-            if not fname or not patch:
-                continue
-            lines: Set[int] = valid.setdefault((repo, fname), set())
-            for h in rk.parse_patch_hunks(patch):
-                ns = int(h.get("new_start", 1))
-                nc = int(h.get("new_count", 0))
-                for ln in range(ns, ns + max(1, nc)):
-                    lines.add(ln)
-                for a in h.get("added", []):
-                    lines.add(int(a["line"]))
-    return valid
+def _commentable_lines(review_data: Dict[str, Any]) -> Dict[Tuple[str, str], Set[int]]:
+    """The lines that can carry a comment, by PR id and file: GitHub refuses a review with a line outside the diff."""
+    if isinstance(review_data.get("diff_lines"), dict):
+        return {
+            (pr_id, filename): {n for first, last in ranges for n in range(first, last + 1)}
+            for pr_id, files in review_data["diff_lines"].items()
+            for filename, ranges in files.items()
+        }
+    # A board of an older version: only the lines that its patch previews show.
+    stops = [stop for stop in review_data.get("reading_tour") or [] if isinstance(stop, dict)]
+    changes = index_changes(f for stop in stops for f in stop.get("files") or [])
+    pr_ids = {p.get("repo"): str(p.get("id") or "") for p in review_data.get("prs") or []}
+    return {(c.pr_id or pr_ids.get(repo, ""), filename): c.shown for (repo, filename), in_prs in changes.items() for c in in_prs}
 
 
 def _resolve_pr_for_item(
     item: Dict[str, Any],
-    finding: Optional[Dict[str, Any]],
-    prs_by_id: Dict[str, Dict[str, Any]],
+    finding: Dict[str, Any],
     all_prs: List[Dict[str, Any]],
+    lines: Dict[Tuple[str, str], Set[int]],
 ) -> Optional[Dict[str, Any]]:
-    pid = item.get("pr_id") or (finding or {}).get("pr_id")
-    if pid and pid in prs_by_id:
-        return prs_by_id[pid]
-    repo = item.get("repo") or (finding or {}).get("repo")
-    matches = [p for p in all_prs if p.get("repo") == repo]
-    if len(matches) == 1:
-        return matches[0]
-    if len(all_prs) == 1:
-        return all_prs[0]
-    return None
+    """The PR that a comment belongs to: the named one, or the only one of its repo that changes the line or the file."""
+    for named in (item.get("pr_id"), finding.get("pr_id")):
+        for p in all_prs:
+            if named and p.get("id") == named:
+                return p
+    repo, path = item.get("repo") or finding.get("repo"), item.get("file") or finding.get("file")
+    line = rk.coerce_line(item.get("line") or finding.get("line"))
+    candidates = [p for p in all_prs if p.get("repo") == repo] or all_prs
+    if len(candidates) > 1:
+        changed = [p for p in candidates if (p.get("id"), path) in lines]
+        candidates = [p for p in changed if line in lines[(p["id"], path)]] or changed
+    return candidates[0] if candidates else None
 
 
 def build_action_plan(
@@ -94,8 +79,8 @@ def build_action_plan(
             f"unexpected decisions schema: {decisions_data.get('schema')!r}"
         )
 
-    prs_by_id, findings_by_id = _index_review(review_data)
-    valid_diff_lines = _index_valid_diff_lines(review_data)
+    findings_by_id = {f["id"]: f for f in review_data.get("findings", [])}
+    commentable = _commentable_lines(review_data)
     all_prs = review_data.get("prs", [])
     items = decisions_data.get("items", [])
 
@@ -115,27 +100,26 @@ def build_action_plan(
             continue
 
         if disp in ("comment", "question"):
-            pr = _resolve_pr_for_item(item, finding, prs_by_id, all_prs)
+            pr = _resolve_pr_for_item(item, finding or {}, all_prs, commentable)
             if not pr or not pr.get("number"):
                 receipt.append(
                     {
                         "id": fid,
                         "disposition": disp,
                         "outcome": "skipped",
-                        "detail": "could not resolve target GitHub PR number",
+                        "detail": (
+                            "this review has no pull request on GitHub to comment on"
+                            if not any(p.get("number") for p in all_prs)
+                            else "it is not clear which pull request this is about: add `pr_id`, such as "
+                            f"`{all_prs[0]['id']}`, to the item in the decisions file"
+                        ),
                     }
                 )
                 continue
             pr_id = pr["id"]
             if pr_id not in draft_reviews_by_pr:
-                owner = default_owner
-                if pr.get("url"):
-                    try:
-                        owner, _, _ = rk.parse_pr_ref(pr["url"], default_owner=default_owner)
-                    except rk.ReviewKitError:
-                        pass
                 draft_reviews_by_pr[pr_id] = {
-                    "owner": owner,
+                    "owner": rk.pr_owner(pr, default_owner),
                     "repo": pr["repo"],
                     "number": int(pr["number"]),
                     "url": pr.get("url", ""),
@@ -151,7 +135,7 @@ def build_action_plan(
             if disp == "question" and comment_body and not comment_body.lower().startswith(("question:", "quick question", "質問:")):
                 comment_body = f"Question: {comment_body}"
             path = item.get("file") or (finding or {}).get("file", "")
-            line = max(1, int(item.get("line") or (finding or {}).get("line") or 1))
+            line = rk.coerce_line(item.get("line") or (finding or {}).get("line"))
             if not path:
                 receipt.append(
                     {
@@ -165,11 +149,8 @@ def build_action_plan(
 
             # GitHub REST API 422 guard: PR-level findings or lines outside diff hunks go to review top-level `body`
             rid_upper = str((finding or {}).get("rule_id") or "").upper()
-            file_valid_lines = valid_diff_lines.get((pr["repo"], path))
             is_non_diff_target = (
-                path.startswith("(")
-                or rid_upper in ("RK-STALE-BASE", "MINT-STALE-BASE")
-                or (file_valid_lines is not None and line not in file_valid_lines)
+                rid_upper in ("RK-STALE-BASE", "MINT-STALE-BASE") or line not in commentable.get((pr_id, path), ())
             )
             if is_non_diff_target:
                 loc_tag = f"`{path}:{line}`" if not path.startswith("(") else "PR-level"
@@ -284,7 +265,7 @@ def build_action_plan(
     return {
         "review_id": decisions_data.get("review_id", review_data.get("review_id", "")),
         "overall_action": decisions_data.get("overall_action", "hold"),
-        "draft_reviews": list(draft_reviews_by_pr.values()),
+        "draft_reviews": [d for d in draft_reviews_by_pr.values() if d["payload"]["comments"] or d["payload"]["body"]],
         "fix_items": fix_items,
         "followup_items": followup_items,
         "dismiss_items": dismiss_items,
@@ -388,12 +369,11 @@ def render_peer_review_summary_md(
     return "\n".join(lines)
 
 
-def submit_draft_pending_review(entry: Dict[str, Any]) -> Dict[str, Any]:
-    """Create a GitHub PENDING (DRAFT) review via gh-axi api.
+# The drafts that earlier runs created, so that a retry goes on after them.
+POSTED_DRAFTS_FILE = "posted-drafts.json"
 
-    Guarantees `event` is NOT present so no comment is published publicly
-    until the reviewer manually clicks Submit Review on GitHub.
-    """
+
+def _github_payload(entry: Dict[str, Any]) -> Dict[str, Any]:
     payload: Dict[str, Any] = {
         "comments": [
             {
@@ -409,13 +389,36 @@ def submit_draft_pending_review(entry: Dict[str, Any]) -> Dict[str, Any]:
         payload["body"] = entry["payload"]["body"]
     if entry["payload"].get("commit_id"):
         payload["commit_id"] = entry["payload"]["commit_id"]
+    return payload
+
+
+def _reviews_endpoint(entry: Dict[str, Any]) -> str:
+    return f"/repos/{entry['owner']}/{entry['repo']}/pulls/{entry['number']}/reviews"
+
+
+def _still_on_github(entry: Dict[str, Any], draft_id: Any) -> bool:
+    """False when somebody deleted the draft. Any other failure is raised: a second draft must not be risked."""
+    try:
+        return bool(rk.gh_api_json(f"{_reviews_endpoint(entry)}/{draft_id}", "{id, state}"))
+    except rk.ReviewKitError as exc:
+        if re.search(r"\b404\b", str(exc)):
+            return False
+        raise
+
+
+def submit_draft_pending_review(entry: Dict[str, Any]) -> Dict[str, Any]:
+    """Create a GitHub PENDING (DRAFT) review via gh-axi api.
+
+    Guarantees `event` is NOT present so no comment is published publicly
+    until the reviewer manually clicks Submit Review on GitHub.
+    """
+    payload = _github_payload(entry)
     if "event" in payload:
         raise rk.ReviewKitError("safety invariant violated: pending draft review must not set event")
 
-    endpoint = f"/repos/{entry['owner']}/{entry['repo']}/pulls/{entry['number']}/reviews"
     try:
         resp = rk.gh_api_json(
-            endpoint,
+            _reviews_endpoint(entry),
             "{id, state, html_url}",
             method="POST",
             input_obj=payload,
@@ -601,6 +604,14 @@ def summarize_rule_health(
     }
 
 
+def _read_posted_drafts(path: Path) -> Dict[str, Dict[str, Any]]:
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in data.items() if isinstance(v, dict)} if isinstance(data, dict) else {}
+
+
 def execute_plan(
     plan: Dict[str, Any],
     *,
@@ -665,6 +676,8 @@ def execute_plan(
 
     draft_results: List[Dict[str, Any]] = []
     draft_failure: Optional[Dict[str, Any]] = None
+    posted_path = out_dir / POSTED_DRAFTS_FILE
+    posted: Dict[str, Dict[str, Any]] = _read_posted_drafts(posted_path) if apply_draft_review else {}
     for entry in plan["draft_reviews"]:
         pr_label = f"{entry['repo']}#{entry['number']}"
         if draft_failure is not None:
@@ -675,13 +688,25 @@ def execute_plan(
             bn.get("_finding_id", "") for bn in entry.get("_body_notes", [])
         ]
         if apply_draft_review:
+            pr_key = f"{entry['owner']}/{pr_label}"
+            earlier = posted.get(pr_key) or {}
+            digest = hashlib.sha1(json.dumps(_github_payload(entry), sort_keys=True).encode("utf-8")).hexdigest()
+            status = "pending-draft-created"
             try:
-                res = submit_draft_pending_review(entry)
+                if earlier.get("digest") == digest and _still_on_github(entry, earlier.get("id")):
+                    res, status = earlier, "already-created"
+                else:
+                    res = submit_draft_pending_review(entry)
             except rk.ReviewKitError as exc:
-                draft_failure = {"failed": pr_label, "error": str(exc)}
-                draft_results.append({"pr": pr_label, "status": "failed", "error": str(exc)})
+                error = f"{exc} The draft of an earlier run: {earlier['html_url']}" if earlier.get("html_url") else str(exc)
+                draft_failure = {"failed": pr_label, "error": error}
+                draft_results.append({"pr": pr_label, "status": "failed", "error": error})
                 continue
-            draft_results.append({"pr": pr_label, "status": "pending-draft-created", "response": res})
+            if status == "pending-draft-created" and res.get("id"):
+                posted[pr_key] = {"id": res["id"], "html_url": res.get("html_url") or "", "digest": digest}
+                out_dir.mkdir(parents=True, exist_ok=True)
+                rk.atomic_write_text(posted_path, json.dumps(posted, indent=2) + "\n")
+            draft_results.append({"pr": pr_label, "status": status, "response": res})
             for fid in fids:
                 if fid in receipt_by_id:
                     receipt_by_id[fid]["outcome"] = "github-pending-draft-created"
@@ -689,12 +714,12 @@ def execute_plan(
         else:
             # Write preview JSON locally for inspection
             if apply_local_outputs:
-                preview_path = out_dir / f"draft-review-{entry['repo']}-{entry['number']}.json"
+                preview_path = out_dir / f"draft-review-{entry['owner']}-{entry['repo']}-{entry['number']}.json"
                 preview_path.write_text(
                     json.dumps(entry["payload"], ensure_ascii=False, indent=2) + "\n",
                     encoding="utf-8",
                 )
-                artifacts[f"draft_preview_{pr_label}"] = str(preview_path)
+                artifacts[f"draft_preview_{entry['owner']}/{pr_label}"] = str(preview_path)
             draft_results.append(
                 {
                     "pr": pr_label,
@@ -738,7 +763,7 @@ def execute_plan(
         result["draft_apply_error"] = {
             "failed": draft_failure["failed"],
             "error": draft_failure["error"],
-            "posted": [d["pr"] for d in draft_results if d["status"] == "pending-draft-created"],
+            "posted": [d["pr"] for d in draft_results if d["status"] in ("pending-draft-created", "already-created")],
             "not_attempted": [d["pr"] for d in draft_results if d["status"] == "not-attempted"],
         }
     return result

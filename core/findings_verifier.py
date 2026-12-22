@@ -38,6 +38,7 @@ from core import context_pack as cp
 from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
 from core import secret_patterns
+from core.file_changes import FileChange, change_at, index_changes
 
 
 LINTER_OWNED_RE = re.compile(
@@ -152,33 +153,23 @@ def _is_protected_finding(finding: Dict[str, Any], rules: Dict[str, Any]) -> boo
     return False
 
 
-def _build_slice_file_index(
-    slice_data: Dict[str, Any],
-) -> Tuple[Dict[Tuple[str, str], Set[int]], Set[Tuple[str, str]], Set[Tuple[str, str]]]:
-    """Build lookup maps of (repo, file) -> added line numbers, suspect_generated, and L8 generated."""
-    added_lines_map: Dict[Tuple[str, str], Set[int]] = {}
-    for f in slice_data.get("logic_files", []):
-        key = (f.get("repo", ""), f.get("filename", ""))
-        lines: Set[int] = set()
-        for h in rk.get_file_hunks(f):
-            for a in h.get("added", []):
-                lines.add(int(a["line"]))
-            # Also include hunk new-side range for context lines inside modified hunks
-            ns = int(h.get("new_start", 1))
-            nc = int(h.get("new_count", 0))
-            for ln in range(ns, ns + max(1, nc)):
-                lines.add(ln)
-        added_lines_map[key] = lines
+def _pull_request_of(finding: Dict[str, Any], slice_data: Dict[str, Any], changes: Sequence[FileChange]) -> str:
+    """The id of the pull request that a finding is about, or "" when it is about several.
 
-    suspect_gen: Set[Tuple[str, str]] = {
-        (g.get("repo", ""), g.get("filename", ""))
-        for g in slice_data.get("suspect_generated", [])
-    }
-    all_gen: Set[Tuple[str, str]] = {
-        (g.get("repo", ""), g.get("filename", ""))
-        for g in slice_data.get("generated_files", [])
-    }
-    return added_lines_map, suspect_gen, all_gen
+    A scanner knows its pull request. A model names a file and a line, seldom the pull request.
+    """
+    prs = [p for p in slice_data.get("prs") or [] if isinstance(p, dict)]
+    named = str(finding.get("pr_id") or "")
+    if finding["origin"] == "tool" and any(p.get("id") == named for p in prs):
+        return named
+    change = change_at(changes, finding["line"], named)
+    if change:
+        return change.pr_id
+    if any(p.get("id") == named for p in prs):
+        return named
+    generated = [g for g in slice_data.get("generated_files") or [] if (g.get("repo"), g.get("filename")) == (finding["repo"], finding["file"])]
+    owners = [str(g.get("pr_id") or "") for g in generated] or [str(p.get("id") or "") for p in prs if len(prs) == 1]
+    return owners[0] if owners else ""
 
 
 def _letter_grade(score: int, max_grade: str = "A") -> str:
@@ -321,23 +312,9 @@ def _snippet_matches_diff(snippet: str, hunks: Sequence[Dict[str, Any]]) -> bool
     return total == 0 or matched * 2 >= total
 
 
-def _build_hunks_index(slice_data: Dict[str, Any]) -> Dict[Tuple[str, str], List[Dict[str, Any]]]:
-    out: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
-    for f in slice_data.get("logic_files", []):
-        out[(str(f.get("repo", "")), str(f.get("filename", "")))] = list(rk.get_file_hunks(f))
-    return out
-
-
-def _hydrate_finding_snippet(
-    finding: Dict[str, Any],
-    hunks_by_file: Dict[Tuple[str, str], List[Dict[str, Any]]],
-) -> None:
+def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, Any]]) -> None:
     """Auto-hydrate an exact 2-column diff snippet from slice.json for LLM findings missing snippets."""
-    if finding.get("snippet"):
-        return
-    key = (str(finding.get("repo", "")), str(finding.get("file", "")))
-    hunks = hunks_by_file.get(key)
-    if not hunks:
+    if finding.get("snippet") or not hunks:
         return
     target = int(finding.get("line", 1) or 1)
     best_hunk = hunks[0]
@@ -1159,13 +1136,14 @@ def verify_and_assemble(
         else tier
     )
 
-    added_lines_map, suspect_gen, all_gen = _build_slice_file_index(slice_data)
+    changes = index_changes(slice_data.get("logic_files") or [])
+    suspect_gen = {(g.get("repo", ""), g.get("filename", "")) for g in slice_data.get("suspect_generated", [])}
+    all_gen = {(g.get("repo", ""), g.get("filename", "")) for g in slice_data.get("generated_files", [])}
     lockfile_keys: Set[Tuple[str, str]] = {
         (str(lk.get("repo") or ""), str(lk.get("filename") or ""))
         for lk in (slice_data.get("lockfile_security_diffs") or [])
         if isinstance(lk, dict) and lk.get("filename")
     }
-    hunks_by_file = _build_hunks_index(slice_data)
     by_fp, _ = _load_dismissed_counts(dismissed_path)
     bot_patterns = _load_bot_patterns(bot_patterns_path)
 
@@ -1208,7 +1186,7 @@ def verify_and_assemble(
 
     # Known diff files per repo, used to normalise path variants (`./x`, `b/x`)
     known_files_by_repo: Dict[str, Set[str]] = defaultdict(set)
-    for repo_name, file_name in list(added_lines_map) + list(all_gen) + list(suspect_gen):
+    for repo_name, file_name in list(changes) + list(all_gen) + list(suspect_gen):
         known_files_by_repo[str(repo_name)].add(str(file_name))
 
     for cand in raw_candidates:
@@ -1219,6 +1197,7 @@ def verify_and_assemble(
             cand["repo"] = _known_repo_label(cand["repo"], known_files_by_repo)
         cand["file"] = normalize_finding_path(cand.get("file"), known=known_files_by_repo.get(cand["repo"], set()))
         cand["line"] = rk.coerce_line(cand.get("line"))
+        cand["pr_id"] = _pull_request_of(cand, slice_data, changes.get((cand["repo"], cand["file"]), ()))
         cand["req_ids"] = _as_str_list(cand.get("req_ids"))
         if str(cand.get("severity") or "").upper() in rk.SEVERITY_ORDER:
             cand["severity"] = str(cand["severity"]).upper()
@@ -1236,6 +1215,13 @@ def verify_and_assemble(
 
     suppressed: List[Dict[str, Any]] = []
     surviving: List[Dict[str, Any]] = []
+
+    def change_of(f: Dict[str, Any]) -> Optional[FileChange]:
+        return next((c for c in changes.get((f["repo"], f["file"]), ()) if c.pr_id == f["pr_id"]), None)
+
+    def new_code_at(f: Dict[str, Any]) -> str:
+        change = change_of(f)
+        return change.added.get(f["line"], "").strip() if change else ""
 
     def suppress(f: Dict[str, Any], reason: str, note: str = "") -> None:
         suppressed.append(
@@ -1303,7 +1289,8 @@ def verify_and_assemble(
             continue
 
         # Gate 1: Diff & Line Grounding
-        if not is_external and key not in added_lines_map and key not in suspect_gen and key not in all_gen:
+        change = change_of(f)
+        if not is_external and key not in changes and key not in suspect_gen and key not in all_gen:
             if not any(x.get("filename") == f.get("file") for x in slice_data.get("logic_files", [])):
                 suppress(f, "hallucinated_path", f"Path `{f.get('repo')}/{f.get('file')}` not present in PR diff.")
                 continue
@@ -1313,8 +1300,8 @@ def verify_and_assemble(
             f["challenge_note"] = (
                 f"{f.get('challenge_note', '')} Repo `{f.get('repo')}` is not part of this review, so the line was not checked."
             ).strip()
-        elif key in added_lines_map:
-            changed_lines = added_lines_map[key]
+        elif change:
+            changed_lines = change.shown
             target_ln = int(f.get("line", 1) or 1)
             if changed_lines and target_ln not in changed_lines:
                 # Snap within +-3 lines if close
@@ -1339,8 +1326,8 @@ def verify_and_assemble(
                     f["challenge_note"] = ((f.get("challenge_note", "") + " ").strip() + " " + note).strip()
 
         # Gate 5 (content): an LLM-supplied snippet must actually come from this file's diff
-        if f["origin"] == "llm" and f.get("snippet") and hunks_by_file.get(key):
-            if not _snippet_matches_diff(str(f["snippet"]), hunks_by_file[key]):
+        if f["origin"] == "llm" and f.get("snippet") and change and change.hunks:
+            if not _snippet_matches_diff(str(f["snippet"]), change.hunks):
                 f["snippet"] = ""
                 f["verification_status"] = "NEEDS_HUMAN_CHECK"
                 f["confidence"] = min(int(f.get("confidence", 75)), 64)
@@ -1485,6 +1472,8 @@ def verify_and_assemble(
                 str(existing.get("repo", "")) == f_repo
                 and str(existing.get("file", "")) == f_file
                 and abs(int(existing.get("line", 1) or 1) - f_line) <= 5
+                # Two PRs have two versions of a file, but one can contain the commits of the other.
+                and (existing["pr_id"] == f["pr_id"] or (bool(new_code_at(f)) and new_code_at(f) == new_code_at(existing)))
             )
             if not same_loc:
                 continue
@@ -1561,7 +1550,8 @@ def verify_and_assemble(
 
     all_verified = deduped
     for f in all_verified:
-        _hydrate_finding_snippet(f, hunks_by_file)
+        change = change_of(f)
+        _hydrate_finding_snippet(f, change.hunks if change else ())
 
     def importance(x: Dict[str, Any]) -> Tuple[Any, ...]:
         return (
@@ -1805,7 +1795,8 @@ def verify_and_assemble(
                 sc["focus_checks"] = list(patch["focus_checks"])
         stop_findings: List[Dict[str, Any]] = []
         for sf in sc.get("files", []):
-            stop_findings.extend(findings_by_file.get((sf["repo"], sf["filename"]), []))
+            in_file = findings_by_file.get((sf["repo"], sf["filename"]), [])
+            stop_findings.extend(x for x in in_file if x["pr_id"] in ("", sf.get("pr_id")))
         sc["finding_ids"] = [x["id"] for x in stop_findings]
         sc["highest_severity"] = (
             rk.severity_max([x["severity"] for x in stop_findings]) if stop_findings else "CLEAN"
@@ -1951,6 +1942,7 @@ def verify_and_assemble(
         "architecture_flow": probe_data.get("architecture_flow", []),
         "reading_tour": reading_tour,
         "generated_files": slice_data.get("generated_files", []),
+        "diff_lines": slice_data.get("diff_lines", {}),
         "findings": kept_findings,
         "suppressed_findings": suppressed,
         "low_omitted_count": low_omitted,

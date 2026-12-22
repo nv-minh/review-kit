@@ -125,7 +125,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             rule_id="REV-GENERATED-EDIT",
             repo=str(gen.get("repo", "")),
             filename=str(gen.get("filename", "")),
-            line=1,
+            line=int(gen.get("suspect_line") or 1),
             pr_id=str(gen.get("pr_id", "")),
             title="Generated file shows possible hand-edit",
             why="; ".join(gen.get("suspect_reasons", ["Suspicious manual change in generated path"])),

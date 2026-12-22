@@ -190,7 +190,8 @@
       "minutes_per_100_loc": 4.0,
       "why": "Schema changes ripple to running services, are hard to roll back, and can break downstream analytics or ORM models.",
       "patterns": [
-        "(^|/)migrations?/.*\\.(sql|py|ts|js|rb)$",
+        "(^|/)migrations?/.*\\.(sql|py|ts|js|rb|php|go|kt|java)$",
+        "(^|/)db/migrate/.*\\.rb$",
         "(^|/)alembic/versions/.*\\.py$",
         "(^|/)prisma/schema\\.prisma$",
         "(^|/)schema\\.sql$",

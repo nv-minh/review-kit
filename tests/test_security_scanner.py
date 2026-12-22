@@ -58,10 +58,9 @@ class PathNormalisationTests(unittest.TestCase):
         self.assertEqual(ss._strip_dot_slash("..hidden/x"), "..hidden/x")
 
     def test_changed_file_index_keeps_dotfiles(self):
-        by_path, changed, _ = ss._build_changed_file_index(dot_slice())
+        by_path, _ = ss._build_changed_file_index(dot_slice())
         self.assertIn(".github/workflows/ci.yml", by_path)
         self.assertIn(".env.prod", by_path)
-        self.assertIn(("api", ".github/workflows/ci.yml"), changed)
 
     def test_sarif_result_on_dot_path_keeps_its_name(self):
         for uri in (".github/workflows/ci.yml", "./.github/workflows/ci.yml", ".github%2Fworkflows/ci.yml"):

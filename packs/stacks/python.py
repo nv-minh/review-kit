@@ -17,6 +17,7 @@ import re
 
 from core import regex_guard
 from packs.stacks import ProbeContext
+from packs.stacks.statements import statements
 
 # Bare `eval(`/`exec(` only: `model.eval()` (torch), `session.exec(...)` (SQLModel) are method calls, not
 # the builtins. Every alternative is a single linear pass; nothing here uses nested quantifiers.
@@ -128,16 +129,12 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         # PY-REQUESTS-NO-TIMEOUT: outbound requests.* / urlopen without timeout=
         found_no_timeout = False
         for h in hunks:
-            added_list = list(h.get("added", []))
-            for idx_a, a in enumerate(added_list):
-                txt = str(a["text"])
-                if txt.strip().startswith("#"):
-                    continue
-                if PY_HTTP_CALL_RE.search(txt):
-                    # Inspect the call span (up to 6 lines if multi-line call)
-                    window = "\n".join(str(x["text"]) for x in added_list[idx_a : idx_a + 6])
-                    if not re.search(r"\btimeout\s*=", window):
-                        ln = int(a["line"])
+            for stmt in statements(h, fname):
+                m = PY_HTTP_CALL_RE.search(stmt.flat)
+                ln = stmt.added_line(m.start(), m.end()) if m else 0
+                if ln:
+                    # `**kwargs` may hold the timeout.
+                    if not re.search(r"\btimeout\s*=|\*\*\w", stmt.flat):
                         ctx.add_finding(
                             severity="HIGH",
                             pass_name="Reliability",

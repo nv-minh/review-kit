@@ -57,6 +57,31 @@ class StackEdgeTests(unittest.TestCase):
         self.assertEqual(_branch_edges([parent, child]), {("api#4", "api#3")})
 
 
+class SameRepoNameTests(unittest.TestCase):
+    """Two owners can have a repository of the same name, such as a project and its fork."""
+
+    def setUp(self):
+        self.prs = [_pr(1, "feat-a", files=("x.py",)), _pr(2, "feat-b", files=("x.py",)), _pr(1, "feat-c", base="feat-a", files=("x.py",))]
+        self.prs[2].update(owner="partner", head_owner="partner")
+
+    def test_every_pull_request_is_on_the_board(self):
+        board = tri.build_stack_graph_and_rank(self.prs, {"repos": [], "owner": "acme"})
+        self.assertEqual(sorted(p["id"] for p in board["prs"]), ["acme/api#1", "acme/api#2", "partner/api#1"])
+        self.assertEqual(board["edges"], [])
+
+    def test_only_pull_requests_of_one_repository_are_compared(self):
+        conflicts = tri.detect_sibling_conflicts(self.prs)
+        self.assertEqual([(c["pr_a"], c["pr_b"]) for c in conflicts], [("acme/api#1", "acme/api#2")])
+        board = tri.build_stack_graph_and_rank(self.prs, {"repos": [], "owner": "acme"}, conflicts)
+        self.assertEqual({p["id"]: p["conflict_peers"] for p in board["prs"]}, {"acme/api#1": 1, "acme/api#2": 1, "partner/api#1": 0})
+
+    def test_each_repository_has_its_own_git_cache(self):
+        with tempfile.TemporaryDirectory() as td:
+            caches = {rk.ensure_bare_cache(Path(td), owner, "api") for owner in ("acme", "partner")}
+            self.assertEqual(len(caches), 2)
+            self.assertTrue(all((cache / "HEAD").is_file() for cache in caches))
+
+
 class ConflictCheckTests(unittest.TestCase):
     def _run(self, fetch_rc, merge_rc, merge_out="", merge_err=""):
         prs = [_pr(1, "feat-a", files=("x.py",)), _pr(2, "feat-b", files=("x.py",))]

@@ -21,6 +21,16 @@ def new_file_diff(fname: str, lines: List[str]) -> str:
     )
 
 
+def edit_diff(fname: str, lines: List[str], *, start: int = 10, func: str = "") -> str:
+    """A change inside an existing file: lines that start with `+` are added, the others were there before."""
+    added = sum(ln.startswith("+") for ln in lines)
+    body = "".join((ln if ln.startswith("+") else " " + ln) + "\n" for ln in lines)
+    return (
+        f"diff --git a/{fname} b/{fname}\n--- a/{fname}\n+++ b/{fname}\n"
+        f"@@ -{start},{len(lines) - added} +{start},{len(lines)} @@ {func}\n{body}"
+    )
+
+
 def run_diff(diff: str, *, profile: str = "default") -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     rules = rk.load_rules(profile=profile)
     meta = {

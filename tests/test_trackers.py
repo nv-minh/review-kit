@@ -40,9 +40,9 @@ class GithubIssueExtraction(unittest.TestCase):
 
     def test_long_tokens_stay_linear(self):
         for body in ("a" * 50000, "a/" * 25000, "a-" * 25000 + "#", ("x" * 100 + " ") * 500, "fixes " * 10000):
-            t = time.time()
+            t = time.process_time()
             gh.extract_github_issue_refs(pr(body))
-            self.assertLess(time.time() - t, 1.0, body[:20])
+            self.assertLess(time.process_time() - t, 1.0, body[:20])
 
 
 class GithubIssueHydration(unittest.TestCase):

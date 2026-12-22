@@ -53,9 +53,17 @@ Pipeline warnings (degraded investigation, scanner failures, judge verdicts that
 
 `--auto-since` compares with the newest earlier review of the same PR or branch at another commit, `--since-run <review.json>` with the one you name.
 
-- You can keep one `--out-dir` per PR. When it holds a review of another commit, `rk prepare` and `rk slice` first move that round's `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json` and `decisions.json` into `previous-round/`, because finding ids repeat in every round.
+- You can keep one `--out-dir` per PR. When it holds a review of another commit, `rk prepare` and `rk slice` first move that round's `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json`, `decisions.json` and `posted-drafts.json` into `previous-round/`, because finding ids repeat in every round.
 - An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
 - A finding you dismissed is not carried over.
+
+## Draft Reviews on GitHub
+
+`rk action --apply-draft-review` creates one pending review per PR. GitHub allows only one per user and PR, and refuses a review with a comment on a line that the diff does not show, so such comments go to the text of the review.
+
+- When a PR fails, the command stops and exits with 1. Fix the cause and run the same command again: `posted-drafts.json` in the output folder records the drafts that were created, and they are not sent twice.
+- If you changed the decisions in between, submit or delete the draft on GitHub first. Review Kit never deletes or replaces it.
+- When several PRs of one repository change the same file, a comment goes to the PR that changes its line. An item can name the PR in `pr_id`.
 
 ## Environment Variables
 

@@ -7,20 +7,20 @@ import time
 import unittest
 
 import security_test_support as sup
-from core import regex_guard, rk_common as rk, secret_patterns
+from core import probe_runner, regex_guard, rk_common as rk, secret_patterns
 from packs.stacks import ProbeContext
 from packs.stacks import security as sec_pack
 
-BUDGET_SEC = 1.0
+BUDGET_SEC = 1.0  # of processor time, so that a busy machine does not fail a test
 N = 20_000
 
 
 def time_pack(files):
     sliced = sup.make_slice(files)
     ctx = ProbeContext(slice_data=sliced, profile=sup.RULES, enable_local_repo_grep=False)
-    t0 = time.perf_counter()
+    t0 = time.process_time()
     sec_pack.run_impact_probes(ctx)
-    return time.perf_counter() - t0, ctx.findings
+    return time.process_time() - t0, ctx.findings
 
 
 class PathologicalLineTests(unittest.TestCase):
@@ -70,9 +70,9 @@ class PathologicalLineTests(unittest.TestCase):
         """Masking runs on whole lines, not on the clipped text the heuristics see."""
         for unit in ("redis://a:", "Bearer  ", "-----BEGIN AAAA ", "xoxb-----", "AKIA glpat- npm_ sk-ant- "):
             with self.subTest(unit=unit):
-                t0 = time.perf_counter()
+                t0 = time.process_time()
                 secret_patterns.redact(unit * (200_000 // len(unit)))
-                self.assertLess(time.perf_counter() - t0, BUDGET_SEC)
+                self.assertLess(time.process_time() - t0, BUDGET_SEC)
 
     def test_command_injection_patterns(self):
         for name, files in {
@@ -101,9 +101,9 @@ class PathologicalLineTests(unittest.TestCase):
             ],
         }
         ctx = ProbeContext(slice_data=sliced, profile=sup.RULES, enable_local_repo_grep=False)
-        t0 = time.perf_counter()
+        t0 = time.process_time()
         sec_pack.run_impact_probes(ctx)
-        self.assertLess(time.perf_counter() - t0, BUDGET_SEC)
+        self.assertLess(time.process_time() - t0, BUDGET_SEC)
         for name, text in {
             "verify-false": "requests.get(" + "x, " * (N // 3) + "verify=False)",
             "skip-verify": "InsecureSkipVerify" + " " * N + "= true",
@@ -122,13 +122,39 @@ class PathologicalLineTests(unittest.TestCase):
         self.assertNotIn(sup.GH_TOKEN, str(findings))
 
 
+class PathologicalHunkTests(unittest.TestCase):
+    """The rules that read whole statements must stay fast on calls and strings that never end."""
+
+    UNITS = {
+        "app/a.py": ['subprocess.run(["sh", "-c", ', "requests.get(verify=False ", 'cur.execute(f"SELECT {a} " + ', '"%s" % (', "f'{a{", "'''", "logger.info(password, "],
+        "src/a.ts": ["db.query(`SELECT ${a} ` + ", "`${`${", "exec(`${a}` + ", 'spawn("a", {shell: true ', "/* ", "const f = (a) => ", '<a target="_blank" '],
+        "internal/a.go": ['fmt.Sprintf("SELECT %s", ', "func f(ctx context.Context) {", 'exec.Command("sh", "-c", ', 'AllowedOrigins: []string{"*" ', "for rows.Next() {", "`"],
+        "db/a.sql": ["SELECT a FROM b LIMIT 5 ", "UPDATE a SET b = (", "ALTER TABLE a DROP COLUMN b, ", "/* ", "' "],
+        "migrations/1.py": ['op.execute("DROP TABLE a" + ', "def downgrade():", "op.batch_alter_table("],
+        ".github/workflows/a.yml": ["${{ ", "${{ github.event.issue.title ", "run: curl http://x -o a "],
+        "deploy/a.yaml": ["securityContext: ", "NODE_TLS_REJECT_UNAUTHORIZED "],
+        "main.tf": ["ingress { ", 'cidr_blocks = ["0.0.0.0/0"] '],
+    }
+
+    def test_every_pack_stays_fast(self):
+        for filename, units in self.UNITS.items():
+            for unit in units:
+                for shape, lines in (("many lines", [unit] * 400), ("long lines", [unit * (6000 // len(unit))] * 4)):
+                    with self.subTest(file=filename, unit=unit, shape=shape):
+                        sliced = sup.make_slice({filename: lines})
+                        t0 = time.process_time()
+                        probe_runner.run_probes(sliced, sup.RULES, enable_local_repo_grep=False)
+                        probe_runner.run_quality_probes(sliced, sup.RULES)
+                        self.assertLess(time.process_time() - t0, BUDGET_SEC)
+
+
 class ScreenIdRegexTests(unittest.TestCase):
     def test_screen_id_regex_is_linear_on_digit_runs(self):
         for text in ("SC" + "1" * 26 + "x", "SCR-" + "1" * 5000 + "x", "UI" + "1_" * 3000 + "x", "SC" + "1-" * 4000):
             with self.subTest(length=len(text)):
-                t0 = time.perf_counter()
+                t0 = time.process_time()
                 rk.DEFAULT_SCREEN_ID_RE.search(text)
-                self.assertLess(time.perf_counter() - t0, 0.2)
+                self.assertLess(time.process_time() - t0, 0.2)
 
     def test_screen_id_regex_still_matches_the_documented_shapes(self):
         rx = rk.DEFAULT_SCREEN_ID_RE

@@ -33,6 +33,7 @@ from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
 from core import rk_common as rk
 from core import sca_checker
+from core.file_changes import change_at, index_changes
 
 EXTERNAL_SCANNER_REGISTRY: Dict[str, Dict[str, str]] = {
     "semgrep": {
@@ -114,10 +115,9 @@ def detect_security_scanners() -> Dict[str, Dict[str, Any]]:
 
 def _build_changed_file_index(
     slice_data: Dict[str, Any],
-) -> Tuple[Dict[str, Dict[str, Any]], Dict[Tuple[str, str], Set[int]], Set[Tuple[str, str]]]:
-    """Return `(by_norm_path, changed_lines_by_key, lockfile_keys)` for strict diff-scoping."""
+) -> Tuple[Dict[str, Dict[str, Any]], Set[Tuple[str, str]]]:
+    """Return `(by_norm_path, lockfile_keys)` for strict diff-scoping."""
     by_path: Dict[str, Dict[str, Any]] = {}
-    changed_lines: Dict[Tuple[str, str], Set[int]] = {}
     lockfile_keys: Set[Tuple[str, str]] = set()
 
     for lf in slice_data.get("logic_files") or []:
@@ -125,19 +125,9 @@ def _build_changed_file_index(
             continue
         repo = str(lf.get("repo") or "")
         fname = _strip_dot_slash(str(lf.get("filename") or ""))
-        key = (repo, fname)
         by_path[fname] = lf
         if repo:
             by_path[f"{repo}/{fname}"] = lf
-        lines: Set[int] = set()
-        for h in rk.get_file_hunks(lf):
-            for a in h.get("added", []):
-                lines.add(int(a["line"]))
-            ns = int(h.get("new_start", 1))
-            nc = max(1, int(h.get("new_count", 1)))
-            for ln in range(ns, ns + nc):
-                lines.add(ln)
-        changed_lines[key] = lines
 
     for lk in slice_data.get("lockfile_security_diffs") or []:
         if not isinstance(lk, dict):
@@ -149,9 +139,8 @@ def _build_changed_file_index(
         by_path[fname] = lk
         if repo:
             by_path[f"{repo}/{fname}"] = lk
-        changed_lines[key] = {int(x.get("line") or 1) for x in (lk.get("added_lines") or [])}
 
-    return by_path, changed_lines, lockfile_keys
+    return by_path, lockfile_keys
 
 
 def _sarif_severity_from_rule_and_result(
@@ -281,7 +270,8 @@ def ingest_sarif_payload(
     if not isinstance(sarif_data, dict):
         return [], 0, []
 
-    by_path, changed_lines, lockfile_keys = _build_changed_file_index(slice_data)
+    by_path, lockfile_keys = _build_changed_file_index(slice_data)
+    changes = index_changes(slice_data.get("logic_files") or [])
     default_repo = ""
     default_pr_id = ""
     prs = slice_data.get("prs") or []
@@ -353,10 +343,11 @@ def ingest_sarif_payload(
 
                 # Check hunk proximity (skip legacy lines untouched by PR diff unless lockfile/include_unchanged)
                 key = (f_repo, f_file)
+                change = change_at(changes.get((f_repo, str(matched_file.get("filename") or "")), ()), line_no)
+                f_pr_id = change.pr_id if change else f_pr_id
                 if not include_unchanged and key not in lockfile_keys:
-                    clines = changed_lines.get(key) or set()
-                    if clines and line_no not in clines:
-                        nearest = min(clines, key=lambda x: abs(x - line_no))
+                    if change and change.shown and line_no not in change.shown:
+                        nearest = min(change.shown, key=lambda x: abs(x - line_no))
                         if abs(nearest - line_no) > 5:
                             filtered_out += 1
                             continue

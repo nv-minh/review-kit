@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
 import re
 import sys
@@ -674,6 +675,7 @@ def slice_entries(
     suspect_generated: List[Dict[str, Any]] = []
     lockfile_security_diffs: List[Dict[str, Any]] = []
     unread_files: List[Dict[str, Any]] = []
+    diff_lines: Dict[str, Dict[str, List[List[int]]]] = {}
     tour_previews: Dict[Tuple[str, str], Tuple[str, bool]] = {}
 
     total_real_loc = 0
@@ -696,9 +698,12 @@ def slice_entries(
             dels = int(f.get("deletions", 0))
             loc = adds + dels
             patch = f.get("patch", "") or ""
-            layer = rk.classify_file_layer(fname, rules, repo=repo)
+            layer = rk.classify_file_layer(fname, rules, repo=repo, patch=patch)
             lid = layer["id"]
             hunks = parse_patch_hunks(patch)
+            shown = [[h["new_start"], h["new_start"] + h["new_count"] - 1] for h in hunks if h["new_count"]]
+            if shown:
+                diff_lines.setdefault(str(pr_meta["id"]), {})[fname] = shown
 
             layer_loc[lid] += loc
             layer_file_counts[lid] += 1
@@ -710,9 +715,11 @@ def slice_entries(
                 pr_gen += loc
                 # Mechanical check for possible hand-edits in generated code
                 suspect_reasons: List[str] = []
+                suspect_line = 0
                 for h in hunks:
                     for a in h["added"]:
                         if HAND_EDIT_SUSPECT_RE.search(a["text"]):
+                            suspect_line = suspect_line or a["line"]
                             suspect_reasons.append(
                                 f"line {a['line']}: suspicious manual marker ({a['text'].strip()[:60]})"
                             )
@@ -734,7 +741,7 @@ def slice_entries(
                 }
                 generated_files.append(gen_rec)
                 if suspect_reasons:
-                    suspect_generated.append(gen_rec)
+                    suspect_generated.append({**gen_rec, "suspect_line": suspect_line or 1})
                 if Path(fname).name.lower() in LOCKFILE_BASENAMES and hunks:
                     sec_lines = [
                         {"line": int(a["line"]), "text": str(a["text"])[:260]}
@@ -878,7 +885,10 @@ def slice_entries(
             for j in p.get("jira_keys", []):
                 if j not in jiras:
                     jiras.append(j)
-        review_id = (jiras[0].lower() if jiras else "review-slice") + f"-{len(pr_summaries)}prs"
+        # The PRs and their commits tell two reviews apart in the ledger, dismissals and metrics.
+        heads = sorted(f"{p.get('owner', '')}/{p['repo']}#{p['number']}@{p.get('sha', '')}" for p in pr_summaries)
+        digest = hashlib.sha1("\n".join(heads).encode("utf-8")).hexdigest()[:7]
+        review_id = (jiras[0].lower() if jiras else "review-slice") + f"-{len(pr_summaries)}prs-{digest}"
         title = (
             f"{', '.join(jiras[:2])} Cross-Repo Review ({len(pr_summaries)} PRs)"
             if jiras
@@ -921,6 +931,8 @@ def slice_entries(
         "suspect_generated": suspect_generated,
         "lockfile_security_diffs": lockfile_security_diffs,
         "unread_files": unread_files,
+        # The first and last line of each hunk, by PR and file: GitHub takes comments only on these lines.
+        "diff_lines": diff_lines,
     }
 
 

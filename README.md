@@ -190,11 +190,11 @@ Activated automatically based on touched file extensions (or pinned via `profile
 | Pack | File Types | Deterministic Checks Included |
 |---|---|---|
 | `universal` | All languages | Stale base branch, hardcoded secrets/PEM keys (`SEC-HARDCODED-SECRET`), AI-slop & unticketed TODOs, `L8` generated hand-edits |
-| `sql` | `.sql`, migrations, `L4` | Destructive DDL, SQL string-concat injection (`REV-SQL-INJECTION`), `UPDATE`/`DELETE` without `WHERE`, unescaped `LIKE`/`ILIKE`, pagination stability |
+| `sql` | `.sql`, migrations, `L4` | Destructive DDL in SQL and migration libraries (Alembic, Django, TypeORM, Knex, Sequelize, Rails), SQL injection also across lines (`REV-SQL-INJECTION`), `UPDATE`/`DELETE` without `WHERE`, unescaped `LIKE`/`ILIKE`, pagination stability |
 | `go` | `.go` | `defer` in loop, HTTP body leak, missing `rows.Err()`, `context.Background()` in ctx funcs, `err ==` vs `errors.Is`, `funlen`/nesting, doc comments, error wrapping |
-| `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` without `noopener`, empty `catch`, `useEffect` missing cleanup, `as any` escapes, console leaks, hex colors |
+| `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` without `noopener`/`noreferrer`, empty `catch`, `useEffect` missing cleanup, `as any` escapes, console leaks, hex colors |
 | `python` | `.py` | `eval`/`exec`/`pickle`/`yaml.load`/`shell=True`, `requests` without `timeout=`, bare/silent `except`, mutable defaults, debuggers, skipped tests |
-| `infra` | `Dockerfile`, `.tf`, K8s/Helm, `.github/workflows` | `USER root` & `:latest` images, K8s `privileged: true`/`runAsUser: 0`, Terraform `0.0.0.0/0` admin/DB ports, GitHub Actions `${{ github.event.* }}` shell injection |
+| `infra` | `Dockerfile`, `.tf`, Helm, Kubernetes YAML in any folder, `.github/workflows` | `USER root` & `:latest` images, K8s `privileged: true`/`runAsUser: 0`, Terraform `0.0.0.0/0` admin/DB ports, GitHub Actions `${{ github.event.* }}` shell injection |
 | `proto_grpc` | `.proto`, `go.mod` | Unreleased protobuf pseudo-version pins, cross-service proto pin drift, RPC consumer tracing |
 | `graphql` | `.graphql`, `.gql`, FE hooks | Missing mutation error handling, `userErrors` checks, stale cache refetch policy |
 

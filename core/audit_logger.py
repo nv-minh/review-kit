@@ -194,7 +194,7 @@ def record_prepare_event(
         "investigate_degraded": bool((inv_data or {}).get("degraded_error")),
         "timings_ms": dict(receipt.get("timings_ms") or {}),
     }
-    rkey = compute_round_key(prs)
+    rkey = compute_round_key(prs, str((slice_data.get("delta_context") or {}).get("prev_review_id") or ""))
     if rkey:
         payload["round_key"] = rkey
     return record_audit_event(
@@ -366,7 +366,7 @@ def record_action_event(
         rule_outcomes.append(rec)
 
     draft_submitted = any(
-        d.get("status") == "pending-draft-created"
+        d.get("status") in ("pending-draft-created", "already-created")
         for d in (action_result.get("draft_reviews") or [])
         if isinstance(d, dict)
     )

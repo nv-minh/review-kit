@@ -260,6 +260,19 @@ def _is_fork_pr(pr: Dict[str, Any], default_owner: str = "") -> bool:
     return bool(head_owner) and bool(owner) and head_owner != owner
 
 
+def _repo_key(pr: Dict[str, Any], default_owner: str = "") -> Tuple[str, str]:
+    """The repository of a PR: two owners can have one of the same name."""
+    return rk.pr_owner(pr, default_owner).lower(), str(pr["repo"])
+
+
+def _set_ids(prs: List[Dict[str, Any]], default_owner: str = "") -> None:
+    """Set `id` to `repo#number`, or to `owner/repo#number` when the list has several repositories of that name."""
+    repos = {_repo_key(pr, default_owner) for pr in prs}
+    for pr in prs:
+        shared_name = sum(1 for _, name in repos if name == pr["repo"]) > 1
+        pr["id"] = f"{rk.pr_owner(pr, default_owner)}/{pr['repo']}#{pr['number']}" if shared_name else f"{pr['repo']}#{pr['number']}"
+
+
 def build_stack_graph_and_rank(
     prs: List[Dict[str, Any]],
     rules: Dict[str, Any],
@@ -287,14 +300,14 @@ def build_stack_graph_and_rank(
 
     # Index PRs
     by_id: Dict[str, Dict[str, Any]] = {}
-    by_repo_head: Dict[Tuple[str, str], str] = {}
+    by_repo_head: Dict[Tuple[Tuple[str, str], str], str] = {}
     proto_sha_to_id: Dict[str, str] = {}
 
     proto_repo = str(((rules.get("stacks_config") or {}).get("proto_grpc") or {}).get("proto_repo") or "protobuf")
     default_owner = str(rules.get("owner") or "")
+    _set_ids(prs, default_owner)
     for pr in prs:
-        pid = f"{pr['repo']}#{pr['number']}"
-        pr["id"] = pid
+        pid = pr["id"]
         pr.setdefault("url", pr.get("html_url") or rk.pr_url(pr.get("owner", default_owner), pr["repo"], int(pr["number"])))
         pr.setdefault("jira_keys", rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))
         pr.setdefault("real_loc", int(pr.get("additions", 0)) + int(pr.get("deletions", 0)))
@@ -317,7 +330,7 @@ def build_stack_graph_and_rank(
         pr.setdefault("est_minutes", round(max(1.0, pr["real_loc"] / 45.0), 1))
         by_id[pid] = pr
         if not _is_fork_pr(pr, default_owner):
-            by_repo_head[(pr["repo"], pr["head"])] = pid
+            by_repo_head[(_repo_key(pr, default_owner), pr["head"])] = pid
         if pr["repo"] == proto_repo and pr.get("sha"):
             proto_sha_to_id[pr["sha"][:8]] = pid
             proto_sha_to_id[pr["sha"][:12]] = pid
@@ -328,7 +341,7 @@ def build_stack_graph_and_rank(
 
     # 1. Same-repo branch stacking edges
     for pid, pr in by_id.items():
-        parent_id = by_repo_head.get((pr["repo"], pr["base"]))
+        parent_id = by_repo_head.get((_repo_key(pr, default_owner), pr["base"]))
         if parent_id and parent_id != pid:
             edges.append({"from": pid, "to": parent_id, "kind": "branch_stack"})
             depends_on[pid].append(parent_id)
@@ -646,40 +659,31 @@ def detect_sibling_conflicts(
     cache_dir: Optional[Path] = None,
 ) -> List[Dict[str, Any]]:
     """Detect conflicts or file overlaps between open PRs in the same repository."""
-    by_repo: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    _set_ids(prs)
+    by_repo: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     for pr in prs:
-        by_repo[pr["repo"]].append(pr)
+        by_repo[_repo_key(pr)].append(pr)
 
     # Identify direct parent-child links so we don't report a child conflicting with its own parent
     parent_pairs: Set[Tuple[str, str]] = set()
-    by_repo_head = {
-        (p["repo"], p["head"]): f"{p['repo']}#{p['number']}" for p in prs if not _is_fork_pr(p)
-    }
+    by_repo_head = {(_repo_key(p), p["head"]): p["id"] for p in prs if not _is_fork_pr(p)}
     for p in prs:
-        pid = f"{p['repo']}#{p['number']}"
-        par = by_repo_head.get((p["repo"], p["base"]))
+        pid = p["id"]
+        par = by_repo_head.get((_repo_key(p), p["base"]))
         if par:
             parent_pairs.add((pid, par))
             parent_pairs.add((par, pid))
 
     conflicts: List[Dict[str, Any]] = []
-    for repo, group in by_repo.items():
+    for (owner, repo), group in by_repo.items():
         if len(group) < 2:
             continue
-        owner = str(group[0].get("owner") or "")
-        if not owner and group[0].get("url"):
-            try:
-                owner, _, _ = rk.parse_pr_ref(group[0]["url"])
-            except rk.ReviewKitError:
-                pass
         # Candidate pairs: share at least one non-generated file and aren't direct parent/child
         candidate_pairs: List[Tuple[Dict[str, Any], Dict[str, Any], List[str]]] = []
         for i in range(len(group)):
             for j in range(i + 1, len(group)):
                 a, b = group[i], group[j]
-                id_a = f"{repo}#{a['number']}"
-                id_b = f"{repo}#{b['number']}"
-                if (id_a, id_b) in parent_pairs:
+                if (a["id"], b["id"]) in parent_pairs:
                     continue
                 files_a = set(a.get("logic_touched_files") or a.get("touched_files", []))
                 files_b = set(b.get("logic_touched_files") or b.get("touched_files", []))
@@ -711,8 +715,7 @@ def detect_sibling_conflicts(
                 )
 
         for a, b, overlap in candidate_pairs[:25]:
-            id_a = f"{repo}#{a['number']}"
-            id_b = f"{repo}#{b['number']}"
+            id_a, id_b = a["id"], b["id"]
             if bare_dir is not None and fetch_error:
                 conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, fetch_error))
             elif bare_dir is not None:

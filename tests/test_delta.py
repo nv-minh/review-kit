@@ -6,10 +6,12 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import os
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -17,6 +19,7 @@ if str(KIT_ROOT) not in sys.path:
 
 from pipeline_support import PipelineTestCase  # noqa: E402
 
+from core import audit_report  # noqa: E402
 from core import delta_tracker as dtm  # noqa: E402
 from core import diff_slicer as ds  # noqa: E402
 from core import findings_verifier as fv  # noqa: E402
@@ -209,6 +212,15 @@ class ReusedRunFolderTests(PipelineTestCase):
         kw = {"ci_mode": True, "fail_on": "high", **kw}
         return self.prepare(git_range="main..HEAD", repo_path=self.repo, auto_since=True, no_investigate=True, sca="off", **kw)
 
+    def test_the_ledger_counts_a_round_once(self):
+        audit_dir = self.tmp / "audit"
+        with mock.patch.dict(os.environ, {"REVIEW_KIT_AUDIT_LOG": "1"}):
+            receipt, _ = self.review(audit_log=True, audit_dir=audit_dir)
+        events = [json.loads(line) for path in audit_dir.glob("*.jsonl") for line in path.read_text(encoding="utf-8").splitlines()]
+        self.assertTrue(receipt["delta_active"])
+        self.assertEqual(sorted(e["event_type"] for e in events), ["prepare_completed", "review_verified"])
+        self.assertEqual(audit_report._aggregate_core_kpis(events)["total_reviews"], 1)
+
     def test_a_second_round_compares_with_the_first(self):
         for attempt in ("second round", "second round, run again"):
             with self.subTest(attempt):
@@ -259,16 +271,14 @@ class PrMatchKeyTests(unittest.TestCase):
         )
 
     def test_find_previous_review_ignores_same_number_in_other_owner(self):
+        rules, pr = rk.load_rules(profile="default"), {"owner": "evil-fork", "repo": "api", "number": 12, "id": "api#12", "sha": "aaa", "title": "t"}
+        sliced = ds.slice_diff_texts([(dict(pr, url=rk.pr_url("evil-fork", "api", 12)), TINY_DIFF)], rules)
         with tempfile.TemporaryDirectory() as td:
             state = Path(td)
             run = state / "runs" / "r1"
             run.mkdir(parents=True)
-            (run / "review.json").write_text(
-                json.dumps({"schema": "review-kit.board.v1", "review_id": "api-12",
-                            "prs": [{"owner": "evil-fork", "repo": "api", "number": 12, "sha": "aaa"}],
-                            "findings": []}),
-                encoding="utf-8",
-            )
+            board = fv.verify_and_assemble(slice_data=sliced, probe_data={"findings": []}, rules=rules)
+            (run / "review.json").write_text(json.dumps(board), encoding="utf-8")
             cur = [{"owner": "acme", "repo": "api", "number": 12, "sha": "bbb"}]
             self.assertIsNone(dtm.find_previous_review(cur, state))
             cur_same = [{"owner": "evil-fork", "repo": "api", "number": 12, "sha": "bbb"}]

@@ -308,8 +308,7 @@ def detect_active_stacks(slice_data: Dict[str, Any], profile: Dict[str, Any]) ->
             or Path(fname).name.startswith("dockerfile")
             or fname.endswith((".tf", ".tfvars"))
             or ".github/workflows/" in fname
-            or any(seg in fname for seg in ("/helm/", "/k8s/", "/kubernetes/", "/charts/", "docker-compose"))
-            or fname.startswith(("helm/", "k8s/", "kubernetes/", "charts/", "deploy/charts/"))
+            or (fname.endswith((".yml", ".yaml")) and lid not in ("L7", "L8"))
         ):
             active.add("infra")
         if fname.endswith((".ts", ".tsx", ".js", ".jsx")):

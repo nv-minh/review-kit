@@ -6,8 +6,10 @@ One list on purpose: a token the scanner can recognise must also be masked where
 
 from __future__ import annotations
 
+import math
 import re
-from typing import Callable, Tuple
+from pathlib import Path
+from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 PEM_LABEL = "Private Key PEM Block"
 
@@ -23,18 +25,126 @@ SECRET_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
     ("SendGrid API Key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
     ("npm Access Token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b")),
     ("PyPI API Token", re.compile(r"\bpypi-[A-Za-z0-9_-]{36,}\b")),
-    (PEM_LABEL, re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----")),
+    (PEM_LABEL, re.compile(r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----")),
 )
 
 # Bounded lengths: with open-ended ones a line full of `redis://a:` takes quadratic time.
 CONN_STRING_RE = re.compile(
-    r"""\b(?:postgres(?:ql)?|mysql|mariadb|mongodb(?:\+srv)?|redis|rediss|amqps?)://"""
-    r"""([A-Za-z0-9._-]{1,128}):([^@\s'"`]{4,512})@([A-Za-z0-9._:-]+)"""
+    r"""\b(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|clickhouse|mongodb|rediss?|amqps?)(?:\+[a-z0-9_]{1,32})?://"""
+    r"""([A-Za-z0-9._-]{0,128}):([^@\s'"`]{4,512})@([A-Za-z0-9._:-]+)"""
 )
+
+# --- Credentials assigned to a name -----------------------------------------------------------------------------------
+# The credential word may be the tail of a longer identifier (`STRIPE_API_KEY`, `stripeApiKey`) or a quoted key
+# (`"api_key": "..."`, `cfg["api_key"] = "..."`). The prefix is bounded so that long lines stay linear.
+_MACHINE_NAME = (
+    r"\b[A-Za-z0-9_]{0,40}?(?:api[_-]?key|api[_-]?secret|client[_-]?secret|jwt[_-]?secret|signing[_-]?key|"
+    r"private[_-]?key|secret[_-]?key|secret[_-]?access[_-]?key|account[_-]?key|access[_-]?token|auth[_-]?token|"
+    r"webhook[_-]?secret|encryption[_-]?key|master[_-]?key)"
+)
+_HUMAN_NAME = r"\b[A-Za-z0-9_]{0,30}?(?:password|passwd|pwd|passphrase|secret|token)"
+_ASSIGN = r"""["']?\]?\s*(?::=|=|:)\s*"""
+_MACHINE_VALUE = r"[A-Za-z0-9+/=_-]{24,128}"
+# In a file of plain `name=value` or `name: value` lines the value needs no quotes and ends the line, or its word.
+_PLAIN_END = r"(?=\s|$)"
+_MACHINE_QUOTED_RE = re.compile(_MACHINE_NAME + _ASSIGN + rf"""["']({_MACHINE_VALUE})["']""", re.IGNORECASE)
+_MACHINE_PLAIN_RE = re.compile(_MACHINE_NAME + _ASSIGN + rf"({_MACHINE_VALUE}){_PLAIN_END}", re.IGNORECASE)
+# Chosen by a person: shorter than machine keys, so they need more structure to count as secrets.
+_HUMAN_QUOTED_RE = re.compile(_HUMAN_NAME + _ASSIGN + r"""["']([^"'\s]{8,128})["']""", re.IGNORECASE)
+_HUMAN_PLAIN_RE = re.compile(_HUMAN_NAME + _ASSIGN + rf"""([^"'\s,;(){{}}\[\]][^"'\s(){{}}\[\]]{{7,127}}){_PLAIN_END}""", re.IGNORECASE)
+
+PLACEHOLDER_RE = re.compile(
+    r"(?:EXAMPLE|YOUR_|DUMMY|FAKE|PLACEHOLDER|REDACTED|TEST_KEY|SAMPLE|CHANGEME|REPLACE_ME|XXXX|\*\*\*\*)",
+    re.IGNORECASE,
+)
+DUMMY_PASSWORDS = {
+    "pass", "password", "passwd", "secret", "postgres", "root", "admin",
+    "test", "testing", "dev", "local", "example", "changeme", "dummy", "fake", "1234", "123456",
+}
+# Templates, and references that a secret manager resolves (`ENC[…]`, `vault:…`, `op://…`).
+_TEMPLATED_VALUE_RE = re.compile(
+    r"[${}<>%]|://|^(?:your|my|enter|insert|xxx|todo|none|null|undefined|changeme|env|ENC\[|vault:|arn:|ref\+|ssm:|file:|!|@)",
+    re.IGNORECASE,
+)
+_PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
+_UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+_WORD_RE = re.compile(r"[A-Za-z]{1,15}\d{0,3}|\d{1,4}")
+
+_MAX_ASSIGN_LINE = 4000
+_PLAIN_VALUE_EXTS = (".env", ".properties", ".ini", ".cfg", ".conf", ".yml", ".yaml", ".sh", ".bash", ".zsh", ".envrc")
+
+
+def has_plain_values(filename: str) -> bool:
+    """True for files where a value needs no quotes, such as `.env.production`, YAML or a Dockerfile."""
+    name = Path(filename).name.lower()
+    return name.endswith(_PLAIN_VALUE_EXTS) or name.startswith((".env", "dockerfile", "containerfile")) or name.endswith(".dockerfile")
+
+
+def shannon_entropy(s: str) -> float:
+    """Bits per character."""
+    if not s:
+        return 0.0
+    freq: Dict[str, int] = {}
+    for ch in s:
+        freq[ch] = freq.get(ch, 0) + 1
+    n = float(len(s))
+    return -sum((c / n) * math.log2(c / n) for c in freq.values())
+
+
+def _is_label(value: str) -> bool:
+    """`X-CSRF-Token-Header1`, `user/password-Reset.v2`: a name made of three or more words, not a credential."""
+    words = re.split(r"[-_./:]+", value)
+    return len(words) >= 3 and all(_WORD_RE.fullmatch(w) for w in words)
+
+
+def _is_machine_key(value: str) -> bool:
+    if PLACEHOLDER_RE.search(value) or _PURE_HEX_RE.match(value) or _UUID_RE.match(value) or "://" in value or _is_label(value):
+        return False
+    if "/" in value[:8] and len(value) != 40:  # a path, unless it has the length of an AWS secret key
+        return False
+    classes = (
+        any(c.islower() for c in value),
+        any(c.isupper() for c in value),
+        any(c.isdigit() for c in value),
+        any(c in "+/=_-" for c in value),
+    )
+    return sum(classes) >= 3 and shannon_entropy(value) >= 4.3
+
+
+def _is_password(value: str) -> bool:
+    if _TEMPLATED_VALUE_RE.search(value) or PLACEHOLDER_RE.search(value) or _is_label(value):
+        return False
+    if value.lower() in DUMMY_PASSWORDS or len(set(value)) < 5:
+        return False
+    classes = (
+        any(c.islower() for c in value),
+        any(c.isupper() for c in value),
+        any(c.isdigit() for c in value),
+        any(not c.isalnum() for c in value),
+    )
+    return sum(classes) >= 3 and shannon_entropy(value) >= 3.0
+
+
+class AssignedCredential(NamedTuple):
+    value: str
+    machine: bool  # True for a generated key, False for a password that a person chose
+
+
+def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCredential]:
+    """The first credential that `line` assigns to a name such as `api_key`. `plain`: also without quotes."""
+    for machine, patterns, is_secret in (
+        (True, (_MACHINE_QUOTED_RE, _MACHINE_PLAIN_RE), _is_machine_key),
+        (False, (_HUMAN_QUOTED_RE, _HUMAN_PLAIN_RE), _is_password),
+    ):
+        for rx in patterns if plain else patterns[:1]:
+            for m in rx.finditer(line):
+                if is_secret(m.group(1)):
+                    return AssignedCredential(m.group(1), machine)
+    return None
 
 _BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
 # An unterminated block (cut off by a snippet window or a length limit) is masked to the end of the text.
-_PEM_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY-----)([\s\S]*?)(-----END [A-Z ]*PRIVATE KEY-----|\Z)")
+_PEM_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)([\s\S]*?)(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)")
 
 
 def mask_token(token: str) -> str:
@@ -42,8 +152,17 @@ def mask_token(token: str) -> str:
     return (token[:4] + "***") if len(token) > 4 else "***"
 
 
+# A whole line of an `.env`, YAML or Dockerfile. Code writes spaces around `=` or ends the line with `,` or `;`.
+_PLAIN_LINE_RE = re.compile(r"""[ +-]?\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?["']?[\w.-]{1,80}["']?(?:=|:\s+)\S*[^\s,;]""")
+
+
+def _redact_assigned(line: str, mask: Callable[[str], str]) -> str:
+    found = assigned_credential(line, plain=bool(_PLAIN_LINE_RE.fullmatch(line.rstrip())))
+    return line.replace(found.value, mask(found.value)) if found else line
+
+
 def redact(text: str, mask: Callable[[str], str] = mask_token) -> str:
-    """Replace every credential in `text` (provider tokens, bearer tokens, connection passwords, private keys)."""
+    """Replace every credential in `text`: tokens, connection passwords, private keys, values assigned to `password`, …"""
     out = _PEM_BLOCK_RE.sub(lambda m: m.group(1) + (mask(m.group(2)) if m.group(2).strip() else m.group(2)) + m.group(3), text)
     for label, rx in SECRET_PATTERNS:
         if label != PEM_LABEL:
@@ -53,4 +172,4 @@ def redact(text: str, mask: Callable[[str], str] = mask_token) -> str:
             lambda m, g=group: m.group(0)[: m.start(g) - m.start()] + mask(m.group(g)) + m.group(0)[m.end(g) - m.start() :],
             out,
         )
-    return out
+    return "\n".join(_redact_assigned(line, mask) if len(line) <= _MAX_ASSIGN_LINE else line for line in out.split("\n"))

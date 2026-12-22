@@ -194,6 +194,16 @@ def parse_pr_ref(ref: str, default_owner: str = "") -> Tuple[str, str, int]:
     )
 
 
+def pr_owner(pr: Dict[str, Any], default: str = "") -> str:
+    """The owner of a PR record: boards keep only the URL."""
+    if pr.get("owner"):
+        return str(pr["owner"])
+    try:
+        return parse_pr_ref(str(pr.get("url") or ""))[0]
+    except ReviewKitError:
+        return default
+
+
 def pr_url(owner: str, repo: str, number: int) -> str:
     return f"https://github.com/{owner}/{repo}/pull/{number}"
 
@@ -726,7 +736,7 @@ def git_run(repo_dir: Path, *args: str, check: bool = True, timeout: int = 90) -
 
 
 def ensure_bare_cache(cache_dir: Path, owner: str, repo: str) -> Path:
-    bare_dir = cache_dir / f"{repo}.git"
+    bare_dir = cache_dir / owner / f"{repo}.git"
     bare_dir.parent.mkdir(parents=True, exist_ok=True)
     if not bare_dir.is_dir():
         run_cmd(["git", "init", "-q", "--bare", str(bare_dir)], check=True)
@@ -880,19 +890,35 @@ def _repo_skip_layers(rules: Dict[str, Any], repo: Optional[str], filename: str)
 
 # Config / delivery files that carry credentials or deployment behaviour but match no profile layer pattern.
 _CONFIG_DELIVERY_FILE_RE = re.compile(
-    r"(?:^|/)(?:[Dd]ockerfile|Containerfile)(?:\.[^/]*)?$"
+    r"(?:^|/)(?:[Dd]ockerfile|Containerfile)(?:\.[^/]*)?$|\.(?:[Dd]ockerfile|[Cc]ontainerfile)$"
     r"|(?:^|/)\.env(?:\.[^/]*)?$"
     r"|(?:^|/)\.(?:npmrc|pypirc|yarnrc\.yml|netrc)$"
     r"|(?:^|/)appsettings[^/]*\.json$"
     r"|(?:^|/)application[^/]*\.(?:ya?ml|properties)$"
-    r"|(?:^|/)(?:manifests?|kustomize|overlays)/.*\.ya?ml$"
+    r"|(?:^|/)(?:manifests?|kustomize|overlays|deploy(?:ments?)?|charts)/.*\.(?:ya?ml|json|tpl|conf|env)$"
+    r"|(?:^|/)(?:nginx|haproxy|envoy)[^/]*\.(?:conf|cfg|ya?ml)$|(?:^|/)conf\.d/[^/]+\.conf$"
+    r"|(?:^|/)(?:\.gitlab-ci|azure-pipelines|bitbucket-pipelines)\.ya?ml$|(?:^|/)\.circleci/|(?:^|/)Jenkinsfile(?:\.[^/]*)?$"
 )
+_K8S_API_VERSION_RE = re.compile(r"^[+ ]?apiVersion:\s*\S", re.MULTILINE)
+_K8S_KIND_RE = re.compile(r"^[+ ]?kind:\s*[A-Z]", re.MULTILINE)
+# Settings that only Kubernetes has; a patch in the middle of a manifest shows no `kind`.
+_K8S_SETTING_RE = re.compile(r"^[+ ]?\s*(?:-\s+)?(?:securityContext|hostNetwork|hostPID|runAsUser)\s*:", re.MULTILINE)
+
+
+def is_kubernetes_yaml(filename: str, text: str) -> bool:
+    """True for a YAML file whose text or patch belongs to a Kubernetes manifest, whatever its folder is called."""
+    if not filename.lower().endswith((".yml", ".yaml")):
+        return False
+    return bool((_K8S_API_VERSION_RE.search(text) and _K8S_KIND_RE.search(text)) or _K8S_SETTING_RE.search(text))
 
 
 def classify_file_layer(
-    filename: str, rules: Dict[str, Any], repo: Optional[str] = None
+    filename: str, rules: Dict[str, Any], repo: Optional[str] = None, patch: str = ""
 ) -> Dict[str, Any]:
-    """Classify a repo file path into L0..L8 layer metadata using profile rules & repo role."""
+    """Classify a repo file path into L0..L8 layer metadata using profile rules & repo role.
+
+    `patch` helps with manifests in folders that no pattern knows.
+    """
     layers = rules.get("layers", [])
     by_id = {layer["id"]: layer for layer in layers}
     if is_generated_file(filename, rules):
@@ -901,21 +927,24 @@ def classify_file_layer(
     skip_layers = _repo_skip_layers(rules, repo, filename)
     role = _repo_role(rules, repo)
 
-    # Check tests BEFORE general L3/L4/L5/L6 patterns so test files stay in L7 unless L0/L1/L2.
-    priority_first = ["L0", "L1", "L2", "L7", "L3", "L4", "L5", "L6"]
-    for lid in priority_first:
-        if lid in skip_layers:
-            continue
-        layer = by_id.get(lid)
-        if not layer:
-            continue
-        for pat in layer.get("patterns", []):
-            if _compile_regex(pat).search(filename):
-                return layer
+    def first_match(layer_ids: Sequence[str]) -> Optional[Dict[str, Any]]:
+        for lid in layer_ids:
+            if lid in by_id and lid not in skip_layers:
+                if any(_compile_regex(pat).search(filename) for pat in by_id[lid].get("patterns", [])):
+                    return by_id[lid]
+        return None
 
-    # Explicit, extension-independent config/delivery files: never let them fall into the L7 "docs" bucket.
-    if "L2" in by_id and "L2" not in skip_layers and _CONFIG_DELIVERY_FILE_RE.search(filename):
-        return by_id["L2"]
+    # Check tests BEFORE general L3/L4/L5/L6 patterns so test files stay in L7 unless L0/L1/L2.
+    layer = first_match(("L0", "L1", "L2", "L7"))
+    if layer:
+        return layer
+    # Config/delivery files: neither "docs" (L7) nor the code of the service whose folder they are in (L3-L6).
+    if "L2" in by_id and "L2" not in skip_layers:
+        if _CONFIG_DELIVERY_FILE_RE.search(filename) or is_kubernetes_yaml(filename, patch):
+            return by_id["L2"]
+    layer = first_match(("L3", "L4", "L5", "L6"))
+    if layer:
+        return layer
 
     if role in ("frontend", "fe", "mobile") or re.search(r"\.(tsx|jsx|vue|svelte|css|scss|less)$", filename):
         return by_id.get("L6", by_id["L3"])

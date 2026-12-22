@@ -20,7 +20,7 @@ from core import rk_common as rk
 
 
 def _pr_match_key(pr: Dict[str, Any]) -> Tuple[str, str, int, str]:
-    owner = str(pr.get("owner") or "").strip().lower()
+    owner = rk.pr_owner(pr).strip().lower()
     repo = str(pr.get("repo") or "").strip().lower()
     try:
         num = int(pr.get("number") or 0)
@@ -72,7 +72,7 @@ def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]
 
 # What later commands read back from a run folder. Finding ids repeat in every round, so a verdict or a
 # decision about round 1's F-01 must never meet round 2's F-01.
-ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json")
+ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json", "posted-drafts.json")
 
 
 def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:
@@ -276,6 +276,7 @@ def build_delta_context(
             "rule_id": str(f.get("rule_id") or ""),
             "severity": str(f.get("severity") or "MEDIUM"),
             "category": str(f.get("category") or "QUALITY"),
+            "pr_id": str(f.get("pr_id") or ""),
             "repo": str(f.get("repo") or ""),
             "file": str(f.get("file") or ""),
             "line": rk.coerce_line(f.get("line")),
@@ -349,14 +350,27 @@ def _under_review(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]) ->
     return any(r == repo and (not pr_id or pr_id.endswith("#local") or i.endswith("#local")) for r, i in ids)
 
 
+def _changed_since(prior: Dict[str, Any], delta_context: Dict[str, Any]) -> bool:
+    """True when the file of an earlier finding has changed since then in the pull request of that finding."""
+    path = f"{prior.get('repo') or ''}:{prior.get('file') or ''}"
+    for d in delta_context.get("pr_deltas") or []:
+        if d.get("pr_id") == prior.get("pr_id") and "delta_files" in d:
+            return path in [f"{d.get('repo') or ''}:{name}" for name in d["delta_files"]]
+    return path in (delta_context.get("delta_files") or [])
+
+
 def _doubt_about_fix(
     prior: Dict[str, Any],
-    changed_files: Set[str],
+    pr_id: str,
+    delta_context: Dict[str, Any],
     slice_data: Optional[Dict[str, Any]],
     lens_outputs: Sequence[Dict[str, Any]],
     security_data: Optional[Dict[str, Any]],
 ) -> str:
-    """Why a finding that was not reported again may still be there; empty when its absence means it is fixed."""
+    """Why a finding that was not reported again may still be there; empty when its absence means it is fixed.
+
+    `pr_id` is the pull request of the finding if it is part of this round, else empty.
+    """
     if str(prior.get("origin") or ("tool" if _is_stable_rule(prior) else "llm")) == "tool":
         scanner = str(prior.get("scanner") or "")
         if prior.get("source") != "security" or not scanner:
@@ -365,16 +379,14 @@ def _doubt_about_fix(
             return "not every dependency was checked in this round" if security_data is None or security_data.get("unchecked") else ""
         ran = [st for st in (security_data or {}).get("scanner_status") or [] if st.get("status") == "ran"]
         return "" if any(scanner in (st.get("scanner"), *(st.get("tools") or [])) for st in ran) else f"`{scanner}` did not run in this round"
-    path = f"{prior.get('repo') or ''}:{prior.get('file') or ''}"
-    if slice_data is not None and path not in {
-        f"{f.get('repo') or ''}:{f.get('filename') or ''}" for key in ("logic_files", "generated_files") for f in slice_data.get(key) or []
-    }:
+    files = [f for key in ("logic_files", "generated_files") for f in (slice_data or {}).get(key) or [] if pr_id in ("", f.get("pr_id"))]
+    if slice_data is not None and (prior.get("repo") or "", prior.get("file")) not in [(f.get("repo") or "", f.get("filename")) for f in files]:
         return ""  # the pull request no longer touches this file
     if any(str(prior.get("id")) in [str(i) for i in lo.get("resolved_prior_findings") or []] for lo in lens_outputs):
         return ""
     if not lens_outputs:
         return "no AI lens ran in this round"
-    return "" if path in changed_files else "its file is not known to have changed since"
+    return "" if _changed_since(prior, delta_context) else "its file is not known to have changed since"
 
 
 def reconcile_findings_delta(
@@ -397,6 +409,12 @@ def reconcile_findings_delta(
     ]
     prev_review_id = str(previous_board.get("review_id") or "")
     matched_prev_idxs: Set[int] = set()
+    delta_context = delta_context or {}
+    pr_deltas = [d for d in delta_context.get("pr_deltas") or [] if isinstance(d, dict)]
+    round_prs = {str(d.get("pr_id") or "") for d in pr_deltas}
+
+    def pr_in_round(prior: Dict[str, Any]) -> str:
+        return str(prior["pr_id"]) if prior.get("pr_id") in round_prs else ""
 
     annotated: List[Dict[str, Any]] = []
     new_count = 0
@@ -405,7 +423,10 @@ def reconcile_findings_delta(
     for f in current_findings:
         item = dict(f)
         found_idx = min(
-            (i for i, pf in enumerate(prev_findings) if i not in matched_prev_idxs and _findings_match(item, pf)),
+            (
+                i for i, pf in enumerate(prev_findings)
+                if i not in matched_prev_idxs and _findings_match(item, pf) and pr_in_round(pf) in ("", item.get("pr_id") or pr_in_round(pf))
+            ),
             key=lambda i: (
                 rk.compute_finding_fingerprint(prev_findings[i]) != rk.compute_finding_fingerprint(item),
                 abs(rk.coerce_line(prev_findings[i].get("line")) - rk.coerce_line(item.get("line"))),
@@ -423,20 +444,12 @@ def reconcile_findings_delta(
             new_count += 1
         annotated.append(item)
 
-    delta_file_set: Set[str] = set()
-    if isinstance(delta_context, dict):
-        for fn in delta_context.get("delta_file_paths") or []:
-            delta_file_set.add(str(fn))
-        for q in delta_context.get("delta_files") or []:
-            delta_file_set.add(str(q))
-
-    pr_deltas = (delta_context or {}).get("pr_deltas") or []
     used_ids = {str(f.get("id")) for f in annotated}
     resolved: List[Dict[str, Any]] = []
     for idx, pf in enumerate(prev_findings):
         if idx in matched_prev_idxs or is_closed(pf) or not _under_review(pf, pr_deltas):
             continue
-        doubt = _doubt_about_fix(pf, delta_file_set, slice_data, lens_outputs, security_data)
+        doubt = _doubt_about_fix(pf, pr_in_round(pf), delta_context, slice_data, lens_outputs, security_data)
         if doubt:
             item = dict(pf)
             item["id"] = str(pf.get("id") or "F")
@@ -451,32 +464,30 @@ def reconcile_findings_delta(
             annotated.append(item)
             still_open_count += 1
             continue
-        p_repo = str(pf.get("repo") or "")
-        p_file = str(pf.get("file") or "")
-        touched = (p_file in delta_file_set) or (f"{p_repo}:{p_file}" in delta_file_set)
         resolved.append(
             {
                 "id": str(pf.get("id") or ""),
                 "rule_id": str(pf.get("rule_id") or ""),
                 "severity": str(pf.get("severity") or "MEDIUM"),
                 "category": str(pf.get("category") or rk.infer_finding_category(pf)),
-                "repo": p_repo,
-                "file": p_file,
+                "pr_id": str(pf.get("pr_id") or ""),
+                "repo": str(pf.get("repo") or ""),
+                "file": str(pf.get("file") or ""),
                 "line": rk.coerce_line(pf.get("line")),
                 "title": str(pf.get("title") or ""),
-                "resolution_hint": "file_modified_in_delta" if touched else "not_reproduced",
+                "resolution_hint": "file_modified_in_delta" if _changed_since(pf, delta_context) else "not_reproduced",
                 "first_seen_review_id": str(pf.get("first_seen_review_id") or prev_review_id),
             }
         )
 
-    first_delta = pr_deltas[0] if pr_deltas and isinstance(pr_deltas[0], dict) else {}
+    first_delta = pr_deltas[0] if pr_deltas else {}
     summary: Dict[str, Any] = {
         "previous_review_id": prev_review_id,
         "previous_generated_at": str(previous_board.get("generated_at") or ""),
         "prev_sha": str(first_delta.get("prev_sha") or ""),
         "curr_sha": str(first_delta.get("curr_sha") or ""),
-        "new_commits": int((delta_context or {}).get("new_commit_count") or 0),
-        "delta_files_count": len((delta_context or {}).get("delta_file_paths") or []),
+        "new_commits": int(delta_context.get("new_commit_count") or 0),
+        "delta_files_count": len(delta_context.get("delta_file_paths") or []),
         "prior_total": still_open_count + len(resolved),
         "resolved_count": len(resolved),
         "still_open_count": still_open_count,

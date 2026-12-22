@@ -34,7 +34,7 @@
   "expected_findings": [
     "HIGH QUAL-GO-ERR-EQ orders-api:internal/repo/orders.go:12",
     "HIGH REV-LIKE-ESCAPE orders-api:internal/repo/orders.go:10",
-    "HIGH REV-PAGINATION orders-api:internal/repo/orders.go:9",
+    "HIGH REV-PAGINATION orders-api:internal/repo/orders.go:10",
     "MEDIUM REV-ERR-WRAP orders-api:internal/repo/orders.go:13"
   ],
   "forbidden_rules": [
