@@ -18,6 +18,7 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ### Fixed
 
+- **TypeScript and JavaScript of a backend is reviewed as code.** In a repository with `role: backend`, files such as `src/modules/refund/refund.service.ts` were counted as "Tests & Docs": last in the reading order, with a shortened diff, and without rules such as `REV-SQL-INJECTION`. The default profile now also knows the file names of NestJS (`*.service.ts`, `*.repository.ts`, `*.entity.ts`, `*.controller.ts`, `*.resolver.ts`, `*.gateway.ts`, `*.dto.ts`, `*.guard.ts`).
 - Reloading the Cockpit lost every decision. The browser now keeps them for this run of the review, also when two tabs show it. Inside Lavish a page cannot save anything, and the panel says so.
 - Dismissing a finding sent its draft comment as the reason, and `rk action` wrote that to `feedback/dismissed.jsonl`. The Cockpit now sends a reason only when you typed one.
 - Without Lavish the main button only showed a hint. It now downloads the decisions as a file with the time in its name, and shows the `rk action` command for that file.
