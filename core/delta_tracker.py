@@ -50,12 +50,12 @@ def _shas_by_pr(current_prs: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str, i
 
 
 def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]) -> bool:
-    """True when `rev_path` is a board of one of these PRs at another commit (or at an unknown one)."""
+    """True when `rev_path` is a board (or slice) of one of these PRs at another commit, or at an unknown one."""
     try:
         data = json.loads(rev_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return False
-    if not isinstance(data, dict) or not rk._schema_matches(data.get("schema"), "board"):
+    if not isinstance(data, dict) or not any(rk._schema_matches(data.get("schema"), kind) for kind in ("board", "slice")):
         return False
     for pp in data.get("prs") or []:
         if not isinstance(pp, dict):
@@ -76,9 +76,12 @@ ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brie
 
 
 def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:
-    """Move an older round of these PRs from a reused run folder into `previous-round/`; return its board, if any."""
+    """Move an older round of these PRs from a reused run folder into `previous-round/`; return its board, if any.
+
+    `slice.json` tells which commit the folder is about, also when that round was never verified.
+    """
     shas, kept = _shas_by_pr(current_prs), run_dir / "previous-round"
-    if _is_earlier_round(run_dir / "review.json", shas):
+    if any(_is_earlier_round(run_dir / name, shas) for name in ("slice.json", "review.json")):
         kept.mkdir(exist_ok=True)
         for pattern in ROUND_FILES:
             for path in run_dir.glob(pattern):
@@ -474,7 +477,7 @@ def reconcile_findings_delta(
         "curr_sha": str(first_delta.get("curr_sha") or ""),
         "new_commits": int((delta_context or {}).get("new_commit_count") or 0),
         "delta_files_count": len((delta_context or {}).get("delta_file_paths") or []),
-        "prior_total": len(prev_findings),
+        "prior_total": still_open_count + len(resolved),
         "resolved_count": len(resolved),
         "still_open_count": still_open_count,
         "new_count": new_count,

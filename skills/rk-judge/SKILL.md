@@ -48,7 +48,8 @@ Read `$RUN/llm-pack.json` plus candidate findings from `probe.json`, `quality.js
 
 ### Field contract
 
-- `finding_id` is the candidate's `id`. Different lenses can emit the same id (for example two `F-01`), so add `"lens"` (the lens name, or `probe` / `quality` / `security` for deterministic candidates), or write `finding_id` as `<lens>:<id>`. A bare id that matches more than one candidate is ignored.
+- `finding_id` is the candidate's `id`. Different lenses can emit the same id (for example two `F-01`), so add `"lens"`: `rk-<lens>` for a model lens, or the file name `probe.json` / `quality.json` / `security.json` for a deterministic candidate. `finding_id: "<lens>:<id>"` also works.
+- A verdict that matches no candidate, or more than one, is not applied: `rk verify` prints a `warning:` with the names it could mean.
 - `new_severity` is the canonical field for `DOWNGRADE` (`adjusted_severity` is accepted as a legacy alias). The judge can only lower a severity, never raise it.
 - Optional `new_evidence_tier` (legacy alias `adjusted_evidence_tier`) can only lower the tier.
 - Deterministic scanner findings (`origin: tool`) and protected findings (BLOCKER, SECURITY, BIZ, protected rule prefixes) are locked: `DROP` and severity changes are not applied.

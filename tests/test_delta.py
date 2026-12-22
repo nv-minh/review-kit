@@ -3,23 +3,24 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
-import os
-import subprocess
 import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
+from pipeline_support import PipelineTestCase  # noqa: E402
+
 from core import delta_tracker as dtm  # noqa: E402
 from core import diff_slicer as ds  # noqa: E402
 from core import findings_verifier as fv  # noqa: E402
-from core import pipeline_runner, probe_runner  # noqa: E402
+from core import probe_runner  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
 TINY_DIFF = (
@@ -169,6 +170,7 @@ class RoundTwoTests(unittest.TestCase):
     def test_findings_that_were_dismissed_or_belong_to_another_pr_do_not_come_back(self):
         self.assertEqual(self.fate(llm_finding(), dismissed=llm_finding()), "neither")
         self.assertEqual(self.fate(llm_finding(pr_id="api#99")), "neither")
+        self.assertEqual(self.board(llm_finding(pr_id="api#99"))["delta_summary"]["prior_total"], 0)
 
     def test_a_scanner_finding_stays_open_until_that_scanner_runs_again(self):
         prior = llm_finding(origin="tool", source="security", scanner="semgrep", rule_id="SAST-SEMGREP-X", category="SECURITY")
@@ -186,45 +188,49 @@ class RoundTwoTests(unittest.TestCase):
         self.assertEqual(len(ids), len(set(ids)))
 
 
-class ReusedRunFolderTests(unittest.TestCase):
-    def test_a_second_round_in_the_same_folder_compares_with_the_first(self):
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(os.environ, {"REVIEW_KIT_STATE_DIR": f"{td}/state"}):
-            repo, run = Path(td) / "api", Path(td) / "run"
-            repo.mkdir()
+class ReusedRunFolderTests(PipelineTestCase):
+    def setUp(self):
+        super().setUp()
+        self.repo = self.make_repo("api", {"README.md": "x\n"})
+        self.git(self.repo, "checkout", "-q", "-b", "feat")
+        self.push("a.py")
+        receipt, code = self.review()
+        self.assertEqual((receipt["delta_active"], code), (False, 0))
+        board = self.artifact("review.json")
+        board["findings"].append(llm_finding(file="a.py", pr_id="api#local"))
+        self.write("run/review.json", json.dumps(board))
+        self.write("run/judge-verdicts.json", "{}")
+        self.push("b.py")
 
-            def git(*args):
-                subprocess.run(["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args], check=True, capture_output=True)
+    def push(self, name):
+        self.commit(self.repo, {name: "def f(x):\n    return x\n"})
 
-            def commit(name, text):
-                (repo / name).write_text(text, encoding="utf-8")
-                git("add", "-A")
-                git("commit", "-qm", name)
+    def review(self, **kw):
+        kw = {"ci_mode": True, "fail_on": "high", **kw}
+        return self.prepare(git_range="main..HEAD", repo_path=self.repo, auto_since=True, no_investigate=True, sca="off", **kw)
 
-            def prepare():
-                return pipeline_runner.run_prepare_pipeline(
-                    out_dir=run, git_range="main..HEAD", repo_path=repo, auto_since=True, ci_mode=True, fail_on="high",
-                    no_investigate=True, sca="off", audit_log=False,
-                )
+    def test_a_second_round_compares_with_the_first(self):
+        for attempt in ("second round", "second round, run again"):
+            with self.subTest(attempt):
+                receipt, code = self.review()
+                self.assertEqual((receipt["delta_active"], code), (True, 1))
+                self.assertIn(("Missing nil check", "STILL_OPEN"), [(f["title"], f["delta_status"]) for f in self.artifact("review.json")["findings"]])
+        self.assertFalse((self.tmp / "run/judge-verdicts.json").exists(), "round 1's verdicts must not meet round 2's findings")
 
-            git("init", "-q", "-b", "main")
-            commit("README.md", "x\n")
-            git("checkout", "-qb", "feat")
-            commit("a.py", "def f(x):\n    return x\n")
-            receipt, code = prepare()
-            self.assertEqual((receipt["delta_active"], code), (False, 0))
-            first = json.loads((run / "review.json").read_text(encoding="utf-8"))
-            first["findings"].append(llm_finding(file="a.py", pr_id="api#local"))
-            (run / "review.json").write_text(json.dumps(first), encoding="utf-8")
-            (run / "judge-verdicts.json").write_text("{}", encoding="utf-8")
+    def test_output_of_a_round_that_was_never_verified_is_set_aside_too(self):
+        unverified = {"ci_mode": False, "fail_on": "none"}
+        self.review(**unverified)
+        self.write("run/lens-audit.json", "{}")
+        self.push("c.py")
+        receipt, _ = self.review(**unverified)
+        self.assertFalse((self.tmp / "run/lens-audit.json").exists())
+        self.assertTrue(receipt["delta_active"], "the last verified round is still there to compare with")
 
-            commit("b.py", "Y = 2\n")
-            for attempt in ("second round", "second round, run again"):
-                with self.subTest(attempt):
-                    receipt, code = prepare()
-                    self.assertEqual((receipt["delta_active"], code), (True, 1))
-                    board = json.loads((run / "review.json").read_text(encoding="utf-8"))
-                    self.assertIn(("Missing nil check", "STILL_OPEN"), [(f["title"], f["delta_status"]) for f in board["findings"]])
-            self.assertFalse((run / "judge-verdicts.json").exists(), "round 1's verdicts must not meet round 2's findings")
+    def test_rk_slice_finds_the_earlier_round_as_well(self):
+        out = self.tmp / "run/slice.json"
+        with contextlib.redirect_stdout(io.StringIO()):
+            ds.main(["--git-range", "main..HEAD", "--repo-path", str(self.repo), "--auto-since", "--out", str(out)])
+        self.assertEqual(self.artifact("slice.json")["delta_context"]["prior_findings_count"], 1)
 
 
 class PrMatchKeyTests(unittest.TestCase):

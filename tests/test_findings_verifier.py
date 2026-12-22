@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -217,6 +219,55 @@ class JudgeVerdictTests(unittest.TestCase):
         self.assertEqual(len(board["findings"]), 2)
 
 
+class JudgeLensNameTests(unittest.TestCase):
+    """The judge names a lens after its skill (`rk-audit`), the lens calls itself `audit`."""
+
+    def setUp(self):
+        self.s, self.p = make_slice()
+
+    def drop(self, verdict, lens_output, **kw):
+        board = verify(self.s, self.p, lens_outputs=[lens_output], judge_data=judge({"decision": "DROP", **verdict}), **kw)
+        return sorted(f["title"] for f in board["findings"]), " ".join(board.get("warnings") or [])
+
+    def test_skill_name_and_lens_name_mean_the_same_lens(self):
+        for written, emitted in (
+            ("rk-audit", "audit"), ("audit", "rk-audit"), ("Audit", "audit"), ("rk-sec", "security"),
+            ("rk-audit", "audit+quality"), ("rk-audit+quality", "audit"), ("lens-audit.json", "audit"),
+        ):
+            with self.subTest(written=written, emitted=emitted):
+                self.assertEqual(self.drop({"finding_id": "A-01", "lens": written}, lens(finding(), name=emitted)), ([], ""))
+                self.assertEqual(self.drop({"finding_id": f"{written}:A-01"}, lens(finding(), name=emitted)), ([], ""))
+
+    def test_a_verdict_that_matches_no_finding_is_reported(self):
+        for verdict in ({"finding_id": "A-99"}, {"finding_id": "A-01", "lens": "rk-biz"}):
+            with self.subTest(verdict):
+                titles, warnings = self.drop(verdict, lens(finding(), name="audit"))
+                self.assertEqual(titles, ["Integer overflow in total"])
+                self.assertIn(verdict["finding_id"], warnings)
+
+    def test_a_scanner_and_a_lens_with_the_same_name_are_not_confused(self):
+        tool = {"findings": [finding(id="Q-01", title="From the scanner", rule_id="QUAL-X", category="QUALITY")]}
+        output = lens(finding(id="Q-01", title="From the lens", rule_id="LLM-X", category="QUALITY"), name="quality")
+        titles, warnings = self.drop({"finding_id": "Q-01", "lens": "quality"}, output, quality_data=tool)
+        self.assertEqual(titles, ["From the lens", "From the scanner"])
+        self.assertIn("`quality.json:Q-01`, `rk-quality:Q-01`", warnings)
+        titles, warnings = self.drop({"finding_id": "rk-quality:Q-01"}, output, quality_data=tool)
+        self.assertEqual((titles, warnings), (["From the scanner"], ""))
+        titles, warnings = self.drop({"finding_id": "quality.json:Q-01"}, output, quality_data=tool)
+        self.assertEqual((titles, warnings), (["From the lens", "From the scanner"], ""), "scanner findings are locked")
+
+    def test_rk_verify_prints_the_warning(self):
+        with tempfile.TemporaryDirectory() as td:
+            files = {"slice": self.s, "probe": self.p, "lens": lens(finding(), name="audit"), "judge": judge({"finding_id": "A-99", "decision": "DROP"})}
+            args = ["--no-audit-log", "--out", f"{td}/review.json"]
+            for name, payload in files.items():
+                Path(td, f"{name}.json").write_text(json.dumps(payload), encoding="utf-8")
+                args += [f"--{name}", f"{td}/{name}.json"]
+            with contextlib.redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(fv.main(args), 0)
+        self.assertRegex(err.getvalue(), r"warning: .*A-99")
+
+
 class ProvenanceTests(unittest.TestCase):
     def setUp(self):
         self.s, self.p = make_slice()
@@ -287,6 +338,22 @@ class LineGroundingTests(unittest.TestCase):
         f = finding(snippet=real, confidence=90)
         board = verify(self.s, self.p, lens_outputs=[lens(f)])
         self.assertEqual(by_id(board, "A-01")["snippet"], real)
+
+
+class RepoLabelTests(unittest.TestCase):
+    def setUp(self):
+        self.s, self.p = make_slice()
+
+    def test_other_spellings_of_the_repo_do_not_skip_the_line_check(self):
+        for label in ("acme/svc", "SVC", "svc#7", "https://github.com/acme/svc"):
+            with self.subTest(label):
+                out = by_id(verify(self.s, self.p, lens_outputs=[lens(finding(repo=label, line=900))]), "A-01")
+                self.assertEqual((out["repo"], out["severity"]), ("svc", "LOW"))
+
+    def test_a_repo_that_is_not_under_review_is_never_proven(self):
+        out = by_id(verify(self.s, self.p, lens_outputs=[lens(finding(repo="web", confidence=95, evidence_tier="T5"))]), "A-01")
+        self.assertEqual((out["repo"], out["verification_status"]), ("web", "NEEDS_HUMAN_CHECK"))
+        self.assertLess(out["confidence"], 65)
 
 
 class PathNormalisationTests(unittest.TestCase):

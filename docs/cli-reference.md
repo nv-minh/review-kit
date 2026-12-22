@@ -36,7 +36,17 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `2` | Tool or usage error: bad input, missing file, invalid JSON, or an unexpected internal error (set `REVIEW_KIT_DEBUG=1` for the traceback) |
 | `130` | Interrupted (Ctrl-C) |
 
-Pipeline warnings (degraded investigation, scanner failures, profile warnings) are printed to stderr as `warning: ...` by default.
+Pipeline warnings (degraded investigation, scanner failures, judge verdicts that match no finding, profile warnings) are printed to stderr as `warning: ...` by default.
+
+`rk prepare --fail-on <severity>` and `--ci-format <format>` imply `--ci`.
+
+## Review Rounds
+
+`--auto-since` compares with the newest earlier review of the same PR or branch at another commit, `--since-run <review.json>` with the one you name.
+
+- You can keep one `--out-dir` per PR. When it holds a review of another commit, `rk prepare` and `rk slice` first move that round's `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json` and `decisions.json` into `previous-round/`, because finding ids repeat in every round.
+- An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
+- A finding you dismissed is not carried over.
 
 ## Environment Variables
 

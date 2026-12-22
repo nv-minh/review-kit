@@ -71,7 +71,11 @@ def run_prepare_pipeline(
     audit_log: bool = True,
     audit_dir: Optional[Path] = None,
 ) -> Tuple[Dict[str, Any], int]:
-    """Execute full Stage 0 pipeline in one process and return `(receipt_dict, exit_code)`."""
+    """Execute full Stage 0 pipeline in one process and return `(receipt_dict, exit_code)`.
+
+    `fail_on` needs the verified board, so any value but `none` switches `ci_mode` on.
+    """
+    ci_mode = ci_mode or fail_on != "none"
     t_total_start = time.monotonic()
     timings_ms: Dict[str, int] = {}
 
@@ -401,6 +405,7 @@ def run_prepare_pipeline(
     if security_data and security_data.get("warnings"):
         warnings_list.extend(str(w) for w in security_data["warnings"])
     warnings_list.extend(str(w) for w in (rules.get("_meta") or {}).get("warnings") or [])
+    warnings_list.extend((ci_board or {}).get("warnings") or [])
     if warnings_list:
         receipt["warnings"] = warnings_list
     if ci_result is not None:
@@ -449,12 +454,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--sca", default="", choices=["", "auto", "osv-api", "off", "none"], help="Diff-scoped dependency SCA mode")
     ap.add_argument("--no-security", action="store_true", help="Skip Stage 0 Layer 2 security/SCA scan")
     ap.add_argument("--ci", action="store_true", help="Zero-token CI mode: also verify board and export Markdown/SARIF")
-    ap.add_argument("--ci-format", choices=["markdown", "sarif"], default="markdown", help="Export format in --ci mode")
+    ap.add_argument("--ci-format", choices=["markdown", "sarif"], help="Export format (default: markdown); implies --ci")
     ap.add_argument(
         "--fail-on",
         choices=["none", "blocker", "critical", "high", "medium", "low"],
         default="none",
-        help="Exit 1 in --ci mode if findings meet or exceed this severity",
+        help="Exit 1 if findings meet or exceed this severity; implies --ci",
     )
     ap.add_argument("--profile", help="Profile name or path to profile.json")
     ap.add_argument("--rules", help="Legacy alias for --profile")
@@ -490,8 +495,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         scanners=args.scanners,
         sca=args.sca,
         no_security=args.no_security,
-        ci_mode=args.ci,
-        ci_format=args.ci_format,
+        ci_mode=args.ci or bool(args.ci_format),
+        ci_format=args.ci_format or "markdown",
         fail_on=args.fail_on,
         audit_log=not args.no_audit_log,
     )

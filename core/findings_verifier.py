@@ -232,6 +232,58 @@ def _llm_rule_id(finding: Dict[str, Any]) -> str:
     return f"LLM-{slug}" if slug else str(finding.get("id") or "RULE")
 
 
+def _known_repo_label(label: str, known: Iterable[str]) -> str:
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
+    names = list(known)
+    if label in names:
+        return label
+    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((name for name in names if name.lower() == short), label)
+
+
+def _lens_names(name: str) -> Set[str]:
+    """`rk-audit`, `Audit`, `lens-audit.json` and `audit+quality` all name the lens `audit`."""
+    parts = re.split(r"[^a-z]+", re.sub(r"\brk-|\blens-|\.json$", " ", name.lower()))
+    return {"security" if part == "sec" else part for part in parts if part}
+
+
+def _match_judge_verdicts(
+    candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]
+) -> Tuple[Dict[int, Dict[str, Any]], List[str]]:
+    """Pair verdicts with candidates by position. Returns `(verdict_by_index, warnings)`.
+
+    A verdict applies only when it names exactly one finding: two lenses can both emit `F-01`.
+    """
+    by_index: Dict[int, Dict[str, Any]] = {}
+    warnings: List[str] = []
+    for verdict in (judge_data or {}).get("verdicts") or []:
+        if not isinstance(verdict, dict):
+            continue
+        fid = str(verdict.get("finding_id") or "").strip()
+        scope = str(verdict.get("lens") or verdict.get("source") or "").strip()
+        if not scope and ":" in fid:
+            scope, fid = (part.strip() for part in fid.split(":", 1))
+        hits = [i for i, cand in enumerate(candidates) if str(cand.get("id") or "").strip().lower() == fid.lower()]
+        if scope:
+            # `rk-quality` and `lens-quality.json` are the lens, `quality.json` is the scanner, `quality` is either
+            origins = {"llm"} if scope.lower().startswith(("rk-", "lens-")) else {"tool"} if scope.endswith(".json") else {"llm", "tool"}
+            hits = [
+                i for i in hits
+                if candidates[i]["origin"] in origins and _lens_names(scope) & _lens_names(str(candidates[i]["source"]))
+            ]
+        if len(hits) == 1:
+            by_index[hits[0]] = verdict
+            continue
+        label = f"{scope}:{fid}" if scope else fid
+        if not hits:
+            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: no finding has that id and lens.")
+        else:
+            sources = [(str(candidates[i]["source"]).lower(), candidates[i]["origin"]) for i in hits]
+            options = ", ".join(f"`{src}.json:{fid}`" if origin == "tool" else f"`rk-{src.replace('rk-', '')}:{fid}`" for src, origin in sources)
+            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: it could mean {options}.")
+    return by_index, warnings
+
+
 def _tour_patch_key(patch: Any) -> str:
     """Reading-tour patches are keyed by `stop_id` (canonical); legacy payloads used `id`."""
     if not isinstance(patch, dict):
@@ -1128,6 +1180,8 @@ def verify_and_assemble(
         # Model lenses and imported SARIF can quote the credential they report.
         cand.update({k: secret_patterns.redact(v) for k, v in cand.items() if isinstance(v, str)})
         cand["repo"] = str(cand.get("repo") or "")
+        if cand["origin"] == "llm":
+            cand["repo"] = _known_repo_label(cand["repo"], known_files_by_repo)
         cand["file"] = normalize_finding_path(cand.get("file"), known=known_files_by_repo.get(cand["repo"], set()))
         cand["line"] = rk.coerce_line(cand.get("line"))
         cand["req_ids"] = _as_str_list(cand.get("req_ids"))
@@ -1143,37 +1197,7 @@ def verify_and_assemble(
             except (TypeError, ValueError):
                 del cand["confidence"]
 
-    # Index judge verdicts. Bare ids only apply when exactly one candidate carries that id; verdicts may
-    # also be namespaced (`<lens>:<id>` or an explicit `lens`/`source` field) so that two lenses that both
-    # emit `F-01` can never cross-delete each other.
-    id_counts: Dict[str, int] = defaultdict(int)
-    for cand in raw_candidates:
-        id_counts[str(cand.get("id", "")).strip()] += 1
-    judge_bare: Dict[str, Dict[str, Any]] = {}
-    judge_scoped: Dict[str, Dict[str, Any]] = {}
-    if judge_data:
-        for v in judge_data.get("verdicts", []):
-            if not isinstance(v, dict):
-                continue
-            fid = str(v.get("finding_id", "")).strip()
-            if not fid:
-                continue
-            scope = str(v.get("lens") or v.get("source") or "").strip().lower()
-            if scope:
-                judge_scoped[f"{scope}:{fid}".lower()] = v
-            elif ":" in fid:
-                judge_scoped[fid.lower()] = v
-            else:
-                judge_bare[fid] = v
-
-    def find_verdict(cand: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        fid = str(cand.get("id", "")).strip()
-        scoped = judge_scoped.get(f"{cand.get('source') or ''}:{fid}".lower())
-        if scoped is not None:
-            return scoped
-        if fid in judge_bare and id_counts.get(fid, 0) == 1:
-            return judge_bare[fid]
-        return None
+    verdict_by_index, warnings = _match_judge_verdicts(raw_candidates, judge_data)
 
     suppressed: List[Dict[str, Any]] = []
     surviving: List[Dict[str, Any]] = []
@@ -1194,7 +1218,7 @@ def verify_and_assemble(
             }
         )
 
-    for f in raw_candidates:
+    for cand_index, f in enumerate(raw_candidates):
         f["category"] = rk.infer_finding_category(f)
         if not str(f.get("rule_id") or "").strip():
             f["rule_id"] = _llm_rule_id(f)
@@ -1245,10 +1269,15 @@ def verify_and_assemble(
 
         # Gate 1: Diff & Line Grounding
         if not is_external and key not in added_lines_map and key not in suspect_gen and key not in all_gen:
-            # Check if file exists anywhere in slice (e.g. deleted or renamed)
             if not any(x.get("filename") == f.get("file") for x in slice_data.get("logic_files", [])):
                 suppress(f, "hallucinated_path", f"Path `{f.get('repo')}/{f.get('file')}` not present in PR diff.")
                 continue
+            # The path is under review, but in another repo than the finding says: its line cannot be checked.
+            f["verification_status"] = "NEEDS_HUMAN_CHECK"
+            f["confidence"] = min(int(f.get("confidence", 75)), 64)
+            f["challenge_note"] = (
+                f"{f.get('challenge_note', '')} Repo `{f.get('repo')}` is not part of this review, so the line was not checked."
+            ).strip()
         elif key in added_lines_map:
             changed_lines = added_lines_map[key]
             target_ln = int(f.get("line", 1) or 1)
@@ -1336,7 +1365,7 @@ def verify_and_assemble(
         # Gate 4a: Adversarial Judge Verdict.
         # Tool-origin (deterministic scanner) and protected findings are LOCKED: the judge may annotate them
         # and flag them for a human, but can never drop them, change their severity/tier, or raise confidence.
-        jv = find_verdict(f)
+        jv = verdict_by_index.get(cand_index)
         if jv:
             decision = str(jv.get("decision", "KEEP")).upper()
             locked = f["origin"] == "tool" or _is_protected_finding(f, rules)
@@ -1899,6 +1928,8 @@ def verify_and_assemble(
         "business_truth_table": business_truth_table,
         "field_mapping_checks": field_mapping_checks,
     }
+    if warnings:
+        board["warnings"] = warnings
     if delta_summary is not None:
         board["delta_summary"] = delta_summary
         board["resolved_findings"] = resolved_findings
@@ -2019,6 +2050,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metrics_path=metrics_path,
         previous_review_path=prev_rev_path,
     )
+    for warning in board.get("warnings") or []:
+        sys.stderr.write(f"warning: {warning}\n")
     if args.brief_md:
         bm_path = Path(args.brief_md)
         bm_path.parent.mkdir(parents=True, exist_ok=True)

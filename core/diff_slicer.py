@@ -1186,11 +1186,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     prev_rev_path: Optional[Path] = Path(args.since_run).expanduser() if args.since_run else None
     if prev_rev_path is None and args.auto_since:
-        excl = Path(args.out).resolve().parent if args.out else None
-        prev_rev_path = dt_mod.find_previous_review(
+        run_dir = Path(args.out).resolve().parent if args.out else None
+        earlier_round = dt_mod.set_aside_earlier_round(run_dir, result.get("prs") or []) if run_dir else None
+        prev_rev_path = earlier_round or dt_mod.find_previous_review(
             result.get("prs") or [],
             pl.get_state_dir(),
-            exclude_run_dir=excl,
+            exclude_run_dir=run_dir,
         )
     if prev_rev_path is not None:
         result["delta_context"] = dt_mod.build_delta_context(
