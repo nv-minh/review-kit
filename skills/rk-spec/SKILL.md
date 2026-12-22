@@ -31,8 +31,9 @@ Inspect `investigation.json -> figma_targets[]` (`status == "pending_mcp"`) and 
      - 3rd+ secondary nodes: lightweight `get_metadata` XML + `get_comments` + `get_screenshot`.
    - Save extracted data per node into `$RUN/specs/figma-items-<safe_id>.json` (`{"status":"ok","screen":...,"source":"figma://<fileKey>/<nodeId>","figma_url":...,"screenshot":"<local-png>","items":[...],"states":[...],"comments":[...]}`).
 2. **Atlassian MCP (only if `twg` unavailable & `mcp_handoff_queries[]` has `atlassian` items):**
-   - Execute up to 4 top queries and save JSON into `$RUN/specs/`.
-3. **Re-run `rk investigate` once** (cache hit) if new Figma/Atlassian snapshots were saved, then compile:
+   - Execute the queries that have a `save_as` (one ticket or page each), then up to 4 searches. Save each JSON answer unchanged to its `save_as` path.
+   - A search has no `save_as`: read the pages you pick from its results and save each one as `$RUN/specs/twg-confluence-<pageId>.json`.
+3. **Re-run `rk investigate` once** if new Figma/Atlassian snapshots were saved (it reads them from `--cache-dir`), then compile:
 
 ```sh
 rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --discover-external \
@@ -42,5 +43,6 @@ rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --di
 
 ## Hard Rules
 
+- **Say which spec is missing.** `rk investigate` lists what it could not read in `unavailable_sources[]`; the board names it instead of claiming that no spec is linked.
 - **Never fabricate specs.** If an external doc/Figma/Google Sheet cannot be read, keep it in `unavailable_sources[]` with an honest reason.
 - Never pass raw Figma JSX or raw Confluence dumps to downstream lenses — always compile through `rk spec` → `rk pack`.

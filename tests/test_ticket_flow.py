@@ -1,0 +1,384 @@
+#!/usr/bin/env python3
+"""From the ticket a PR names to the spec the review uses: Jira, Confluence, GitHub Issues and local spec folders."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import os
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest import mock
+
+from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, only_binaries
+
+from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+
+SITE = "acme.atlassian.net"
+PAY_PATCH = "@@ -0,0 +1,2 @@\n+def pay(amount):\n+    return amount"
+
+
+def ticket_url(key: str) -> str:
+    return f"https://{SITE}/browse/{key}"
+
+
+def limit_spec(usd: int) -> str:
+    return f"## Acceptance Criteria\n\n- The system must reject any payment above {usd} USD.\n"
+
+
+class TicketTestCase(PipelineTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.gh, self.twg = FakeGitHub(), FakeTwg()
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}})
+        self.receipt: Dict[str, Any] = {}
+
+    def review(self, *, title: str = "Limit payments", body: str = "", twg: bool = False, path: str = "svc/pay.py", **kw: Any) -> None:
+        url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": PAY_PATCH}], title=title, body=body)
+        kw.setdefault("profile", "acme")
+        with self.gh.installed(), self.twg.installed() if twg else contextlib.nullcontext():
+            self.receipt, _ = self.prepare(prs=[url], **kw)
+
+    def contract(self) -> Dict[str, Any]:
+        path = self.tmp / "run/spec-contract.json"
+        return self.artifact(path.name) if path.is_file() else {"requirements": [], "unavailable_sources": []}
+
+    def requirements(self) -> str:
+        return " | ".join(r["statement"] for r in self.contract()["requirements"])
+
+    def unread(self) -> Dict[str, str]:
+        return {u["ref"]: u["reason"] for u in self.contract()["unavailable_sources"]}
+
+    def warnings(self) -> List[str]:
+        return self.receipt.get("warnings") or []
+
+    def pending(self) -> int:
+        return self.receipt["pending_mcp_handoffs"]["atlassian_mcp_calls"]
+
+    def handoffs(self) -> List[Dict[str, Any]]:
+        return self.artifact("investigation.json")["mcp_handoff_queries"]
+
+
+class JiraTicketTests(TicketTestCase):
+    def test_the_ticket_named_in_the_title_is_the_spec(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.review(title="PAY-7 Limit payments", twg=True)
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertIn("rk-biz", self.receipt["routing"]["active_lenses"])
+        self.assertEqual((self.pending(), self.unread(), self.warnings()), (0, {}, []))
+
+    def test_a_ticket_twg_cannot_return_is_reported(self) -> None:
+        self.review(title="PAY-7 Limit payments", twg=True)
+        self.assertIn(ticket_url("PAY-7"), self.unread())
+        self.assertTrue(any("PAY-7" in w for w in self.warnings()), self.warnings())
+
+    def test_a_word_that_looks_like_a_key_does_not_lose_the_ticket(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.review(title="PAY-7 Limit payments made by GPT-4", twg=True)
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertEqual(list(self.unread()), [ticket_url("GPT-4")])
+        self.assertEqual([i["key"] for i in self.contract()["jira_context"]["primary_issues"]], ["PAY-7"])
+
+    def test_partial_results_of_the_real_command_are_kept(self) -> None:
+        for code, expected in ((0, {"data": [1]}), (3, {"data": [1]}), (1, None)):
+            with self.subTest(exit_code=code):
+                script = self.write("bin/twg", f"#!/bin/sh\necho '{{\"data\": [1]}}'\necho 'GPT-4: not found' >&2\nexit {code}\n")
+                script.chmod(0o755)
+                with only_binaries({"twg": str(script)}):
+                    data, error = rk.twg_run_json(["jira", "workitem", "get", "PAY-7", "GPT-4"])
+                self.assertEqual(data, expected)
+                self.assertEqual("not found" in (error or ""), code != 0)
+
+    def test_the_reason_twg_gives_is_shown(self) -> None:
+        self.twg.error = "twg exited 1: not logged in"
+        self.review(title="PAY-7 Limit payments", twg=True)
+        self.assertIn("not logged in", self.unread().get(ticket_url("PAY-7"), ""))
+        self.assertTrue(any("not logged in" in w for w in self.warnings()), self.warnings())
+
+    def test_without_twg_the_ticket_is_a_pending_handoff(self) -> None:
+        self.review(title="PAY-7 Limit payments")
+        self.assertEqual(self.pending(), 1)
+        self.assertEqual(self.handoffs()[0]["save_as"], str(self.tmp / "run/specs/twg-jira-PAY-7.json"))
+        self.assertIn(ticket_url("PAY-7"), self.unread())
+
+    def test_tickets_over_the_limit_are_reported(self) -> None:
+        for n in range(1, 7):
+            self.twg.add_issue(f"PAY-{n}", "Limit", limit_spec(n))
+        self.review(title="PAY-1 PAY-2 PAY-3 PAY-4 PAY-5 PAY-6 Limits", twg=True)
+        self.assertEqual(list(self.unread()), [ticket_url("PAY-5"), ticket_url("PAY-6")])
+
+
+class McpHandoffTests(TicketTestCase):
+    """The flow in skills/rk-spec: save what the Atlassian MCP answers, run `rk investigate` again, then `rk spec`."""
+
+    def save_and_compile(self, answers: Dict[str, Dict[str, Any]]) -> None:
+        run = self.tmp / "run"
+        for name, answer in answers.items():
+            (run / "specs" / name).write_text(json.dumps(answer), encoding="utf-8")
+        common = ["--slice", str(run / "slice.json"), "--profile", "acme"]
+        with contextlib.redirect_stdout(io.StringIO()):
+            context_investigator.main([*common, "--cache-dir", str(run / "specs"), "--out", str(run / "investigation.json")])
+            spec_ingest.main([*common, "--investigation", str(run / "investigation.json"), "--out", str(run / "spec-contract.json")])
+
+    def test_a_saved_ticket_is_used(self) -> None:
+        self.review(title="PAY-7 Limit payments")
+        self.save_and_compile({"twg-jira-PAY-7.json": {"key": "PAY-7", "fields": {"summary": "Limit", "description": limit_spec(500)}}})
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertEqual((self.handoffs(), self.unread()), ([], {}))
+
+    def test_a_saved_linked_page_is_used(self) -> None:
+        self.review(body=f"Spec: https://{SITE}/wiki/spaces/PAY/pages/123/Limits")
+        self.assertEqual([h["save_as"] for h in self.handoffs()], [str(self.tmp / "run/specs/twg-confluence-123.json")])
+        self.save_and_compile({"twg-confluence-123.json": {"id": "123", "title": "Limits", "body": limit_spec(500)}})
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertEqual((self.handoffs(), self.unread()), ([], {}))
+
+    def test_a_page_the_agent_found_by_searching_is_used(self) -> None:
+        self.review(title="PAY-7 Limit payments")
+        self.save_and_compile({"twg-confluence-456.json": {"id": "456", "title": "Limits", "body": limit_spec(500)}})
+        self.assertIn("above 500 USD", self.requirements())
+
+
+class GitHubIssueTests(TicketTestCase):
+    def test_an_issue_github_refuses_does_not_look_like_no_spec(self) -> None:
+        self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
+        self.review(body="Fixes #70", ci_mode=True)
+        self.assertIn("HTTP 401", self.unread().get("acme/shop#70", ""))
+        self.assertTrue(any("acme/shop#70" in w and "HTTP 401" in w for w in self.warnings()), self.warnings())
+        board = self.artifact("review.json")
+        self.assertIn("acme/shop#70", board["scorecards"]["business_accuracy"]["summary"])
+        self.assertIn("acme/shop#70", " ".join(board["verdict"]["human_must_check"]))
+        self.assertIn("acme/shop#70", json.dumps(self.artifact("llm-pack.json")["spec_digest"]))
+
+    def test_an_unread_issue_counts_once_in_the_ledger(self) -> None:
+        self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
+        with mock.patch.dict(os.environ, {"REVIEW_KIT_AUDIT_LOG": "1"}):
+            self.review(body="Fixes #70", audit_log=True, audit_dir=self.tmp / "audit")
+        events = [json.loads(line) for f in (self.tmp / "audit").rglob("*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([e["payload"]["spec_sources_unavailable"] for e in events if e["event_type"] == "prepare_completed"], [1])
+
+    def test_an_issue_without_requirements_is_named(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Crash", "It crashes when I click Pay.")
+        self.review(body="Fixes #70", ci_mode=True)
+        self.assertIn("acme/shop#70", " ".join(self.artifact("review.json")["verdict"]["human_must_check"]))
+        self.assertTrue(any("acme/shop#70" in w for w in self.warnings()), self.warnings())
+
+    def test_criteria_pasted_into_the_pr_still_come_from_the_issue(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))
+        self.review(body="Fixes #70\n\n" + limit_spec(500))
+        self.assertTrue(self.contract()["requirements"][0]["source_ref"].startswith("gh:acme/shop#70"))
+        self.assertIn("rk-biz", self.receipt["routing"]["active_lenses"])
+
+    def test_the_limit_per_document_is_not_shared_by_all_issues(self) -> None:
+        for n in (70, 71):
+            self.gh.add_issue("acme/shop", n, f"Part {n}", "## Requirements\n" + "".join(f"- Report {n}.{i} is sent by email\n" for i in range(40)))
+        self.review(body="Fixes #70, fixes #71")
+        self.assertEqual((len(self.contract()["requirements"]), self.warnings()), (80, []))
+
+    def test_examples_in_a_pr_template_are_not_looked_up(self) -> None:
+        design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop"
+        self.gh.add_issue("acme/shop", 70, "Payment limit", f"<!-- Link the design, e.g. {design} -->\n" + limit_spec(500))
+        self.review(body=f"<!-- Link the ticket: Fixes #1, PROJ-123 or {design} -->\nFixes #70", twg=True)
+        self.assertEqual((self.unread(), self.warnings()), ({}, []))
+        self.assertEqual([c for c in self.gh.calls if "/issues/1" in c], [])
+        self.assertNotIn("PROJ", json.dumps(self.twg.calls))
+        self.assertNotIn("Link the ticket", json.dumps(self.artifact("llm-pack.json")))
+
+    def test_unread_comments_are_reported(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))
+        self.gh.errors["/repos/acme/shop/issues/70/comments"] = "API rate limit exceeded (HTTP 403)"
+        self.review(body="Fixes #70")
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertIn("HTTP 403", self.unread().get("acme/shop#70 comments", ""))
+
+    def test_an_issue_that_does_not_exist_is_reported_only_when_the_pr_claims_to_close_it(self) -> None:
+        self.review(body="Fixes #999")
+        self.assertIn("acme/shop#999", self.unread())
+        self.review(body="This is our #1 priority")
+        self.assertEqual(self.warnings(), [])
+
+    def test_issues_over_the_limit_are_reported(self) -> None:
+        for n in range(71, 77):
+            self.gh.add_issue("acme/shop", n, "Limit", limit_spec(n))
+        self.review(body=" ".join(f"Fixes #{n}." for n in range(71, 77)))
+        self.assertEqual(list(self.unread()), ["acme/shop#75", "acme/shop#76"])
+
+    def test_a_link_to_another_pull_request_is_not_a_missing_spec(self) -> None:
+        self.gh.add_pr("acme/shop", 4, [])
+        self.review(body="Follow-up of #4. Fixes #4")
+        self.assertEqual((self.unread(), self.warnings()), ({}, []))
+
+    def test_requirements_in_the_pr_body_do_not_replace_an_unread_issue(self) -> None:
+        self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
+        self.review(body="Fixes #70\n\n## Requirements\n\n- The system must accept every payment amount.\n")
+        self.assertNotIn("rk-biz", self.receipt["routing"]["active_lenses"])
+
+
+class SecondRunTests(TicketTestCase):
+    """The README tells people to review a new push in the same run folder."""
+
+    def test_an_edited_issue_is_read_again(self) -> None:
+        for usd in (100, 500):
+            self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(usd))
+            self.review(body="Fixes #70")
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertNotIn("above 100 USD", self.requirements())
+
+    def test_edited_jira_and_confluence_texts_are_read_again(self) -> None:
+        for usd in (100, 500):
+            self.twg.add_issue("PAY-7", "Payment limit", limit_spec(usd))
+            self.twg.add_page("123", "Refunds", f"## Requirements\n\n- Refunds above {usd} USD must be approved.\n")
+            self.review(title="PAY-7 Limit payments", body=f"https://{SITE}/wiki/spaces/PAY/pages/123", twg=True)
+        self.assertIn("payment above 500 USD", self.requirements())
+        self.assertIn("Refunds above 500 USD", self.requirements())
+        self.assertNotIn("100 USD", self.requirements())
+
+    def test_the_earlier_copy_is_used_with_a_warning_when_it_cannot_be_read_again(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))
+        self.twg.add_issue("PAY-7", "Refund limit", "## Requirements\n\n- Refunds above 500 USD must be approved.\n")
+        self.review(title="PAY-7 Limit payments", body="Fixes #70", twg=True)
+        self.gh.errors["/repos/acme/shop/issues/70"] = "Server Error (HTTP 502)"
+        self.twg.error = "twg exited 1: not logged in"
+        self.review(title="PAY-7 Limit payments", body="Fixes #70", twg=True)
+        self.assertIn("payment above 500 USD", self.requirements())
+        self.assertIn("Refunds above 500 USD", self.requirements())
+        for name, reason in (("acme/shop#70", "HTTP 502"), ("PAY-7", "not logged in")):
+            self.assertTrue(any(name in w and reason in w and "earlier" in w for w in self.warnings()), self.warnings())
+
+
+class FigmaTests(PipelineTestCase):
+    """The design a PR links to is read through Figma's REST API with a token, or by the agent through the MCP."""
+
+    URL = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop?node-id=1-2"
+
+    def investigate(self, label: Any, *, token: str = "t", **kw: Any) -> Dict[str, Any]:
+        """`label` is the text on the button in the design, or None when Figma refuses the request."""
+
+        def fetch(endpoint: str, _token: str) -> Any:
+            if label is None:
+                return None, "Figma REST HTTP 403"
+            button = {"id": "1:2", "type": "TEXT", "name": "cta", "characters": label}
+            return {"nodes": {"1:2": {"document": button}}} if "/nodes" in endpoint else {}, None
+
+        return context_investigator.investigate_context(
+            slice_data=None, rules=rk.load_rules(profile="default"), explicit_figma_urls=[self.URL],
+            cache_dir=self.tmp / "specs", figma_fetcher=fetch, figma_token=token, **kw,
+        )
+
+    def labels(self, inv: Dict[str, Any]) -> List[str]:
+        path = inv["figma_targets"][0]["items_json_path"]
+        return [i["label"] for i in json.loads(Path(path).read_text(encoding="utf-8"))["items"]] if path else []
+
+    def stale(self, inv: Dict[str, Any]) -> List[str]:
+        return [e["target"] for e in inv["discovery_log"] if e.get("status") == "stale"]
+
+    def test_an_edited_design_is_read_again(self) -> None:
+        self.investigate("Pay now")
+        inv = self.investigate("Buy now", refresh=True)
+        self.assertEqual((self.labels(inv), self.stale(inv)), (["Buy now"], []))
+
+    def test_the_earlier_copy_is_used_and_marked_when_figma_refuses(self) -> None:
+        self.investigate("Pay now")
+        inv = self.investigate(None, refresh=True)
+        self.assertEqual((self.labels(inv), self.stale(inv)), (["Pay now"], [self.URL]))
+
+    def test_a_file_the_user_wrote_wins(self) -> None:
+        items = {"status": "ok", "source": "figma://AbCdEf1234567890AbCdEf/1:2", "items": [{"label": "Checkout"}], "states": []}
+        self.write("specs/figma-items-checkout.json", json.dumps(items))
+        inv = self.investigate("Buy now", refresh=True)
+        self.assertEqual((self.labels(inv), self.stale(inv)), (["Checkout"], []))
+
+
+class LocalReviewTests(TicketTestCase):
+    def test_tickets_named_in_commits_are_reported_as_not_read(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 1\n"})
+        self.git(repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+        self.git(repo, "checkout", "-q", "-b", "limit")
+        self.commit(repo, {"a.py": "A = 2\n"}, "feat: limit payments, fixes #70 (#45)")
+        with self.gh.installed():
+            self.receipt, _ = self.prepare(git_range="main..HEAD", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(self.gh.calls, [])
+        self.assertEqual(list(self.unread()), ["acme/shop#70"])
+        self.assertTrue(any("acme/shop#70" in w for w in self.warnings()), self.warnings())
+
+
+class LocalSpecFolderTests(TicketTestCase):
+    def test_a_spec_file_named_after_the_ticket_is_used(self) -> None:
+        self.write_profile("files", ssot={"local_spec_dirs": ["docs/specs"]})
+        self.write("docs/specs/PAY-7-limit.md", "# Limit\n\n" + limit_spec(500))
+        self.write("docs/specs/PAY-70-other.md", "# Other\n\n" + limit_spec(900))
+        self.review(title="PAY-7 Limit payments", profile="files", workspace_root=self.tmp)
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertNotIn("above 900 USD", self.requirements())
+
+    def test_links_listed_for_another_ticket_are_ignored(self) -> None:
+        self.write_profile("files", ssot={"external_sources": "docs/sources.md"}, trackers={"atlassian": {"enabled": True, "site": SITE}})
+        self.write("docs/sources.md", f"## PAY-70 Refunds\n\n- https://{SITE}/wiki/spaces/PAY/pages/123\n")
+        self.twg.add_page("123", "Refunds", limit_spec(900))
+        self.review(title="PAY-7 Limit payments", profile="files", workspace_root=self.tmp, twg=True)
+        self.assertEqual(self.requirements(), "")
+
+
+class SpecCommandTests(TicketTestCase):
+    """`rk spec` on its own, without `rk prepare`."""
+
+    def spec(self, *args: str) -> str:
+        self.write("run/keep", "")
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.twg.installed():
+            code = spec_ingest.main(["--profile", "acme", "--out", str(self.tmp / "run/spec-contract.json"), *args])
+        self.assertEqual(code, 0)
+        return stderr.getvalue()
+
+    def test_every_ticket_that_could_not_be_fetched_is_named(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        keys = [f"--jira-key=PAY-{n}" for n in range(3, 10)]
+        self.spec("--fetch-atlassian", *keys)
+        self.assertIn("above 500 USD", self.requirements())
+        self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in (3, 4, 5, 6, 8, 9)])
+        self.twg.error = "twg exited 77: not logged in"
+        self.spec("--fetch-atlassian", *keys)
+        self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in range(3, 10)])
+
+    def test_what_is_missing_from_the_contract_is_printed(self) -> None:
+        doc = self.write("notes.md", "# Notes\n\nNothing decided yet.\n")
+        printed = self.spec("--doc", str(doc), "--doc", str(self.tmp / "gone.md"))
+        self.assertIn("notes.md", printed)
+        self.assertIn("gone.md", printed)
+
+
+class WhichSiteTests(TicketTestCase):
+    def test_a_page_on_another_site_is_not_looked_up_on_ours(self) -> None:
+        self.twg.add_page("123", "Unrelated page with the same id", limit_spec(900))
+        link = "https://other.atlassian.net/wiki/spaces/X/pages/123/Limits"
+        self.review(body=f"Spec: {link}", twg=True)
+        self.assertEqual(self.requirements(), "")
+        self.assertIn(link, self.unread())
+
+    def test_the_site_may_be_written_as_an_address_or_a_short_name(self) -> None:
+        self.twg.add_page("123", "Limits", limit_spec(500))
+        for site in (f"https://{SITE}/", "acme", "Acme.Atlassian.net"):
+            with self.subTest(site=site):
+                self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": site}})
+                self.review(body=f"Spec: https://{SITE}/wiki/spaces/X/pages/123/Limits", twg=True, out=site.strip("/").split("/")[-1])
+                self.assertEqual(self.receipt.get("warnings"), None)
+
+    def test_atlassian_is_left_alone_when_the_project_does_not_use_it(self) -> None:
+        self.write_profile("plain")
+        for title, path in (("Checkout SCR-101", "src/pages/checkout/index.tsx"), ("Checkout", "src/graphql/CreatePayment.graphql")):
+            for twg in (True, False):
+                with self.subTest(path=path, twg=twg):
+                    self.twg.calls.clear()
+                    self.review(title=title, path=path, profile="plain", twg=twg)
+                    self.assertEqual((self.twg.calls, self.pending()), ([], 0))
+
+    def test_a_ticket_key_without_a_ticket_system_is_named_on_the_board(self) -> None:
+        self.write_profile("plain")
+        self.review(title="PAY-7 Limit payments", profile="plain", ci_mode=True)
+        self.assertIn("PAY-7", " ".join(self.artifact("review.json")["verdict"]["human_must_check"]))
+        self.assertEqual(self.warnings(), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -43,9 +43,12 @@ LOCKFILE_BASENAMES = {
     "go.sum",
     "gemfile.lock",
 }
+# The last alternative is a pnpm package key: `lodash@4.17.21:`, `/lodash@4.17.21:` or `/lodash/4.17.21:`.
 LOCKFILE_SEC_LINE_RE = re.compile(
-    r"""(?:resolved|tarball|integrity|version|name|package|http://|https://|git\+|@[^/\s]+/|\s+v\d+\.\d+|"[^"]+"\s*:\s*\{)"""
+    r"""(?:resolved|resolution|tarball|integrity|version|name|package|http://|https://|git\+|@[^/\s]+/|\s+v\d+\.\d+|"[^"]+"\s*:\s*\{"""
+    r"""|^\s*['"]?/?[^\s'"@/]+[@/]\d\S*:)"""
 )
+MAX_LOCKFILE_LINES = 50_000
 URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 PROTO_RPC_RE = re.compile(r"\brpc\s+([A-Z][A-Za-z0-9_]+)\s*\(")
 GQL_OP_DEF_RE = re.compile(r"\b(?:query|mutation)\s+([A-Za-z][A-Za-z0-9_]{3,})\b")
@@ -345,6 +348,14 @@ def split_unified_diff(diff_text: str) -> List[Dict[str, Any]]:
     return files
 
 
+def _is_unread(f: Dict[str, Any], rules: Optional[Dict[str, Any]]) -> bool:
+    """A changed file we have no patch for, although it matters (generated code does not, lockfiles do)."""
+    fname = str(f.get("filename") or "")
+    if f.get("patch") or int(f.get("additions") or 0) + int(f.get("deletions") or 0) == 0:
+        return False
+    return Path(fname).name.lower() in LOCKFILE_BASENAMES or not (rules and rk.is_generated_file(fname, rules))
+
+
 def fetch_pr_with_files(
     owner: str,
     repo: str,
@@ -409,6 +420,7 @@ def fetch_pr_with_files(
     pr_meta["repo"] = repo
     pr_meta["id"] = f"{repo}#{number}"
     pr_meta["url"] = pr_meta.get("html_url") or rk.pr_url(owner, repo, number)
+    pr_meta["body"] = rk.strip_html_comments(pr_meta.get("body"))
     pr_meta["jira_keys"] = rk.extract_jira_keys(
         pr_meta.get("title"), pr_meta.get("head"), pr_meta.get("body")
     )
@@ -443,15 +455,10 @@ def fetch_pr_with_files(
 
     file_list = files if isinstance(files, list) else []
 
-    # Fallback: only backfill missing patches for NON-generated files (never download 20MB diff for lockfiles/.pb.go)
-    missing = [
-        f["filename"]
-        for f in file_list
-        if not f.get("patch")
-        and (int(f.get("additions", 0)) + int(f.get("deletions", 0))) > 0
-        and not (rules and rk.is_generated_file(str(f.get("filename", "")), rules))
-    ]
-    if missing:
+    pr_meta["files_not_listed"] = max(0, int(pr_meta.get("changed_files") or 0) - len(file_list))
+
+    # GitHub leaves out the patch of a large file; the full diff may still have it.
+    if any(_is_unread(f, rules) for f in file_list):
         try:
             full_diff = rk.gh_pr_diff_full(owner, repo, number)
             by_name = {item["filename"]: item["patch"] for item in split_unified_diff(full_diff)}
@@ -459,7 +466,7 @@ def fetch_pr_with_files(
                 if not f.get("patch") and f["filename"] in by_name:
                     f["patch"] = by_name[f["filename"]]
         except rk.ReviewKitError:
-            pass
+            pass  # what is still missing ends up in `unread_files`
 
     return pr_meta, file_list
 
@@ -666,6 +673,7 @@ def slice_entries(
     generated_files: List[Dict[str, Any]] = []
     suspect_generated: List[Dict[str, Any]] = []
     lockfile_security_diffs: List[Dict[str, Any]] = []
+    unread_files: List[Dict[str, Any]] = []
     tour_previews: Dict[Tuple[str, str], Tuple[str, bool]] = {}
 
     total_real_loc = 0
@@ -694,6 +702,8 @@ def slice_entries(
 
             layer_loc[lid] += loc
             layer_file_counts[lid] += 1
+            if f.get("status") != "removed" and _is_unread(f, rules):
+                unread_files.append({"pr_id": pr_meta["id"], "repo": repo, "filename": fname, "layer_id": lid, "loc": loc})
 
             if lid == "L8":
                 total_gen_loc += loc
@@ -726,23 +736,20 @@ def slice_entries(
                 if suspect_reasons:
                     suspect_generated.append(gen_rec)
                 if Path(fname).name.lower() in LOCKFILE_BASENAMES and hunks:
-                    sec_lines: List[Dict[str, Any]] = []
-                    for h in hunks:
-                        for a in h["added"]:
-                            txt = str(a["text"])
-                            if LOCKFILE_SEC_LINE_RE.search(txt):
-                                sec_lines.append({"line": int(a["line"]), "text": txt[:260]})
-                                if len(sec_lines) >= 400:
-                                    break
-                        if len(sec_lines) >= 400:
-                            break
+                    sec_lines = [
+                        {"line": int(a["line"]), "text": str(a["text"])[:260]}
+                        for h in hunks
+                        for a in h["added"]
+                        if LOCKFILE_SEC_LINE_RE.search(str(a["text"]))
+                    ]
                     if sec_lines:
                         lockfile_security_diffs.append(
                             {
                                 "pr_id": pr_meta["id"],
                                 "repo": repo,
                                 "filename": fname,
-                                "added_lines": sec_lines,
+                                "added_lines": sec_lines[:MAX_LOCKFILE_LINES],
+                                "truncated": len(sec_lines) > MAX_LOCKFILE_LINES,
                             }
                         )
                 continue
@@ -913,6 +920,7 @@ def slice_entries(
         "generated_files": generated_files,
         "suspect_generated": suspect_generated,
         "lockfile_security_diffs": lockfile_security_diffs,
+        "unread_files": unread_files,
     }
 
 
@@ -982,6 +990,16 @@ def _restore_hidden_patches(git_root: Path, diff_cmd: Sequence[str], files: List
     return [restored.get(f["filename"], f) for f in files]
 
 
+def git_toplevel(repo_path: Path) -> Path:
+    rpath = repo_path.expanduser().resolve()
+    if not rpath.is_dir():
+        raise rk.ReviewKitError(f"local git repo directory not found: {rpath}")
+    top_proc = rk.run_cmd(["git", "-C", str(rpath), "rev-parse", "--show-toplevel"], check=False, timeout=15)
+    if top_proc.returncode != 0:
+        raise rk.ReviewKitError(f"not a git repository: {rpath}")
+    return Path(top_proc.stdout.strip())
+
+
 def fetch_local_git_diff_entry(
     repo_path: Path,
     *,
@@ -992,13 +1010,7 @@ def fetch_local_git_diff_entry(
     rules: Optional[Dict[str, Any]] = None,
 ) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]:
     """Build a `(pr_meta, files)` entry strictly read-only via `git -C <abs-path> diff`."""
-    rpath = repo_path.expanduser().resolve()
-    if not rpath.is_dir():
-        raise rk.ReviewKitError(f"local git repo directory not found: {rpath}")
-    top_proc = rk.run_cmd(["git", "-C", str(rpath), "rev-parse", "--show-toplevel"], check=False, timeout=15)
-    if top_proc.returncode != 0:
-        raise rk.ReviewKitError(f"not a git repository: {rpath}")
-    git_root = Path(top_proc.stdout.strip())
+    git_root = git_toplevel(repo_path)
 
     # Infer owner/repo from remote origin URL (read-only)
     owner = str((rules or {}).get("owner") or "")
@@ -1175,11 +1187,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     prev_rev_path: Optional[Path] = Path(args.since_run).expanduser() if args.since_run else None
     if prev_rev_path is None and args.auto_since:
-        excl = Path(args.out).resolve().parent if args.out else None
-        prev_rev_path = dt_mod.find_previous_review(
+        run_dir = Path(args.out).resolve().parent if args.out else None
+        earlier_round = dt_mod.set_aside_earlier_round(run_dir, result.get("prs") or []) if run_dir else None
+        prev_rev_path = earlier_round or dt_mod.find_previous_review(
             result.get("prs") or [],
             pl.get_state_dir(),
-            exclude_run_dir=excl,
+            exclude_run_dir=run_dir,
         )
     if prev_rev_path is not None:
         result["delta_context"] = dt_mod.build_delta_context(

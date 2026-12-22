@@ -223,9 +223,50 @@ def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] =
     return seen
 
 
+def mentions_key(text: str, key: str) -> bool:
+    """True when `key` stands on its own in `text`: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
+    return re.search(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![0-9])", text or "") is not None
+
+
+def read_json_file(path: Path) -> Optional[Any]:
+    """Parsed content of `path`, or None when it is missing or not valid JSON."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
+    """The linked specs nobody could read and why, on one line. Empty when there are none."""
+    unread = (spec_data or {}).get("unavailable_sources") or []
+    shown = [f"{u.get('ref')} ({u.get('reason')})" for u in unread[:limit]]
+    return "; ".join(shown) + (f"; and {len(unread) - limit} more" if len(unread) > limit else "")
+
+
+def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:
+    """What the reviewer must know about a spec contract: specs nobody could read, documents without requirements."""
+    unread = describe_unread_specs(spec_data)
+    return ([f"linked spec not read: {unread}"] if unread else []) + list((spec_data or {}).get("warnings") or [])
+
+
 # GitHub's `author_association` values that mean "has access to this repository".
 TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_association // \"\"), body: (.body // \"\")}]"
+
+
+def strip_html_comments(text: Any) -> str:
+    """`text` without `<!-- ... -->`, which nobody sees on GitHub; PR templates put example ticket numbers there.
+
+    Line breaks stay, so that line numbers do not change.
+    """
+    src, out, pos = str(text or ""), [], 0
+    while True:
+        start = src.find("<!--", pos)
+        end = src.find("-->", start + 4) if start >= 0 else -1
+        if end < 0:
+            return "".join([*out, src[pos:]])
+        out.append(src[pos:start] + "\n" * src.count("\n", start, end))
+        pos = end + 3
 
 
 def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
@@ -238,7 +279,7 @@ def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
-        author, body = str(c.get("author") or ""), str(c.get("body") or "").strip()
+        author, body = str(c.get("author") or ""), strip_html_comments(c.get("body")).strip()
         if body and (c.get("association") in TRUSTED_ASSOCIATIONS or (author and author == thread_author)):
             out.append({"author": author, "body": body})
     return out
@@ -593,7 +634,10 @@ def twg_run_json(
     *,
     timeout: int = 90,
 ) -> Tuple[Optional[Any], Optional[str]]:
-    """Run Atlassian Teamwork Graph CLI (`twg`) in agent JSON mode and return (data, error)."""
+    """Run Atlassian Teamwork Graph CLI (`twg`) in agent JSON mode and return (data, error).
+
+    Both are set when `twg` answers with partial results, e.g. for a batch of tickets of which one does not exist.
+    """
     twg_bin = resolve_binary("twg")
     if not twg_bin:
         return None, "twg CLI not installed"
@@ -602,7 +646,8 @@ def twg_run_json(
     try:
         proc = subprocess.run(
             [twg_bin, *args],
-            text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout,
             check=False,
@@ -610,16 +655,18 @@ def twg_run_json(
         )
     except Exception as exc:
         return None, f"twg execution failed: {exc}"
-    if proc.returncode != 0:
-        msg = (proc.stderr or proc.stdout or "").strip()[:300]
-        return None, f"twg exited {proc.returncode}: {msg}"
+    error: Optional[str] = None
+    if proc.returncode == 3:  # partial results; the usable part is on stdout
+        error = f"twg returned partial results: {' '.join(proc.stderr.split())[:300]}"
+    elif proc.returncode != 0:
+        return None, f"twg exited {proc.returncode}: {' '.join((proc.stderr or proc.stdout).split())[:300]}"
 
     out = proc.stdout.strip()
     if not out:
         return None, "twg returned empty output"
     if out.startswith("{") or out.startswith("["):
         try:
-            return json.loads(out), None
+            return json.loads(out), error
         except json.JSONDecodeError as exc:
             return None, f"invalid twg JSON: {exc}"
     m = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
@@ -627,7 +674,7 @@ def twg_run_json(
         p = Path(m.group(1))
         if p.is_file():
             try:
-                return json.loads(p.read_text(encoding="utf-8")), None
+                return json.loads(p.read_text(encoding="utf-8")), error
             except Exception as exc:
                 return None, f"failed reading twg stdout file {p}: {exc}"
     return None, f"could not locate JSON payload in twg output: {out[:160]}"

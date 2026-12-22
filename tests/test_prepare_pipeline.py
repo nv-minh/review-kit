@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
 from unittest import mock
 
 from pipeline_support import FakeGitHub, PipelineTestCase, comment, new_file
 
-from core import diff_slicer, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import diff_slicer, pipeline_runner, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 PAYMENTS_SPEC = "# Payments\n\n## Acceptance Criteria\n\n- The system must reject any payment above 500 USD.\n"
 PAY_PATCH = "@@ -0,0 +1,2 @@\n+def pay(amount):\n+    return amount"
@@ -70,6 +72,30 @@ class CommentsAsSpecSourceTests(PipelineTestCase):
         )
         self.assertIn("log every rejected payment", got)
         self.assertNotIn("any size", got)
+
+
+class GateOptionTests(PipelineTestCase):
+    """`--fail-on` and `--ci-format` were ignored without a word unless `--ci` was given too."""
+
+    def rk_prepare(self, *args: str) -> "tuple[int, str]":
+        diff = self.write("a.diff", new_file("svc/run.py", "def run(cmd):\n    return eval(cmd)"))
+        fixed = ["--local-diff", str(diff), "--out-dir", str(self.tmp / "run"), "--no-investigate", "--no-audit-log"]
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            code = pipeline_runner.main([*fixed, *args])
+        return code, out.getvalue()
+
+    def test_fail_on_alone_is_a_gate(self) -> None:
+        code, out = self.rk_prepare("--fail-on", "high")
+        self.assertEqual(code, 1)
+        self.assertIn("status=FAIL", out)
+
+    def test_ci_format_alone_writes_that_format(self) -> None:
+        self.assertEqual(self.rk_prepare("--ci-format", "sarif")[0], 0)
+        self.assertEqual(self.artifact("review.sarif.json")["version"], "2.1.0")
+
+    def test_without_these_options_no_board_is_written(self) -> None:
+        self.assertEqual(self.rk_prepare()[0], 0)
+        self.assertFalse((self.tmp / "run/review.json").exists())
 
 
 class LocalDiffCannotHideCodeTests(PipelineTestCase):

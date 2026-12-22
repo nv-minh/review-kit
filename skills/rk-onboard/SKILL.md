@@ -66,7 +66,7 @@ rk profile verify-draft "$RUN/profile-draft.json" --workspace <WORKSPACE_PATH>
 - Present a concise review summary to the user:
   1. **Cross-Repo Topology Graph & Topological `stack_order`** (with evidence files).
   2. **Detected `stacks_config`, `ssot`, and Golden `coding_conventions[]`** (with verified exemplar paths).
-  3. **Proposed Rules Dry-Run Table** (`id`, `mode`, `severity`, `hit_files`, `status`: `CLEAN` / `REVIEW` / `NOISY_WARNING`, sample hits) — ask which rule IDs (if any) to activate.
+  3. **Proposed Rules Dry-Run Table** (`id`, `mode`, `severity`, `hit_files`, `status`: `CLEAN` / `REVIEW` / `NOISY_WARNING` / `NOT_RUN` (invalid rule), sample hits) — ask which rule IDs (if any) to activate.
 
 ### Step 5 — Safe Apply & Validate
 

@@ -71,7 +71,11 @@ def run_prepare_pipeline(
     audit_log: bool = True,
     audit_dir: Optional[Path] = None,
 ) -> Tuple[Dict[str, Any], int]:
-    """Execute full Stage 0 pipeline in one process and return `(receipt_dict, exit_code)`."""
+    """Execute full Stage 0 pipeline in one process and return `(receipt_dict, exit_code)`.
+
+    `fail_on` needs the verified board, so any value but `none` switches `ci_mode` on.
+    """
+    ci_mode = ci_mode or fail_on != "none"
     t_total_start = time.monotonic()
     timings_ms: Dict[str, int] = {}
 
@@ -92,7 +96,10 @@ def run_prepare_pipeline(
         cwd=resolved_repo_path,
     )
     default_owner = str(rules.get("owner") or "")
+    # Local reviews do not fetch tickets. They do look up changed dependencies, like a PR review does,
+    # because `--git-range ... --fail-on high` is a documented CI gate; a diff file stays offline unless `--sca` asks.
     is_offline = bool(offline or local_diff or git_range or staged)
+    sca_offline = offline or (local_diff is not None and sca != "osv-api")
 
     # 1. Slice
     t0 = time.monotonic()
@@ -122,16 +129,16 @@ def run_prepare_pipeline(
         entries.append((pr_meta, files))
     elif git_range or staged:
         assert resolved_repo_path is not None
-        entries.append(
-            ds.fetch_local_git_diff_entry(
-                resolved_repo_path,
-                git_range=git_range,
-                staged=staged,
-                repo_override=repo_name or None,
-                title=title,
-                rules=rules,
-            )
+        entry = ds.fetch_local_git_diff_entry(
+            resolved_repo_path,
+            git_range=git_range,
+            staged=staged,
+            repo_override=repo_name or None,
+            title=title,
+            rules=rules,
         )
+        entries.append(entry)
+        rules.setdefault("_meta", {})["checkouts"] = {entry[0]["repo"]: str(ds.git_toplevel(resolved_repo_path))}
     elif prs:
         parsed_refs = [rk.parse_pr_ref(ref, default_owner=default_owner) for ref in prs]
         if len(parsed_refs) == 1:
@@ -154,9 +161,12 @@ def run_prepare_pipeline(
     if title:
         slice_data["title"] = title
 
+    earlier_round = dt_mod.set_aside_earlier_round(out_dir, slice_data.get("prs") or [])
     prev_rev_path = since_run.expanduser() if since_run else None
+    if earlier_round and prev_rev_path and prev_rev_path.resolve() == (out_dir / "review.json").resolve():
+        prev_rev_path = earlier_round
     if prev_rev_path is None and auto_since:
-        prev_rev_path = dt_mod.find_previous_review(
+        prev_rev_path = earlier_round or dt_mod.find_previous_review(
             slice_data.get("prs") or [],
             pl.get_state_dir(),
             exclude_run_dir=out_dir,
@@ -202,6 +212,7 @@ def run_prepare_pipeline(
                 rules=rules,
                 cache_dir=specs_dir,
                 offline=is_offline,
+                refresh=True,
                 workspace_root=ws,
             )
             return res, int((time.monotonic() - st) * 1000), ""
@@ -212,15 +223,9 @@ def run_prepare_pipeline(
                 "profile_id": str(rules.get("id") or "default"),
                 "review_id": slice_data.get("review_id", ""),
                 "degraded_error": err_msg,
-                "jira_issues": [],
-                "github_issues": [],
-                "confluence_pages": [],
-                "figma_targets": [],
-                "local_docs": [],
-                "figma_mcp_calls": [],
-                "atlassian_mcp_calls": [],
-                "context_lineage": [],
-                "unavailable_sources": [{"type": "investigator", "ref": "context_investigator", "reason": err_msg}],
+                "unavailable_sources": [
+                    {"type": "investigator", "ref": "tickets, documents and designs of this PR", "reason": err_msg}
+                ],
             }
             return degraded, int((time.monotonic() - st) * 1000), err_msg
 
@@ -235,6 +240,7 @@ def run_prepare_pipeline(
             scanners=scanners,
             sca=sca,
             offline=is_offline,
+            sca_offline=sca_offline,
             workspace_root=ws,
         )
         return res, int((time.monotonic() - st) * 1000)
@@ -272,21 +278,19 @@ def run_prepare_pipeline(
         inv_path = out_dir / "investigation.json"
         inv_path.write_text(json.dumps(inv_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         artifacts["investigation"] = str(inv_path)
-        pending_mcp_handoffs["figma_mcp_calls"] = len(inv_data.get("figma_mcp_calls") or [])
-        pending_mcp_handoffs["atlassian_mcp_calls"] = len(inv_data.get("atlassian_mcp_calls") or [])
+        for query in inv_data.get("mcp_handoff_queries") or []:
+            pending_mcp_handoffs[f"{query.get('capability')}_mcp_calls"] += 1
 
     # 3. Spec compilation (whenever investigation found docs or explicit --doc supplied)
     t2 = time.monotonic()
     spec_data: Optional[Dict[str, Any]] = None
-    has_spec_inputs = bool(docs) or bool(
-        inv_data
-        and (
-            inv_data.get("jira_issues")
-            or inv_data.get("github_issues")
-            or inv_data.get("confluence_pages")
-            or inv_data.get("figma_targets")
-            or inv_data.get("local_docs")
-        )
+    found = inv_data or {}
+    has_spec_inputs = bool(
+        docs
+        or any((found.get("jira_context") or {}).values())
+        or any(found.get(k) for k in ("github_issues", "confluence_pages", "figma_targets", "google_drive_links"))
+        or found.get("unavailable_sources")
+        or (rules.get("ssot") or {}).get("local_spec_dirs")
     )
     if has_spec_inputs:
         keys: List[str] = []
@@ -391,9 +395,14 @@ def run_prepare_pipeline(
     warnings_list: List[str] = []
     if inv_warning:
         warnings_list.append(f"investigate degraded gracefully: {inv_warning}")
+    warnings_list.extend(rk.spec_warnings(spec_data))
+    for e in (inv_data or {}).get("discovery_log") or []:
+        if e.get("status") == "stale":
+            warnings_list.append(f"{e['target']} could not be read again ({e['note']}); using the copy saved by an earlier run")
     if security_data and security_data.get("warnings"):
         warnings_list.extend(str(w) for w in security_data["warnings"])
     warnings_list.extend(str(w) for w in (rules.get("_meta") or {}).get("warnings") or [])
+    warnings_list.extend((ci_board or {}).get("warnings") or [])
     if warnings_list:
         receipt["warnings"] = warnings_list
     if ci_result is not None:
@@ -435,19 +444,19 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
     ap.add_argument("--doc", action="append", default=[], help="Optional local spec document(s) (.md/.xlsx/.csv/.json)")
     ap.add_argument("--no-investigate", action="store_true", help="Skip external ticket/doc/Figma discovery")
-    ap.add_argument("--offline", action="store_true", help="Avoid network calls in investigator")
+    ap.add_argument("--offline", action="store_true", help="Do not fetch tickets, documents or designs, and do not look dependencies up on OSV.dev")
     ap.add_argument("--no-local-grep", action="store_true", help="Disable local clone cross-repo grep")
     ap.add_argument("--sarif", action="append", default=[], help="External SARIF 2.1.0 report to ingest & diff-scope (repeatable)")
     ap.add_argument("--scanners", default="", help="External security scanners: auto|builtin|none|semgrep,gitleaks,trivy,...")
     ap.add_argument("--sca", default="", choices=["", "auto", "osv-api", "off", "none"], help="Diff-scoped dependency SCA mode")
     ap.add_argument("--no-security", action="store_true", help="Skip Stage 0 Layer 2 security/SCA scan")
     ap.add_argument("--ci", action="store_true", help="Zero-token CI mode: also verify board and export Markdown/SARIF")
-    ap.add_argument("--ci-format", choices=["markdown", "sarif"], default="markdown", help="Export format in --ci mode")
+    ap.add_argument("--ci-format", choices=["markdown", "sarif"], help="Export format (default: markdown); implies --ci")
     ap.add_argument(
         "--fail-on",
         choices=["none", "blocker", "critical", "high", "medium", "low"],
         default="none",
-        help="Exit 1 in --ci mode if findings meet or exceed this severity",
+        help="Exit 1 if findings meet or exceed this severity; implies --ci",
     )
     ap.add_argument("--profile", help="Profile name or path to profile.json")
     ap.add_argument("--rules", help="Legacy alias for --profile")
@@ -483,8 +492,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         scanners=args.scanners,
         sca=args.sca,
         no_security=args.no_security,
-        ci_mode=args.ci,
-        ci_format=args.ci_format,
+        ci_mode=args.ci or bool(args.ci_format),
+        ci_format=args.ci_format or "markdown",
         fail_on=args.fail_on,
         audit_log=not args.no_audit_log,
     )

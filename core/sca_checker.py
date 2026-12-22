@@ -34,9 +34,12 @@ from core import rk_common as rk
 OSV_QUERYBATCH_URL = "https://api.osv.dev/v1/querybatch"
 OSV_VULN_URL_TMPL = "https://api.osv.dev/v1/vulns/{vuln_id}"
 DEFAULT_CACHE_TTL_SEC = 86400  # 24 hours
-MAX_DEPENDENCIES = 250          # dependencies queried per run; the remainder is reported, never dropped silently
+MAX_DEPENDENCIES = 1000         # dependencies queried per run; the remainder is reported, never dropped silently
 MAX_ADVISORIES_PER_DEP = 10     # findings emitted per dependency
 MAX_HYDRATED_ADVISORIES = 100   # advisory detail lookups per run
+
+# Lockfiles `extract_all_added_dependencies` can read; a change to any other one is reported as unchecked.
+PARSED_LOCKFILES = {"package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum"}
 
 # Dependency extraction patterns
 PKG_JSON_DEP_RE = re.compile(
@@ -62,8 +65,9 @@ NPM_TARBALL_RE = re.compile(r"""/((?:@[^/\s"']+/)?[^/\s"']+)/-/([^/\s"'#?]+)\.tg
 GO_MOD_REQ_RE = re.compile(
     r"""^\s*(?:require\s+)?([a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._~-]+)+)\s+(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)"""
 )
+# `<module> <version>/go.mod h1:` lines are skipped: Go only read that module's go.mod, its code is not in the build.
 GO_SUM_LINE_RE = re.compile(
-    r"""^\s*([a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._~-]+)+)\s+(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)(?:/go\.mod)?\s+h1:"""
+    r"""^\s*([a-zA-Z0-9._-]+(?:/[a-zA-Z0-9._~-]+)+)\s+(v\d+\.\d+\.\d+(?:[-+][A-Za-z0-9._-]+)?)\s+h1:"""
 )
 
 PY_REQ_LINE_RE = re.compile(
@@ -437,6 +441,19 @@ def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str]:
     return sev, score
 
 
+def _distinct_advisories(vuln_ids: Sequence[str], details: Dict[str, Dict[str, Any]]) -> List[str]:
+    """Drop ids that only rename a vulnerability already listed: GHSA, PYSEC, GO and CVE records alias each other."""
+    known_severity_first = sorted(vuln_ids, key=lambda v: not _map_osv_severity_ex(details.get(v) or {})[2])
+    seen: set = set()
+    out: List[str] = []
+    for vid in known_severity_first:
+        names = {vid, *(str(a) for a in (details.get(vid) or {}).get("aliases") or [])}
+        if not names & seen:
+            out.append(vid)
+        seen |= names
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Fixed-version advice
 # ---------------------------------------------------------------------------
@@ -543,7 +560,7 @@ def run_diff_sca(
 ) -> Dict[str, Any]:
     """Check added/bumped dependencies in PR diff against OSV.dev and return findings + status.
 
-    Nothing is dropped silently: every cap or skipped lookup is recorded in `warnings`.
+    Nothing is dropped silently: whatever was not looked up is described in `warnings` and `unchecked`.
     """
     norm_mode = str(mode or "auto").strip().lower()
     all_deps = extract_all_added_dependencies(slice_data)
@@ -555,25 +572,34 @@ def run_diff_sca(
         else:
             deps.append(dep)
 
-    warnings: List[str] = []
-    if len(deps) > MAX_DEPENDENCIES:
-        extra = len(deps) - MAX_DEPENDENCIES
-        warnings.append(
-            f"{extra} dependencies beyond the {MAX_DEPENDENCIES}-dependency limit were not checked against OSV.dev."
-        )
-        deps = deps[:MAX_DEPENDENCIES]
-
     result: Dict[str, Any] = {
         "scanner": "osv-api",
         "dependencies_checked": len(deps),
         "private_skipped": private_skipped,
         "status": "ran",
         "findings": [],
-        "warnings": warnings,
+        "warnings": [],
+        "unchecked": [],
     }
     if norm_mode in ("off", "none"):
         result["status"] = "skipped_disabled"
         return result
+
+    def not_checked(message: str) -> None:
+        result["warnings"].append(message)
+        result["unchecked"].append(message)
+
+    for item in slice_data.get("lockfile_security_diffs") or []:
+        name = Path(str(item.get("filename") or "")).name
+        if name.lower() not in PARSED_LOCKFILES:
+            not_checked(f"`{name}` changed, but its packages were not checked for known vulnerabilities (format not supported).")
+        elif item.get("truncated"):
+            not_checked(f"`{name}` is very large; only its first {len(item['added_lines'])} changed lines were read for dependencies.")
+    if len(deps) > MAX_DEPENDENCIES:
+        extra = len(deps) - MAX_DEPENDENCIES
+        not_checked(f"{extra} dependencies beyond the {MAX_DEPENDENCIES}-dependency limit were not checked against OSV.dev.")
+        deps = deps[:MAX_DEPENDENCIES]
+        result["dependencies_checked"] = len(deps)
     if not all_deps:
         result["status"] = "skipped_no_dep_changes"
         return result
@@ -582,6 +608,9 @@ def run_diff_sca(
         return result
     if offline:
         result["status"] = "skipped_offline"
+        result["dependencies_checked"] = 0
+        count = "1 changed dependency was" if len(deps) == 1 else f"{len(deps)} changed dependencies were"
+        not_checked(f"{count} not checked for known vulnerabilities (offline).")
         return result
 
     fetch_json = http_fn or _default_http_json
@@ -616,14 +645,14 @@ def run_diff_sca(
             resp = fetch_json(OSV_QUERYBATCH_URL, {"queries": queries}, timeout=timeout)
         except (urllib.error.URLError, TimeoutError, OSError, ValueError) as exc:
             result["status"] = "degraded_network"
-            result["warnings"].append(f"OSV.dev SCA lookup skipped (network/timeout: {exc})")
+            not_checked(f"OSV.dev SCA lookup skipped (network/timeout: {exc})")
             unchecked += len(uncached_indices) - chunk_start
             break
         rows = resp.get("results") if isinstance(resp, dict) else None
         if not isinstance(rows, list):
             # A response without a `results` list says nothing about the dependencies: never cache it as "clean".
             result["status"] = "degraded_network"
-            result["warnings"].append("OSV.dev returned a malformed batch response; the dependencies in it were not checked.")
+            not_checked("OSV.dev returned a malformed batch response; the dependencies in it were not checked.")
             unchecked += len(chunk_idxs)
             continue
         incomplete = 0
@@ -638,9 +667,7 @@ def run_diff_sca(
             cache_dirty = True
         if incomplete:
             result["status"] = "degraded_network"
-            result["warnings"].append(
-                f"OSV.dev returned an incomplete batch response ({incomplete} of {len(chunk_idxs)} dependencies not checked)."
-            )
+            not_checked(f"OSV.dev returned an incomplete batch response ({incomplete} of {len(chunk_idxs)} dependencies not checked).")
             unchecked += incomplete
     if unchecked:
         result["dependencies_unchecked"] = unchecked
@@ -679,8 +706,9 @@ def run_diff_sca(
                 vuln_details[vid] = detail
                 cache["vulns"][vid] = {"ts": now, "detail": detail}
                 cache_dirty = True
-        except Exception:
+        except Exception as exc:
             vuln_details[vid] = {"id": vid, "summary": f"Known advisory {vid}"}
+            result["warnings"].append(f"Advisory {vid} could not be looked up ({exc}); its severity is unknown.")
 
     if cache_dirty:
         _save_osv_cache(cpath, cache)
@@ -688,7 +716,7 @@ def run_diff_sca(
     # Emit grounded findings
     seq = 0
     for idx, dep in enumerate(deps):
-        for vid in emit_vids.get(idx, []):
+        for vid in _distinct_advisories(emit_vids.get(idx, []), vuln_details):
             seq += 1
             detail = vuln_details.get(vid) or {}
             sev, sec_score, sev_known = _map_osv_severity_ex(detail)
@@ -697,6 +725,9 @@ def run_diff_sca(
             cve_tag = f" ({aliases[0]})" if aliases and not vid.startswith("CVE-") else ""
             fixed = _extract_fixed_version(detail, dep["name"], dep["version"])
             fix_hint = f"Upgrade `{dep['name']}` to `>= {fixed}`." if fixed else f"Upgrade `{dep['name']}` to a patched version or evaluate mitigations."
+            if vid.startswith("MAL-"):  # OSV's records of malicious packages carry no severity
+                sev, sec_score, sev_known = "BLOCKER", "10.0", True
+                fix_hint = f"Remove `{dep['name']}`: this version is malware. Treat every machine that installed it as compromised."
             adv_url = f"https://osv.dev/vulnerability/{vid}"
             pinned = bool(dep.get("pinned", True))
 

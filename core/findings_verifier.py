@@ -206,6 +206,7 @@ MERGE_HYGIENE_RULES = {
     "MINT-L1",
     "MINT-L1-DRIFT",
     "REV-GENERATED-EDIT",
+    "REV-UNREAD-FILE",
 }
 
 
@@ -229,6 +230,58 @@ def _llm_rule_id(finding: Dict[str, Any]) -> str:
     """Stable synthetic rule id for LLM findings that carry none (never the per-run finding id)."""
     slug = re.sub(r"[^A-Za-z0-9]+", "-", str(finding.get("pass_name") or "")).strip("-").upper()
     return f"LLM-{slug}" if slug else str(finding.get("id") or "RULE")
+
+
+def _known_repo_label(label: str, known: Iterable[str]) -> str:
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
+    names = list(known)
+    if label in names:
+        return label
+    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
+    return next((name for name in names if name.lower() == short), label)
+
+
+def _lens_names(name: str) -> Set[str]:
+    """`rk-audit`, `Audit`, `lens-audit.json` and `audit+quality` all name the lens `audit`."""
+    parts = re.split(r"[^a-z]+", re.sub(r"\brk-|\blens-|\.json$", " ", name.lower()))
+    return {"security" if part == "sec" else part for part in parts if part}
+
+
+def _match_judge_verdicts(
+    candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]
+) -> Tuple[Dict[int, Dict[str, Any]], List[str]]:
+    """Pair verdicts with candidates by position. Returns `(verdict_by_index, warnings)`.
+
+    A verdict applies only when it names exactly one finding: two lenses can both emit `F-01`.
+    """
+    by_index: Dict[int, Dict[str, Any]] = {}
+    warnings: List[str] = []
+    for verdict in (judge_data or {}).get("verdicts") or []:
+        if not isinstance(verdict, dict):
+            continue
+        fid = str(verdict.get("finding_id") or "").strip()
+        scope = str(verdict.get("lens") or verdict.get("source") or "").strip()
+        if not scope and ":" in fid:
+            scope, fid = (part.strip() for part in fid.split(":", 1))
+        hits = [i for i, cand in enumerate(candidates) if str(cand.get("id") or "").strip().lower() == fid.lower()]
+        if scope:
+            # `rk-quality` and `lens-quality.json` are the lens, `quality.json` is the scanner, `quality` is either
+            origins = {"llm"} if scope.lower().startswith(("rk-", "lens-")) else {"tool"} if scope.endswith(".json") else {"llm", "tool"}
+            hits = [
+                i for i in hits
+                if candidates[i]["origin"] in origins and _lens_names(scope) & _lens_names(str(candidates[i]["source"]))
+            ]
+        if len(hits) == 1:
+            by_index[hits[0]] = verdict
+            continue
+        label = f"{scope}:{fid}" if scope else fid
+        if not hits:
+            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: no finding has that id and lens.")
+        else:
+            sources = [(str(candidates[i]["source"]).lower(), candidates[i]["origin"]) for i in hits]
+            options = ", ".join(f"`{src}.json:{fid}`" if origin == "tool" else f"`rk-{src.replace('rk-', '')}:{fid}`" for src, origin in sources)
+            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: it could mean {options}.")
+    return by_index, warnings
 
 
 def _tour_patch_key(patch: Any) -> str:
@@ -564,6 +617,41 @@ def compute_scorecards(
             "summary": h_summary,
         },
     }
+
+
+def _why_no_spec(slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
+    """Tell "nobody linked a spec" apart from a spec that could not be read, or that states no requirement."""
+    unread = rk.describe_unread_specs(spec_data)
+    empty = [
+        str(s.get("title") or s.get("ref") or "")
+        for s in (spec_data or {}).get("sources") or []
+        if s.get("status") == "parsed_empty" and s.get("type") != "pr_body"
+    ]
+    keys = (slice_data.get("signals") or {}).get("primary_jira_keys") or []
+    if unread:
+        return (
+            f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
+            if is_en
+            else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
+        )
+    if empty:
+        names = ", ".join(empty[:3])
+        return (
+            f"No requirement was found in {names}. Check its acceptance criteria, or pass the spec with `--doc`."
+            if is_en
+            else f"Không tìm thấy yêu cầu nào trong {names}. Kiểm tra lại phần acceptance criteria, hoặc truyền spec bằng `--doc`."
+        )
+    if keys:
+        return (
+            f"Ticket {keys[0]} was not read. Set `trackers.atlassian` in the profile, or pass the spec with `--doc`."
+            if is_en
+            else f"Chưa đọc ticket {keys[0]}. Khai báo `trackers.atlassian` trong profile, hoặc truyền spec bằng `--doc`."
+        )
+    return (
+        "No business spec linked: attach a GitHub Issue / Confluence / Jira / .xlsx / Figma doc to enable `rk-biz` verification."
+        if is_en
+        else "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
+    )
 
 
 def build_baseline_ticket_brief(
@@ -1127,6 +1215,8 @@ def verify_and_assemble(
         # Model lenses and imported SARIF can quote the credential they report.
         cand.update({k: secret_patterns.redact(v) for k, v in cand.items() if isinstance(v, str)})
         cand["repo"] = str(cand.get("repo") or "")
+        if cand["origin"] == "llm":
+            cand["repo"] = _known_repo_label(cand["repo"], known_files_by_repo)
         cand["file"] = normalize_finding_path(cand.get("file"), known=known_files_by_repo.get(cand["repo"], set()))
         cand["line"] = rk.coerce_line(cand.get("line"))
         cand["req_ids"] = _as_str_list(cand.get("req_ids"))
@@ -1142,37 +1232,7 @@ def verify_and_assemble(
             except (TypeError, ValueError):
                 del cand["confidence"]
 
-    # Index judge verdicts. Bare ids only apply when exactly one candidate carries that id; verdicts may
-    # also be namespaced (`<lens>:<id>` or an explicit `lens`/`source` field) so that two lenses that both
-    # emit `F-01` can never cross-delete each other.
-    id_counts: Dict[str, int] = defaultdict(int)
-    for cand in raw_candidates:
-        id_counts[str(cand.get("id", "")).strip()] += 1
-    judge_bare: Dict[str, Dict[str, Any]] = {}
-    judge_scoped: Dict[str, Dict[str, Any]] = {}
-    if judge_data:
-        for v in judge_data.get("verdicts", []):
-            if not isinstance(v, dict):
-                continue
-            fid = str(v.get("finding_id", "")).strip()
-            if not fid:
-                continue
-            scope = str(v.get("lens") or v.get("source") or "").strip().lower()
-            if scope:
-                judge_scoped[f"{scope}:{fid}".lower()] = v
-            elif ":" in fid:
-                judge_scoped[fid.lower()] = v
-            else:
-                judge_bare[fid] = v
-
-    def find_verdict(cand: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        fid = str(cand.get("id", "")).strip()
-        scoped = judge_scoped.get(f"{cand.get('source') or ''}:{fid}".lower())
-        if scoped is not None:
-            return scoped
-        if fid in judge_bare and id_counts.get(fid, 0) == 1:
-            return judge_bare[fid]
-        return None
+    verdict_by_index, warnings = _match_judge_verdicts(raw_candidates, judge_data)
 
     suppressed: List[Dict[str, Any]] = []
     surviving: List[Dict[str, Any]] = []
@@ -1193,7 +1253,7 @@ def verify_and_assemble(
             }
         )
 
-    for f in raw_candidates:
+    for cand_index, f in enumerate(raw_candidates):
         f["category"] = rk.infer_finding_category(f)
         if not str(f.get("rule_id") or "").strip():
             f["rule_id"] = _llm_rule_id(f)
@@ -1227,7 +1287,7 @@ def verify_and_assemble(
         if (
             key in all_gen
             and key not in suspect_gen
-            and rid != "REV-GENERATED-EDIT"
+            and rid not in ("REV-GENERATED-EDIT", "REV-UNREAD-FILE")
             and not is_lockfile_sec
             and f["category"] != "SECURITY"
         ):
@@ -1244,10 +1304,15 @@ def verify_and_assemble(
 
         # Gate 1: Diff & Line Grounding
         if not is_external and key not in added_lines_map and key not in suspect_gen and key not in all_gen:
-            # Check if file exists anywhere in slice (e.g. deleted or renamed)
             if not any(x.get("filename") == f.get("file") for x in slice_data.get("logic_files", [])):
                 suppress(f, "hallucinated_path", f"Path `{f.get('repo')}/{f.get('file')}` not present in PR diff.")
                 continue
+            # The path is under review, but in another repo than the finding says: its line cannot be checked.
+            f["verification_status"] = "NEEDS_HUMAN_CHECK"
+            f["confidence"] = min(int(f.get("confidence", 75)), 64)
+            f["challenge_note"] = (
+                f"{f.get('challenge_note', '')} Repo `{f.get('repo')}` is not part of this review, so the line was not checked."
+            ).strip()
         elif key in added_lines_map:
             changed_lines = added_lines_map[key]
             target_ln = int(f.get("line", 1) or 1)
@@ -1335,7 +1400,7 @@ def verify_and_assemble(
         # Gate 4a: Adversarial Judge Verdict.
         # Tool-origin (deterministic scanner) and protected findings are LOCKED: the judge may annotate them
         # and flag them for a human, but can never drop them, change their severity/tier, or raise confidence.
-        jv = find_verdict(f)
+        jv = verdict_by_index.get(cand_index)
         if jv:
             decision = str(jv.get("decision", "KEEP")).upper()
             locked = f["origin"] == "tool" or _is_protected_finding(f, rules)
@@ -1497,16 +1562,18 @@ def verify_and_assemble(
     all_verified = deduped
     for f in all_verified:
         _hydrate_finding_snippet(f, hunks_by_file)
-    all_verified.sort(
-        key=lambda x: (
+
+    def importance(x: Dict[str, Any]) -> Tuple[Any, ...]:
+        return (
             rk.SEVERITY_RANK.get(x["severity"], 9),
             0 if x["category"] == "BIZ" else 1,
             -int(x.get("confidence", 0)),
             x["repo"],
             x["file"],
-            int(x.get("line", 0)),
+            rk.coerce_line(x.get("line")),
         )
-    )
+
+    all_verified.sort(key=importance)
 
     # Re-assign stable unique IDs if collisions exist across lenses
     used_ids: Set[str] = set()
@@ -1533,14 +1600,20 @@ def verify_and_assemble(
     if resolved_prev_path is not None and resolved_prev_path.is_file():
         try:
             prev_board = json.loads(resolved_prev_path.read_text(encoding="utf-8"))
-            if isinstance(prev_board, dict):
-                all_verified, resolved_findings, delta_summary = dt_mod.reconcile_findings_delta(
-                    all_verified,
-                    prev_board,
-                    delta_context=delta_ctx,
-                )
-        except Exception:
-            pass
+        except (OSError, ValueError) as exc:
+            raise rk.ReviewKitError(f"could not read the previous review {resolved_prev_path}: {exc}") from exc
+        if isinstance(prev_board, dict):
+            all_verified, resolved_findings, delta_summary = dt_mod.reconcile_findings_delta(
+                all_verified,
+                prev_board,
+                delta_context=delta_ctx,
+                slice_data=slice_data,
+                lens_outputs=lens_outputs,
+                security_data=security_data,
+                is_closed=lambda pf: bool(by_fp.get(rk.compute_finding_fingerprint(pf)))
+                or any(dt_mod._findings_match(pf, s) for s in suppressed),
+            )
+            all_verified.sort(key=importance)
 
     # Enforce LOW cap
     kept_findings: List[Dict[str, Any]] = []
@@ -1649,8 +1722,11 @@ def verify_and_assemble(
         cat_counts[f["category"]] = cat_counts.get(f["category"], 0) + 1
 
     prod_loc = int(slice_data.get("stats", {}).get("prod_loc", slice_data.get("stats", {}).get("real_loc", 0)))
+    unchecked = [str(x) for x in (security_data or {}).get("unchecked") or []]
     highest = rk.severity_max([f["severity"] for f in all_verified]) if all_verified else "CLEAN"
     biz_card = scorecards["business_accuracy"]
+    if biz_card["status"] == "NO_SPEC" and not biz_card["spec_sources_count"]:
+        biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
     has_biz_blocker = (
         biz_card.get("missing_reqs", 0) > 0
         or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in all_verified)
@@ -1698,6 +1774,13 @@ def verify_and_assemble(
             if is_en
             else f"Sạch probe tĩnh — cần đọc Reading Tour / chạy full lens cho {prod_loc:,} prod LOC"
         )
+    elif unchecked:
+        v_status = "APPROVE_WITH_NOTES"
+        v_headline = (
+            f"Nothing found, but not everything was checked — {unchecked[0]}"
+            if is_en
+            else f"Không thấy lỗi, nhưng chưa kiểm tra hết — {unchecked[0]}"
+        )
     else:
         v_status = "LOOKS_GOOD"
         v_headline = (
@@ -1743,11 +1826,7 @@ def verify_and_assemble(
         if item not in human_must_check:
             human_must_check.append(item)
     if biz_card["status"] == "NO_SPEC" and len(human_must_check) < 4:
-        human_must_check.append(
-            "No business spec linked: attach a GitHub Issue / Confluence / Jira / .xlsx / Figma doc to enable `rk-biz` verification."
-            if is_en
-            else "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
-        )
+        human_must_check.append(_why_no_spec(slice_data, spec_data, is_en))
     if not human_must_check:
         human_must_check.append(
             "Walk the Guided Reading Tour starting from Stop 1 (Contracts / Core Logic)."
@@ -1882,6 +1961,8 @@ def verify_and_assemble(
         "business_truth_table": business_truth_table,
         "field_mapping_checks": field_mapping_checks,
     }
+    if warnings:
+        board["warnings"] = warnings
     if delta_summary is not None:
         board["delta_summary"] = delta_summary
         board["resolved_findings"] = resolved_findings
@@ -2002,6 +2083,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         metrics_path=metrics_path,
         previous_review_path=prev_rev_path,
     )
+    for warning in board.get("warnings") or []:
+        sys.stderr.write(f"warning: {warning}\n")
     if args.brief_md:
         bm_path = Path(args.brief_md)
         bm_path.parent.mkdir(parents=True, exist_ok=True)

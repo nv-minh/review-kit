@@ -9,10 +9,10 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk doctor` | Inspect Python runtime, state/profile paths, active profile, rule health telemetry, security scanners & transports | `--profile <name\|path>` |
 | `rk profile list\|show\|validate\|metrics\|verify-draft\|apply-draft` | Inspect/validate profiles, view Tricorder rule health metrics, or verify & safely apply/refresh AI onboarding drafts | `--profile`, `--pr`, `--workspace`, `--no-dry-run`, `--json`, `--out`, `--personal`, `--refresh`, `--accept-rules`, `--apply` |
 | `rk init [path]` | Auto-scan a local git repo or multi-repo workspace to generate/refresh `profile.json` or emit `onboard-pack.json` (with `style_signals` + exemplars) | `--scan-pack`, `--refresh`, `--personal`, `--id`, `--brand`, `--ui-lang`, `--comment-lang`, `--atlassian-site`, `--dry-run`, `--force`, `--out` |
-| `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
+| `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--doc <path>`, `--no-investigate`, `--offline`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
 | `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--check-conflicts`, `--profile`, `--out` |
 | `rk slice` | Slice PR(s), read-only local git range/staged diff, or unified diff into `L0`–`L8`, Guided Reading Tour, and optional Round 2+ Delta context | `--prs <url...>`, `--local-diff <file>`, `--git-range <rev1..rev2>`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--perspective`, `--profile`, `--out` |
-| `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
+| `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--no-cache`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
 | `rk spec` | Compile Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira/Confluence/Figma into `review-kit.spec.v1` | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
 | `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
 | `rk quality <slice.json>` | Run zero-token code quality, 4-mode declarative rules & cross-language AI-slop probes | `--profile`, `--workspace`, `--out` |
@@ -36,7 +36,26 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `2` | Tool or usage error: bad input, missing file, invalid JSON, or an unexpected internal error (set `REVIEW_KIT_DEBUG=1` for the traceback) |
 | `130` | Interrupted (Ctrl-C) |
 
-Pipeline warnings (degraded investigation, scanner failures, profile warnings) are printed to stderr as `warning: ...` by default.
+Pipeline warnings (degraded investigation, scanner failures, judge verdicts that match no finding, profile warnings) are printed to stderr as `warning: ...` by default.
+
+`rk prepare --fail-on <severity>` and `--ci-format <format>` imply `--ci`.
+
+## Tickets and Documents
+
+- `rk prepare` reads linked tickets, pages and designs again on every run. When one cannot be read again, it uses the copy an earlier run saved in `<out-dir>/specs/` and prints a warning.
+- `rk investigate` reads the copies in `--cache-dir` first, because an agent may have saved them there through an MCP. `--no-cache` ignores them.
+- A list item counts as a requirement when it has an ID such as `AC-1`, or when it is below a heading such as Acceptance Criteria, Requirements, Validation or Business Rules. A bold line and `Acceptance criteria:` above a list count as headings too, and sub-headings belong to the section above them. Given/When/Then scenarios and tables are read anywhere.
+- What the author writes in the PR description is compared with the ticket, but it is never the only spec: it does not activate the business lens.
+- A linked ticket or page that cannot be read is named, with the reason, in the warnings, on the board and in `spec-contract.json` (`unavailable_sources`).
+- `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
+
+## Review Rounds
+
+`--auto-since` compares with the newest earlier review of the same PR or branch at another commit, `--since-run <review.json>` with the one you name.
+
+- You can keep one `--out-dir` per PR. When it holds a review of another commit, `rk prepare` and `rk slice` first move that round's `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json` and `decisions.json` into `previous-round/`, because finding ids repeat in every round.
+- An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
+- A finding you dismissed is not carried over.
 
 ## Environment Variables
 

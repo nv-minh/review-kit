@@ -427,6 +427,12 @@ def extract_figma_tree_to_items(
     return out
 
 
+def _site_host(site: str) -> str:
+    """`https://Acme.atlassian.net/wiki`, `acme.atlassian.net` and `acme` all name the same site."""
+    host = re.sub(r"^https?://", "", site.strip(), flags=re.IGNORECASE).split("/", 1)[0].lower()
+    return f"{host}.atlassian.net" if host and "." not in host else host
+
+
 def _default_figma_rest_fetch(
     endpoint: str,
     *,
@@ -539,6 +545,7 @@ def investigate_context(
     cache_dir: Optional[Path] = None,
     offline: bool = False,
     use_cache: bool = True,
+    refresh: bool = False,
     max_pages_override: Optional[int] = None,
     include_figma_vars: bool = False,
     twg_runner: Optional[Callable[[Sequence[str]], Tuple[Optional[Any], Optional[str]]]] = None,
@@ -549,7 +556,11 @@ def investigate_context(
     workspace_root: Optional[Path] = None,
     gh_issue_fetcher: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None,
 ) -> Dict[str, Any]:
-    """Execute the 4-Hop Autonomous Context Investigation Pipeline (GitHub Issues + Atlassian + Figma)."""
+    """Execute the 4-Hop Autonomous Context Investigation Pipeline (GitHub Issues + Atlassian + Figma).
+
+    Copies saved in `cache_dir` (by an earlier run, or by an agent that used an MCP) are read before the network.
+    With `refresh` it is the other way round: a copy is only used for what cannot be fetched, and marked `stale`.
+    """
     trackers = rules.get("trackers") or {}
     atl_cfg = trackers.get("atlassian") or {}
     figma_cfg = trackers.get("figma") or {}
@@ -557,7 +568,7 @@ def investigate_context(
 
     reg = rules.get("confluence_registry", {})
     limits = rules.get("discovery_limits", {})
-    target_site = str(site or atl_cfg.get("site") or reg.get("site") or "").strip()
+    target_site = _site_host(str(site or atl_cfg.get("site") or reg.get("site") or ""))
     space_key = str(atl_cfg.get("space_key") or reg.get("space_key") or "").strip()
     folders = dict(atl_cfg.get("folders") or reg.get("folders") or {})
     service_erds = dict(atl_cfg.get("service_erds") or reg.get("service_erds") or {})
@@ -578,6 +589,8 @@ def investigate_context(
     transports = rk.detect_transports(profile=rules, workspace_root=ws)
     has_twg = bool(twg_runner is not None or (not offline and rk.resolve_binary("twg")))
     run_twg = twg_runner or (lambda args: rk.twg_run_json(args))
+    offline_note = "local and --offline reviews do not fetch tickets"
+    no_twg = offline_note if offline else "`twg` is not installed"
 
     token_val = (
         figma_token
@@ -608,9 +621,7 @@ def investigate_context(
 
     if slice_data:
         if not pr_signals["github_issues"]:
-            pr_signals["github_issues"] = gh_tracker.extract_github_issue_refs(
-                slice_data, max_issues=max_gh_issues
-            )
+            pr_signals["github_issues"] = gh_tracker.extract_github_issue_refs(slice_data)
         for pr in slice_data.get("prs", []):
             for k in rk.extract_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"), profile=rules):
                 if k not in pr_signals["jira_keys"]:
@@ -643,6 +654,16 @@ def investigate_context(
     figma_registry: Dict[Tuple[str, str], Dict[str, Any]] = {}
     google_drive_links: List[Dict[str, Any]] = []
     seen_drive_urls: Set[str] = set()
+
+    def log_lookup(source: str, target: str, status: str, note: str, hop: int = 1) -> None:
+        """`unavailable`: could not be read. `stale`: could not be read again, so the saved copy is used."""
+        discovery_log.append({"hop": hop, "source": source, "target": target, "status": status, "note": note})
+
+    def saved_copy(name: str) -> Optional[Any]:
+        return rk.read_json_file(cache_dir / name) if cache_dir and use_cache else None
+
+    def save_as(name: str) -> str:
+        return str(cache_dir / name) if cache_dir else name
 
     def register_confluence_candidate(
         page_id: str,
@@ -709,10 +730,20 @@ def investigate_context(
         title_hint: str = "",
         screen_context: str = "",
     ) -> None:
+        nonlocal target_site
         clean = _unescape_md_url(url)
         if not clean:
             return
         low = clean.lower()
+        host = (urllib.parse.urlsplit(clean).hostname or "").lower()
+        if host.endswith(".atlassian.net"):
+            if not target_site:
+                target_site = host  # no site in the profile: the first one linked is the project's
+            elif host != target_site and target_site.endswith(".atlassian.net"):
+                # Page ids and ticket keys are only unique within one site.
+                kind = "confluence" if "/wiki" in low else "jira"
+                log_lookup(kind, clean, "unavailable", f"it is on {host}, and this review reads {target_site}")
+                return
         m_cf = CONFLUENCE_PAGE_ID_RE.search(clean)
         if m_cf:
             if hop == 1:
@@ -790,7 +821,7 @@ def investigate_context(
         active_key: Optional[str] = None
         for ln in ext_path.read_text(encoding="utf-8", errors="replace").splitlines():
             if ln.startswith("## "):
-                matched = [k for k in pr_signals["jira_keys"] if k in ln]
+                matched = [k for k in pr_signals["jira_keys"] if rk.mentions_key(ln, k)]
                 active_key = matched[0] if matched else None
                 continue
             if active_key:
@@ -801,13 +832,22 @@ def investigate_context(
     # HOP 1a: Native GitHub Issues Hydration (zero-config non-Jira projects)
     # =========================================================================
     hydrated_github_issues: List[Dict[str, Any]] = []
-    if gh_issues_cfg.get("enabled", True) and pr_signals["github_issues"] and (gh_issue_fetcher is not None or not offline):
+    if gh_issues_cfg.get("enabled", True) and pr_signals["github_issues"]:
+        issue_refs = pr_signals["github_issues"]
+        no_network = offline and gh_issue_fetcher is None
+        if no_network:
+            # A bare `#45` in a commit subject is usually a pull request, and offline nobody can tell.
+            issue_refs = [r for r in issue_refs if r.get("closing", True)]
         hydrated_github_issues, gh_log = gh_tracker.hydrate_github_issues(
-            pr_signals["github_issues"][:max_gh_issues],
+            issue_refs[:max_gh_issues],
             cache_dir=cache_dir if use_cache else None,
-            gh_fetcher=gh_issue_fetcher,
+            gh_fetcher=(lambda *_ref: (None, offline_note)) if no_network else gh_issue_fetcher,
+            refresh=refresh,
         )
         discovery_log.extend(gh_log)
+        for ref in issue_refs[max_gh_issues:]:
+            if ref.get("closing"):
+                log_lookup("github-issue", ref["key"], "unavailable", f"over the limit max_github_issues={max_gh_issues}")
         for gi in hydrated_github_issues:
             issue_texts = [gi.get("title", ""), gi.get("body", "")] + [
                 str(c.get("body", "")) for c in (gi.get("comments") or [])
@@ -819,13 +859,6 @@ def investigate_context(
                 if sid not in pr_signals["screen_ids"]:
                     pr_signals["screen_ids"].append(sid)
 
-    # Dynamically extract Atlassian site host if PR/Issue linked an atlassian.net URL and profile had none
-    if not target_site:
-        for u in list(pr_signals["explicit_urls"]) + [c.get("url", "") for c in confluence_candidates.values()]:
-            m_host = re.search(r"https?://([A-Za-z0-9.-]+\.atlassian\.net)/", str(u or ""), re.IGNORECASE)
-            if m_host:
-                target_site = m_host.group(1)
-                break
     atlassian_active = bool(
         target_site
         and (
@@ -847,57 +880,26 @@ def investigate_context(
             return []
         pending = [k for k in keys if k and k not in hydrated_jira_keys]
         remaining_budget = max(0, max_jira - len(hydrated_jira_keys))
+        if bucket == "primary_issues":
+            for k in pending[remaining_budget:]:
+                log_lookup("jira", f"https://{target_site}/browse/{k}", "unavailable", f"over the limit max_jira_issues={max_jira}")
         pending = pending[:remaining_budget]
         if not pending:
             return []
 
-        if not has_twg:
-            for k in pending:
-                mcp_handoff_queries.append(
-                    {
-                        "hop": 1,
-                        "capability": "atlassian",
-                        "tool": "mcp__atlassian__getJiraIssue",
-                        "arguments": {"cloudId": target_site, "issueIdOrKey": k},
-                        "reason": reason,
-                    }
-                )
-            discovery_log.append(
-                {
-                    "hop": 1,
-                    "tool": "mcp_handoff.jira",
-                    "query": ", ".join(pending),
-                    "hits_count": 0,
-                    "selected_ids": [],
-                    "note": "twg unavailable; emitted Atlassian MCP handoff queries",
-                }
-            )
-            return []
-
-        # Per-issue cache lookup so partial reruns reuse cached tickets cleanly
         items: List[Dict[str, Any]] = []
-        uncached: List[str] = []
-        cache_path_by_key: Dict[str, Optional[Path]] = {}
-        for k in pending:
-            cpath = (cache_dir / f"twg-jira-{k}.json") if cache_dir else None
-            cache_path_by_key[k] = cpath
-            loaded_c = None
-            if use_cache and cpath and cpath.is_file():
-                try:
-                    loaded_c = json.loads(cpath.read_text(encoding="utf-8"))
-                except Exception:
-                    loaded_c = None
-            if loaded_c is not None:
-                items.extend(_unwrap_twg_items(loaded_c))
-            else:
-                uncached.append(k)
-
-        j_err = None
-        if uncached:
+        cache_path_by_key: Dict[str, Optional[Path]] = {
+            k: (cache_dir / f"twg-jira-{k}.json") if cache_dir else None for k in pending
+        }
+        copies = {k: saved_copy(f"twg-jira-{k}.json") for k in pending}
+        to_fetch = [k for k in pending if has_twg and (refresh or copies[k] is None)]
+        j_err = None if has_twg else no_twg
+        if to_fetch:
             j_data, j_err = run_twg(
-                ["jira", "workitem", "get", *uncached, "--site", target_site, "--full", "-o", "json"]
+                ["jira", "workitem", "get", *to_fetch, "--site", target_site, "--full", "-o", "json"]
             )
-            fetched_items = _unwrap_twg_items(j_data) if j_data is not None else []
+            # A batch has a row for every key; the ones that could not be read hold an error instead of fields.
+            fetched_items = [i for i in _unwrap_twg_items(j_data) if i.get("fields") or i.get("summary")]
             for iss in fetched_items:
                 ik = str(iss.get("key") or "").strip()
                 if ik and cache_dir:
@@ -909,6 +911,29 @@ def investigate_context(
                     )
                     cache_path_by_key[ik] = cp
             items.extend(fetched_items)
+
+        fetched_keys = {str(i.get("key") or "").strip() for i in items}
+        for k in pending if len(items) < len(pending) else ():  # a moved ticket comes back under its new key
+            if k in fetched_keys:
+                continue
+            ticket_url = f"https://{target_site}/browse/{k}"
+            if copies[k] is not None:
+                items.extend(_unwrap_twg_items(copies[k]))
+                if refresh:
+                    log_lookup("jira", ticket_url, "stale", j_err or "`twg` did not return it")
+                continue
+            log_lookup("jira", ticket_url, "unavailable", j_err or "`twg` did not return it")
+            if not has_twg:
+                mcp_handoff_queries.append(
+                    {
+                        "hop": 1,
+                        "capability": "atlassian",
+                        "tool": "mcp__atlassian__getJiraIssue",
+                        "arguments": {"cloudId": target_site, "issueIdOrKey": k},
+                        "save_as": save_as(f"twg-jira-{k}.json"),
+                        "reason": reason,
+                    }
+                )
 
         loaded: List[Dict[str, Any]] = []
         for iss in items:
@@ -987,7 +1012,7 @@ def investigate_context(
         discovery_log.append(
             {
                 "hop": 1,
-                "tool": "twg.jira.get",
+                "tool": "twg.jira.get" if has_twg else "mcp_handoff.jira",
                 "query": ", ".join(pending),
                 "hits_count": len(loaded),
                 "selected_ids": [x["key"] for x in loaded],
@@ -997,7 +1022,7 @@ def investigate_context(
         return loaded
 
     # If no Jira key was present in the PR, try discovering one via Rovo Jira search using Screen ID / RPC op
-    if not pr_signals["jira_keys"] and has_twg:
+    if atlassian_active and not pr_signals["jira_keys"] and has_twg:
         seed_terms = filter_meaningful_terms(
             pr_signals["screen_ids"] + pr_signals["rpc_ops"] + pr_signals["graphql_ops"] + pr_signals["ui_labels_ja"]
         )
@@ -1374,7 +1399,7 @@ def investigate_context(
 
     # Query 5: Fallback search by Japanese UI label or route if fewer than 2 Confluence hits so far
     high_hits = [c for c in confluence_candidates.values() if c["relevance_score"] >= min_score]
-    if len(high_hits) < 2 and queries_used < max_queries:
+    if atlassian_active and space_key and len(high_hits) < 2 and queries_used < max_queries:
         fallback_terms = filter_meaningful_terms(
             pr_signals["ui_labels_ja"] + pr_signals["routes"], min_len=3
         )
@@ -1389,6 +1414,11 @@ def investigate_context(
     # =========================================================================
     # HOP 3: Confluence Child Tree Expansion & Top-K Full Page Fetch + Link Chase
     # =========================================================================
+    if not has_twg and use_cache and cache_dir:
+        # Searches are handed to the Atlassian MCP too; the pages the agent picked are the ones it saved here.
+        for saved_page in sorted(cache_dir.glob("twg-confluence-*.json")):
+            page_id = saved_page.stem[len("twg-confluence-"):]
+            register_confluence_candidate(page_id, how_found="Page saved in the run folder", explicit=True)
     sorted_initial = sorted(
         [c for c in confluence_candidates.values() if c["relevance_score"] >= min_score],
         key=lambda x: (-x["relevance_score"], x["hop"], x["page_id"]),
@@ -1469,29 +1499,12 @@ def investigate_context(
             break
         newly_discovered_links = 0
 
-        if not has_twg:
-            for cand in batch:
-                pid = cand["page_id"]
-                fetched_ids.add(pid)
-                mcp_handoff_queries.append(
-                    {
-                        "hop": 3,
-                        "capability": "atlassian",
-                        "tool": "mcp__atlassian__getConfluencePage",
-                        "arguments": {"cloudId": target_site, "pageId": pid, "contentFormat": "markdown"},
-                        "reason": cand["how_found"],
-                    }
-                )
-            break
-
         def _fetch_page(cand: Dict[str, Any]) -> Tuple[Dict[str, Any], Optional[Any], Optional[str], bool]:
+            """Return (candidate, page, why it was not fetched, whether the page is a saved copy)."""
             pid = cand["page_id"]
-            c_cache = cache_dir / f"twg-confluence-{pid}.json" if cache_dir else None
-            if use_cache and c_cache and c_cache.is_file():
-                try:
-                    return cand, json.loads(c_cache.read_text(encoding="utf-8")), None, True
-                except Exception:
-                    pass
+            copy = saved_copy(f"twg-confluence-{pid}.json")
+            if not has_twg or (copy is not None and not refresh):
+                return cand, copy, None if has_twg else no_twg, copy is not None
             c_data, c_err = run_twg(
                 [
                     "confluence", "content", "get", pid,
@@ -1501,6 +1514,8 @@ def investigate_context(
                     "-o", "json",
                 ]
             )
+            if c_data is None and copy is not None:
+                return cand, copy, c_err, True
             return cand, c_data, c_err, False
 
         page_results: List[Tuple[Dict[str, Any], Optional[Any], Optional[str], bool]] = []
@@ -1515,6 +1530,8 @@ def investigate_context(
             fetched_ids.add(pid)
             c_cache = cache_dir / f"twg-confluence-{pid}.json" if cache_dir else None
             if c_data is not None:
+                if from_cache and refresh:
+                    log_lookup("confluence", cand["url"], "stale", c_err or "`twg` did not return it", hop=3)
                 # Materialize external twg body.outputFile inline so cached JSON stays self-contained
                 page_obj = (c_data.get("data") if isinstance(c_data, dict) and isinstance(c_data.get("data"), dict) else c_data)
                 md_text = _read_confluence_markdown(page_obj) if isinstance(page_obj, dict) else ""
@@ -1554,16 +1571,18 @@ def investigate_context(
                     )
                 newly_discovered_links += max(0, len(confluence_candidates) - before_cf)
             else:
-                discovery_log.append(
-                    {
-                        "hop": 3,
-                        "tool": "twg.confluence.get",
-                        "query": pid,
-                        "hits_count": 0,
-                        "selected_ids": [],
-                        "note": c_err or "fetch failed",
-                    }
-                )
+                log_lookup("confluence", cand["url"], "unavailable", c_err or "`twg` did not return it", hop=3)
+                if not has_twg:
+                    mcp_handoff_queries.append(
+                        {
+                            "hop": 3,
+                            "capability": "atlassian",
+                            "tool": "mcp__atlassian__getConfluencePage",
+                            "arguments": {"cloudId": target_site, "pageId": pid, "contentFormat": "markdown"},
+                            "save_as": save_as(f"twg-confluence-{pid}.json"),
+                            "reason": cand["how_found"],
+                        }
+                    )
         if newly_discovered_links == 0:
             break
 
@@ -1585,6 +1604,17 @@ def investigate_context(
     figma_comments_cache: Dict[str, List[Dict[str, Any]]] = {}
     mcp_file_comments_emitted: Set[str] = set()
     dc_budget_used = 0
+
+    def _use_local_items(target: Dict[str, Any], lp: Path, ldata: Dict[str, Any]) -> None:
+        target["items_json_path"] = str(lp)
+        target["screenshot_path"] = str(ldata.get("screenshot") or "")
+        if ldata.get("status") == "ok":
+            target["status"] = "parsed"
+            target["reason"] = f"Loaded pre-fetched Figma items ({len(ldata.get('items', []))} items, {len(ldata.get('states', []))} states)"
+        else:
+            target["status"] = "unavailable"
+            target["reason"] = str(ldata.get("reason") or "Marked unavailable in local figma-items.json")
+        figma_targets.append(target)
 
     for (_fk, _nid), target in figma_registry.items():
         fk = target["file_key"]
@@ -1608,27 +1638,23 @@ def investigate_context(
         )
 
         # Priority A: Check pre-fetched local figma-items*.json (e.g. written by Figma MCP or user)
+        own_copy = f"figma-items-{safe_id}.json"  # written by this function, or by the agent as `save_as` says
+        can_fetch = bool(token_val and not offline and target["kind"] in ("design", "file", "proto", "board"))
         matched_local: Optional[Tuple[Path, Dict[str, Any]]] = None
         for lp, ldata in local_figma_files:
             src_str = str(ldata.get("source") or "") + " " + str(ldata.get("figma_url") or "")
             if fk in src_str and (not nid or nid in src_str or target["node_id"] in src_str):
                 matched_local = (lp, ldata)
                 break
-        if matched_local:
-            lp, ldata = matched_local
-            target["items_json_path"] = str(lp)
-            target["screenshot_path"] = str(ldata.get("screenshot") or "")
-            if ldata.get("status") == "ok":
-                target["status"] = "parsed"
-                target["reason"] = f"Loaded pre-fetched Figma items ({len(ldata.get('items', []))} items, {len(ldata.get('states', []))} states)"
-            else:
-                target["status"] = "unavailable"
-                target["reason"] = str(ldata.get("reason") or "Marked unavailable in local figma-items.json")
-            figma_targets.append(target)
+        is_old_copy = bool(refresh and matched_local and matched_local[0].name == own_copy)
+        if matched_local and not (is_old_copy and can_fetch):
+            _use_local_items(target, *matched_local)
+            if is_old_copy:
+                log_lookup("figma", target["url"], "stale", "it can only be read through the Figma MCP", hop=4)
             continue
 
         # Priority B: Figma REST API CLI transport when token is provided (headless/CI friendly)
-        if token_val and not offline and target["kind"] in ("design", "file", "proto", "board"):
+        if can_fetch:
             ep = (
                 f"files/{urllib.parse.quote(fk)}/nodes?ids={urllib.parse.quote(nid)}"
                 if nid
@@ -1664,7 +1690,7 @@ def investigate_context(
                 )
                 if cache_dir:
                     cache_dir.mkdir(parents=True, exist_ok=True)
-                    out_items = cache_dir / f"figma-items-{safe_id}.json"
+                    out_items = cache_dir / own_copy
                     out_items.write_text(
                         json.dumps(items_obj, ensure_ascii=False, indent=2) + "\n",
                         encoding="utf-8",
@@ -1685,15 +1711,18 @@ def investigate_context(
                 )
                 figma_targets.append(target)
                 continue
-            else:
-                target["reason"] = f"Figma REST API failed ({f_err}); fall back to Figma MCP"
+            if matched_local:
+                _use_local_items(target, *matched_local)
+                log_lookup("figma", target["url"], "stale", str(f_err), hop=4)
+                continue
+            target["reason"] = f"Figma REST API failed ({f_err}); fall back to Figma MCP"
 
         # Priority C: Emit exact Figma MCP call plan (`figma_figma` / `mcp__figma__*`) or honest unavailable
         if transports["figma"]["kind"] == "mcp":
             target["status"] = "pending_mcp"
             target["reason"] = (
                 target["reason"]
-                or f"Ready for Figma MCP ({transports['figma']['active']}): execute mcp_calls[] and save figma-items-{safe_id}.json"
+                or f"Ready for Figma MCP ({transports['figma']['active']}): execute mcp_calls[] and save {own_copy}"
             )
             for mc in target["mcp_calls"]:
                 mcp_handoff_queries.append(
@@ -1704,7 +1733,7 @@ def investigate_context(
                         "tool": mc["tool"],
                         "requires_skill": mc.get("requires_skill", ""),
                         "arguments": mc["arguments"],
-                        "save_as": str(cache_dir / f"figma-items-{safe_id}.json") if cache_dir else f"figma-items-{safe_id}.json",
+                        "save_as": save_as(own_copy),
                         "reason": f"Figma link discovered in {target['found_in']}",
                     }
                 )
@@ -1751,6 +1780,11 @@ def investigate_context(
         "figma_targets": figma_targets,
         "google_drive_links": google_drive_links,
         "discovery_log": discovery_log,
+        "unavailable_sources": [
+            {"type": e["source"], "ref": e["target"], "reason": e["note"]}
+            for e in discovery_log
+            if e.get("status") == "unavailable"
+        ],
         "mcp_handoff_queries": mcp_handoff_queries,
         "summary": {
             "github_issues_hydrated": len(hydrated_github_issues),

@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from core import rk_common as rk
 
@@ -36,6 +36,60 @@ def _pr_keys_match(a: Tuple[str, str, int, str], b: Tuple[str, str, int, str]) -
     return a[1:] == b[1:] and (a[0] == b[0] or not a[0] or not b[0])
 
 
+def _shas_by_pr(current_prs: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str, int, str], str]:
+    out: Dict[Tuple[str, str, int, str], str] = {}
+    for p in current_prs:
+        if not isinstance(p, dict):
+            continue
+        k = _pr_match_key(p)
+        # Never auto-match generic unlabeled local diffs across unrelated sessions
+        if k[2] == 0 and k[3] in ("", "local", "head"):
+            continue
+        out[k] = str(p.get("sha") or "").strip()
+    return out
+
+
+def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]) -> bool:
+    """True when `rev_path` is a board (or slice) of one of these PRs at another commit, or at an unknown one."""
+    try:
+        data = json.loads(rev_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(data, dict) or not any(rk._schema_matches(data.get("schema"), kind) for kind in ("board", "slice")):
+        return False
+    for pp in data.get("prs") or []:
+        if not isinstance(pp, dict):
+            continue
+        key = _pr_match_key(pp)
+        matched_key = next((k for k in shas if _pr_keys_match(key, k)), None)
+        if matched_key is None:
+            continue
+        prev_sha = str(pp.get("sha") or "").strip()
+        if not shas[matched_key] or not prev_sha or prev_sha != shas[matched_key]:
+            return True
+    return False
+
+
+# What later commands read back from a run folder. Finding ids repeat in every round, so a verdict or a
+# decision about round 1's F-01 must never meet round 2's F-01.
+ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json")
+
+
+def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:
+    """Move an older round of these PRs from a reused run folder into `previous-round/`; return its board, if any.
+
+    `slice.json` tells which commit the folder is about, also when that round was never verified.
+    """
+    shas, kept = _shas_by_pr(current_prs), run_dir / "previous-round"
+    if any(_is_earlier_round(run_dir / name, shas) for name in ("slice.json", "review.json")):
+        kept.mkdir(exist_ok=True)
+        for pattern in ROUND_FILES:
+            for path in run_dir.glob(pattern):
+                path.replace(kept / path.name)
+    board = kept / "review.json"
+    return board if _is_earlier_round(board, shas) else None
+
+
 def find_previous_review(
     current_prs: Sequence[Dict[str, Any]],
     state_dir: Path,
@@ -47,16 +101,8 @@ def find_previous_review(
     if not runs_dir.is_dir() or not current_prs:
         return None
 
-    target_keys: Dict[Tuple[str, str, int, str], str] = {}
-    for p in current_prs:
-        if not isinstance(p, dict):
-            continue
-        k = _pr_match_key(p)
-        # Never auto-match generic unlabeled local diffs across unrelated sessions
-        if k[2] == 0 and k[3] in ("", "local", "head"):
-            continue
-        target_keys[k] = str(p.get("sha") or "").strip()
-    if not target_keys:
+    shas = _shas_by_pr(current_prs)
+    if not shas:
         return None
 
     excl_res = exclude_run_dir.resolve() if exclude_run_dir is not None else None
@@ -77,27 +123,7 @@ def find_previous_review(
         return None
 
     candidates.sort(key=lambda x: x[0], reverse=True)
-    for _, rev_path in candidates[:80]:
-        try:
-            data = json.loads(rev_path.read_text(encoding="utf-8"))
-        except Exception:
-            continue
-        if not isinstance(data, dict) or not rk._schema_matches(data.get("schema"), "board"):
-            continue
-        prev_prs = data.get("prs") or []
-        for pp in prev_prs:
-            if not isinstance(pp, dict):
-                continue
-            pk = _pr_match_key(pp)
-            matched_key = next((tk for tk in target_keys if _pr_keys_match(pk, tk)), None)
-            if matched_key is None:
-                continue
-            prev_sha = str(pp.get("sha") or "").strip()
-            curr_sha = target_keys[matched_key]
-            # Prefer a run with a different SHA (true Round 2+), or match when SHA is absent in offline runs
-            if not curr_sha or not prev_sha or prev_sha != curr_sha:
-                return rev_path
-    return None
+    return next((path for _, path in candidates[:80] if _is_earlier_round(path, shas)), None)
 
 
 def fetch_pr_compare_delta(
@@ -302,6 +328,9 @@ def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_toleranc
         and abs(c_line - p_line) <= line_tolerance
     ):
         return True
+    # The verifier merges findings of one pass within five lines of each other: a reworded finding is the same one
+    if c_rule and c_rule == p_rule and abs(c_line - p_line) <= 5:
+        return True
     # Fallback when LLM finding lacks stable rule_id: same title prefix within tight proximity
     c_title = str(curr.get("title") or "").strip().lower()[:40]
     p_title = str(prev.get("title") or "").strip().lower()[:40]
@@ -310,13 +339,59 @@ def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_toleranc
     return False
 
 
+def _under_review(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]) -> bool:
+    """False for a finding of a pull request that is not part of this round."""
+    pr_id, repo = str(prior.get("pr_id") or ""), str(prior.get("repo") or "")
+    ids = [(str(d.get("repo") or ""), str(d.get("pr_id") or "")) for d in pr_deltas if isinstance(d, dict)]
+    if not ids or pr_id in [i for _, i in ids]:
+        return True
+    # a local branch and its pull request can be compared with each other
+    return any(r == repo and (not pr_id or pr_id.endswith("#local") or i.endswith("#local")) for r, i in ids)
+
+
+def _doubt_about_fix(
+    prior: Dict[str, Any],
+    changed_files: Set[str],
+    slice_data: Optional[Dict[str, Any]],
+    lens_outputs: Sequence[Dict[str, Any]],
+    security_data: Optional[Dict[str, Any]],
+) -> str:
+    """Why a finding that was not reported again may still be there; empty when its absence means it is fixed."""
+    if str(prior.get("origin") or ("tool" if _is_stable_rule(prior) else "llm")) == "tool":
+        scanner = str(prior.get("scanner") or "")
+        if prior.get("source") != "security" or not scanner:
+            return ""  # the kit's own rules read the whole diff again in every round
+        if scanner == "osv":
+            return "not every dependency was checked in this round" if security_data is None or security_data.get("unchecked") else ""
+        ran = [st for st in (security_data or {}).get("scanner_status") or [] if st.get("status") == "ran"]
+        return "" if any(scanner in (st.get("scanner"), *(st.get("tools") or [])) for st in ran) else f"`{scanner}` did not run in this round"
+    path = f"{prior.get('repo') or ''}:{prior.get('file') or ''}"
+    if slice_data is not None and path not in {
+        f"{f.get('repo') or ''}:{f.get('filename') or ''}" for key in ("logic_files", "generated_files") for f in slice_data.get(key) or []
+    }:
+        return ""  # the pull request no longer touches this file
+    if any(str(prior.get("id")) in [str(i) for i in lo.get("resolved_prior_findings") or []] for lo in lens_outputs):
+        return ""
+    if not lens_outputs:
+        return "no AI lens ran in this round"
+    return "" if path in changed_files else "its file is not known to have changed since"
+
+
 def reconcile_findings_delta(
     current_findings: Sequence[Dict[str, Any]],
     previous_board: Dict[str, Any],
     *,
     delta_context: Optional[Dict[str, Any]] = None,
+    slice_data: Optional[Dict[str, Any]] = None,
+    lens_outputs: Sequence[Dict[str, Any]] = (),
+    security_data: Optional[Dict[str, Any]] = None,
+    is_closed: Callable[[Dict[str, Any]], bool] = lambda finding: False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
-    """Classify current & previous findings into NEW, STILL_OPEN, and RESOLVED."""
+    """Classify current & previous findings into NEW, STILL_OPEN, and RESOLVED.
+
+    An earlier finding that nobody reported again stays in the list as STILL_OPEN unless there is a reason to
+    believe it was fixed. `is_closed` tells which earlier findings a reviewer or the judge has rejected.
+    """
     prev_findings = [
         f for f in (previous_board.get("findings") or []) if isinstance(f, dict)
     ]
@@ -329,13 +404,14 @@ def reconcile_findings_delta(
 
     for f in current_findings:
         item = dict(f)
-        found_idx = -1
-        for idx, pf in enumerate(prev_findings):
-            if idx in matched_prev_idxs:
-                continue
-            if _findings_match(item, pf):
-                found_idx = idx
-                break
+        found_idx = min(
+            (i for i, pf in enumerate(prev_findings) if i not in matched_prev_idxs and _findings_match(item, pf)),
+            key=lambda i: (
+                rk.compute_finding_fingerprint(prev_findings[i]) != rk.compute_finding_fingerprint(item),
+                abs(rk.coerce_line(prev_findings[i].get("line")) - rk.coerce_line(item.get("line"))),
+            ),
+            default=-1,
+        )
         if found_idx >= 0:
             matched_prev_idxs.add(found_idx)
             pf = prev_findings[found_idx]
@@ -354,9 +430,26 @@ def reconcile_findings_delta(
         for q in delta_context.get("delta_files") or []:
             delta_file_set.add(str(q))
 
+    pr_deltas = (delta_context or {}).get("pr_deltas") or []
+    used_ids = {str(f.get("id")) for f in annotated}
     resolved: List[Dict[str, Any]] = []
     for idx, pf in enumerate(prev_findings):
-        if idx in matched_prev_idxs:
+        if idx in matched_prev_idxs or is_closed(pf) or not _under_review(pf, pr_deltas):
+            continue
+        doubt = _doubt_about_fix(pf, delta_file_set, slice_data, lens_outputs, security_data)
+        if doubt:
+            item = dict(pf)
+            item["id"] = str(pf.get("id") or "F")
+            while item["id"] in used_ids:
+                item["id"] = f"PREV-{item['id']}"
+            used_ids.add(item["id"])
+            item["category"] = str(pf.get("category") or rk.infer_finding_category(pf))
+            item["delta_status"] = "STILL_OPEN"
+            item["first_seen_review_id"] = str(pf.get("first_seen_review_id") or prev_review_id)
+            item["verification_status"] = "NEEDS_HUMAN_CHECK"
+            item["challenge_note"] = f"Carried over from the previous round: not reported again, but {doubt}."
+            annotated.append(item)
+            still_open_count += 1
             continue
         p_repo = str(pf.get("repo") or "")
         p_file = str(pf.get("file") or "")
@@ -376,7 +469,6 @@ def reconcile_findings_delta(
             }
         )
 
-    pr_deltas = (delta_context or {}).get("pr_deltas") or []
     first_delta = pr_deltas[0] if pr_deltas and isinstance(pr_deltas[0], dict) else {}
     summary: Dict[str, Any] = {
         "previous_review_id": prev_review_id,
@@ -385,7 +477,7 @@ def reconcile_findings_delta(
         "curr_sha": str(first_delta.get("curr_sha") or ""),
         "new_commits": int((delta_context or {}).get("new_commit_count") or 0),
         "delta_files_count": len((delta_context or {}).get("delta_file_paths") or []),
-        "prior_total": len(prev_findings),
+        "prior_total": still_open_count + len(resolved),
         "resolved_count": len(resolved),
         "still_open_count": still_open_count,
         "new_count": new_count,

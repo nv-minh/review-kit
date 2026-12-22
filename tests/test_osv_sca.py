@@ -269,6 +269,37 @@ class PrivatePackageTests(unittest.TestCase):
             self.assertFalse(sca_checker._is_private_package({"name": "github.com/pkg/errors", "ecosystem": "Go"}, ()))
 
 
+class AdvisoryTests(unittest.TestCase):
+    def scan(self, details, fail=()):
+        class Osv(FakeOsv):
+            def __call__(self, url, payload=None, timeout=8.0):
+                if payload is None and url.rsplit("/", 1)[-1] in fail:
+                    raise OSError("timed out")
+                return super().__call__(url, payload, timeout)
+
+        osv = Osv(vulns={("requests", "2.0.0"): list(details)}, details={k: {"id": k, **v} for k, v in details.items()})
+        with tempfile.TemporaryDirectory() as td:
+            return sca_checker.run_diff_sca(sup.make_slice({"requirements.txt": ["requests==2.0.0"]}), http_fn=osv, cache_path=Path(td) / "c.json")
+
+    def test_a_malicious_package_is_a_blocker(self):
+        res = self.scan({"MAL-2025-1": {"summary": "Malicious code in requests"}})
+        self.assertEqual([(f["severity"], f["advisory"]) for f in res["findings"]], [("BLOCKER", "MAL-2025-1")])
+        self.assertIn("Remove", res["findings"][0]["action"])
+
+    def test_one_vulnerability_published_under_two_ids_is_one_finding(self):
+        res = self.scan({
+            "PYSEC-2024-1": {"aliases": ["CVE-2024-1", "GHSA-aaaa"]},
+            "GHSA-aaaa": {"aliases": ["CVE-2024-1"], "database_specific": {"severity": "HIGH"}},
+            "GHSA-bbbb": {"aliases": ["CVE-2024-2"], "database_specific": {"severity": "LOW"}},
+        })
+        self.assertEqual([(f["severity"], f["advisory"]) for f in res["findings"]], [("HIGH", "GHSA-aaaa"), ("LOW", "GHSA-bbbb")])
+
+    def test_a_failed_advisory_lookup_is_reported(self):
+        res = self.scan({"GHSA-aaaa": {}}, fail=("GHSA-aaaa",))
+        self.assertEqual(len(res["findings"]), 1)
+        self.assertIn("GHSA-aaaa", " ".join(res["warnings"]))
+
+
 class DedupTests(unittest.TestCase):
     def test_distinct_dependencies_are_not_merged(self):
         lines = ["    " + f'"pkg{i}": "1.0.{i}",' for i in range(5)]

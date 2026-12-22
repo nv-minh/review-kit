@@ -18,7 +18,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import pipeline_runner, rk_common as rk  # noqa: E402
+from core import pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
 
 
 def new_file(path: str, text: str) -> str:
@@ -42,6 +42,7 @@ class FakeGitHub:
         self.prs: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.issues: Dict[Tuple[str, int], Dict[str, Any]] = {}
         self.issue_comments: Dict[Tuple[str, int], List[Dict[str, str]]] = {}
+        self.errors: Dict[str, str] = {}  # API path -> what GitHub answers instead, e.g. "Bad credentials (HTTP 401)"
         self.calls: List[str] = []
 
     def add_pr(
@@ -106,7 +107,10 @@ class FakeGitHub:
 
     def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
         self.calls.append(path)
-        parts = path.split("?", 1)[0].strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
+        endpoint = path.split("?", 1)[0]
+        if endpoint in self.errors:
+            raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: {self.errors[endpoint]}")
+        parts = endpoint.strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
         if len(parts) < 5:
             raise rk.ReviewKitError(f"HTTP 401: Requires authentication ({path})")
         slug, kind, number = f"{parts[1]}/{parts[2]}", parts[3], int(parts[4])
@@ -114,10 +118,11 @@ class FakeGitHub:
         if kind == "pulls":
             pr = self.prs[(slug, number)]
             return {"": pr["meta"], "files": pr["files"], "commits": []}.get(sub, [])
-        if (slug, number) in self.prs and sub == "comments":
-            return self.prs[(slug, number)]["comments"]
+        if (slug, number) in self.prs:  # GitHub answers for a pull request on the issues endpoint too
+            pr = self.prs[(slug, number)]
+            return pr["comments"] if sub == "comments" else {**pr["meta"], "pull_request": True}
         if (slug, number) not in self.issues:
-            raise rk.ReviewKitError(f"HTTP 404: Not Found ({path})")
+            raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: Not Found (HTTP 404)")
         return self.issue_comments[(slug, number)] if sub == "comments" else dict(self.issues[(slug, number)])
 
     def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
@@ -129,6 +134,73 @@ class FakeGitHub:
     @contextlib.contextmanager
     def installed(self) -> Iterator["FakeGitHub"]:
         with mock.patch.object(rk, "gh_api_json", self.api), mock.patch.object(rk, "gh_pr_diff_full", self.pr_diff_full):
+            yield self
+
+
+class FakeTwg:
+    """Atlassian's `twg` command for one site. Like the real one (1.3.5 and later), it answers a batch of tickets
+    with a row for every key, also for the ones it cannot read."""
+
+    def __init__(self) -> None:
+        self.issues: Dict[str, Dict[str, Any]] = {}
+        self.pages: Dict[str, Dict[str, Any]] = {}
+        self.error = ""
+        self.calls: List[List[str]] = []
+
+    def add_issue(self, key: str, summary: str, description: str, **fields: Any) -> None:
+        self.issues[key] = {"key": key, "fields": {"summary": summary, "description": description, **fields}}
+
+    def add_page(self, page_id: str, title: str, markdown: str) -> None:
+        self.pages[page_id] = {"pageId": page_id, "title": title, "markdown": markdown}
+
+    def run(self, args: Sequence[str], **_kwargs: Any) -> Tuple[Optional[Any], Optional[str]]:
+        self.calls.append(list(args))
+        if self.error:
+            return None, self.error
+        if args[:3] == ["jira", "workitem", "get"]:
+            keys = args[3 : args.index("--site")]
+            rows = [self.issues.get(k) or {"key": k, "error": {"message": "Issue does not exist"}} for k in keys]
+            return {"data": rows}, None if all(k in self.issues for k in keys) else "twg returned partial results"
+        if args[:3] == ["confluence", "content", "get"]:
+            page = self.pages.get(args[3])
+            return ({"data": page}, None) if page else (None, f"twg exited 1: page {args[3]} not found")
+        return {"data": []}, None  # searches and page trees find nothing
+
+    @contextlib.contextmanager
+    def installed(self) -> Iterator["FakeTwg"]:
+        with mock.patch.object(rk, "twg_run_json", self.run), only_binaries({"twg": "/fake/twg"}):
+            yield self
+
+
+def only_binaries(found: Dict[str, str]) -> Any:
+    """Decide which Atlassian command is installed; every other command is looked up as usual."""
+    real = rk.resolve_binary
+    return mock.patch.object(
+        rk, "resolve_binary", lambda name, *rest: found.get(name) if name in ("twg", "acli") else real(name, *rest)
+    )
+
+
+class FakeOSV:
+    """Answers `api.osv.dev`. `vulnerable` maps `name@version` to the advisory details OSV would return."""
+
+    def __init__(self, vulnerable: Optional[Dict[str, Dict[str, Any]]] = None, *, error: Optional[Exception] = None) -> None:
+        self.vulnerable = vulnerable or {}
+        self.error = error
+        self.queried: List[str] = []
+
+    def http(self, url: str, payload: Optional[Dict[str, Any]] = None, timeout: float = 8.0) -> Any:
+        if self.error is not None:
+            raise self.error
+        if payload is None:
+            vuln_id = url.rsplit("/", 1)[-1]
+            return next(adv for adv in self.vulnerable.values() if adv["id"] == vuln_id)
+        names = [f"{q['package']['name']}@{q['version']}" for q in payload["queries"]]
+        self.queried += names
+        return {"results": [{"vulns": [{"id": self.vulnerable[n]["id"]}]} if n in self.vulnerable else {} for n in names]}
+
+    @contextlib.contextmanager
+    def installed(self) -> Iterator["FakeOSV"]:
+        with mock.patch.object(sca_checker, "_default_http_json", self.http):
             yield self
 
 
@@ -148,9 +220,11 @@ class PipelineTestCase(unittest.TestCase):
             "GIT_CONFIG_GLOBAL": "/dev/null",
             "GIT_CONFIG_SYSTEM": "/dev/null",
         }
-        patcher = mock.patch.dict(os.environ, env)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        for patcher in (mock.patch.dict(os.environ, env), only_binaries({})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        for token in ("FIGMA_ACCESS_TOKEN", "FIGMA_TOKEN"):
+            os.environ.pop(token, None)
 
     def prepare(self, out: str = "run", **kwargs: Any) -> Tuple[Dict[str, Any], int]:
         kwargs.setdefault("audit_log", False)
@@ -164,6 +238,12 @@ class PipelineTestCase(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text, encoding="utf-8")
         return path
+
+    def write_profile(self, name: str = "acme", **fields: Any) -> str:
+        """Save a profile the reviewer owns and return its name for `prepare(profile=...)`."""
+        profile = {"schema": "review-kit.profile.v1", "id": name, "extends": "default", **fields}
+        self.write(f"profiles/{name}/profile.json", json.dumps(profile))
+        return name
 
     def git(self, repo: Path, *args: str) -> str:
         cmd = ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
