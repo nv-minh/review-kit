@@ -32,6 +32,29 @@ from core import rk_common as rk
 from core.file_changes import index_changes
 
 
+DISPOSITIONS = ("comment", "question", "fix", "followup", "dismiss", "none")
+_ITEM_TEXTS = ("id", "disposition", "note", "label", "repo", "file", "pr_id")
+
+
+def read_decisions(data: Dict[str, Any], review_data: Dict[str, Any]) -> Dict[str, Any]:
+    """The decisions with every text in its usual form: the cockpit hands them to an agent, which writes the file."""
+    errors = [] if rk._schema_matches(data.get("schema"), "decisions") else [f"unexpected schema {data.get('schema')!r}"]
+    errors += rk._list_errors(data, "items", dict)
+    items = []
+    for n, item in enumerate((data.get("items") or []) if not errors else []):
+        errors += [f"items[{n}].{name} must be a text" for name in _ITEM_TEXTS if isinstance(item.get(name), (dict, list))]
+        texts = {name: str(item.get(name) or "").strip() for name in _ITEM_TEXTS}
+        texts["id"] = texts["id"] or f"items[{n}]"
+        texts["disposition"] = re.sub(r"[\s_-]", "", texts["disposition"].lower()) or "none"
+        items.append({**item, **texts})
+    decided, shown = str(data.get("review_id") or ""), str(review_data.get("review_id") or "")
+    if decided and shown and decided != shown:
+        errors.append(f"they are about the review {decided}, not about {shown}")
+    if errors:
+        raise rk.ReviewKitError("the decisions cannot be applied: " + "; ".join(errors))
+    return {**data, "items": items}
+
+
 def _commentable_lines(review_data: Dict[str, Any]) -> Dict[Tuple[str, str], Set[int]]:
     """The lines that can carry a comment, by PR id and file: GitHub refuses a review with a line outside the diff."""
     if isinstance(review_data.get("diff_lines"), dict):
@@ -73,12 +96,7 @@ def build_action_plan(
     *,
     default_owner: str = "",
 ) -> Dict[str, Any]:
-    """Pure deterministic builder turning review + decisions into actionable artifacts."""
-    if not rk._schema_matches(decisions_data.get("schema"), "decisions"):
-        raise rk.ReviewKitError(
-            f"unexpected decisions schema: {decisions_data.get('schema')!r}"
-        )
-
+    """Pure deterministic builder turning review + decisions (see `read_decisions`) into actionable artifacts."""
     findings_by_id = {f["id"]: f for f in review_data.get("findings", [])}
     commentable = _commentable_lines(review_data)
     all_prs = review_data.get("prs", [])
@@ -91,15 +109,17 @@ def build_action_plan(
     receipt: List[Dict[str, Any]] = []
 
     for item in items:
-        fid = str(item.get("id", "")).strip()
-        disp = str(item.get("disposition", "none")).strip()
-        note = str(item.get("note", "")).strip()
+        fid, disp, note = item["id"], item["disposition"], item.get("note", "")
         finding = findings_by_id.get(fid)
 
-        if not fid:
-            continue
-
-        if disp in ("comment", "question"):
+        problem = ""
+        if disp not in DISPOSITIONS:
+            problem = f"unknown disposition: use {', '.join(DISPOSITIONS[:-1])} or {DISPOSITIONS[-1]}"
+        elif disp != "none" and not finding and (disp == "dismiss" or not (item.get("file") or item.get("label"))):
+            problem = "this review has no finding with this id"
+        if problem:
+            receipt.append({"id": fid, "disposition": disp, "outcome": "skipped", "detail": problem})
+        elif disp in ("comment", "question"):
             pr = _resolve_pr_for_item(item, finding or {}, all_prs, commentable)
             if not pr or not pr.get("number"):
                 receipt.append(
@@ -196,7 +216,7 @@ def build_action_plan(
                     "severity": item.get("severity") or (finding or {}).get("severity", "HIGH"),
                     "repo": item.get("repo") or (finding or {}).get("repo", ""),
                     "file": item.get("file") or (finding or {}).get("file", ""),
-                    "line": int(item.get("line") or (finding or {}).get("line") or 1),
+                    "line": rk.coerce_line(item.get("line") or (finding or {}).get("line")),
                     "title": item.get("label") or (finding or {}).get("title", ""),
                     "instruction": note or (finding or {}).get("action", ""),
                 }
@@ -234,7 +254,7 @@ def build_action_plan(
             dismiss_items.append(
                 {
                     "recorded_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                    "review_id": decisions_data.get("review_id", review_data.get("review_id", "")),
+                    "review_id": decisions_data.get("review_id") or review_data.get("review_id", ""),
                     "finding_id": fid,
                     "rule_id": (finding or {}).get("rule_id", ""),
                     "pass_name": (finding or {}).get("pass_name", ""),
@@ -263,7 +283,7 @@ def build_action_plan(
             )
 
     return {
-        "review_id": decisions_data.get("review_id", review_data.get("review_id", "")),
+        "review_id": decisions_data.get("review_id") or review_data.get("review_id", ""),
         "overall_action": decisions_data.get("overall_action", "hold"),
         "draft_reviews": [d for d in draft_reviews_by_pr.values() if d["payload"]["comments"] or d["payload"]["body"]],
         "fix_items": fix_items,
@@ -474,9 +494,7 @@ def update_rule_metrics(
 
     findings_by_id = {f["id"]: f for f in review_data.get("findings", []) if isinstance(f, dict) and f.get("id")}
     decisions_by_id = {
-        str(it.get("id", "")).strip(): str(it.get("disposition", "none")).strip()
-        for it in decisions_data.get("items", [])
-        if isinstance(it, dict) and it.get("id")
+        it["id"]: it["disposition"] for it in decisions_data.get("items") or []
     }
 
     def bump(store: Dict[str, Dict[str, Any]], key: str, field: str) -> None:
@@ -627,7 +645,12 @@ def execute_plan(
     """Execute safe local artifacts and (only if explicitly enabled) GitHub Pending Draft Reviews."""
     if apply_local_outputs:
         out_dir.mkdir(parents=True, exist_ok=True)
-    receipt_by_id = {r["id"]: r for r in plan["receipt"]}
+    rows = {(r["id"], r.get("disposition")): r for r in plan["receipt"]}  # a finding can have several decisions
+
+    def done(fid: str, disposition: Optional[str], outcome: str, detail: str) -> None:
+        if (fid, disposition) in rows:
+            rows[fid, disposition].update(outcome=outcome, detail=detail)
+
     artifacts: Dict[str, str] = {}
 
     if apply_local_outputs and plan["fix_items"]:
@@ -635,18 +658,14 @@ def execute_plan(
         p.write_text(render_fix_handoff_md(plan), encoding="utf-8")
         artifacts["fix_handoff"] = str(p)
         for it in plan["fix_items"]:
-            if it["id"] in receipt_by_id:
-                receipt_by_id[it["id"]]["outcome"] = "written"
-                receipt_by_id[it["id"]]["detail"] = str(p)
+            done(it["id"], "fix", "written", str(p))
 
     if apply_local_outputs and plan["followup_items"]:
         p = out_dir / "followups.md"
         p.write_text(render_followups_md(plan), encoding="utf-8")
         artifacts["followups"] = str(p)
         for it in plan["followup_items"]:
-            if it["id"] in receipt_by_id:
-                receipt_by_id[it["id"]]["outcome"] = "written"
-                receipt_by_id[it["id"]]["detail"] = str(p)
+            done(it["id"], "followup", "written", str(p))
 
     if apply_local_outputs and plan["dismiss_items"]:
         feedback_dir.mkdir(parents=True, exist_ok=True)
@@ -669,9 +688,7 @@ def execute_plan(
                 outcome_str = "recorded"
             else:
                 outcome_str = "already-recorded"
-            if rec["finding_id"] in receipt_by_id:
-                receipt_by_id[rec["finding_id"]]["outcome"] = outcome_str
-                receipt_by_id[rec["finding_id"]]["detail"] = str(jsonl_path)
+            done(rec["finding_id"], "dismiss", outcome_str, str(jsonl_path))
         artifacts["dismissed_jsonl"] = str(jsonl_path)
 
     draft_results: List[Dict[str, Any]] = []
@@ -684,9 +701,7 @@ def execute_plan(
             # Stop at the first failure so the reviewer is never left guessing which PRs got a draft.
             draft_results.append({"pr": pr_label, "status": "not-attempted"})
             continue
-        fids = [c.get("_finding_id", "") for c in entry["payload"]["comments"]] + [
-            bn.get("_finding_id", "") for bn in entry.get("_body_notes", [])
-        ]
+        comments = [(c.get("_finding_id", ""), c.get("_kind")) for c in (*entry["payload"]["comments"], *entry.get("_body_notes", []))]
         if apply_draft_review:
             pr_key = f"{entry['owner']}/{pr_label}"
             earlier = posted.get(pr_key) or {}
@@ -707,10 +722,8 @@ def execute_plan(
                 out_dir.mkdir(parents=True, exist_ok=True)
                 rk.atomic_write_text(posted_path, json.dumps(posted, indent=2) + "\n")
             draft_results.append({"pr": pr_label, "status": status, "response": res})
-            for fid in fids:
-                if fid in receipt_by_id:
-                    receipt_by_id[fid]["outcome"] = "github-pending-draft-created"
-                    receipt_by_id[fid]["detail"] = res.get("html_url") or pr_label
+            for fid, kind in comments:
+                done(fid, kind, "github-pending-draft-created", res.get("html_url") or pr_label)
         else:
             # Write preview JSON locally for inspection
             if apply_local_outputs:
@@ -724,7 +737,7 @@ def execute_plan(
                 {
                     "pr": pr_label,
                     "status": "dry-run-only",
-                    "comment_count": len(fids),
+                    "comment_count": len(comments),
                 }
             )
 
@@ -757,7 +770,7 @@ def execute_plan(
         "artifacts": artifacts,
         "draft_reviews": draft_results,
         "noisy_rules": noisy_rules,
-        "receipt": list(receipt_by_id.values()),
+        "receipt": list(rows.values()),
     }
     if draft_failure is not None:
         result["draft_apply_error"] = {
@@ -809,7 +822,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     review_path = Path(args.review)
     dec_path = Path(args.decisions)
     review_data = rk.load_json_object(review_path, "review JSON")
-    dec_data = rk.load_json_object(dec_path, "decisions JSON")
+    dec_data = read_decisions(rk.load_json_object(dec_path, "decisions JSON"), review_data)
     rules = rk.load_rules(
         Path(args.rules) if args.rules else None,
         profile=args.profile,
@@ -849,6 +862,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             profile_id=str(rules.get("id") or review_data.get("profile_id") or "default"),
         )
     print(json.dumps(result, ensure_ascii=False, indent=2))
+    for row in result["receipt"]:
+        if row["outcome"] == "skipped":
+            sys.stderr.write(f"warning: {row['id']} ({row['disposition']}) was skipped: {row['detail']}\n")
     if result.get("draft_apply_error"):
         sys.stderr.write(describe_draft_apply_failure(result["draft_apply_error"]) + "\n")
         return 2

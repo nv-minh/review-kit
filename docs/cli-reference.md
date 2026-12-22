@@ -81,7 +81,7 @@ Every command refuses an argument that it does not know, and names an input file
 
 `rk action --apply-draft-review` creates one pending review per PR. GitHub allows only one per user and PR, and refuses a review with a comment on a line that the diff does not show, so such comments go to the text of the review.
 
-- When a PR fails, the command stops and exits with 1. Fix the cause and run the same command again: `posted-drafts.json` in the output folder records the drafts that were created, and they are not sent twice.
+- When a PR fails, the command stops and exits with 2. Fix the cause and run the same command again: `posted-drafts.json` in the output folder records the drafts that were created, and they are not sent twice.
 - If you changed the decisions in between, submit or delete the draft on GitHub first. Review Kit never deletes or replaces it.
 - When several PRs of one repository change the same file, a comment goes to the PR that changes its line. An item can name the PR in `pr_id`.
 

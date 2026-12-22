@@ -184,17 +184,63 @@ class ActionCommandTests(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp, True)
         self.github = FakeGitHub()
 
-    def action(self, findings, *args):
+    def action(self, findings, *args, items=None, **decided):
         prs = [{"id": f"api#{n}", "repo": "api", "number": n, "url": f"https://github.com/{owner}/api/pull/{n}"} for n, owner in ((7, "acme"),)]
         board = {"schema": "review-kit.board.v1", "review_id": "r-1", "prs": prs, "diff_lines": {"api#7": {"a.py": [[1, 9]]}}, "findings": findings}
-        decisions = {"schema": "review-kit.decisions.v1", "review_id": "r-1", "items": [{"id": f["id"], "disposition": "comment"} for f in findings]}
+        items = [{"id": f["id"], "disposition": "comment"} for f in findings] if items is None else items
+        decisions = {"schema": "review-kit.decisions.v1", "review_id": "r-1", "items": items, **decided}
         for name, data in (("review.json", board), ("decisions.json", decisions)):
             (self.tmp / name).write_text(json.dumps(data), encoding="utf-8")
         argv = ["--review", str(self.tmp / "review.json"), "--decisions", str(self.tmp / "decisions.json"), "--profile", "default"]
-        out = io.StringIO()
-        with mock.patch.object(rk, "gh_api_json", self.github), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+        out, self.printed = io.StringIO(), io.StringIO()
+        with mock.patch.object(rk, "gh_api_json", self.github), contextlib.redirect_stdout(out), contextlib.redirect_stderr(self.printed):
             code = ra.main([*argv, "--feedback-dir", str(self.tmp / "fb"), "--no-audit-log", *args])
         return code, json.loads(out.getvalue())
+
+    def decide(self, *items, **decided):
+        """Apply decisions about the finding F-1 as an agent writes them down. Returns the outcomes."""
+        finding = {"id": "F-1", "rule_id": "R-1", "repo": "api", "file": "a.py", "line": 2, "title": "t", "action": "fix it"}
+        code, res = self.action([finding], items=list(items), **decided)
+        self.assertEqual(code, 0)
+        return [r["outcome"] for r in res["receipt"]]
+
+    def test_null_and_other_spellings_are_understood(self):
+        self.assertEqual(self.decide({"id": "F-1", "disposition": "Comment", "note": None, "line": None}), ["planned-draft-comment"])
+        draft = json.loads((self.tmp / "draft-review-acme-api-7.json").read_text(encoding="utf-8"))
+        self.assertEqual([(c["line"], c["body"]) for c in draft["comments"]], [(2, "fix it")])
+        self.assertEqual(self.decide({"id": "F-1", "disposition": None}), ["ignored"])
+
+    def test_a_finding_can_have_several_decisions(self):
+        outcomes = self.decide({"id": "F-1", "disposition": "comment"}, {"id": "F-1", "disposition": "follow-up"}, {"id": "F-1", "disposition": "fix"})
+        self.assertEqual(outcomes, ["planned-draft-comment", "written", "written"])
+        self.assertIn("F-1", (self.tmp / "followups.md").read_text(encoding="utf-8"))
+
+    def test_a_range_of_lines_begins_at_its_first_line(self):
+        self.assertEqual(self.decide({"id": "F-1", "disposition": "fix", "line": "12-14"}), ["written"])
+        self.assertIn("a.py:12`", (self.tmp / "fix-handoff.md").read_text(encoding="utf-8"))
+
+    def test_what_cannot_be_applied_is_named(self):
+        for disposition in ("comment", "fix", "followup", "dismiss"):
+            self.assertEqual(self.decide({"id": "F-9", "disposition": disposition}), ["skipped"])
+            self.assertIn(f"warning: F-9 ({disposition}) was skipped: this review has no finding", self.printed.getvalue())
+        self.assertEqual(self.decide({"id": "F-1", "disposition": "post"}), ["skipped"])
+        self.assertIn("comment, question, fix, followup, dismiss or none", self.printed.getvalue())
+        self.assertEqual(self.decide({"disposition": "comment", "note": "Which finding?"}), ["skipped"])
+        self.assertIn("items[0]", self.printed.getvalue())
+        self.assertEqual([name for name in ("fix-handoff.md", "followups.md", "fb/dismissed.jsonl") if (self.tmp / name).exists()], [])
+
+    def test_a_comment_that_names_its_place_needs_no_finding(self):
+        self.assertEqual(self.decide({"id": "own", "disposition": "comment", "file": "a.py", "line": 5, "note": "Typo"}), ["planned-draft-comment"])
+
+    def test_the_decisions_about_another_review_are_refused(self):
+        with self.assertRaisesRegex(rk.ReviewKitError, "api-8.*r-1"):
+            self.decide({"id": "F-1", "disposition": "comment"}, review_id="api-8")
+        self.assertEqual(self.decide({"id": "F-1", "disposition": "comment"}, review_id=None), ["planned-draft-comment"])
+
+    def test_a_malformed_file_is_named(self):
+        for items, named in (({"F-1": "fix"}, "items must be a list"), (["F-1"], r"items\[0\] must be an object"), ([{"id": "F-1", "note": ["x"]}], r"items\[0\]\.note must be a text")):
+            with self.assertRaisesRegex(rk.ReviewKitError, named):
+                self.action([], items=items)
 
     def test_a_dry_run_never_sends(self):
         finding = {"id": "F-1", "repo": "api", "file": "a.py", "line": 2, "title": "t", "action": "fix it"}

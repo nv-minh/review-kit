@@ -105,6 +105,12 @@ A review now says what it did not check, and a pull request can no longer hide f
 - One comment on a line outside the diff made GitHub refuse the whole draft. It now goes to the text of the review.
 - After a failed draft, `rk action --apply-draft-review` goes on with the missing ones.
 
+**Decisions of the reviewer**
+
+- An agent often writes `decisions.json`. With `"note": null`, `rk action` prepared a comment with the text "None", and a line such as `"12-14"` ended in an internal error. Both are read as they are meant.
+- An id that the review does not have, or an unknown disposition, is now named and skipped. Before, a dismissal without effect was recorded.
+- Decisions about another review are refused, because their comments could end up in the wrong pull request.
+
 **Triage and cockpit**
 
 - `rk triage` lost a PR when two owners have a repository of the same name, and called a PR "clean" whose files or checks it could not read. It now lists pairs that it did not test for conflicts, and the page says when there are more open PRs than it shows.
