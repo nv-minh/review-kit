@@ -16,7 +16,7 @@ Review Kit is designed to operate safely on sensitive production codebases:
    - Instead, the security pack never runs a heuristic regex on more than the first 4000 characters of a changed line (`core/regex_guard.py`).
    - Download-and-execute detection is written as linear steps, and `tests/test_regex_budget.py` asserts a one second budget on 20k-character hostile lines.
    - Provider-token patterns have a fixed literal prefix and no nested quantifiers, so they scan up to 256 KB of a line.
-   - Findings never re-publish a detected credential, whichever rule, model lens or imported SARIF reported them: the text shows the first four characters followed by `***`.
+   - Findings never re-publish a detected credential, whichever rule, model lens or imported SARIF reported them: the text shows the first four characters followed by `***`. The diffs on the review page and in `review.json` are masked too. `slice.json` and `llm-pack.json` in the run folder hold the diff as it is.
    - Board rendering escapes embedded JSON safely for `<script type="application/json">`, blocks `javascript:` / unsafe URL schemes, and validates allowed directory roots (`os.sep` safe) plus image magic bytes (`PNG`/`JPEG`/`WEBP`) before inlining local screenshots.
 
 ## Trust model for profiles

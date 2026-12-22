@@ -122,10 +122,15 @@ class CommentToPullRequestTests(unittest.TestCase):
         self.assertEqual(comments(comment_on_all(board)), {1: [("svc/a.py", 201)], 2: [("svc/a.py", 11), ("svc/b.py", 11)]})
 
     def test_a_line_below_the_shown_part_of_a_long_patch_gets_an_inline_comment(self) -> None:
-        long = change("svc/a.py", 1, *[f"v{i} = {i}" for i in range(900)])
+        long = change("svc/a.py", 1, *[f"v{i} = {i}" for i in range(1100)])
         board = review([(pr(1), long + "@@ -2000,1 +2900,2 @@\n x = 0\n+last = 1\n")], [finding("svc/a.py", 2901)])
         self.assertTrue(board["reading_tour"][0]["files"][0]["patch_truncated"])
         self.assertEqual(comments(comment_on_all(board)), {1: [("svc/a.py", 2901)]})
+
+    def test_the_board_keeps_a_long_diff_whole(self) -> None:
+        long = [f"v{i} = {i}" for i in range(900)]
+        board = review([(pr(1), change("svc/a.py", 1, *long) + change("tests/test_a.py", 1, *long))], [])
+        self.assertEqual([f["patch_truncated"] for s in board["reading_tour"] for f in s["files"]], [False, False])
 
     def test_a_comment_that_github_would_refuse_goes_to_the_review_text(self) -> None:
         # One refused line makes GitHub refuse all comments of the review.

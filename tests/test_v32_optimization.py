@@ -383,7 +383,7 @@ class OptimizationV32Tests(unittest.TestCase):
             rc = cli.main(["profile", "metrics", "--profile", "default", "--feedback-dir", str(fdir), "--json"])
             self.assertEqual(rc, 0)
 
-    def test_cockpit_html_v32_ux_features_and_zero_mint_copy(self) -> None:
+    def test_cockpit_html_v32_topology_and_zero_mint_copy(self) -> None:
         rules = rk.load_rules(profile="default")
         rules["repos"] = [
             {"name": "proto", "role": "contract", "stack_order": 1},
@@ -415,17 +415,6 @@ class OptimizationV32Tests(unittest.TestCase):
         self.assertEqual(len(topo["edges"]), 2)
 
         html, _ = rb.render_html(board, rules=rules)
-        for required_marker in (
-            'id="c-theme-btn"',
-            'id="c-search-input"',
-            'id="c-copy-md-btn"',
-            'id="c-delta-banner"',
-            'id="c-kbd-modal"',
-            "renderTopologySvg",
-            "check_downstream",
-            '[data-theme="dark"]',
-        ):
-            self.assertIn(required_marker, html)
         self.assertNotIn("REVIEW.md §8", html)
         self.assertNotIn("Lesson L4", html)
 

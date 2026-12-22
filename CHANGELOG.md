@@ -5,9 +5,34 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Changed
+
+- **The Review Cockpit is one frame instead of five tabs.** The findings are on the left, the code at the line of the open finding is in the middle, and why it matters stands on the right, above the decision. A decision opens the next finding. The same list also shows the requirements and the files.
+- **The Cockpit opens with an overview:** what the pull request does, what to check yourself, what to ask the author, and which documents could not be read. The rest of the data is in closed sections below it.
+- The board keeps up to 1000 diff lines of a file, also of a test file. Before, it kept 240 and 60.
+- The Markdown copy lists every finding. Before, it stopped after 30 without saying so.
+- `#finding/<id>` at the end of the address of the HTML file opens that finding.
+- The Cockpit lists the results of an AI lens or the judge that did not fit the diff. Before, only `rk verify` printed them.
+- The page fits windows down to 720 px without scrolling as a whole. Below that, its parts stand under each other.
+- The three figures of the README and of `docs/architecture.md` are drawn again: what Review Kit is made of, who does what in each stage, and what the AI gets to read. The old ones still showed version 3.2, 7 stack packs and 12 skills.
+
 ### Fixed
 
 - **TypeScript and JavaScript of a backend is reviewed as code.** In a repository with `role: backend`, files such as `src/modules/refund/refund.service.ts` were counted as "Tests & Docs": last in the reading order, with a shortened diff, and without rules such as `REV-SQL-INJECTION`. The default profile now also knows the file names of NestJS (`*.service.ts`, `*.repository.ts`, `*.entity.ts`, `*.controller.ts`, `*.resolver.ts`, `*.gateway.ts`, `*.dto.ts`, `*.guard.ts`).
+- Reloading the Cockpit lost every decision. The browser now keeps them for this run of the review, also when two tabs show it. Inside Lavish a page cannot save anything, and the panel says so.
+- Dismissing a finding sent its draft comment as the reason, and `rk action` wrote that to `feedback/dismissed.jsonl`. The Cockpit now sends a reason only when you typed one.
+- Without Lavish the main button only showed a hint. It now downloads the decisions as a file with the time in its name, and shows the `rk action` command for that file.
+- The copy buttons did nothing inside Lavish, which gives a page no right to use the clipboard.
+- The diff of a file on the review page showed credentials that the text of a finding masks. It masks them too now.
+- The code excerpt of a finding just below a private key showed the last lines of that key.
+- A masked private key took the place of all its lines, so the lines after it had wrong numbers. And after code that only names the first line of a key, everything was masked.
+
+### Removed
+
+- The Cockpit loads nothing from the network any more. It fetched seven modules from `esm.sh` and used none of them. `#offline` has no effect now.
+- The heat map of the layers, the bar of changed lines and the drawing of the repositories. The overview lists the connections between repositories as text.
+- Some details of the old tabs: the priority of a question for the author, how many scanner findings were outside the diff, the counts per CWE, the risk of a call trace, and the evidence tier of a safety fact. They are still in `review.json`.
+- The filter buttons and the floating table of keys. The search field finds a category, a rule, a CWE or a file, and `?` opens the keys in the overview.
 
 ## [3.5.0] - 2026-12-22
 

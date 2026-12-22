@@ -7,7 +7,7 @@ import json
 import unittest
 
 import security_test_support as sup
-from core import audit_logger, findings_verifier, regex_guard, rk_common as rk, secret_patterns
+from core import audit_logger, findings_verifier, regex_guard, render_board, rk_common as rk, secret_patterns
 from packs.stacks import ProbeContext
 from packs.stacks import sql
 
@@ -25,7 +25,7 @@ SAMPLES = {
     "SendGrid API Key": ["SG." + BODY[:22] + "." + (BODY * 2)[:43]],
     "npm Access Token": [sup.NPM_TOKEN],
     "PyPI API Token": ["pypi-" + BODY[:40]],
-    "Private Key PEM Block": ["-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEow\n-----END RSA PRIVATE KEY-----"],
+    "Private Key PEM Block": ["-----BEGIN RSA " + "PRIVATE KEY-----\nMIIEow" + BODY + "\n-----END RSA PRIVATE KEY-----"],
 }
 
 
@@ -69,6 +69,19 @@ class SnippetRedactionTests(unittest.TestCase):
                 self.assertNotIn(sup.GH_TOKEN[:10], snippet)
                 self.assertLessEqual(max(map(len, snippet.split("\n"))), regex_guard.MAX_LINE_LEN)
 
+    def test_the_rest_of_a_key_above_a_finding_is_masked(self) -> None:
+        body = [(BODY * 2)[i:i + 64] for i in range(12)]
+        key = ["-----BEGIN " + "PRIVATE KEY-----", *body, "-----END " + "PRIVATE KEY-----"]
+        lines = [*key, "def find(c, name):", "    c.execute(name)"]
+        hunk = {"raw_lines": ["@@ -0,0 +1,16 @@", *("+" + line for line in lines)], "new_start": 1, "old_start": 0}
+        for target, seen in ((16, "c.execute(name)"), (9, "")):  # two lines below the key, and inside of it
+            snippet = rk.slice_hunk_snippet(hunk, target)
+            self.assertIn(seen, snippet)
+            self.assertTrue(snippet.startswith(f"@@ -0 +{target - 4} @@"), snippet[:40])
+            self.assertEqual(len(snippet.split("\n")), 1 + min(4, 16 - target) + 5)
+            for line in body:
+                self.assertNotIn(line[:20], snippet)
+
     def test_a_model_finding_that_quotes_a_token_does_not_republish_it(self) -> None:
         line = f'TOKEN = "{sup.GH_TOKEN}"'
         review = findings_verifier.verify_and_assemble(
@@ -92,6 +105,64 @@ class SnippetRedactionTests(unittest.TestCase):
         found = review["findings"][0]
         self.assertIn("ghp_***", found["draft_comment"])
         self.assertNotIn("did not match the diff", found.get("challenge_note", ""))
+
+
+class DiffRedactionTests(unittest.TestCase):
+    """The review page shows the whole diff of a file, not only the lines around a finding."""
+
+    FIRST, LAST = (f"-----{mark} RSA " + "PRIVATE KEY-----" for mark in ("BEGIN", "END"))
+
+    def test_the_page_shows_no_credential_of_the_diff(self) -> None:
+        secrets = [sup.GH_TOKEN, "Tr0ub4dor&3xK", "MIIEow" + BODY, BODY[::-1]]
+        lines = [f'TOKEN = "{secrets[0]}"', f'password = "{secrets[1]}"', f"KEY = '''{self.FIRST}", *secrets[2:], f"{self.LAST}'''", "timeout = 30"]
+        for path in ("svc/auth.py", "tests/test_auth.py"):
+            board = findings_verifier.verify_and_assemble(
+                slice_data=sup.make_slice({path: lines}), probe_data={"schema": "review-kit.probe.v1", "findings": []}, rules=sup.RULES, lens_outputs=[]
+            )
+            page = render_board.render_html(board)[0]
+            self.assertIn("timeout = 30", page)
+            for secret in secrets:
+                with self.subTest(path, secret=secret[:6]):
+                    self.assertNotIn(secret, page)
+
+    def test_a_masked_key_keeps_the_lines_of_the_diff(self) -> None:
+        diff = ["@@ -1,2 +1,6 @@", " import os", f"+KEY = '''{self.FIRST}", "+MIIEow" + BODY, f"+    {BODY}", "+q1w2E3==", f"+{self.LAST}'''", " x = 1"]
+        self.assertEqual(
+            secret_patterns.redact("\n".join(diff)).split("\n"),
+            ["@@ -1,2 +1,6 @@", " import os", f"+KEY = '''{self.FIRST}", "+***", "+    ***", "+***", f"+{self.LAST}'''", " x = 1"],
+        )
+
+    def test_a_key_that_is_cut_off_ends_with_its_hunk(self) -> None:
+        diff = ["@@ -1,1 +1,3 @@", f"+{self.FIRST}", "+MIIEow" + BODY, "@@ -90,2 +92,2 @@ def run():", "+    x = 1"]
+        self.assertEqual(secret_patterns.redact("\n".join(diff)).split("\n"), [diff[0], diff[1], "+***", *diff[3:]])
+
+    def test_code_that_only_names_the_mark_of_a_key_stays_readable(self) -> None:
+        for code in (
+            f'if "{self.FIRST}" in text:\n    return load(text)',
+            f'const FIRST = "{self.FIRST}";\n\nexport function isKey(text) {{\n  return text.startsWith(FIRST);\n}}',
+            f'FIRST = "{self.FIRST}"\nLAST = "{self.LAST}"\n',
+            f'pem = "{self.FIRST}\\n" + body + "\\n{self.LAST}"',
+        ):
+            with self.subTest(code[:40]):
+                self.assertEqual(secret_patterns.redact(code), code)
+
+    def test_a_key_is_masked_however_a_file_writes_it(self) -> None:
+        body = "MIIEow" + BODY
+        for code in (
+            f'KEY="{self.FIRST}\\n{body}\\n{self.LAST}\\n"',
+            f'KEY = "{self.FIRST}\\n" +\n  "{body}\\n" +\n  "{self.LAST}\\n"',
+            f"{self.FIRST}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,{BODY}\n\n{body}\n{self.LAST}",
+            f"{self.FIRST}\n{body}",
+            f"-{self.FIRST}\n-{body}\n-{self.LAST}",
+            f"+# {self.FIRST}\n+# {body}\n+# {self.LAST}",
+            f"+ * {self.FIRST}\n+ * {body}",
+            f"key={self.FIRST}%0A{body}%0A{self.LAST}",
+        ):
+            with self.subTest(code[:40]):
+                masked = secret_patterns.redact(code)
+                self.assertNotIn(body, masked)
+                self.assertNotIn(BODY, masked)
+                self.assertEqual(masked.count("\n"), code.count("\n"))
 
 
 if __name__ == "__main__":

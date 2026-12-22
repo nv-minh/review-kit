@@ -157,8 +157,14 @@ def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCred
 
 
 _BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
-# An unterminated block (cut off by a snippet window or a length limit) is masked to the end of the text.
-_PEM_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)([\s\S]*?)(-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|\Z)")
+# A private key up to its end mark. One that is cut off, by a snippet window or a length limit, ends with its hunk or with the text.
+_KEY_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)((?:(?!-----(?:BEGIN|END) |\n@@ )[\s\S])*)")
+# What stands between the first mark and the key: line ends, quotes, the sign of a diff. And how a key begins: base64, or a header such as
+# `Proc-Type: 4,ENCRYPTED`. After other text it is no key: `pem.startsWith("-----BEGIN PRIVATE KEY-----")`.
+KEY_GLUE_RE = re.compile(r"""^(?:\\[nrt]|[\s"'`+,;\\-])*""")
+KEY_BODY_RE = re.compile(r"""[A-Za-z0-9+/=]{16,}(?=[\s"'`\\]|$)|[A-Z][A-Za-z-]+: """)
+_KEY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")  # in a comment, or between `%0A`
+_DIFF_INDENT_RE = re.compile(r"[ +-]?[ \t]*")
 
 
 def mask_token(token: str) -> str:
@@ -175,9 +181,19 @@ def _redact_assigned(line: str, mask: Callable[[str], str]) -> str:
     return line.replace(found.value, mask(found.value)) if found else line
 
 
+def _redact_key(m: "re.Match[str]", mask: Callable[[str], str]) -> str:
+    """Mask each line of a private key on its own, so that a diff keeps its lines and their numbers."""
+    first_mark, body = m.groups()
+    start, closed = KEY_GLUE_RE.sub("", body, count=1), m.string.startswith("-----END ", m.end())
+    if not (KEY_BODY_RE.match(start) or _KEY_LINE_RE.search(body if closed else start.split("\n", 1)[0])):
+        return m.group(0)
+    lines = [(line, _DIFF_INDENT_RE.match(line)) for line in body.split("\n")]
+    return first_mark + "\n".join(line[: indent.end()] + mask("") if indent and indent.end() < len(line) else line for line, indent in lines)
+
+
 def redact(text: str, mask: Callable[[str], str] = mask_token) -> str:
-    """Replace every credential in `text`: tokens, connection passwords, private keys, values assigned to `password`, …"""
-    out = _PEM_BLOCK_RE.sub(lambda m: m.group(1) + (mask(m.group(2)) if m.group(2).strip() else m.group(2)) + m.group(3), text)
+    """Replace every credential in `text`: tokens, connection passwords, private keys, values assigned to `password`, … The lines stay the same."""
+    out = _KEY_BLOCK_RE.sub(lambda m: _redact_key(m, mask), text)
     for label, rx in SECRET_PATTERNS:
         if label != PEM_LABEL:
             out = rx.sub(lambda m: mask(m.group(0)), out)

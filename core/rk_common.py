@@ -780,8 +780,11 @@ def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) 
     ctx = hunk.get("context", "")
     header = f"@@ -{s_old} +{s_new} @@" + (f" {ctx}" if ctx else "")
     # Mask before the final cut, so a token at the cut is recognised whole instead of being shown in half.
-    body = "\n".join(regex_guard.clip_line(c[2], 2 * regex_guard.MAX_LINE_LEN) for c in coords[lo:hi])
-    return "\n".join([header] + [regex_guard.clip_line(ln) for ln in secret_patterns.redact(body).split("\n")])
+    # The lines of a private key look like one only below its first line, which may be above the excerpt.
+    mark = next((i for i in range(lo - 1, -1, -1) if "-----BEGIN" in coords[i][2] or "-----END" in coords[i][2]), lo)
+    start = lo if "-----END" in coords[mark][2] else mark
+    body = "\n".join(regex_guard.clip_line(c[2], 2 * regex_guard.MAX_LINE_LEN) for c in coords[start:hi])
+    return "\n".join([header] + [regex_guard.clip_line(ln) for ln in secret_patterns.redact(body).split("\n")[lo - start:]])
 
 
 def git_run(repo_dir: Path, *args: str, check: bool = True, timeout: int = 90) -> subprocess.CompletedProcess:

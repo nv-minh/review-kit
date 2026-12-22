@@ -5,7 +5,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/architecture-overview-dark.png">
-    <img src="diagrams/architecture-overview-light.png" alt="Review Kit v3 Architecture Overview" width="880">
+    <img src="diagrams/architecture-overview-light.png" alt="All projects use one copy of Review Kit: skills for the AI, the engine and 9 rule packs. It reads a pull request and its spec, and returns a review page, a draft review and a CI report. A project adds only its own rules." width="700">
   </picture>
 </p>
 
@@ -13,7 +13,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 
 | Layer | Location | Owned By | Examples |
 |---|---|---|---|
-| **Core Engine** | `core/` | Review Kit (shared) | Diff slicing (`L0`–`L8`), 4-hop discovery, spec compiler, `llm-pack`, 5-gate firewall, Dual Scorecards, Lazy-DOM Cockpit, Pending Draft actions |
+| **Core Engine** | `core/` | Review Kit (shared) | Diff slicing (`L0`–`L8`), 4-hop discovery, spec compiler, `llm-pack`, 5-gate firewall, Dual Scorecards, Review Cockpit, Pending Draft actions |
 | **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `security`, `sql`, `go`, `ts_react`, `python`, `infra`, `proto_grpc`, `graphql` · `github_issues` (Atlassian, Figma and local documents are read by `core/context_investigator.py` and `core/spec_ingest.py`) |
 | **Project Profile** | `<repo>/.review-kit/` or `~/.config/review-kit/profiles/<id>/` | Project / Team | Repo list & `stack_order`, SSOT doc pointers, Confluence/Figma registries, declarative `custom_rules[]`, structural `probes.py` |
 
@@ -22,7 +22,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/review-pipeline-dark.png">
-    <img src="diagrams/review-pipeline-light.png" alt="4-Stage Token-Engineered Review Pipeline" width="880">
+    <img src="diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares one file without AI, up to 6 AI reviewers and a judge work with it, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
   </picture>
 </p>
 
@@ -53,7 +53,7 @@ Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
    - **Gate 5 — Dual Scorecards & Verdict:** Independently grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)**, plus baseline-or-merged `ticket_brief`.
 
 ### Stage 4 — Interactive Cockpit & Safe Draft Actions
-1. **`rk render` (`core/render_board.py`):** Fail-closed schema validation, magic-byte & path-root verified Figma thumbnail inlining, XSS URL/data-URI guards, and Lazy `<details>` diff DOM rendering.
+1. **`rk render` (`core/render_board.py`):** Fail-closed schema validation, magic-byte & path-root verified Figma thumbnail inlining, and XSS URL/data-URI guards. The page (`assets/cockpit-template.html`) has no dependency, no build step and no network access. It draws only what is open: the list, the diff of one file, and one finding, requirement or file.
 2. **`rk action` (`core/review_action.py`):** Processes reviewer decisions (`comment`, `question`, `fix`, `followup`, `dismiss`) into local handoff artifacts, idempotent Tricorder rule health metrics (`metrics.json`), and **strictly Pending/Draft** GitHub PR reviews (never sets `event`, with an HTTP 422 guard routing out-of-diff comments to the review top-level body).
 
 ## 3. Token Economy & Performance
@@ -61,7 +61,7 @@ Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/token-economy-dark.png">
-    <img src="diagrams/token-economy-light.png" alt="Token Economy and Lazy DOM Compression" width="880">
+    <img src="diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests and specs." width="700">
   </picture>
 </p>
 

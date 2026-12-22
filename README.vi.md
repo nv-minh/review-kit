@@ -29,7 +29,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/architecture-overview-dark.png">
-    <img src="docs/diagrams/architecture-overview-light.png" alt="Kiến trúc Review Kit v3 — Engine + Stack Packs + Project Profiles" width="920">
+    <img src="docs/diagrams/architecture-overview-light.png" alt="Mọi dự án dùng chung một bản Review Kit: skill cho AI, engine và 9 bộ luật. Review Kit đọc pull request và spec, trả về trang review, draft review và báo cáo CI. Mỗi dự án chỉ thêm luật riêng của mình." width="700">
   </picture>
 </p>
 
@@ -47,7 +47,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 | **Golden Patterns & 4 Chế độ Rule** | Tự quét linter config & file mẫu chuẩn (`exemplars[]`) thành `coding_conventions[]` (~150 tok lọc theo ngôn ngữ/layer) + 4 chế độ rule JSON có bảo vệ ReDoS (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Tường lửa kiểm chứng & Telemetry** | `rk-judge` clean-context + 5 cổng lọc deterministic + vòng phản hồi Tricorder `metrics.json` (`rk profile metrics`) loại bỏ hallucination, dòng ngoài diff và cảnh báo rule nhiễu. |
 | **Bảo mật 4 lớp** | Rule có sẵn cho OWASP/CWE, secret, supply chain và lockfile + tra CVE của dependency thay đổi trên OSV.dev + kết quả từ scanner ngoài hoặc file SARIF (`rk security`) + lens `rk-sec` cho IDOR/phân quyền, và `rk-judge` kiểm tra khả năng khai thác. |
-| **Cockpit, Markdown & SARIF CI** | Cockpit HTML hỗ trợ **Dark/Light (`t`)**, đồ thị Topology SVG, tìm kiếm `/`, phím tắt `j/k`, Delta drawer, Copy Markdown, cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
+| **Cockpit, Markdown & SARIF CI** | Cockpit HTML gói trong một khung: danh sách finding, code ở đúng dòng của finding đang mở, và nút quyết định ngay bên cạnh (`j`/`k` để chuyển, `/` để tìm, sáng và tối `t`), cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
 | **Audit Định Kỳ Hàng Tháng (`rk audit`)** | Tự ghi nhật ký cục bộ an toàn theo tháng (`audit/events-YYYY-MM.jsonl`), sinh Dashboard HTML Light/Dark đo độ chính xác/nhiễu của từng rule, ghi nhận bug bị sót (`rk audit note`) và đề xuất kế hoạch cải thiện cho tháng sau. |
 | **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
 
@@ -116,7 +116,7 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
-    <img src="docs/diagrams/review-pipeline-light.png" alt="Pipeline Review 4 giai đoạn tối ưu token và tường lửa kiểm chứng" width="920">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Ai làm gì trong Stage 0 đến 4: rk chuẩn bị một file mà không dùng AI, tối đa 6 AI reviewer và một judge làm việc với file đó, rk kiểm tra finding qua 5 cổng, còn bạn quyết định gửi gì vào draft review." width="700">
   </picture>
 </p>
 
@@ -125,7 +125,7 @@ rk profile validate --profile acme
 1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
 2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) chỉ đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec.
 3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`); `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards).
-4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit HTML nhẹ (Lazy DOM); `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
+4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit thành một file HTML, không tải gì từ mạng. Trang mở ở Tổng quan (PR làm gì, bạn cần tự kiểm tra gì, hỏi author gì), rồi hiện từng finding: dòng code, lý do và nút quyết định; quyết xong thì tự sang finding kế tiếp. Tải lại file không mất quyết định; trong Lavish trang không lưu được gì, và panel có báo. *Gửi review* liệt kê những gì sẽ gửi, rồi chuyển cho agent (Lavish) hoặc tải về thành file JSON. `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
 
 ---
 
@@ -134,22 +134,26 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
-    <img src="docs/diagrams/token-economy-light.png" alt="Đo đạc hiệu năng tối ưu Token và Lazy DOM" width="920">
+    <img src="docs/diagrams/token-economy-light.png" alt="Diff và spec thô của hai pull request, khoảng 1.32M và 416k token, dài hơn một context window 200k token. llm-pack.json chỉ cần 45.6k và 36.1k token, vì nó bỏ code tự sinh và rút gọn test, spec." width="700">
   </picture>
 </p>
 
 > *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
+`llm-pack.json` chứa tối đa 140 dòng diff cho mỗi file production và 1,800 dòng cho cả review, bắt đầu từ những file có finding nặng.
+Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với spec, tối đa 80 yêu cầu, 60 luật nghiệp vụ, 60 map field và 40 trạng thái UI.
+Đổi hai giới hạn đầu bằng `rk pack --max-prod-lines` và `--max-total-lines`.
+
 > Các số liệu benchmark bên dưới được đo một lần trên 2 PR nội bộ và không thể tái lập từ repo này.
 > Hãy xem chúng là ví dụ minh họa, không phải cam kết.
 
-| Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json` + Lazy DOM) | Mức cải thiện |
+| Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json`) | Mức cải thiện |
 |---|---:|---:|---:|
 | **FE Peer PR** *(37 files + Figma)* | 1,582 KB (`~416k` tok) | 137 KB (`36.1k` tok) | **-91.3% token** |
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% token** |
 | **Nhiễu yêu cầu Spec** | 155 mục nhiễu | 0 mục nhiễu | **-100% nhiễu** |
 | **Tốc độ Probe đa repo** | Quét tuần tự từng symbol | Batched `git -C` grep | **-89% thời gian** |
-| **Số node DOM ban đầu (Cockpit)** | 45,000+ DOM nodes | 2,768 DOM nodes (Lazy) | **-94% DOM · -30.2% HTML** |
+| **Số node DOM của Cockpit** *(`tests/board-full.json`, tái lập được)* | 1,937 node, cao 6,680 px *(3.5.0)* | 387 node, vừa một màn hình | **-80% DOM** |
 | **Golden Regression Evals** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---

@@ -46,6 +46,8 @@ from core import profile_loader as pl, regex_guard, rk_common as rk
 from core.secret_patterns import (
     CONN_STRING_RE,
     DUMMY_PASSWORDS,
+    KEY_BODY_RE,
+    KEY_GLUE_RE,
     PEM_LABEL,
     PLACEHOLDER_RE,
     SECRET_PATTERNS,
@@ -549,9 +551,6 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
             return
 
 
-# Between a private key header and the key: `\\n`, quotes, `+`.
-_KEY_GLUE_RE = re.compile(r"""^(?:\\[nrt]|[\s"'`+,;\\])*""")
-_KEY_BODY_RE = re.compile(r"""[A-Za-z0-9+/=]{16,}(?=[\s"'`\\]|$)|[A-Z][A-Za-z-]+: """)
 _BASE64_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
@@ -567,10 +566,10 @@ def _redact_snippet(snippet: str, values: Sequence[str] = ()) -> str:
 
 def _starts_a_key(rest_of_line: str, next_line: Optional[str]) -> bool:
     """False when a private key header is only compared or searched: `pem.startsWith("-----BEGIN PRIVATE KEY-----")`."""
-    rest = _KEY_GLUE_RE.sub("", rest_of_line, count=1)
+    rest = KEY_GLUE_RE.sub("", rest_of_line, count=1)
     if not rest and next_line is not None:
-        rest = _KEY_GLUE_RE.sub("", next_line, count=1)
-    return not rest or bool(_KEY_BODY_RE.match(rest))
+        rest = KEY_GLUE_RE.sub("", next_line, count=1)
+    return not rest or bool(KEY_BODY_RE.match(rest))
 
 
 def _check_secrets(

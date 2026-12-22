@@ -1577,8 +1577,8 @@ def _decide_verdict(
     if prod_loc >= 300 and not lenses_ran:
         return say(
             "APPROVE_WITH_NOTES",
-            f"Clean static baseline — walk the Reading Tour or run AI lenses for {prod_loc:,} prod LOC",
-            f"Sạch probe tĩnh — cần đọc Reading Tour / chạy full lens cho {prod_loc:,} prod LOC",
+            f"Clean static baseline — read the {prod_loc:,} prod LOC file by file, or run the AI lenses",
+            f"Sạch probe tĩnh — cần đọc từng file của {prod_loc:,} prod LOC, hoặc chạy AI lens",
         )
     if unchecked:
         return say(
@@ -1777,9 +1777,9 @@ def verify_and_assemble(
         must_check.append(_why_no_spec(slice_data, spec_data, is_en))
     if not must_check:
         must_check.append(
-            "Walk the Guided Reading Tour starting from Stop 1 (Contracts / Core Logic)."
+            "Read the files in the order of the list: contracts and core logic come first."
             if is_en
-            else "Đọc lần lượt theo Reading Tour từ Chặng 1 (Contract / Core Logic)."
+            else "Đọc các file theo thứ tự trong danh sách: contract và core logic đứng trước."
         )
 
     if perspective not in rk.REVIEW_PERSPECTIVES:
