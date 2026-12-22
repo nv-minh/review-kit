@@ -42,6 +42,9 @@ XML_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 CONFLUENCE_PAGE_ID_RE = re.compile(r"atlassian\.net/wiki/(?:spaces/[^/]+/)?pages/(\d+)")
 AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
+# At the start of a line also `AC1`, `AC 1` or `AC1.2`, but not a range such as `AC1-3`.
+_AC_ID = r"(?:AC|REQ|BIZ|FR|NFR)(?:-[A-Za-z0-9][A-Za-z0-9._-]*|[ #_]?\d{1,3}[a-z]?(?:\.\d{1,3}){0,3}(?![A-Za-z0-9]|[-\u2013]\d))"
+FIRST_AC_ID_RE = re.compile(rf"^[*_\s]*({_AC_ID})")
 CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 COUNT_ONLY_RE = re.compile(r"^\d+(?:\s*[×xX*]\s*\d+)?$")
 NON_SPEC_HEADING_RE = re.compile(
@@ -62,11 +65,12 @@ ASIDE_HEADING_RE = re.compile(
 BOLD_LEVEL, LEAD_IN_LEVEL = 7, 8  # a bold line and `Some words:` rank below the six levels of real headings
 LIST_ITEM_RE = re.compile(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)")
 FENCE_RE = re.compile(r"^(`{3,})[^`]*$|^(~{3,})")
-PLAIN_AC_LINE_RE = re.compile(r"^[*_]{0,2}(?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*[*_]{0,2}\s*[:.)\-\u2013]\s*\S")
+PLAIN_AC_LINE_RE = re.compile(rf"^[*_]{{0,2}}{_AC_ID}(?:[*_]{{0,2}}\s*[:.)\-\u2013]|[*_]{{2}}\s)\s*\S")
 # A line that starts something new, so it does not continue the list item above it.
 NEW_BLOCK_RE = re.compile(rf"{LIST_ITEM_RE.pattern}|{PLAIN_AC_LINE_RE.pattern}|^(?:#{{1,6}}\s|\||>|(?:-{{3,}}|\*{{3,}}|_{{3,}}|={{3,}})$)")
 GWT_START_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?given(?:\*\*)?\s+\S", re.IGNORECASE)
 GWT_STEP_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?(given|when|then|and|but)(?:\*\*)?\s+\S", re.IGNORECASE)
+GHERKIN_KEYWORD_RE = re.compile(r"^(feature|rule|background|scenario|scenario (?:outline|template)|example)\s*:\s*(.*)$", re.IGNORECASE)
 PR_BODY_MAX_REQS = 20
 METADATA_TABLE_HEADERS = {
     "version", "date", "author", "owner", "status", "link", "links", "url",
@@ -638,7 +642,7 @@ def _ingest_table_rows(
             for idx, raw_cell in enumerate(cells):
                 header = _unescape_md_text(headers[idx]).strip() if idx < len(headers) else ""
                 cell = _unescape_md_text(str(raw_cell or "")).strip()
-                if idx in skipped or not cell or AC_ID_RE.fullmatch(cell):
+                if idx in skipped or not cell or FIRST_AC_ID_RE.fullmatch(cell):
                     continue
                 if not header or idx in {role_to_idx.get(r) for r in plain}:
                     out.append(cell)
@@ -717,11 +721,10 @@ def _ingest_table_rows(
         else:
             title_idx = next((role_to_idx[r] for r in ("req_title", "item") if get_col(r)), first_idx)
             req_title = _unescape_md_text(str(cells[title_idx])).strip()
-            if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not AC_ID_RE.search(row_text)):
+            explicit_id = _criterion_id(row_text)
+            if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not explicit_id):
                 continue
             statement = " — ".join(dict.fromkeys([req_title, *text_of_columns(skip_idx=title_idx)]))
-            m_id = AC_ID_RE.search(row_text)
-            explicit_id = m_id.group(1) if m_id else None
             # Reject single-word/short table fragments (<18 meaningful chars) unless they carry an explicit AC/REQ ID or rule signal
             if not explicit_id and _meaningful_len(statement) < 18 and not RULE_SIGNAL_RE.search(statement):
                 continue
@@ -951,13 +954,13 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                     for u in URL_RE.findall(line):
                         ut = _classify_url(u)
                         acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
-                    if RULE_SIGNAL_RE.search(line) or AC_ID_RE.search(line):
-                        m_id = AC_ID_RE.search(line)
+                    own_id = _criterion_id(line)
+                    if RULE_SIGNAL_RE.search(line) or own_id:
                         acc.add_requirement(
                             title=vals[0][:140],
                             statement=line,
                             category="business_rule" if RULE_SIGNAL_RE.search(line) else "functional",
-                            explicit_id=m_id.group(1) if m_id else None,
+                            explicit_id=own_id,
                             source_ref=f"xlsx:{path.name}:{sname}!R{r_num}",
                         )
 
@@ -989,22 +992,75 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
     acc.add_parsed_source("csv", path.name, str(path), f"{len(data_rows)} row(s)", before=before)
 
 
-def _spec_lines(text: str) -> List[str]:
-    """The lines of `text` that can state a requirement; the index is still the line number.
+def _criterion_id(text: str) -> str:
+    """The ID of the criterion that `text` states: `AC-1` anywhere in it, or `AC1` at its start. Empty when there is none."""
+    m = AC_ID_RE.search(text)
+    if m:
+        return m.group(1)
+    m = FIRST_AC_ID_RE.match(text)
+    return re.sub(r"[ #_]", "", m.group(1)) if m else ""
+
+
+def _gherkin_scenarios(block: Sequence[Tuple[int, str]]) -> Dict[int, Tuple[str, str]]:
+    """The scenarios in the numbered lines of a Gherkin block: the line where each starts, its name and its steps.
+
+    The steps of `Background:` belong to each scenario. Tables and examples belong to the step above them.
+    """
+    found: List[Tuple[int, str, str, List[str]]] = []
+    background = ""
+    part = "feature"  # what the next line belongs to; the description of a feature is not kept
+    complete = False
+    for i, line in block:
+        keyword = GHERKIN_KEYWORD_RE.match(line)
+        kind = keyword.group(1).lower() if keyword else ""
+        if not line or line.startswith(("#", "@")):
+            continue
+        if kind in ("feature", "rule", "background"):
+            part = kind
+            background = "" if kind == "background" else background
+        elif keyword or (GWT_START_RE.match(line) and (complete if part == "scenario" else part != "background")):
+            part, complete = "scenario", False
+            found.append((i, keyword.group(2) if keyword else "", background, [] if keyword else [line]))
+        elif part == "background":
+            background = f"{background} {line}".strip()[:500]
+        elif part == "scenario":
+            found[-1][3].append(line)
+            complete = complete or _has_outcome([line])
+    return {i: (name or steps[0], " ".join([context, *steps]).strip()) for i, name, context, steps in found if _has_outcome(steps)}
+
+
+def _has_outcome(steps: Sequence[str]) -> bool:
+    return any(re.match(r"(?:\*\*)?(?:when|then)\b", s, re.IGNORECASE) for s in steps)
+
+
+def _spec_lines(text: str) -> Tuple[List[str], Dict[int, Tuple[str, str]]]:
+    """The lines of `text` that can state a requirement, where the index is still the line number, and the scenarios in its code blocks.
 
     Code blocks become empty lines, and a wrapped list item or scenario step becomes one line.
     """
     raw_lines = text.splitlines()
     lines: List[str] = []
+    scenarios: Dict[int, Tuple[str, str]] = {}
     fence = ""
-    for line in map(str.strip, raw_lines):
+    gherkin: Optional[bool] = None  # None until the first line of a code block without a language tells
+    block: List[Tuple[int, str]] = []
+    for i, line in enumerate(map(str.strip, raw_lines)):
         opening = FENCE_RE.match(line)
         if fence:
             if line.startswith(fence) and not line.strip(fence[0]):
                 fence = ""
+            elif gherkin is None and line:
+                gherkin = bool(GHERKIN_KEYWORD_RE.match(line) or GWT_START_RE.match(line))
+            if fence and gherkin:
+                block.append((i, line))
+            elif not fence:
+                scenarios.update(_gherkin_scenarios(block))
             line = ""
         elif opening:
             fence = opening.group(1) or opening.group(2)
+            language = line.strip("`~ ").lower()
+            gherkin = language in ("gherkin", "cucumber", "feature") if language else None
+            block = []
             line = ""
         lines.append(line)
 
@@ -1024,7 +1080,7 @@ def _spec_lines(text: str) -> List[str]:
             in_scenario = is_step
             item = i if is_step or LIST_ITEM_RE.match(line) or PLAIN_AC_LINE_RE.match(line) else -1
         after_gap = False
-    return lines
+    return lines, scenarios
 
 
 def _table_cells(line: str) -> List[str]:
@@ -1053,7 +1109,7 @@ def _section_kind(headings: Sequence[str]) -> str:
     for h in reversed(headings):
         if NON_SPEC_HEADING_RE.search(h) and not re.search(r"acceptance|criteria|requirement|受入|要件", h, re.IGNORECASE):
             return "skip"
-        if SPEC_HEADING_RE.search(h) or AC_ID_RE.search(h):
+        if SPEC_HEADING_RE.search(h) or _criterion_id(h):
             return "spec"
         if ASIDE_HEADING_RE.search(h):
             return ""
@@ -1077,23 +1133,23 @@ def _read_scenario(lines: Sequence[str], i: int) -> Tuple[List[str], int]:
 
 def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_section: bool, source_ref: str) -> None:
     """A list item is a requirement in a spec section or with an ID, and else a rule when it sounds like one."""
-    m_id = AC_ID_RE.search(body)
-    if _meaningful_len(body) < 12 and not m_id:
+    own_id = _criterion_id(body)
+    if _meaningful_len(body) < 12 and not own_id:
         return
     is_rule = bool(RULE_SIGNAL_RE.search(body))
-    if m_id or in_spec_section:
-        category = "business_rule" if (is_rule and not m_id) else "functional"
+    if own_id or in_spec_section:
+        category = "business_rule" if (is_rule and not own_id) else "functional"
         if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", heading + " " + body, re.IGNORECASE):
             category = "nfr"
         acc.add_requirement(
             title=body[:120],
             statement=(f"[{heading}] {body}" if heading else body),
             category=category,
-            explicit_id=m_id.group(1) if m_id else None,
+            explicit_id=own_id,
             source_ref=source_ref,
         )
         # Only a precise rule is booked twice, as a requirement and as a business rule.
-        is_rule = is_rule and not m_id and bool(PRECISE_RULE_RE.search(body))
+        is_rule = is_rule and not own_id and bool(PRECISE_RULE_RE.search(body))
     if is_rule:
         acc.add_business_rule(
             rule_name=(heading or body[:80]),
@@ -1130,7 +1186,7 @@ def parse_markdown_text(
     _note_links(acc, text)
 
     before = acc.stated
-    lines = _spec_lines(text)
+    lines, scenarios = _spec_lines(text)
     # A ticket or page starts with its own title, which may contain words like "checklist" or "deploy".
     has_title = src_type in ("jira", "github_issue", "confluence")
     heading = ""
@@ -1153,7 +1209,7 @@ def parse_markdown_text(
             kind = _section_kind([h for _, h in path] or [heading])
             if is_title and has_title and kind == "skip":
                 kind = ""
-            criterion = AC_ID_RE.search(heading)
+            criterion = _criterion_id(heading)
             if criterion and not (is_title and has_title) and not NON_SPEC_HEADING_RE.search(heading):
                 # `### AC-1: Title` with the criterion in the lines below it. Tables are read on their own.
                 detail: List[str] = []
@@ -1161,15 +1217,16 @@ def parse_markdown_text(
                 while criterion_end < len(lines):
                     nxt = lines[criterion_end]
                     below = _heading_at(lines, criterion_end)
-                    if (below and below[0] < LEAD_IN_LEVEL) or PLAIN_AC_LINE_RE.match(nxt):
+                    if (below and (below[0] < LEAD_IN_LEVEL or FIRST_AC_ID_RE.match(below[1]))) or PLAIN_AC_LINE_RE.match(nxt):
                         break
                     if nxt and not nxt.startswith("|"):
                         detail.append(LIST_ITEM_RE.sub("", nxt))
+                    detail.extend(scenarios.get(criterion_end, ())[1:])
                     criterion_end += 1
                 acc.add_requirement(
                     title=heading[:120],
                     statement=heading + (": " + " ".join(detail) if detail else ""),
-                    explicit_id=criterion.group(1),
+                    explicit_id=criterion,
                     source_ref=source_ref,
                 )
         elif line.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1]):
@@ -1182,9 +1239,17 @@ def parse_markdown_text(
             if kind != "skip":
                 _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, harvest_jira_keys=harvest_jira_keys)
             continue
+        elif i in scenarios and i >= criterion_end and kind != "skip":
+            name, statement = scenarios[i]
+            acc.add_requirement(
+                title=f"Scenario: {name}"[:120],
+                statement=(f"[{heading}] {statement}" if heading else statement),
+                explicit_id=_criterion_id(name),
+                source_ref=source_ref,
+            )
         elif line and kind != "skip":
             steps, after = _read_scenario(lines, i) if i >= no_scenario_until and GWT_START_RE.match(line) else ([], i)
-            if any(re.match(r"(?:\*\*)?(?:when|then)\b", s, re.IGNORECASE) for s in steps):
+            if _has_outcome(steps):
                 if i >= criterion_end:
                     named = re.match(r"^[*_]*scenario[^:]*:\s*(.*)$", previous, re.IGNORECASE)
                     name = named.group(1).strip("*_ ") if named else ""
