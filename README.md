@@ -191,7 +191,7 @@ Activated automatically based on touched file extensions (or pinned via `profile
 | Pack | File Types | Deterministic Checks Included |
 |---|---|---|
 | `universal` | All languages | Stale base branch, files that could not be read (`REV-UNREAD-FILE`), AI-slop & unticketed TODOs, `L8` generated hand-edits |
-| `security` | All languages, config files, lockfiles, `.github/workflows` | Credentials and connection strings, command injection, SSRF, path traversal, XXE, weak crypto, switched-off TLS checks, open CORS, passwords in logs, prompt injection, hidden Unicode, unsafe workflow triggers and downloads, lockfiles that point to other hosts |
+| `security` | All languages, config files, lockfiles, `.github/workflows` | Credentials and connection strings, command injection, SSRF, path traversal, XXE, weak crypto, switched-off TLS checks, open CORS, passwords in logs, prompt injection, hidden characters and code behind long white space, unsafe workflow triggers and downloads, lockfiles that point to other hosts, changes of the review configuration (`SEC-REVIEW-CONFIG`) |
 | `sql` | `.sql`, migrations, `L4` | Destructive DDL in SQL and migration libraries (Alembic, Django, TypeORM, Knex, Sequelize, Rails), SQL injection also across lines (`REV-SQL-INJECTION`), `UPDATE`/`DELETE` without `WHERE`, unescaped `LIKE`/`ILIKE`, pagination stability |
 | `go` | `.go` | `defer` in loop, HTTP body leak, missing `rows.Err()`, `context.Background()` in ctx funcs, `err ==` vs `errors.Is`, `funlen`/nesting, doc comments, error wrapping |
 | `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` without `noopener`/`noreferrer`, empty `catch`, `useEffect` missing cleanup, `as any` escapes, console leaks, hex colors |

@@ -451,7 +451,8 @@ def _doubt_about_fix(
         if scanner == "osv":
             if status.get("osv-api") not in ("ran", "skipped_no_dep_changes", "skipped_private_only"):
                 return "the dependencies were not checked in this round"
-            return "not every dependency was checked in this round" if (security_data or {}).get("unchecked") else ""
+            incomplete = any(st.get("incomplete") for st in (security_data or {}).get("scanner_status") or [])
+            return "not every dependency was checked in this round" if incomplete else ""
         return "" if status.get(scanner) == "ran" else f"`{scanner}` did not run in this round"
     if any(str(prior.get("id")) in rk.as_str_list(lo.get("resolved_prior_findings")) for lo in lens_outputs):
         return ""

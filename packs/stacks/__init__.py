@@ -20,6 +20,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from core import cwe_catalog as cwe_cat
 from core import profile_loader as pl
+from core import regex_guard
 from core import rk_common as rk
 
 
@@ -349,9 +350,11 @@ def is_comment_line(stripped: str, filename: str) -> bool:
     and only when followed by space, `/` or `*` (so `*args` or `*ptr = 1` stay code).
     Unknown extensions fall back to the common `//`, `/*`, `#` prefixes.
     A line with code after a closed comment, `/* x */ code`, is code.
+    Only the part of the line that the rules read is looked at.
     """
     if not stripped:
         return False
+    stripped = regex_guard.clip_line(stripped)
     name = Path(filename).name.lower()
     ext = Path(filename).suffix.lower()
     if name in ("dockerfile", "containerfile", "makefile") or name.startswith(("dockerfile.", "containerfile.")):

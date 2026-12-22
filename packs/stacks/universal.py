@@ -137,17 +137,20 @@ def run_impact_probes(ctx: ProbeContext) -> None:
 
     # 3. Changed files nothing could be checked in
     for pr in ctx.slice_data.get("prs", []):
-        unread = [u for u in ctx.slice_data.get("unread_files") or [] if u.get("pr_id") == pr.get("id")]
+        unread = [u for u in ctx.slice_data.get("unread_files") or [] if u.get("pr_id") == pr.get("id") and u.get("reason") != "generated"]
         not_listed = int(pr.get("files_not_listed") or 0)
         total = len(unread) + not_listed
         if not total:
             continue
-        names = [f"`{u['filename']}` ({u['loc']} lines)" for u in unread[:10]]
+        what = {"binary": "binary content", "submodule": "submodule"}
+        names = [f"`{u['filename']}` ({what.get(str(u.get('reason'))) or (str(u['loc']) + ' lines' if u['loc'] else 'not shown')})" for u in unread[:10]]
         if len(unread) > 10:
             names.append(f"{len(unread) - 10} more")
         if not_listed:
             names.append(f"{not_listed} file(s) beyond the 3,000 GitHub lists")
-        code_unread = not_listed or any(u.get("layer_id") not in ("L7", "L8") for u in unread)
+        kinds = {str(u.get("reason") or "size") for u in unread} | ({"size"} if not_listed else set())
+        texts = [text for kind, text in _UNREAD_TEXT.items() if kind in kinds]
+        code_unread = not_listed or any(u.get("reason") != "submodule" and u.get("layer_id") not in ("L7", "L8") for u in unread)
         ctx.add_finding(
             severity="HIGH" if code_unread else "MEDIUM",
             pass_name="Cross-repo mechanical",
@@ -160,11 +163,31 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             line=1,
             pr_id=str(pr.get("id", "")),
             title=f"{total} changed file(s) could not be read, so nothing in them was checked",
-            why=f"GitHub sends no patch for very large changes. Not read: {', '.join(names)}.",
-            action="Review these files by hand, or run `rk prepare --git-range <base>..<head> --repo-path <clone>`, which reads every file.",
+            why=f"{' '.join(why for why, _, _ in texts)} Not read: {', '.join(names)}.",
+            action=" ".join(action for _, action, _ in texts),
             evidence_tier="T4",
-            draft_comment="This PR is too large to be reviewed completely. Could it be split, or the large files be moved to a separate PR?",
+            draft_comment=" ".join(comment for _, _, comment in texts),
         )
+
+
+# reason -> (why, action, draft comment)
+_UNREAD_TEXT = {
+    "size": (
+        "GitHub sends no patch for very large changes.",
+        "Review the large files by hand, or run `rk prepare --git-range <base>..<head> --repo-path <clone>`, which reads every file.",
+        "This PR is too large to be reviewed completely. Could it be split, or the large files be moved to a separate PR?",
+    ),
+    "binary": (
+        "A diff does not show code or configuration with binary content (a NUL byte, UTF-16), or that `.gitattributes` calls binary.",
+        "Look into `.gitattributes` and for NUL bytes in the file, and review it by hand.",
+        "The diff does not show this file. It has a NUL byte or is UTF-16, or `.gitattributes` calls it binary. Could it be shown as text?",
+    ),
+    "submodule": (
+        "For a submodule, a diff only shows the new commit, not what changed in it.",
+        "Review the new commits of the submodule in its own repository.",
+        "The submodule now points to another commit. Could you link the changes between the two commits?",
+    ),
+}
 
 
 def run_quality_probes(ctx: ProbeContext) -> None:

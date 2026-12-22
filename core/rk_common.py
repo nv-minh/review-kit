@@ -872,6 +872,24 @@ def is_generated_file(filename: str, rules: Dict[str, Any]) -> bool:
     return False
 
 
+_SOURCE_EXTS = frozenset(
+    "go py pyi pyx js jsx mjs cjs ts tsx mts cts vue svelte astro java kt kts groovy gradle scala clj rb rake gemspec erb rs php phtml "
+    "cs csproj cshtml fs vb swift m mm c cc cpp cxx h hh hpp dart ex exs erl lua pl pm r jl sol sh bash zsh fish ps1 psm1 bat cmd "
+    "sql proto graphql graphqls gql html htm css scss sass less tf tfvars hcl json jsonc json5 yaml yml toml ini cfg conf properties "
+    "xml props tpl j2 ejs hbs env".split()
+)
+_SOURCE_NAME_RE = re.compile(
+    r"^(?:Dockerfile|Containerfile|Makefile|Jenkinsfile|Procfile|Rakefile|Gemfile|Podfile|Vagrantfile|CMakeLists\.txt|requirements.*\.txt|\.env|\.npmrc|go\.mod)(?:\..*)?$",
+    re.IGNORECASE,
+)
+
+
+def is_source_file(filename: str) -> bool:
+    """Code or configuration: text that somebody wrote and a machine reads. Documents and data are not."""
+    path = Path(str(filename or ""))
+    return path.suffix[1:].lower() in _SOURCE_EXTS or bool(_SOURCE_NAME_RE.search(path.name))
+
+
 def _repo_role(rules: Dict[str, Any], repo: Optional[str]) -> str:
     if not repo:
         return ""

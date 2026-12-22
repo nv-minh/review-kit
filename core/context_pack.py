@@ -28,7 +28,7 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core import rk_common as rk
+from core import profile_loader as pl, rk_common as rk
 
 
 TEST_FN_RE = re.compile(
@@ -813,7 +813,9 @@ def build_llm_pack(
         )
     ][:12]
 
-    project_conventions = filter_project_conventions(
+    # What the author of the pull request writes about the house style must not guide the review of that pull request.
+    own_rules = not (rules.get("_meta") or {}).get("trusted", True) and pl.changed_review_profile(slice_data)
+    project_conventions = [] if own_rules else filter_project_conventions(
         rules,
         touched_languages=lang_info["languages"],
         touched_repos=sorted(pr_repo_names),

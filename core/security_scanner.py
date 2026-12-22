@@ -87,6 +87,12 @@ def _mask_credentials(text: str) -> str:
     return sec_pack._redact_snippet(text)
 
 
+def _parts_not_read(slice_data: Dict[str, Any]) -> List[str]:
+    from packs.stacks import security as sec_pack
+
+    return sec_pack.parts_not_read(slice_data)
+
+
 SARIF_LEVEL_TO_SEV = {
     "error": "HIGH",
     "warning": "MEDIUM",
@@ -534,10 +540,11 @@ def _run_external_scanner_for_repo(
                 return [], 0, "skipped_no_matching_files"
             cmd = ["gosec", "-fmt", "sarif", "-out", str(sarif_out), "-quiet", *go_dirs]
         elif scanner_name == "gitleaks":
-            # Stage ONLY changed files into read-only temp copy so gitleaks never touches target repo
+            # Stage ONLY changed files into read-only temp copy so gitleaks never touches target repo,
+            # and without the settings of the pull request: they decide what gitleaks reports about it.
             snap = scan_root = tmp / "snap"
             staged = 0
-            for rel in first(list(changed_files), 80):
+            for rel in first([f for f in changed_files if Path(f).name not in (".gitleaks.toml", ".gitleaksignore")], 80):
                 src = repo_root / rel
                 try:
                     if src.is_file() and src.stat().st_size <= 512_000:
@@ -781,13 +788,16 @@ def run_security_scan(
     )
     all_findings.extend(sca_res.get("findings") or [])
     warnings.extend(sca_res.get("warnings") or [])
-    unchecked: List[str] = list(sca_res.get("unchecked") or [])  # keeps the verdict from being "clean"
+    unread = _parts_not_read(slice_data)
+    warnings.extend(unread)
+    unchecked: List[str] = [*(sca_res.get("unchecked") or []), *unread]  # keeps the verdict from being "clean"
     osv_status: Dict[str, Any] = {
         "scanner": "osv-api",
         "kind": "sca",
         "status": sca_res.get("status", "skipped"),
         "dependencies_checked": int(sca_res.get("dependencies_checked") or 0),
         "findings": len(sca_res.get("findings") or []),
+        "incomplete": bool(sca_res.get("incomplete")),
     }
     if int(sca_res.get("private_skipped") or 0) > 0:
         osv_status["private_skipped"] = int(sca_res["private_skipped"])

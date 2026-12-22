@@ -360,6 +360,19 @@ class SilentCapTests(unittest.TestCase):
         self.assertTrue(any("3 more advisor" in w for w in res["warnings"]), res["warnings"])
 
 
+    def test_the_worst_advisories_are_the_ones_shown(self):
+        sliced = sup.make_slice({"requirements.txt": ["requests==2.0.0", "flask==0.1"]})
+        ids = [f"GHSA-{i:02d}" for i in range(14)]
+        levels = {"GHSA-12": "CRITICAL", "GHSA-13": "HIGH"}
+        osv = FakeOsv(vulns={("requests", "2.0.0"): ids, ("flask", "0.1"): ["GHSA-20"]},
+                      details={i: {"id": i, "database_specific": {"severity": levels.get(i, "LOW")}} for i in [*ids, "GHSA-20"]})
+        with tempfile.TemporaryDirectory() as td:
+            res = sca_checker.run_diff_sca(sliced, http_fn=osv, cache_path=Path(td) / "c.json")
+        shown = [f["advisory"] for f in res["findings"]]
+        self.assertEqual((shown[:2], len(shown), shown[-1]), (["GHSA-12", "GHSA-13"], 11, "GHSA-20"))
+        self.assertTrue(any("4 more advisor" in w for w in res["warnings"]), res["warnings"])
+
+
 class PrivatePackageTests(unittest.TestCase):
     def test_owner_derived_prefixes_cover_unscoped_internal_names(self):
         sliced = sup.make_slice({"requirements.txt": ["acme-internal-billing==1.0.0", "acme_private_sdk==2.0.0", "requests==2.0.0"]})

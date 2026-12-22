@@ -36,6 +36,8 @@ Each drop is printed to stderr and recorded in the receipt `warnings` and in the
 `custom_probes` are never executed from an untrusted profile.
 If one of your own profiles covers the repository of the PR, it is used instead of the untrusted one.
 The `profile_id` that one stage records for the next is only compared with known profiles; it is never opened as a path.
+A pull request that changes `.review-kit/` is reported (`SEC-REVIEW-CONFIG`), as HIGH when its review uses that profile.
+When the profile is untrusted, the lenses do not get its conventions in that review.
 
 To honor the full profile for a repository you control, opt in explicitly:
 
@@ -50,7 +52,10 @@ A profile above it (for example a workspace-level one) is reported as a warning 
 
 ## Other input the PR author controls
 
-- **What is hidden from the diff.** `.gitattributes` in the branch cannot make a text file disappear (`-diff`, `binary`): such files are diffed again as text. A carriage return cannot forge a diff header, and one inside a source line is reported (`SEC-TROJAN-SOURCE`).
+- **What is hidden from the diff.** `.gitattributes` in the branch cannot make a text file disappear (`-diff`, `binary`): in a local review such files are diffed again as text. A source file that the diff does not show, because of a NUL byte, UTF-16 or `.gitattributes` on GitHub, is reported as not read (`REV-UNREAD-FILE`). A carriage return cannot forge a diff header. One inside a source line is reported, and so is code that starts after 150 or more columns of white space (`SEC-TROJAN-SOURCE`).
+- **What is called generated.** The path decides this, and the author chooses the path. So the rules for known tokens, hidden characters and dangerous calls read generated code too, up to 2 million characters per review. A new Go or Python file that no generator has signed is reviewed as ordinary code.
+- **What is too long to read.** A line of code over 4,000 characters, and generated code over the limit, is named in the warnings. The verdict is then not LOOKS_GOOD.
+- **Settings of the scanners.** gitleaks does not get the `.gitleaks.toml` or `.gitleaksignore` of the pull request. A change of these and of similar files is reported (`SEC-REVIEW-CONFIG`).
 - **Who may supply the spec.** Tickets and requirements are taken from the PR title, body and branch, and from linked issues. Comments count only when GitHub says their author is an owner, member or collaborator of the repository, or when they come from the author of that PR or issue. Anyone else's comment is ignored.
 
 ## Reporting a Vulnerability

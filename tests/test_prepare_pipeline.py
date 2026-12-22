@@ -143,6 +143,9 @@ class LocalDiffCannotHideCodeTests(PipelineTestCase):
         self.assertEqual(code, 1)
         self.assertIn(("SEC-CMD-INJECTION", "src/helper.py"), found)
 
+    def test_a_nul_byte_cannot_hide_a_file(self) -> None:
+        self.assertEqual(self.gate({"src/helper.py": b"# \0\n" + self.BAD.encode()}), (1, [("REV-UNREAD-FILE", "src/helper.py")]))
+
     def test_code_after_a_carriage_return_in_a_comment_is_reported(self) -> None:
         code, found = self.gate({"src/helper.py": b"import os\n\ndef run(cmd):\n    # list\r    os.system(\"ls \" + cmd)\n"})
         self.assertEqual((code, found), (1, [("SEC-TROJAN-SOURCE", "src/helper.py")]))

@@ -181,6 +181,12 @@ RULE_SECURITY_CATALOG: Dict[str, Dict[str, str]] = {
         "domain": "supply_chain",
         "security_severity": "9.3",
     },
+    "SEC-REVIEW-CONFIG": {
+        "cwe": "CWE-693",
+        "owasp": "A05:2021",
+        "domain": "supply_chain",
+        "security_severity": "7.5",
+    },
     "SEC-LOCKFILE-TAMPER": {
         "cwe": "CWE-494",
         "owasp": "A08:2021",
@@ -247,6 +253,7 @@ CWE_TO_OWASP: Dict[str, str] = {
     "CWE-494": "A08:2021",
     "CWE-502": "A08:2021",
     "CWE-506": "A08:2021",
+    "CWE-693": "A05:2021",
     "CWE-532": "A09:2021",
     "CWE-601": "A01:2021",
     "CWE-611": "A05:2021",

@@ -7,7 +7,7 @@ import time
 import unittest
 
 import security_test_support as sup
-from core import probe_runner, regex_guard, rk_common as rk, secret_patterns
+from core import probe_runner, regex_guard, rk_common as rk, sca_checker, secret_patterns
 from packs.stacks import ProbeContext
 from packs.stacks import security as sec_pack
 
@@ -111,6 +111,29 @@ class PathologicalLineTests(unittest.TestCase):
             with self.subTest(name=name):
                 self.assertFast(name, {"src/a.py": [text]})
 
+    def test_manifest_patterns(self):
+        names = ("pom.xml", "a.gradle", "a.versions.toml", "Cargo.toml", "pyproject.toml", "Gemfile", "a.gemspec", "composer.json", "a.csproj",
+                 "mix.exs", "Package.swift", "Podfile", "pubspec.yaml", "setup.py", "environment.yml", "requirements.txt")
+        units = ("id ", 'id("a") ', "[", "[a", '"a:', '"a[', '"a ', "<dependency> ", "<a.", "{ :a , ", "a = {", "a = ", "gem ", ".package ", "- a ", " a", "version ")
+        for name in names:
+            for unit in units:
+                with self.subTest(file=name, unit=unit):
+                    self.assertDependenciesFast(sup.make_slice({name: [unit * (N // len(unit))] * 5}))
+
+    def test_lockfile_dependencies(self):
+        units = ('"node_modules/', '"version": "1', "resolved ", "/-/a-1", "a@npm:", "'@a/b@1.0.0", "/a/1.0", "a v1.0.0 ", "a@", " ")
+        for name in sorted(sca_checker.PARSED_LOCKFILES):
+            for unit in units:
+                for shape, lines in (("long lines", [unit * (N // len(unit))] * 5), ("a megabyte", [unit * (1_000_000 // len(unit))])):
+                    with self.subTest(file=name, unit=unit, shape=shape):
+                        added = [{"line": i + 1, "text": text} for i, text in enumerate(lines)]
+                        self.assertDependenciesFast({"logic_files": [], "lockfile_security_diffs": [{"pr_id": "a#1", "repo": "a", "filename": name, "added_lines": added}]})
+
+    def assertDependenciesFast(self, sliced):
+        t0 = time.process_time()
+        sca_checker.run_diff_sca(sliced, mode="offline")
+        self.assertLess(time.process_time() - t0, BUDGET_SEC / 5)
+
     def test_minified_bundle_with_many_candidates(self):
         text = ";".join(f"a{i}.exec('x'+y)" for i in range(N // 20))
         self.assertFast("minified", {"dist/app.min.js": [text]})
@@ -136,16 +159,27 @@ class PathologicalHunkTests(unittest.TestCase):
         "main.tf": ["ingress { ", 'cidr_blocks = ["0.0.0.0/0"] '],
     }
 
+    def assertFast(self, files):
+        sliced = sup.make_slice(files)
+        t0 = time.process_time()
+        probe_runner.run_probes(sliced, sup.RULES, enable_local_repo_grep=False)
+        probe_runner.run_quality_probes(sliced, sup.RULES)
+        sec_pack.parts_not_read(sliced)
+        self.assertLess(time.process_time() - t0, BUDGET_SEC)
+
+    def test_a_line_of_a_megabyte(self):
+        """Hidden characters, long gaps and comments are looked for in the whole line."""
+        for text in ("/**/" * 250_000 + " " * 200 + "y", ("x" + " " * 160) * 6000 + "y", "x" * 4001 + ", " * 500_000 + "x(", '\\"' * 500_000 + " " * 200 + "y"):
+            for filename in ("src/a.js", "web/__generated__/a.ts"):
+                with self.subTest(file=filename, start=text[:8]):
+                    self.assertFast({filename: [text]})
+
     def test_every_pack_stays_fast(self):
         for filename, units in self.UNITS.items():
             for unit in units:
                 for shape, lines in (("many lines", [unit] * 400), ("long lines", [unit * (6000 // len(unit))] * 4)):
                     with self.subTest(file=filename, unit=unit, shape=shape):
-                        sliced = sup.make_slice({filename: lines})
-                        t0 = time.process_time()
-                        probe_runner.run_probes(sliced, sup.RULES, enable_local_repo_grep=False)
-                        probe_runner.run_quality_probes(sliced, sup.RULES)
-                        self.assertLess(time.process_time() - t0, BUDGET_SEC)
+                        self.assertFast({filename: lines})
 
 
 class ScreenIdRegexTests(unittest.TestCase):

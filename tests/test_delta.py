@@ -187,13 +187,14 @@ class RoundTwoTests(unittest.TestCase):
                             dependency="PyPI|django|2.2.0", title="Vulnerable dependency `django@2.2.0` (GHSA-1)")
         for status, fate in (("skipped_disabled", "open"), ("skipped_offline", "open"), ("degraded_network", "open"),
                              ("ran", "resolved"), ("skipped_no_dep_changes", "resolved"), ("skipped_private_only", "resolved")):
-            security = {"findings": [], "scanner_status": [{"scanner": "osv-api", "status": status}]}
+            security = {"findings": [], "unchecked": ["a line was too long"], "scanner_status": [{"scanner": "osv-api", "status": status}]}
             self.assertEqual(self.fate(prior, security=security), fate, status)
-            self.assertEqual(self.fate(prior, security=dict(security, unchecked=["`poetry.lock` was not checked"])), "open", status)
+            security["scanner_status"][0]["incomplete"] = True
+            self.assertEqual(self.fate(prior, security=security), "open", status)
         self.assertEqual(self.fate(prior), "open", "no security scan")
         # The dependency on the next line is another problem, although the rule is the same.
         jinja = dict(prior, id="SEC-01", line=3, dependency="PyPI|jinja2|2.0", title="Vulnerable dependency `jinja2@2.0` (GHSA-2)")
-        board = self.board(prior, security={"findings": [jinja], "scanner_status": [{"scanner": "osv-api", "status": "ran"}], "unchecked": ["x"]})
+        board = self.board(prior, security={"findings": [jinja], "scanner_status": [{"scanner": "osv-api", "status": "ran", "incomplete": True}]})
         self.assertEqual(sorted((f["dependency"], f["delta_status"]) for f in board["findings"] if f.get("dependency")),
                          [("PyPI|django|2.2.0", "STILL_OPEN"), ("PyPI|jinja2|2.0", "NEW")])
 

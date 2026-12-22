@@ -272,6 +272,16 @@ UNTRUSTED_REPO_FIELDS = ("skip_layers", "skip_l4_prefixes", "local_path")
 _WARNED: set = set()
 
 
+def is_review_profile(path: Any) -> bool:
+    return "/.review-kit/" in f"/{path or ''}"
+
+
+def changed_review_profile(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The changed files that are, or were, below `.review-kit/`. A profile may even call itself generated."""
+    files = [f for key in ("logic_files", "generated_files") for f in slice_data.get(key) or []]
+    return [f for f in files if is_review_profile(f.get("filename")) or is_review_profile(f.get("previous_filename"))]
+
+
 def repo_profile_trusted() -> bool:
     return os.environ.get(TRUST_ENV, "").strip().lower() in ("1", "true", "yes", "on")
 

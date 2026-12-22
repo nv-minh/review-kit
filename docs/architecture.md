@@ -27,7 +27,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 </p>
 
 ### Stage 0 — Zero-Token Deterministic Preparation (`0` LLM tokens)
-1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Strips `L8` generated artifacts before falling back to full diff download, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
+1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Asks again, in smaller pages, for files that GitHub's file list names without their lines, and falls back to the full diff. Keeps generated code (`L8`) away from the lenses, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
 2. **`rk investigate` (`core/context_investigator.py`):** Runs bounded multi-hop discovery:
    - **Hop 1a:** Hydrates linked GitHub Issues (`#123`, `Fixes #123`, issue URLs) via `packs/trackers/github_issues.py`.
    - **Hop 1b:** Hydrates Jira ticket + Parent Epic + linked sibling tickets when Atlassian is enabled or linked.

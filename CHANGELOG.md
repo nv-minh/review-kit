@@ -12,7 +12,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **A profile inside the repository under review is not trusted.** Review Kit ignores what could run code, hide files or choose a tracker in `<repo>/.review-kit/profile.json`, and prints what it ignored. For a repository that you control, pass `--trust-repo-profile` or set `REVIEW_KIT_TRUST_REPO_PROFILE=1`; do not do so in CI that reviews forks. See `SECURITY.md`.
 - **A folder needs `./`.** `--profile team` finds only known profiles. For a folder, write `--profile ./team`.
 - **Rules that only match text are now HIGH** instead of BLOCKER or CRITICAL: `FE-UNSAFE-HTML`, `INFRA-GHA-INJECTION`, `PY-UNSAFE-EXEC`, `REV-LIKE-ESCAPE`, `REV-SQL-DESTRUCTIVE`, `REV-SQL-INJECTION`, `REV-SQL-UNSAFE-WRITE`. `--fail-on critical` does not stop on them any more; `--fail-on high` does.
-- **Gates that passed can fail.** `rk prepare --fail-on` now works without `--ci`; before, it always exited with 0. `--fail-on high` also fails on code files that could not be read, and on findings of an earlier round that nobody confirmed as fixed. `rk eval --strict` fails when one case fails.
+- **Gates that passed can fail.** `rk prepare --fail-on` now works without `--ci`; before, it always exited with 0. `--fail-on high` also fails on code files that could not be read, on code behind a long run of white space, on a change of the review profile that the review uses, and on findings of an earlier round that nobody confirmed as fixed. `rk eval --strict` fails when one case fails.
 - **Dismiss once more:** the titles of `REV-SQL-UNSAFE-WRITE` and `INFRA-TF-PUBLIC-CIDR` have changed, so findings that you dismissed come back once.
 - **Exit codes:** 1 means that a gate failed, 2 that the command could not do its work. `rk profile` and `rk doctor` refuse arguments that they do not know.
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
@@ -22,7 +22,8 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 ### Added
 
-- `REV-UNREAD-FILE` reports a changed file that GitHub sends without its patch.
+- `REV-UNREAD-FILE` reports a changed file whose changes nobody can see: too large for GitHub, binary content, or a submodule that moved.
+- `SEC-REVIEW-CONFIG` reports a pull request that changes how it is reviewed: the review profile, or settings of a scanner such as `.gitleaks.toml` and `.trivyignore`.
 - `llm-pack.json` starts with the files that have a HIGH or worse finding, and shows the code around the findings of a long file. Before, a lens or the judge could get a finding without its code.
 - A lens can confirm that a finding of the last round is fixed: `resolved_prior_findings`.
 - A requirement that `rk-biz` did not report on is listed as UNVERIFIABLE instead of left out.
@@ -43,6 +44,11 @@ A review now says what it did not check, and a pull request can no longer hide f
 
 **Nothing is called clean that was not checked**
 
+- In a large pull request, files were skipped without a word. GitHub shows only so many changed lines per page of its file list, and names the files after them as if nothing had changed. In one public PR this hid 27 of 136 files. `rk` now asks for these files again, in smaller pages.
+- Code could be hidden with a NUL byte, behind a long run of white space, or in a file whose name looks generated. Generated code is now read by the rules for credentials, hidden characters and dangerous calls. A new Go or Python file is generated only when its generator has signed it.
+- A rule reads the first 4,000 characters of a line. Longer lines of code are now named.
+- A change of packages in `pom.xml`, Gradle files, `Cargo.toml`, `Gemfile`, `composer.json` and other formats that `rk` cannot read is now named. Requirement files with other names, such as `requirements/base.txt` and `constraints.txt`, are read.
+- Of a package with many advisories the first ten were shown, not the worst ten.
 - pnpm packages without a scope, Yarn Berry packages and everything after the first 400 lines of a lockfile did not reach the CVE lookup. Incomplete answers of OSV.dev were stored as clean.
 - Skipped lookups, scanners that failed or are missing, and files that a scanner cannot read turn LOOKS_GOOD into APPROVE_WITH_NOTES.
 - Files such as `.env`, `appsettings.json`, `.npmrc` and `*.php` were not scanned for credentials, because their layer was skipped. Security findings in generated files were dropped.

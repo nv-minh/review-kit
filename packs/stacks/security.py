@@ -6,6 +6,7 @@ Always-active deterministic Layer 1 security probes (Python 3.9+ stdlib only,
 Scope: the review layer (L0..L8) does not decide what is scanned.
 L7 is also the fallback for unrecognised extensions, so path rules do: production/config files get every probe,
 tests/fixtures/mocks get credential probes at reduced severity, docs get known-format tokens only (see `classify_security_scope`).
+Generated code gets the probes for known-format tokens, hidden characters and dangerous calls.
 Detected credentials are never echoed back: finding snippets show the first four characters plus `***`.
 Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a line.
 
@@ -14,11 +15,12 @@ Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a li
       * SEC-CONN-STRING (BLOCKER, CWE-798): DB/broker URIs with embedded non-local passwords; HIGH for web addresses
       * SEC-HIGH-ENTROPY-SECRET (CRITICAL, CWE-798): high-entropy strings assigned to secret vars
   - Supply-Chain & CI/CD Anti-Tampering:
-      * SEC-TROJAN-SOURCE (BLOCKER, CWE-1007): Unicode Bidi override / invisible control chars
+      * SEC-TROJAN-SOURCE (BLOCKER, CWE-1007): Unicode Bidi override / invisible control chars; HIGH for code far to the right
       * SEC-GHA-PWN-REQUEST (BLOCKER, CWE-94): `pull_request_target` with untrusted PR head checkout
       * SEC-GHA-WRITE-ALL (HIGH, CWE-250): GitHub Actions `permissions: write-all`
       * SEC-SUPPLY-CHAIN-HOOK (CRITICAL, CWE-506): suspicious `package.json` install lifecycle hooks
       * SEC-LOCKFILE-TAMPER (CRITICAL, CWE-494): L8 lockfile `http://`, raw-IP, or rogue registry URLs
+      * SEC-REVIEW-CONFIG (HIGH/MEDIUM, CWE-693): the change edits its own review profile or the settings of a scanner
   - Crypto, TLS & Access Control:
       * SEC-TLS-VERIFY-DISABLED (BLOCKER, CWE-295): TLS certificate verification disabled
       * SEC-WEAK-CRYPTO (HIGH, CWE-327): MD5/SHA1 on auth/passwords, JWT `alg:none`/no-verify, `math/rand` tokens
@@ -34,12 +36,13 @@ Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a li
 
 from __future__ import annotations
 
+import itertools
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
-from core import regex_guard, rk_common as rk
+from core import profile_loader as pl, regex_guard, rk_common as rk
 from core.secret_patterns import (
     CONN_STRING_RE,
     DUMMY_PASSWORDS,
@@ -382,7 +385,7 @@ TEST_PATH_RE = re.compile(
     r"|(?:^|/)(?:test_[^/]+\.py|conftest\.py|mock_[^/]+)$"
     r"|_test\.(?:go|py|rb|exs?)$"
     r"|\.(?:test|spec)\.[cm]?[jt]sx?$"
-    r"|\.(?:example|sample|dist)$|(?:^|/)\.env\.(?:template|defaults?)$"
+    r"|\.(?:example|sample|dist|snap)$|(?:^|/)\.env\.(?:template|defaults?)$"
     r"|Tests?\.(?:java|kt|swift|cs)$",
     re.IGNORECASE,
 )
@@ -439,7 +442,13 @@ _HIDDEN_CHAR_TEXT = {
         "Python, JavaScript, Java and C# start a new line at a carriage return, but review tools show one line, so code after it can look like part of a comment.",
         "An attacker writes a harmless comment, a carriage return and then a statement: reviewers read a comment, the interpreter runs the statement.",
     ),
+    "gap": (
+        "Code behind a long run of white space",
+        "The code after the white space is far outside the window, in a diff view as in most editors, so a reviewer sees only the start of the line.",
+        "An attacker appends a statement far to the right of a harmless line: reviewers approve the line, the interpreter runs the statement.",
+    ),
 }
+_GAP_RE = re.compile(r"(?<=\S)\s{150,}(?=\S)")
 
 
 def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, str]]:
@@ -463,21 +472,42 @@ def _first_invisible_char(text: str, line_no: int) -> Optional[Tuple[str, str, s
     return None
 
 
+def _gap_before_code(text: str) -> int:
+    """How many columns of white space, 150 or more, stand between two pieces of code. 0 when there is no such gap."""
+    line = text.expandtabs(4)
+    for m in itertools.islice(_GAP_RE.finditer(line), 50):
+        before = _QUOTED_RE.sub("", line[max(0, m.start() - regex_guard.MAX_LINE_LEN) : m.start()])
+        if not re.search(r"[\"'`]", before):  # otherwise the white space is in a string
+            return m.end() - m.start()
+    return 0
+
+
 def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]], scope: str = SCOPE_FULL) -> None:
     repo = str(fentry.get("repo") or "")
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
+    is_source = rk.is_source_file(fname)
     for h in hunks:
         for a in h.get("added", []):
             txt = str(a["text"])
             ln = int(a["line"])
             hit = _first_invisible_char(txt, ln)
+            gap = _gap_before_code(txt) if hit is None and is_source else 0
+            if gap and not is_comment_line(regex_guard.clip_line(txt).strip(), fname):
+                hit = ("gap", "", f"{gap} columns")
             if hit is None:
                 continue
             kind, _ch, label = hit
             if kind != "bidi" and scope == SCOPE_DOC:
                 continue  # zero-width spaces and old line endings are harmless in prose
             bidi = kind == "bidi"
+            action = "Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex."
+            snippet = ctx.slice_hunk_snippet(h, ln)
+            comment = f"Hidden Unicode character ({label}) detected on this line - please remove it (Trojan Source / CWE-1007)."
+            if kind == "gap":
+                action = "Read the line to its end, and ask for the code after the white space on a line of its own."
+                snippet = _redact_snippet(f"+{_GAP_RE.sub(' [...] ', txt.expandtabs(4))}")
+                comment = "There is code far to the right on this line, after a long run of white space. Could you put it on a line of its own?"
             title, why, exploit = _HIDDEN_CHAR_TEXT[kind]
             ctx.add_finding(
                 severity="BLOCKER" if bidi else "HIGH",
@@ -488,18 +518,18 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
                 owasp="A08:2021",
                 scanner="builtin",
                 confidence=99 if bidi else 92,
-                verification_status="PROVEN",
+                verification_status="LIKELY" if kind == "gap" else "PROVEN",
                 repo=repo,
                 filename=fname,
                 line=ln,
                 pr_id=pr_id,
                 title=f"{title} ({label})",
                 why=why,
-                action="Remove the invisible Unicode character(s) and inspect the surrounding lines in raw bytes/hex.",
+                action=action,
                 exploit_scenario=exploit,
                 evidence_tier="T4",
-                snippet=ctx.slice_hunk_snippet(h, ln),
-                draft_comment=f"Hidden Unicode character ({label}) detected on this line - please remove it (Trojan Source / CWE-1007).",
+                snippet=snippet,
+                draft_comment=comment,
             )
             return
 
@@ -533,11 +563,12 @@ def _check_secrets(
     fentry: Dict[str, Any],
     hunks: List[Dict[str, Any]],
     scope: str = SCOPE_FULL,
+    guess: bool = True,
 ) -> None:
     """Credential probes.
 
     `scope == test`: still reported (secrets in tests are real secrets) but one severity lower and `LIKELY`.
-    `scope == doc`: only known-format provider tokens and private keys.
+    `scope == doc`, or without `guess`: only known-format provider tokens and private keys.
     """
     repo = str(fentry.get("repo") or "")
     fname = str(fentry.get("filename") or "")
@@ -607,7 +638,7 @@ def _check_secrets(
                     provider_line = ln
                     break
 
-            if scope == SCOPE_DOC or is_cmt:
+            if scope == SCOPE_DOC or is_cmt or not guess:
                 continue
 
             # 1b. DB / broker connection string, or web address, with embedded password
@@ -1039,6 +1070,63 @@ def _lockfile_url_problem(raw_url: str, allowed: Set[str]) -> Tuple[str, str]:
     if not any(host == a or host.endswith("." + a) for a in allowed):
         return "CRITICAL", f"package resolved from untrusted/non-standard registry host `{host}`"
     return "", ""
+
+
+_SCANNER_SETTINGS_RE = re.compile(
+    r"(?:^|/)(?:\.gitleaks\.toml|\.gitleaksignore|\.semgrepignore|\.semgrep(?:/.+)?\.ya?ml|\.trivyignore(?:\.ya?ml)?|trivy(?:-secret)?\.ya?ml"
+    r"|osv-scanner\.toml|\.bandit|bandit\.ya?ml|zizmor\.ya?ml)$"
+)
+
+
+def _check_review_config(ctx: ProbeContext) -> None:
+    """The pull request changes what this review, or a scanner in it, looks for."""
+    meta = ctx.profile.get("_meta") or {}
+    in_use = "/.review-kit/" in Path(str(meta.get("source_path") or "")).as_posix()
+    for pr_id in dict.fromkeys(str(p.get("id") or "") for p in ctx.slice_data.get("prs") or []):
+        profile = [f for f in pl.changed_review_profile(ctx.slice_data) if f.get("pr_id") == pr_id]
+        settings = [f for f in ctx.logic_files if f.get("pr_id") == pr_id and _SCANNER_SETTINGS_RE.search(str(f.get("filename") or ""))]
+        for files, is_profile in ((profile, True), (settings, False)):
+            if not files:
+                continue
+            names = ", ".join(f"`{f['filename']}`" for f in files[:5]) + (f" and {len(files) - 5} more" if len(files) > 5 else "")
+            gone = [f for f in files if f.get("status") == "removed" or not pl.is_review_profile(f["filename"])]
+            new = all(f.get("status") == "added" for f in files)
+            if is_profile:
+                severity = "MEDIUM"
+                if (in_use and (meta.get("trusted") or not new)) or (gone and meta.get("resolved_via") == "default-zero-config"):
+                    severity = "HIGH"  # this review ran with rules that the pull request chose
+                title = f"This pull request {'removes' if gone else 'adds' if new else 'changes'} its own review profile"
+                why = f"Review Kit reads `.review-kit/` from the branch under review, so the author decides which rules and conventions apply to this change. Changed: {names}."
+                if in_use and not meta.get("trusted"):
+                    why += " The coding conventions in it were not used for this review."
+                action = "Read this change yourself, and review the pull request with the profile of the base branch: `rk prepare --profile <path>`."
+                comment = f"This PR also changes how it is reviewed ({names}). Could that go into a separate PR?"
+            else:
+                severity = "MEDIUM"
+                title = "This pull request changes the settings of a security scanner"
+                why = f"A scanner reads {names} from the branch under review, so the author decides what it does not report about this change."
+                action = "Check that the new settings do not hide anything that this pull request adds."
+                comment = f"This PR also changes the settings of a security scanner ({names}). Could that go into a separate PR?"
+            first = files[0]
+            ctx.add_finding(
+                severity=severity,
+                pass_name="Security (Supply Chain)",
+                rule_id="SEC-REVIEW-CONFIG",
+                category="SECURITY",
+                scanner="builtin",
+                confidence=95,
+                verification_status="PROVEN",
+                repo=str(first.get("repo") or ""),
+                filename=str(first["filename"]),
+                line=next((int(a["line"]) for h in ctx.get_file_hunks(first) for a in h.get("added", [])), 1),
+                pr_id=pr_id,
+                title=title,
+                why=why,
+                action=action,
+                exploit_scenario="An author adds a convention that calls the weakness of the same change approved, or an ignore entry for it, and the review stays green.",
+                evidence_tier="T4",
+                draft_comment=comment,
+            )
 
 
 def _check_lockfile_tampering(ctx: ProbeContext) -> None:
@@ -1624,8 +1712,9 @@ def run_impact_probes(ctx: ProbeContext) -> None:
     if sec_cfg.get("enabled") is False:
         return
 
-    # 1. Inspect L8 lockfile security diffs (supply-chain tampering)
+    # 1. Inspect L8 lockfile security diffs (supply-chain tampering), and what steers this review
     _check_lockfile_tampering(ctx)
+    _check_review_config(ctx)
 
     # 2. Inspect every changed file.
     # Scope comes from the path (production / test / doc), not from the review layer:
@@ -1663,6 +1752,50 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             _check_code_security_sinks(ctx, fentry, hunks)
         elif has_plain_values(fname):
             _check_config_tls(ctx, fentry, hunks)
+
+    # 3. Generated code. Nobody reads it, and only its path says that a generator wrote it.
+    for fentry in ctx.slice_data.get("generated_diffs") or []:
+        fname = str(fentry.get("filename") or "")
+        hunks_full = ctx.get_file_hunks(fentry)
+        scope = classify_security_scope(fname)
+        if rk.is_source_file(fname):
+            _check_trojan_source(ctx, fentry, hunks_full, scope)
+        _check_secrets(ctx, fentry, hunks_full, scope, guess=False)
+        if scope == SCOPE_FULL and fname.lower().endswith(PROD_CODE_EXTS):
+            _check_code_security_sinks(ctx, fentry, regex_guard.clip_hunks(hunks_full))
+
+
+def _is_data(text: str) -> bool:
+    """The end of a line of base64, of an SVG path or of numbers: nothing in it can be code."""
+    body = text.rstrip(" \t\r,;:)]}/>")
+    body = body[:-1] if body.endswith(('"', "'", "`")) else body
+    return not re.search(r"[^\w+/%.-]", body.rstrip("=")) or not re.search(r"[^\d\s.,+\-eMLHVCSQTAZmlhvcsqtaz]", body)
+
+
+def parts_not_read(slice_data: Dict[str, Any]) -> List[str]:
+    """What the diff shows, but the rules of this pack did not read. One sentence for each reason."""
+    out: List[str] = []
+
+    def listed(names: Sequence[str]) -> str:
+        shown = [f"`{name}`" for name in names[:5]]
+        return ", ".join(shown) + (f" and {len(names) - 5} more" if len(names) > 5 else "")
+
+    limit = regex_guard.MAX_LINE_LEN
+    long_lines = [
+        f"{fentry['filename']}:{a['line']}"
+        for fentry in slice_data.get("logic_files") or []
+        if rk.is_source_file(fentry["filename"]) and classify_security_scope(fentry["filename"]) == SCOPE_FULL
+        for h in rk.get_file_hunks(fentry)
+        for a in h.get("added", [])
+        if regex_guard.is_overlong(a["text"]) and not _is_data(a["text"][limit:])
+    ]
+    if long_lines:
+        out.append(f"Only the first {limit:,} characters of a line are checked; {'this one is' if len(long_lines) == 1 else 'these are'} longer: {listed(long_lines)}.")
+    generated = [u["filename"] for u in slice_data.get("unread_files") or [] if u.get("reason") == "generated"]
+    generated += [g["filename"] for g in slice_data.get("generated_diffs") or [] if g.get("truncated")]
+    if generated:
+        out.append(f"Generated code too large to be checked: {listed(generated)}.")
+    return out
 
 
 def run_quality_probes(ctx: ProbeContext) -> None:

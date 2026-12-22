@@ -44,6 +44,7 @@ class FakeGitHub:
         self.issue_comments: Dict[Tuple[str, int], List[Dict[str, str]]] = {}
         self.errors: Dict[str, str] = {}  # API path -> what GitHub answers instead, e.g. "Bad credentials (HTTP 401)"
         self.calls: List[str] = []
+        self.page_lines = 10**9  # changed lines that one page of a file list shows
 
     def add_pr(
         self,
@@ -66,7 +67,7 @@ class FakeGitHub:
             added = sum(1 for ln in patch.split("\n") if ln.startswith("+"))
             removed = sum(1 for ln in patch.split("\n") if ln.startswith("-"))
             rows.append(
-                {"status": "modified", "additions": added, "deletions": removed, "changes": added + removed, "patch": "", **f}
+                {"status": "modified", "additions": added, "deletions": removed, "changes": added + removed, "patch": "", "sha": "ab" * 20, **f}
             )
         self.prs[(slug, number)] = {
             "meta": {
@@ -105,11 +106,24 @@ class FakeGitHub:
         }
         self.issue_comments[(slug, number)] = list(comments)
 
+    def _file_list(self, files: List[Dict[str, Any]], path: str) -> List[Dict[str, Any]]:
+        """One page of the list, or all of them. A page names the files after its line limit without a patch and without a line."""
+        query = dict(part.split("=") for part in path.partition("?")[2].split("&"))
+        size, page = int(query["per_page"]), int(query.get("page", 0))
+        out = []
+        for start in range(0, len(files), size):
+            left = self.page_lines
+            for f in files[start : start + size]:
+                left -= f["additions"] + f["deletions"]
+                out.append(f if left >= 0 else {**f, "patch": "", "additions": 0, "deletions": 0, "changes": 0})
+        return out[(page - 1) * size : page * size] if page else out
+
     def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
         self.calls.append(path)
         endpoint = path.split("?", 1)[0]
-        if endpoint in self.errors:
-            raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: {self.errors[endpoint]}")
+        error = self.errors.get(path) or self.errors.get(endpoint)
+        if error:
+            raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: {error}")
         parts = endpoint.strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
         if len(parts) < 5:
             raise rk.ReviewKitError(f"HTTP 401: Requires authentication ({path})")
@@ -117,7 +131,7 @@ class FakeGitHub:
         sub = parts[5] if len(parts) > 5 else ""
         if kind == "pulls":
             pr = self.prs[(slug, number)]
-            return {"": pr["meta"], "files": pr["files"], "commits": []}.get(sub, [])
+            return self._file_list(pr["files"], path) if sub == "files" else {"": pr["meta"]}.get(sub, [])
         if (slug, number) in self.prs:  # GitHub answers for a pull request on the issues endpoint too
             pr = self.prs[(slug, number)]
             return pr["comments"] if sub == "comments" else {**pr["meta"], "pull_request": True}
