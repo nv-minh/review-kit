@@ -40,6 +40,7 @@ from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
 from core import secret_patterns
 from core.file_changes import FileChange, change_at, index_changes
+from core.source_refs import Sources
 
 
 PATH_WITH_LINE_RE = re.compile(r"(.+?)(?::|#L)(\d{1,9})(?:[-:,]L?\d+)*")  # `svc/user.go:39`, `svc/user.go#L39-L41`
@@ -665,15 +666,6 @@ def build_baseline_ticket_brief(
             }
         )
 
-    # Data flow seeded from architecture_flow / reading_tour
-    data_flow: List[Dict[str, str]] = []
-    for nd in probe_data.get("architecture_flow") or []:
-        if nd.get("touched"):
-            data_flow.append({"step": str(nd.get("label") or nd.get("id") or ""), "detail": str(nd.get("sub") or "Touched")})
-    if not data_flow:
-        for st in (slice_data.get("reading_tour") or [])[:5]:
-            data_flow.append({"step": str(st.get("layer_short") or st.get("layer_id") or ""), "detail": str(st.get("title") or "")})
-
     key_surfaces: List[Dict[str, str]] = []
     if ops:
         key_surfaces.append({"kind": "API / Contract", "detail": ", ".join(f"`{o}`" for o in ops[:6])})
@@ -736,6 +728,7 @@ def build_baseline_ticket_brief(
                 }
             )
 
+    layers = sum(1 for node in probe_data.get("architecture_flow") or [] if node.get("touched"))
     in_scope = [str(r.get("title") or "")[:120] for r in ((spec_data or {}).get("requirements") or [])[:5] if r.get("title")]
     if not in_scope:
         in_scope = [f"Thay đổi trên {', '.join(repos) or 'repo'} ({stats.get('logic_files', 0)} file logic)"]
@@ -756,9 +749,7 @@ def build_baseline_ticket_brief(
                 f"Ticket `{ticket_key}`: {ticket_title}" if ticket_key else f"PR của @{pr_author}: {ticket_title}"
             ),
             "user_actor": str(brand.get("default_actor") or "End User / Operator"),
-            "user_flow": (
-                [f"Màn hình liên quan: {', '.join(screens)}"] if screens else ["Chạy `rk-brief` để tổng hợp luồng nghiệp vụ chi tiết từ spec/issue/Figma."]
-            ),
+            "user_flow": [],  # the steps of a flow are for `rk-brief` to find
             "key_business_rules": key_rules,
             "in_scope": in_scope,
             "out_of_scope": [],
@@ -766,12 +757,12 @@ def build_baseline_ticket_brief(
         },
         "tech_summary": {
             "what_changed": f"Chạm {stats.get('logic_files', 0)} file logic ({prod_loc:,} prod LOC · {test_loc:,} test LOC · ẩn {gen_loc:,} gen LOC) trên {', '.join(repos) or 'repo'}.",
-            "data_flow": data_flow,
+            "data_flow": [],
             "key_surfaces": key_surfaces,
             "author_intent_vs_diff": {
                 "status": intent_status,
                 "pr_claimed": pr_claimed,
-                "diff_actual": f"Diff chạm {len(data_flow)} tầng kiến trúc, có {len(findings)} finding(s) sau lọc nhiễu.",
+                "diff_actual": f"Diff chạm {layers} tầng kiến trúc, có {len(findings)} finding(s) sau lọc nhiễu.",
                 "risk_callouts": risk_callouts,
             },
         },
@@ -787,6 +778,29 @@ def _brief_text(value: Any) -> str:
                 return str(value[k])
         return ""
     return "" if value is None else str(value)
+
+
+def _table_rows(value: Any, field: str) -> List[Dict[str, Any]]:
+    """The rows that a model wrote for a table of the page. A plain text becomes a row with this one field."""
+    return [x if isinstance(x, dict) else {field: str(x)} for x in (value if isinstance(value, list) else [value]) if x]
+
+
+BRIEF_CHANGES = {"new": "mới", "changed": "đổi", "removed": "bỏ", "same": "giữ nguyên"}
+
+
+def _brief_rows(value: Any, main: str, *other_names: str) -> List[Dict[str, Any]]:
+    """The steps or the rules that a model wrote, each with a text in `main`. The model can call that field something else."""
+    rows = []
+    for row in _table_rows(value, main):
+        texts = {k: "" if isinstance(v, dict) else ", ".join(rk.as_str_list(v)).strip() for k, v in row.items()}
+        # `{"step": 1, "title": "Pays"}` is about `Pays`.
+        text = next((texts[k] for k in (main, *other_names) if isinstance(row.get(k), str) and texts[k]), texts.get(main))
+        if text:
+            texts.update({main: text, "change": texts.get("change", "").lower()})
+            if texts["change"] not in BRIEF_CHANGES:
+                del texts["change"]
+            rows.append({k: v for k, v in texts.items() if v})
+    return rows
 
 
 def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
@@ -806,26 +820,24 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
         nb["screens"] = []
     if isinstance(nb.get("biz_summary"), dict):
         bz = dict(nb["biz_summary"])
-        for k in ("user_flow", "in_scope", "out_of_scope", "key_business_rules", "ui_figma_highlights"):
+        bz["user_flow"] = _brief_rows(bz.get("user_flow"), "action", "title", "step", "name", "text", "description")
+        bz["key_business_rules"] = _brief_rows(bz.get("key_business_rules"), "rule", "title", "name", "text", "description")
+        for k in ("in_scope", "out_of_scope", "ui_figma_highlights"):
             if k in bz and isinstance(bz[k], (str, dict)):
                 bz[k] = [bz[k]]
             elif k in bz and not isinstance(bz[k], list):
                 bz[k] = []
-        for k in ("user_flow", "in_scope", "out_of_scope"):
+        for k in ("in_scope", "out_of_scope"):
             if isinstance(bz.get(k), list):
                 bz[k] = [_brief_text(x) for x in bz[k] if _brief_text(x)]
         if "ui_figma_highlights" in bz:
             bz["ui_figma_highlights"] = [x for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
-        if "key_business_rules" in bz:
-            bz["key_business_rules"] = [x for x in bz["key_business_rules"] if x]
         nb["biz_summary"] = bz
     if isinstance(nb.get("tech_summary"), dict):
         ts = dict(nb["tech_summary"])
-        for k in ("data_flow", "key_surfaces"):
-            if k in ts and not isinstance(ts[k], list):
-                ts[k] = [ts[k]] if isinstance(ts[k], dict) else []
-            if isinstance(ts.get(k), list):
-                ts[k] = [x for x in ts[k] if isinstance(x, dict)]
+        ts["data_flow"] = _brief_rows(ts.get("data_flow"), "step", "title", "name", "action")
+        surfaces = ts.get("key_surfaces")
+        ts["key_surfaces"] = [x for x in (surfaces if isinstance(surfaces, list) else [surfaces]) if isinstance(x, dict)]
         aid = ts.pop("author_intent_vs_diff", None)
         if isinstance(aid, dict):
             ts["author_intent_vs_diff"] = {**aid, "risk_callouts": rk.as_str_list(aid.get("risk_callouts"))}
@@ -919,6 +931,17 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
     return merged
 
 
+BRIEF_DOUBTS = {"not_found": "không tìm thấy nguồn", "guess": "suy đoán", "not_in_code": "chưa thấy trong code"}
+
+
+def _md_row(bullet: str, text: str, row: Dict[str, Any]) -> List[str]:
+    """A step or a rule: what changes, where it comes from, what is not certain, and how it was before."""
+    ref, doubt = str(row.get("source_ref") or "").replace("`", ""), BRIEF_DOUBTS.get(str(row.get("doubt")))
+    notes = [BRIEF_CHANGES.get(str(row.get("change"))), ref and f"nguồn: `{ref}`", doubt and f"**{doubt}**"]
+    line = f"  {bullet} {text}" + (f" *({'; '.join(note for note in notes if note)})*" if any(notes) else "")
+    return [line, f"{' ' * (len(bullet) + 3)}- Trước đây: {row['before']}"] if row.get("before") else [line]
+
+
 def render_ticket_brief_md(board: Dict[str, Any]) -> str:
     """Render a standalone readable Markdown onboarding brief (`ticket-brief.md`) for cold reviewers."""
     tb = board.get("ticket_brief") or {}
@@ -957,16 +980,18 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
     ])
     if bz.get("user_flow"):
         lines.append("- **Luồng người dùng:**")
-        for step in bz["user_flow"]:
-            lines.append(f"  - {step}")
-    if bz.get("key_business_rules"):
-        lines.append("- **Quy tắc nghiệp vụ trọng yếu:**")
-        for r in bz["key_business_rules"]:
-            if isinstance(r, dict):
-                ref = f" *(nguồn: `{r['source_ref']}`)*" if r.get("source_ref") else ""
-                lines.append(f"  - {r.get('rule', '')}{ref}")
-            else:
-                lines.append(f"  - {r}")
+        for n, step in enumerate(_table_rows(bz["user_flow"], "action"), 1):
+            text = ": ".join(step[k] for k in ("actor", "action") if step.get(k)) + (f" → {step['response']}" if step.get("response") else "")
+            lines.extend(_md_row(f"{n}.", text, step))
+    rules = _table_rows(bz.get("key_business_rules") or [], "rule")
+    for title, group in (
+        ("Quy tắc nghiệp vụ trọng yếu", [r for r in rules if not r.get("doubt")]),
+        ("Quy tắc chưa có spec xác nhận", [r for r in rules if r.get("doubt")]),
+    ):
+        if group:
+            lines.append(f"- **{title}:**")
+        for r in group:
+            lines.extend(_md_row("-", r.get("rule", ""), r))
     if bz.get("in_scope"):
         lines.append("- **In-scope:** " + " · ".join(bz["in_scope"]))
     if bz.get("out_of_scope"):
@@ -988,8 +1013,9 @@ def render_ticket_brief_md(board: Dict[str, Any]) -> str:
         f"- **Thay đổi chính:** {ts.get('what_changed', '')}",
     ])
     if ts.get("data_flow"):
-        flow_str = " → ".join(f"**{d.get('step', '')}** ({d.get('detail', '')})" for d in ts["data_flow"])
-        lines.append(f"- **Data / Execution Flow:** {flow_str}")
+        lines.append("- **Data / Execution Flow:**")
+        for n, step in enumerate(_table_rows(ts["data_flow"], "step"), 1):
+            lines.extend(_md_row(f"{n}.", ": ".join(step[k] for k in ("step", "detail") if step.get(k)), step))
     if ts.get("key_surfaces"):
         lines.append("- **Bề mặt kỹ thuật chính:**")
         for ks in ts["key_surfaces"]:
@@ -1431,9 +1457,9 @@ def _plain_req_id(value: Any) -> str:
     return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
 
 
-def _table_rows(value: Any, field: str) -> List[Dict[str, Any]]:
-    """The rows that a model wrote for a table of the page. A plain text becomes a row with this one field."""
-    return [x if isinstance(x, dict) else {field: str(x)} for x in (value if isinstance(value, list) else [value]) if x]
+def _is_proven(fact: Dict[str, Any]) -> bool:
+    """T1 and T2 are what somebody says about the code. From T3 on, there is a line or a command that shows it."""
+    return bool(str(fact.get("proof") or "").strip()) and str(fact.get("tier")) not in ("T1", "T2")
 
 
 class _LensResults:
@@ -1445,6 +1471,7 @@ class _LensResults:
         lens_outputs: Sequence[Dict[str, Any]],
         brief_data: Optional[Dict[str, Any]],
         cards: Dict[Tuple[str, str], str],
+        sources: Sources,
     ) -> None:
         self.spec_coverage: List[Dict[str, Any]] = []
         self.business_truth_table: List[Dict[str, Any]] = []
@@ -1458,6 +1485,7 @@ class _LensResults:
             "sql_stub_pairs": list(probe_data.get("sql_stub_pairs", [])),
             "codebase_memory_traces": [],
             "safety_facts": [],
+            "rollout": [],
             "workspace_topology": dict(probe_data.get("workspace_topology") or {}),
         }
         for n, output in enumerate(lens_outputs, 1):
@@ -1468,12 +1496,16 @@ class _LensResults:
                 self.spec_coverage.append({**row, "finding_ids": list(dict.fromkeys(ids))})
             self.business_truth_table.extend(output.get("business_truth_table") or [])
             self.field_mapping_checks.extend(output.get("field_mapping_checks") or [])
-            self.variant_matrix = list(output.get("variant_matrix") or self.variant_matrix)
+            if output.get("variant_matrix"):
+                self.variant_matrix = sources.mark(f"Lens {name}", output["variant_matrix"], "variant", may_be_outside=True)
             self.tour_patches.update(self._patches(output))
             for facts in (output, output.get("blast_radius_patches")):
                 if isinstance(facts, dict):
                     self.blast_radius["codebase_memory_traces"] += _table_rows(facts.get("codebase_memory_traces"), "symbol")
-                    self.blast_radius["safety_facts"] += _table_rows(facts.get("safety_facts"), "fact")
+                    safe = _table_rows(facts.get("safety_facts"), "fact")
+                    self.blast_radius["safety_facts"] += [fact if _is_proven(fact) else {**fact, "doubt": "guess"} for fact in safe]
+                    steps = _table_rows(facts.get("rollout"), "step")
+                    self.blast_radius["rollout"] += sources.mark(f"Lens {name}", steps, "step", may_be_outside=True)
             self._add_must_check(rk.as_str_list(output.get("human_must_check")))
         if isinstance(brief_data, dict):
             self.tour_patches = {**self._patches(brief_data), **self.tour_patches}
@@ -1745,7 +1777,8 @@ def verify_and_assemble(
 
     brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
     is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
-    results = _LensResults(probe_data, lens_outputs, brief_data, cards)
+    known_sources = Sources(slice_data, spec_data, firewall.changes)
+    results = _LensResults(probe_data, lens_outputs, brief_data, cards, known_sources)
     if spec_data:
         results.add_unverified_spec(spec_data, is_en)
     scorecards = compute_scorecards(
@@ -1789,6 +1822,9 @@ def verify_and_assemble(
     brief = build_baseline_ticket_brief(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=shown, perspective=perspective, rules=rules
     )
+    brief = merge_ticket_brief(brief, brief_data)
+    for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
+        brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
     unread = [
         {"type": u.get("type", "link"), "title": u.get("ref", "")[:80], "ref": u.get("ref", ""), "status": "unavailable", "note": u.get("reason", "")}
         for u in (spec_data or {}).get("unavailable_sources", [])
@@ -1809,7 +1845,7 @@ def verify_and_assemble(
         "mode": mode,
         "review_tier": detect_review_tier(slice_data, probe_data, spec_data, rules) if tier == "auto" else tier,
         "review_perspective": perspective,
-        "ticket_brief": merge_ticket_brief(brief, brief_data),
+        "ticket_brief": brief,
         "verdict": {
             "status": status,
             "highest_severity": rk.severity_max([f["severity"] for f in findings]) if findings else "CLEAN",
@@ -1842,8 +1878,9 @@ def verify_and_assemble(
         "business_truth_table": results.business_truth_table,
         "field_mapping_checks": results.field_mapping_checks,
     }
-    if warnings or firewall.warnings:
-        board["warnings"] = warnings + firewall.warnings
+    warnings += firewall.warnings + known_sources.warnings
+    if warnings:
+        board["warnings"] = warnings
     if delta_summary is not None:
         board["delta_summary"] = delta_summary
         board["resolved_findings"] = resolved_findings

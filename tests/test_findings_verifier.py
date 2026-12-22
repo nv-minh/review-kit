@@ -748,15 +748,16 @@ class LensResultTests(unittest.TestCase):
         second = lens(name="rk-biz", spec_coverage=[{**row, "req_id": "REQ-2"}], human_must_check=["check A", "check B"], blast_radius_patches="x", business_truth_table=[{"case": "c"}])
         board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
         self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
-        self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller"}])
-        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"field": "f"}], [{"case": "c"}]))
+        self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
+        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"field": "f", "doubt": "guess"}], [{"case": "c"}]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
-        facts = {"safety_facts": [{"fact": "one caller", "tier": "T4"}, "no stub"], "codebase_memory_traces": "Export"}
+        proven = {"fact": "one caller", "tier": "T4", "proof": "git grep Export"}
+        facts = {"safety_facts": [proven, "no stub"], "codebase_memory_traces": "Export"}
         for result in (lens(name="impact", **facts), lens(name="impact", blast_radius_patches=facts)):
             shown = verify(self.s, self.p, lens_outputs=[result])["blast_radius"]
-            self.assertEqual(shown["safety_facts"], [{"fact": "one caller", "tier": "T4"}, {"fact": "no stub"}])
+            self.assertEqual(shown["safety_facts"], [proven, {"fact": "no stub", "doubt": "guess"}])
             self.assertEqual(shown["codebase_memory_traces"], [{"symbol": "Export"}])
 
     def test_a_requirement_points_to_the_finding_of_its_own_lens(self):
