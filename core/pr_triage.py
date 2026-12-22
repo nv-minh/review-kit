@@ -50,7 +50,7 @@ def fetch_open_prs_for_repo(
         "labels: [.labels[].name]"
         "})"
     )
-    per_page = 100 if (author or query) else max(1, min(limit, 100))
+    per_page = 100 if (author or query) else max(1, min(limit + 1, 100))  # one more shows that there are more
     raw = rk.gh_api_json(
         f"/repos/{owner}/{repo}/pulls?state=open&per_page={per_page}&sort=updated&direction=desc",
         jq,
@@ -75,6 +75,10 @@ def fetch_open_prs_for_repo(
         item["owner"] = owner
         item["repo"] = repo
         filtered.append(item)
+    if len(filtered) > limit:
+        sys.stderr.write(f"warning: {owner}/{repo} has more open pull requests than the {limit} shown; `--limit` shows more\n")
+    elif len(prs) == 100:
+        sys.stderr.write(f"warning: only the 100 most recently updated pull requests of {owner}/{repo} were searched\n")
     return filtered[:limit]
 
 
@@ -639,6 +643,10 @@ def build_stack_graph_and_rank(
     }
 
 
+# Test merges per repository; the pairs with the largest overlap come first.
+MAX_MERGE_CHECKS = 25
+
+
 def _unknown_conflict(repo: str, id_a: str, id_b: str, overlap: List[str], error: str) -> Dict[str, Any]:
     """Pair whose conflict state could not be verified: reported as an unverified overlap, never as clean."""
     return {
@@ -693,6 +701,8 @@ def detect_sibling_conflicts(
 
         if not candidate_pairs:
             continue
+        candidate_pairs.sort(key=lambda pair: -len(pair[2]))
+        merged_pairs = candidate_pairs[:MAX_MERGE_CHECKS]
 
         bare_dir: Optional[Path] = None
         fetch_error = ""
@@ -700,7 +710,7 @@ def detect_sibling_conflicts(
             bare_dir = rk.ensure_bare_cache(cache_dir, owner, repo)
             url = f"https://github.com/{owner}/{repo}"
             needed_nums = sorted(
-                {int(p["number"]) for a, b, _ in candidate_pairs for p in (a, b)}
+                {int(p["number"]) for a, b, _ in merged_pairs for p in (a, b)}
             )
             refspecs = [
                 f"+refs/pull/{n}/head:refs/review-kit/{repo}/{n}" for n in needed_nums
@@ -714,10 +724,13 @@ def detect_sibling_conflicts(
                     f"{(fetch_proc.stderr or '').strip()[:160]}"
                 )
 
-        for a, b, overlap in candidate_pairs[:25]:
+        for n, (a, b, overlap) in enumerate(candidate_pairs):
             id_a, id_b = a["id"], b["id"]
             if bare_dir is not None and fetch_error:
                 conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, fetch_error))
+            elif bare_dir is not None and n >= MAX_MERGE_CHECKS:
+                reason = f"not checked: only the {MAX_MERGE_CHECKS} pairs with the largest overlap are merged"
+                conflicts.append(_unknown_conflict(repo, id_a, id_b, overlap, reason))
             elif bare_dir is not None:
                 proc = rk.git_run(
                     bare_dir,

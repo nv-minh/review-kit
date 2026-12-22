@@ -1514,10 +1514,29 @@ def _decide_verdict(
             f"Nothing found, but not everything was checked — {unchecked[0]}",
             f"Không thấy lỗi, nhưng chưa kiểm tra hết — {unchecked[0]}",
         )
+    open_points = sum(biz_card.get(f"{kind}_reqs", 0) for kind in ("drift", "partial", "unverified")) + biz_card.get("scope_creep_count", 0)
+    if biz_card.get("score") is not None and open_points:
+        return say(
+            "APPROVE_WITH_NOTES",
+            f"Nothing found, but {open_points} point(s) of the spec check are open",
+            f"Không thấy lỗi, nhưng còn {open_points} điểm chưa khớp hoặc chưa đối chiếu được với spec",
+        )
+    if biz_card.get("score") is not None:
+        return say(
+            "LOOKS_GOOD",
+            "Clean on code quality & business checks — ready to approve",
+            "Sạch kiểm tra chất lượng & nghiệp vụ — sẵn sàng duyệt",
+        )
+    if lenses_ran:
+        return say(
+            "LOOKS_GOOD",
+            "Clean on code quality — ready to approve; the business side was not checked",
+            "Sạch kiểm tra chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ",
+        )
     return say(
         "LOOKS_GOOD",
-        "Clean on code quality & business checks — ready to approve",
-        "Sạch kiểm tra chất lượng & nghiệp vụ — sẵn sàng duyệt",
+        "The static checks found nothing; no AI lens has looked at the code",
+        "Sạch probe tĩnh; chưa có AI lens nào đọc code",
     )
 
 

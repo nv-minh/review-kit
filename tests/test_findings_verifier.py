@@ -673,6 +673,30 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
             self.assertIn(text, got["headline"])
 
+    def test_a_clean_result_says_what_was_checked(self):
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        met = lens(name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}])
+        for outputs, words in (
+            ([met], ("code quality & business checks — ready to approve", "chất lượng & nghiệp vụ — sẵn sàng duyệt")),
+            ([lens()], ("code quality — ready to approve; the business side was not checked", "chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ")),
+            ([], ("static checks found nothing; no AI lens has looked at the code", "Sạch probe tĩnh; chưa có AI lens nào đọc code")),
+        ):
+            for lang, text in zip(("en", "vi"), words):
+                rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=outputs)["verdict"]
+                self.assertEqual(got["status"], "LOOKS_GOOD")
+                self.assertIn(text, got["headline"])
+
+    def test_an_open_point_of_the_spec_check_is_not_a_clean_result(self):
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        for status in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"):
+            rows = [{"req_id": f"REQ-{n}", "requirement": "r", "status": st} for n, st in enumerate(("MATCH", status))]
+            got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=RULES, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])["verdict"]
+            self.assertEqual(got["status"], "APPROVE_WITH_NOTES", status)
+            self.assertIn("1 điểm", got["headline"])
+
     def test_a_large_change_needs_more_than_the_static_checks(self):
         self.assertEqual(self.verdict(loc=300, lenses=False)["status"], "APPROVE_WITH_NOTES")
         self.assertEqual(self.verdict(loc=300)["status"], "LOOKS_GOOD")

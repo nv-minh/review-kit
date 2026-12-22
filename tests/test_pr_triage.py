@@ -3,6 +3,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import subprocess
 import sys
 import tempfile
@@ -116,9 +118,53 @@ class ConflictCheckTests(unittest.TestCase):
         self.assertEqual(res["mode"], "merge-tree-unknown")
         self.assertIn("fetch", res["error"])
 
+    def test_only_the_largest_overlaps_are_merged_and_the_rest_is_unknown(self):
+        prs = [_pr(n, f"feat-{n}", files=("x.py",)) for n in range(1, 9)]
+        prs[6]["touched_files"] = prs[7]["touched_files"] = ["x.py", "y.py"]
+        merged = []
+
+        def fake_git(bare, *args, **kw):
+            if args[0] == "merge-tree":
+                merged.append(tuple(ref.rsplit("/", 1)[1] for ref in args[3:]))
+            return subprocess.CompletedProcess(args, 0, "deadbeef\n", "")
+
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(rk, "ensure_bare_cache", return_value=Path(td)), mock.patch.object(rk, "git_run", side_effect=fake_git):
+            res = tri.detect_sibling_conflicts(prs, use_merge_tree=True, cache_dir=Path(td))
+        self.assertEqual((len(merged), merged[0]), (25, ("7", "8")))
+        unknown = [c for c in res if c["mode"] == "merge-tree-unknown"]
+        self.assertEqual((len(res), len(unknown)), (28, 3), "all pairs are on the board")
+        self.assertIn("not checked", unknown[0]["error"])
+
+    def test_every_overlap_is_listed_without_the_merge_check(self):
+        self.assertEqual(len(tri.detect_sibling_conflicts([_pr(n, f"feat-{n}") for n in range(1, 9)])), 28)
+
     def assertLenAndGet(self, res):
         self.assertEqual(len(res), 1)
         return res[0]
+
+
+class ListingTests(unittest.TestCase):
+    def listing(self, count, **kw):
+        found = [{"number": n, "title": f"pr {n}", "author": "dev" if n % 2 else "bot", "head": f"b{n}", "base": "main", "labels": []} for n in range(count)]
+        err = io.StringIO()
+        with mock.patch.object(rk, "gh_api_json", side_effect=lambda path, jq: found[: int(path.split("per_page=")[1].split("&")[0])]), contextlib.redirect_stderr(err):
+            return len(tri.fetch_open_prs_for_repo("acme", "api", **kw)), err.getvalue()
+
+    def test_pull_requests_over_the_limit_are_mentioned(self):
+        self.assertEqual(self.listing(15, limit=15), (15, ""))
+        shown, err = self.listing(16, limit=15)
+        self.assertEqual(shown, 15)
+        self.assertIn("warning: acme/api has more open pull requests than the 15 shown", err)
+        self.assertIn("--limit", err)
+
+    def test_the_limit_counts_after_the_filter(self):
+        self.assertEqual(self.listing(40, limit=20, author="dev"), (20, ""))
+        self.assertIn("than the 10 shown", self.listing(40, limit=10, author="dev")[1])
+
+    def test_a_filter_that_did_not_see_every_pull_request_says_so(self):
+        shown, err = self.listing(120, limit=60, author="dev")
+        self.assertEqual(shown, 50)
+        self.assertIn("only the 100 most recently updated pull requests of acme/api were searched", err)
 
 
 if __name__ == "__main__":
