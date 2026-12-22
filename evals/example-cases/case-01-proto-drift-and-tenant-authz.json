@@ -26,6 +26,11 @@
     }
   ],
   "expected_rules": ["PROTO-PIN-UNRELEASED", "PROTO-PIN-DRIFT", "ACME-TENANT-AUTHZ"],
+  "expected_findings": [
+    "CRITICAL ACME-TENANT-AUTHZ acme-backend:services/orders/handler/list.go:6",
+    "CRITICAL PROTO-PIN-DRIFT acme-backend:bff/go.mod:4",
+    "HIGH PROTO-PIN-UNRELEASED acme-backend:bff/go.mod:4"
+  ],
   "forbidden_rules": ["RK-STALE-BASE"],
   "expect_verdict": "NEEDS_CHANGES"
 }

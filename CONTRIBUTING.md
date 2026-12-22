@@ -18,6 +18,7 @@ For pattern-based conventions (forbidden imports, deprecated SDKs, route wrapper
 1. Create `packs/stacks/<lang>.py` implementing `run_impact_probes(ctx)` and/or `run_quality_probes(ctx)`.
 2. Register the module in `core/probe_runner.py` (`STACK_MODULES`) and add auto-detection in `packs/stacks/__init__.py` (`detect_active_stacks`).
 3. Add both positive cases and clean false-positive gauntlet cases in `evals/core-cases/` and `tests/`.
+   Each golden case lists every finding it expects in `expected_findings`, one `SEVERITY RULE-ID repo:file:line` string per finding, so a wrong line, severity or duplicate also fails `--strict`.
 
 ### 3. Add a Tracker Adapter
 1. Create `packs/trackers/<tracker>.py` (e.g., Linear, Notion, GitLab Issues) following `packs/trackers/github_issues.py`.

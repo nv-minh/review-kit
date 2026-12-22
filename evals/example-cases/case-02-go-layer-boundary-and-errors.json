@@ -15,6 +15,11 @@
     }
   ],
   "expected_rules": ["ACME-GO-LAYER-BOUNDARY", "QUAL-GO-ERR-EQ", "REV-ERR-WRAP"],
+  "expected_findings": [
+    "HIGH ACME-GO-LAYER-BOUNDARY acme-backend:bff/src/presentation/invoice_handler.go:6",
+    "HIGH QUAL-GO-ERR-EQ acme-backend:bff/src/presentation/invoice_handler.go:12",
+    "MEDIUM REV-ERR-WRAP acme-backend:bff/src/presentation/invoice_handler.go:13"
+  ],
   "forbidden_rules": ["ACME-TENANT-AUTHZ"],
   "expect_verdict": "NEEDS_CHANGES"
 }

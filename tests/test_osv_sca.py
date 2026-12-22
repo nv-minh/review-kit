@@ -246,7 +246,7 @@ class PrivatePackageTests(unittest.TestCase):
         rules = dict(sup.RULES)
         rules["owner"] = "acme"
         osv = FakeOsv()
-        with tempfile.TemporaryDirectory() as td:
+        with sup.throwaway_state():
             res = security_scanner.run_security_scan(sliced, rules, scanners="none", sca="auto", sca_http_fn=osv)
         sent = [name for name, _ in osv.queries]
         self.assertEqual(sent, ["requests"])
@@ -275,7 +275,8 @@ class DedupTests(unittest.TestCase):
         sliced = sup.make_slice({"package.json": ['  "dependencies": {', *lines, "  }"]})
         osv = FakeOsv(vulns={(f"pkg{i}", f"1.0.{i}"): ["GHSA-x"] for i in range(5)}, details={"GHSA-x": {"id": "GHSA-x", "database_specific": {"severity": "HIGH"}}})
         rules = dict(sup.RULES)
-        res = security_scanner.run_security_scan(sliced, rules, scanners="none", sca="auto", sca_http_fn=osv)
+        with sup.throwaway_state():
+            res = security_scanner.run_security_scan(sliced, rules, scanners="none", sca="auto", sca_http_fn=osv)
         self.assertEqual(len([f for f in res["findings"] if f["rule_id"] == "SEC-DEP-VULN"]), 5)
 
     def test_same_dependency_same_advisory_still_deduplicates(self):

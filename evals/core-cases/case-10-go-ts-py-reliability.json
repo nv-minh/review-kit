@@ -28,6 +28,17 @@
     "PY-REQUESTS-NO-TIMEOUT",
     "PY-SILENT-EXCEPT-PASS"
   ],
+  "expected_findings": [
+    "HIGH FE-TARGET-BLANK platform-monorepo:frontend/components/HelpLink.tsx:11",
+    "HIGH GO-DEFER-IN-LOOP platform-monorepo:backend/service/sync.go:14",
+    "HIGH GO-HTTP-BODY-LEAK platform-monorepo:backend/service/sync.go:16",
+    "HIGH GO-SQL-ROWS-ERR platform-monorepo:backend/service/sync.go:26",
+    "HIGH PY-REQUESTS-NO-TIMEOUT platform-monorepo:worker/client.py:5",
+    "MEDIUM FE-EMPTY-CATCH platform-monorepo:frontend/components/HelpLink.tsx:8",
+    "MEDIUM FE-HOOK-CLEANUP platform-monorepo:frontend/components/HelpLink.tsx:5",
+    "MEDIUM GO-CONTEXT-TODO platform-monorepo:backend/service/sync.go:21",
+    "MEDIUM PY-SILENT-EXCEPT-PASS platform-monorepo:worker/client.py:7"
+  ],
   "forbidden_rules": [
     "SEC-HARDCODED-SECRET",
     "PY-UNSAFE-EXEC",

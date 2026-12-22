@@ -10,18 +10,19 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    # Pinned: newer images (what `ubuntu-latest` points at) no longer ship Python 3.9, our oldest supported version.
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
-        python-version: ["3.9", "3.10", "3.11", "3.12"]
+        python-version: ["3.9", "3.10", "3.11", "3.12", "3.14"]
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: ${{ matrix.python-version }}
 
@@ -48,7 +49,19 @@ jobs:
       - name: Run unit and integration tests
         env:
           REVIEW_KIT_AUDIT_LOG: "0"
-        run: python -m unittest discover -s tests -v
+          HOME: ${{ runner.temp }}/test-home
+        run: |
+          mkdir -p "$HOME"
+          python -m unittest discover -s tests -v
+
+      - name: Check that the tests left nothing in the home folder
+        run: |
+          left=$(find "${{ runner.temp }}/test-home" -type f)
+          if [ -n "$left" ]; then
+            echo "Tests must use a temporary state dir. They wrote to HOME:"
+            echo "$left"
+            exit 1
+          fi
 
       - name: Run Core zero-config golden regression evals (strict)
         run: python bin/rk eval --profile default --cases evals/core-cases --strict
@@ -77,14 +90,14 @@ jobs:
 
   package:
     name: pip install smoke test
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.12"
 

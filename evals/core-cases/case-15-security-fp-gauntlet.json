@@ -18,6 +18,7 @@
     }
   ],
   "expected_rules": [],
+  "expected_findings": [],
   "forbidden_rules": [
     "SEC-HARDCODED-SECRET",
     "SEC-CONN-STRING",

@@ -45,6 +45,7 @@
     }
   ],
   "expected_rules": [],
+  "expected_findings": [],
   "forbidden_rules": [],
   "expect_pack_conventions": ["CONV-GO-LAYER"],
   "expect_verdict": "LOOKS_GOOD"

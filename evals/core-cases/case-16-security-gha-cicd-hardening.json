@@ -24,6 +24,13 @@
     "SEC-GHA-UNPINNED-ACTION",
     "SEC-UNVERIFIED-BINARY-DL"
   ],
+  "expected_findings": [
+    "HIGH INFRA-GHA-INJECTION deploy-infra:.github/workflows/ci-lint.yml:11",
+    "HIGH SEC-GHA-INPUT-INJECTION deploy-infra:.github/workflows/reusable-promote.yml:14",
+    "HIGH SEC-UNVERIFIED-BINARY-DL deploy-infra:.github/actions/install-tool/action.yml:8",
+    "MEDIUM SEC-GHA-SECRETS-INHERIT deploy-infra:.github/workflows/reusable-promote.yml:17",
+    "MEDIUM SEC-GHA-UNPINNED-ACTION deploy-infra:.github/workflows/ci-lint.yml:8"
+  ],
   "forbidden_rules": [
     "SEC-HARDCODED-SECRET",
     "SEC-GHA-PWN-REQUEST",

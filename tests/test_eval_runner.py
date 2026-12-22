@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -66,6 +67,51 @@ class StrictGateTests(unittest.TestCase):
         self.assertIn("false_discovery_rate", m)
         self.assertNotIn("fpr", m)
         self.assertAlmostEqual(m["false_discovery_rate"], round(1 - m["precision"], 4), places=4)
+
+
+def _shift_lines(findings):
+    return [dict(f, line=int(f["line"]) + 1) for f in findings]
+
+
+def _raise_severity(findings):
+    return [dict(f, severity="LOW" if f["severity"] != "LOW" else "HIGH") for f in findings]
+
+
+def _report_twice(findings):
+    return [dict(f, id=f"{f['id']}-{n}", title=f"{f['title']} {n}", line=int(f["line"]) + n) for f in findings for n in (0, 1)]
+
+
+class GoldenFindingsTests(unittest.TestCase):
+    """The golden cases must notice a finding that is right about the rule but wrong about everything else."""
+
+    CASE = CORE_CASES / "case-09-security-secrets-and-sqli.json"
+
+    def _evaluate(self, mutate=None):
+        rules = eval_runner.rk.load_rules(profile="default")
+        real = eval_runner.findings_verifier.verify_and_assemble
+
+        def patched(**kwargs):
+            board = real(**kwargs)
+            if mutate is not None:
+                board["findings"] = mutate(board["findings"])
+            return board
+
+        with mock.patch.object(eval_runner.findings_verifier, "verify_and_assemble", patched):
+            return eval_runner.evaluate_case(self.CASE, rules)
+
+    def test_unchanged_findings_pass(self):
+        self.assertTrue(eval_runner.case_passed(self._evaluate()))
+
+    def test_wrong_line_severity_or_count_fails(self):
+        for mutate in (_shift_lines, _raise_severity, _report_twice):
+            with self.subTest(mutation=mutate.__name__):
+                self.assertFalse(eval_runner.case_passed(self._evaluate(mutate)))
+
+    def test_every_shipped_case_pins_its_findings(self):
+        cases = sorted((KIT_ROOT / "evals").glob("*/*.json"))
+        self.assertGreaterEqual(len(cases), 21)
+        missing = [p.name for p in cases if "expected_findings" not in json.loads(p.read_text(encoding="utf-8"))]
+        self.assertEqual(missing, [])
 
 
 if __name__ == "__main__":

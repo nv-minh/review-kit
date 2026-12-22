@@ -76,6 +76,9 @@
     ]
   },
   "expected_rules": ["BIZ-SPEC-DRIFT"],
+  "expected_findings": [
+    "CRITICAL BIZ-SPEC-DRIFT acme-backend:services/billing/domain/export.go:4"
+  ],
   "forbidden_rules": ["LLM-FALSE-ALARM"],
   "expect_verdict": "NEEDS_CHANGES",
   "expect_min_suppressed": 1

@@ -15,6 +15,13 @@
     }
   ],
   "expected_rules": ["ACME-FE-I18N-NAV", "ACME-FE-DS-BARREL", "QUAL-FE-USER-ERRORS", "QUAL-FE-REFETCH-POLICY", "QUAL-SLOP-COMMENT"],
+  "expected_findings": [
+    "HIGH ACME-FE-I18N-NAV acme-web:src/containers/billing/BillingPanel.tsx:1",
+    "HIGH QUAL-FE-USER-ERRORS acme-web:src/containers/billing/BillingPanel.tsx:6",
+    "MEDIUM ACME-FE-DS-BARREL acme-web:src/containers/billing/BillingPanel.tsx:2",
+    "MEDIUM QUAL-FE-REFETCH-POLICY acme-web:src/containers/billing/BillingPanel.tsx:13",
+    "MEDIUM QUAL-SLOP-COMMENT acme-web:src/containers/billing/BillingPanel.tsx:4"
+  ],
   "forbidden_rules": ["FE-UNSAFE-HTML"],
   "expect_verdict": "NEEDS_CHANGES"
 }
