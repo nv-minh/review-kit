@@ -744,12 +744,12 @@ class LensResultTests(unittest.TestCase):
 
     def test_the_results_of_all_lenses_are_collected(self):
         row = {"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}
-        first = lens(spec_coverage=[row], human_must_check=["check A"], blast_radius_patches={"safety_facts": ["no other caller"]}, variant_matrix=[{"field": "f"}])
+        first = lens(spec_coverage=[row], human_must_check=["check A"], blast_radius_patches={"safety_facts": ["no other caller"]}, variant_matrix=[{"variant": "f"}])
         second = lens(name="rk-biz", spec_coverage=[{**row, "req_id": "REQ-2"}], human_must_check=["check A", "check B"], blast_radius_patches="x", business_truth_table=[{"case": "c"}])
         board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
         self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
         self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
-        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"field": "f", "doubt": "guess"}], [{"case": "c"}]))
+        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"variant": "f", "doubt": "guess"}], [{"case": "c"}]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):

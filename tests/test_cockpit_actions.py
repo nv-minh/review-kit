@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Iterator, Optional, Union
 
 from core import render_board
+from test_brief_sources import RIGHT, WRONG, board_of
 from test_multi_pr import change, finding, pr, review
 
 HERE = Path(__file__).parent
@@ -384,6 +385,11 @@ class SourceTests(CockpitTestCase):
         self.assertEqual([r["hit"] for r in results], [line for line in lines.values() if line])
         self.assertIn("không có dòng 300", lost["code"])
 
+    def test_a_source_opens_what_rk_verify_has_found(self) -> None:
+        for spellings in (RIGHT, {ref: opens for ref, (_missing, opens) in WRONG.items()}):
+            rows = self.play([("follow",)], board=board_of(spellings))[0]["followed"]
+            self.assertEqual({ref: tuple(opened for _label, opened in row) for ref, row in zip(spellings, rows)}, spellings)
+
     def test_a_source_opens_its_requirement(self) -> None:
         opened, asked = self.play([("click", "AC5")], [("click", "mail.py:-22")], board={**self.said(flow=[self.STEP]), "ticket_brief": {
             "biz_summary": {"user_flow": [self.STEP]}, "reviewer_questions": [{"question_vi": "Ai gửi mail?", "source_ref": "AC5, svc/mail.py:-22"}]}})
@@ -393,7 +399,16 @@ class SourceTests(CockpitTestCase):
 
     def test_the_overview_waits_while_a_source_is_open(self) -> None:
         back = self.play([("open", "Luồng nghiệp vụ"), ("scroll", 420), ("click", "mail.py:-21"), ("key", "j"), ("key", "o")], board=self.said(flow=[self.STEP]))[0]
-        self.assertEqual((back["open"], back["top"]), (["Luồng nghiệp vụ và quy tắc"], 420))
+        self.assertEqual((back["open"], back["top"], back["focus"]), (["Luồng nghiệp vụ và quy tắc"], 420, "BUTTON mail.py:-21"))
+
+    def test_on_a_narrow_page_the_window_goes_back_to_its_place(self) -> None:
+        back = self.play([("window", 900), ("click", "mail.py:-21"), ("window", 120), ("key", "o")], board=self.said(flow=[self.STEP]))[0]
+        self.assertEqual(back["window"], 900)
+
+    def test_the_keys_stay_open(self) -> None:
+        opened, j, o = ("open", "Phím tắt"), ("key", "j"), ("key", "o")
+        for result in self.play([opened, j, o], [("key", "?"), j, o], [opened, ("tab", 1), j, ("key", "d"), ("tab", 0)]):
+            self.assertEqual(result["open"], ["Phím tắt"])
 
     def test_a_step_says_who_does_what_and_how_it_was(self) -> None:
         home = self.home(flow=[self.STEP, {"action": "calls us", "change": "same", "source_ref": "AC5"}])
@@ -431,6 +446,18 @@ class SourceTests(CockpitTestCase):
         self.check_order(home, "Ảnh hưởng ngoài PR 1 mục cần kiểm tra", "Deploy và quay lại", "Drop total không hoàn tác được", "The old version reads it.", "Hoàn tác: Restore the backup.", "Deploy the API")
         self.assertEqual(home.count("không hoàn tác được"), 1)
         self.assertNotIn("Deploy và quay lại", self.home(safety_facts=[{"fact": "Nobody reads it.", "proof": "x"}]))
+
+    def test_a_line_that_is_gone_says_so_when_you_point_at_it(self) -> None:
+        home = self.home(flow=[self.STEP, {"action": "a", "source_ref": "svc/limit.py:11"}])
+        self.assertIn("svc/mail.py, dòng 21 của file cũ", home)
+        self.assertEqual(home.count("của file cũ"), 1)
+
+    def test_a_source_outside_the_diff_says_that_nobody_looked_it_up(self) -> None:
+        rows = [{"variant": ref, "status": "pass", "source_ref": ref} for ref in ("web:src/api.ts:4", "svc/a.py:11")]
+        home = self.home(variants=[*rows, {"variant": "c", "status": "pass", "source_ref": "AC9", "doubt": "not_found"}])
+        self.assertEqual(home.count("chưa tra được"), 1)
+        self.assertIn("web:src/api.ts:4 Nằm ngoài diff nên chưa tra được", home)
+        self.assertNotIn("chưa tra được", self.home(flow=[{"action": "a", "source_ref": "ORD-412.md"}]))
 
     def test_data_that_needs_a_look_comes_first(self) -> None:
         home = self.home(variants=[{"variant": "App", "status": "pass", "check": "ok"}, {"variant": "Old rows", "status": "impacted", "check": "NULL"}])

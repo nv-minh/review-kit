@@ -778,6 +778,18 @@ def _brief_text(value: Any) -> str:
     return "" if value is None else str(value)
 
 
+def _field_text(value: Any) -> str:
+    """What a model wrote into a field, as the one text that the contract asks for."""
+    if isinstance(value, dict):
+        value = _brief_text(value) or list(value.values())
+    return ", ".join(rk.as_str_list(value)).strip()
+
+
+def _one_line(text: Any) -> str:
+    """A text of a model without line breaks and without characters that a terminal obeys."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text or "")).split())
+
+
 def _table_rows(value: Any, field: str) -> List[Dict[str, Any]]:
     """The rows that a model wrote for a table of the page. A plain text becomes a row with this one field."""
     return [x if isinstance(x, dict) else {field: str(x)} for x in (value if isinstance(value, list) else [value]) if x]
@@ -786,19 +798,35 @@ def _table_rows(value: Any, field: str) -> List[Dict[str, Any]]:
 BRIEF_CHANGES = {"new": "mới", "changed": "đổi", "removed": "bỏ", "same": "giữ nguyên"}
 
 
-def _brief_rows(value: Any, main: str, *other_names: str) -> List[Dict[str, Any]]:
-    """The steps or the rules that a model wrote, each with a text in `main`. The model can call that field something else."""
+# What a row says besides its text. A field with any other name is taken for the text.
+_ROW_FACTS = {"actor", "before", "change", "source_ref", "scope", "status", "tier", "proof", "undo", "one_way", "doubt"}
+
+
+def _text_rows(value: Any, main: str, *details: str) -> List[Dict[str, Any]]:
+    """The rows that a model wrote for a table of the page, all in plain text, and what each one is about in the field `main`.
+
+    A model can call that field something else, or fill in only one of the `details`. Then no text is lost.
+    """
+    if isinstance(value, dict) and main not in value:
+        lists = [v for k, v in value.items() if isinstance(v, list) and k not in _ROW_FACTS]
+        value = lists[0] if len(lists) == 1 else value  # `{"steps": [...]}`
     rows = []
     for row in _table_rows(value, main):
-        texts = {k: "" if isinstance(v, dict) else ", ".join(rk.as_str_list(v)).strip() for k, v in row.items()}
-        # `{"step": 1, "title": "Pays"}` is about `Pays`.
-        text = next((texts[k] for k in (main, *other_names) if isinstance(row.get(k), str) and texts[k]), texts.get(main))
-        if text:
-            texts.update({main: text, "change": texts.get("change", "").lower()})
-            if texts["change"] not in BRIEF_CHANGES:
-                del texts["change"]
-            rows.append({k: v for k, v in texts.items() if v})
+        texts = {k: _field_text(v) if k == "source_ref" else secret_patterns.redact(_field_text(v)) for k, v in row.items()}
+        if not texts.get(main) or texts[main].isdigit():  # `{"step": 1, "title": "Pays"}` is about `Pays`
+            names = [k for k, text in texts.items() if text and not text.isdigit() and k not in _ROW_FACTS and k not in details]
+            names = names or [k for k in details if texts.get(k)][:1]
+            texts[main] = ": ".join(texts.pop(k) for k in names) or texts.get(main, "")
+        if "change" in texts:
+            texts["change"] = texts["change"].lower()
+        if texts[main]:
+            rows.append(texts)
     return rows
+
+
+def _is_one_way(said: Any) -> bool:
+    """Whether a step of the rollout cannot be undone. Anything but a plain no counts: such a step must not look harmless."""
+    return not re.fullmatch(r"(?:false|no|không|0|none|null|n/a)?(?:\s*[,.;(–—-].*)?", str(said or "").strip().lower(), re.DOTALL)
 
 
 def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
@@ -818,8 +846,8 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
         nb["screens"] = []
     if isinstance(nb.get("biz_summary"), dict):
         bz = dict(nb["biz_summary"])
-        bz["user_flow"] = _brief_rows(bz.get("user_flow"), "action", "title", "step", "name", "text", "description")
-        bz["key_business_rules"] = _brief_rows(bz.get("key_business_rules"), "rule", "title", "name", "text", "description")
+        bz["user_flow"] = _text_rows(bz.get("user_flow"), "action", "response")
+        bz["key_business_rules"] = _text_rows(bz.get("key_business_rules"), "rule")
         for k in ("in_scope", "out_of_scope", "ui_figma_highlights"):
             if k in bz and isinstance(bz[k], (str, dict)):
                 bz[k] = [bz[k]]
@@ -833,7 +861,7 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
         nb["biz_summary"] = bz
     if isinstance(nb.get("tech_summary"), dict):
         ts = dict(nb["tech_summary"])
-        ts["data_flow"] = _brief_rows(ts.get("data_flow"), "step", "title", "name", "action")
+        ts["data_flow"] = _text_rows(ts.get("data_flow"), "step", "detail")
         surfaces = ts.get("key_surfaces")
         ts["key_surfaces"] = [x for x in (surfaces if isinstance(surfaces, list) else [surfaces]) if isinstance(x, dict)]
         aid = ts.pop("author_intent_vs_diff", None)
@@ -934,10 +962,11 @@ BRIEF_DOUBTS = {"not_found": "không tìm thấy nguồn", "guess": "suy đoán"
 
 def _md_row(bullet: str, text: str, row: Dict[str, Any]) -> List[str]:
     """A step or a rule: what changes, where it comes from, what is not certain, and how it was before."""
-    ref, doubt = str(row.get("source_ref") or "").replace("`", ""), BRIEF_DOUBTS.get(str(row.get("doubt")))
-    notes = [BRIEF_CHANGES.get(str(row.get("change"))), ref and f"nguồn: `{ref}`", doubt and f"**{doubt}**"]
+    text, ref, before, change = map(_one_line, (text, row.get("source_ref"), row.get("before"), row.get("change")))
+    doubt, bare_ref = BRIEF_DOUBTS.get(str(row.get("doubt"))), ref.replace("`", "")
+    notes = [BRIEF_CHANGES.get(change, change), ref and f"nguồn: `{bare_ref}`", doubt and f"**{doubt}**"]
     line = f"  {bullet} {text}" + (f" *({'; '.join(note for note in notes if note)})*" if any(notes) else "")
-    return [line, f"{' ' * (len(bullet) + 3)}- Trước đây: {row['before']}"] if row.get("before") else [line]
+    return [line, f"{' ' * (len(bullet) + 3)}- Trước đây: {before}"] if before else [line]
 
 
 def render_ticket_brief_md(board: Dict[str, Any]) -> str:
@@ -1495,14 +1524,14 @@ class _LensResults:
             self.business_truth_table.extend(output.get("business_truth_table") or [])
             self.field_mapping_checks.extend(output.get("field_mapping_checks") or [])
             if output.get("variant_matrix"):
-                self.variant_matrix = sources.mark(f"Lens {name}", output["variant_matrix"], "variant", may_be_outside=True)
+                self.variant_matrix = sources.mark(f"Lens {name}", _text_rows(output["variant_matrix"], "variant", "check"), "variant", may_be_outside=True)
             self.tour_patches.update(self._patches(output))
             for facts in (output, output.get("blast_radius_patches")):
                 if isinstance(facts, dict):
                     self.blast_radius["codebase_memory_traces"] += _table_rows(facts.get("codebase_memory_traces"), "symbol")
-                    safe = _table_rows(facts.get("safety_facts"), "fact")
+                    safe = _text_rows(facts.get("safety_facts"), "fact")
                     self.blast_radius["safety_facts"] += [fact if _is_proven(fact) else {**fact, "doubt": "guess"} for fact in safe]
-                    steps = [{**step, "one_way": str(step.get("one_way")).lower() in ("true", "yes", "1")} for step in _table_rows(facts.get("rollout"), "step")]
+                    steps = [{**step, "one_way": _is_one_way(step.get("one_way"))} for step in _text_rows(facts.get("rollout"), "step", "why")]
                     self.blast_radius["rollout"] += sources.mark(f"Lens {name}", steps, "step", may_be_outside=True)
             self._add_must_check(rk.as_str_list(output.get("human_must_check")))
         if isinstance(brief_data, dict):
@@ -1878,7 +1907,7 @@ def verify_and_assemble(
     }
     warnings += firewall.warnings + known_sources.warnings
     if warnings:
-        board["warnings"] = warnings
+        board["warnings"] = [_one_line(warning) for warning in warnings]
     if delta_summary is not None:
         board["delta_summary"] = delta_summary
         board["resolved_findings"] = resolved_findings

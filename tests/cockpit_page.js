@@ -5,11 +5,13 @@
 //   ["hold", key, times]      hold a key down: the browser repeats it, also in a field that the first press has opened
 //   ["search", text]          type into the search field; ["note", text] types into the comment
 //   ["click", text]           click the first button whose text starts with `text`; ["choose", value] picks it in the panel
-//   ["open", text]            open the closed section whose title starts with `text`; ["scroll", top] scrolls the overview
+//   ["open", text]            open the closed section whose title starts with `text`; ["scroll", top] scrolls the overview,
+//                             and ["window", top] the window, as on a narrow page
 //   ["reload"]                open the page again with the same storage and address; ["address", hash] changes the address of the open page
 //   ["tab", number]           go on in another tab of the same browser; after ["asleep"] a tab does not hear what another one saves
 //   ["full"]                  the storage takes nothing more; ["wait", seconds]
 //   ["walk"]                  open everything that the page has, and keep all that a person can read
+//   ["follow"]                click each link in the rows of the overview, and keep its text and the line or the title that it opens
 // Prints for each scenario what the page shows after the steps, and what it sends when the person presses the button for that.
 "use strict";
 const fs = require("fs");
@@ -91,7 +93,7 @@ function open(at = page.at) {
   document.getElementById = (id) => (id === "rk-data" ? new Element("script", json) : [...document.all()].find((e) => e.id === id) || null);
   document.execCommand = () => { page.copied = document.selected; return true; };
   Object.defineProperty(document, "activeElement", { get: () => (document.contains(document.focused) ? document.focused : document.body) });
-  const window = new Element("window"), location = page.tabs[at] ? page.tabs[at].location : { hash: job.hash };
+  const window = Object.assign(new Element("window"), { scrollY: 0, scrollTo: (_, top) => { window.scrollY = top; } }), location = page.tabs[at] ? page.tabs[at].location : { hash: job.hash };
   page.tabs[at] = { document, window, location };
   show(at);
   if (job.lavish) window.lavish = { queuePrompt: (_, prompt) => { page.payload = prompt.data; } };
@@ -123,6 +125,8 @@ function press(target, key, more) {
   if (goesOn && key.length === 1 && ["INPUT", "TEXTAREA"].includes(target.tagName)) type(target, target.value + key);
 }
 
+const cells = (row) => row.kids.filter((cell) => !cell.className.split(" ").includes("ln__dot")).map((cell) => cell.textContent);
+
 const STEPS = {
   key: (key, field, more) => press(field ? page.document.querySelector(field) : page.document.body, key, more),
   hold(key, times) { for (let i = 0; i < times; i++) press(i ? page.document.activeElement : page.document.body, key, { repeat: i > 0 }); },
@@ -136,6 +140,7 @@ const STEPS = {
   },
   open(text) { page.document.querySelectorAll("details").find((e) => flat(e.textContent).startsWith(text)).open = true; },
   scroll(top) { page.document.querySelector(".home").scrollTop = top; },
+  window(top) { page.window.scrollY = top; },
   reload: () => open(),
   tab: (at) => (page.tabs[at] ? show(at) : open(at)),
   asleep() { page.asleep = true; },
@@ -154,6 +159,14 @@ const STEPS = {
       for (let i = 0; i < rows().length; i++) { rows()[i].click(); keep(); }
     }
     page.walked = pages.join("\n");
+  },
+  follow() {
+    page.followed = page.document.querySelectorAll(".claim").map((row) => row.querySelectorAll("button").map((link) => {
+      link.click();
+      const line = page.document.querySelector(".ln--hit"), opened = [link.textContent, line ? cells(line).pop() : flat(page.document.querySelector("h2").textContent)];
+      STEPS.key("o");
+      return opened;
+    }));
   },
 };
 
@@ -175,15 +188,14 @@ async function play(steps) {
   }
 
   const { document } = page, focused = document.activeElement, text = (selector) => { const e = document.querySelector(selector); return e ? read(e) : ""; };
-  const cells = (row) => row.kids.filter((cell) => !cell.className.split(" ").includes("ln__dot")).map((cell) => cell.textContent);
   const result = {
     header: text(".top"), list: text(".list"), code: text(".stage"), note: text(".note"), home: text(".home"),
     rows: document.querySelectorAll(".row__title").filter((e) => document.querySelector(".rows").contains(e)).map((e) => e.textContent),
     lines: document.querySelectorAll(".ln").filter((row) => row.kids.length > 1).map(cells),
     hit: document.querySelectorAll(".ln--hit").map((row) => cells(row).pop()).join("\n"),
     tags: [...new Set([...document.all()].map((e) => e.tagName))], links: document.querySelectorAll("a").map((e) => e.href),
-    open: document.querySelectorAll("details").filter((e) => e.open).map((e) => flat(e.kids[0].textContent)), top: (document.querySelector(".home") || {}).scrollTop,
-    empty: [...hollow], focus: focused.tagName + (["H2", "BUTTON"].includes(focused.tagName) ? ` ${flat(focused.textContent)}` : ""), saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked, scrolled: page.scrolled,
+    open: document.querySelectorAll("details").filter((e) => e.open).map((e) => flat(e.kids[0].textContent)), top: (document.querySelector(".home") || {}).scrollTop, window: page.window.scrollY,
+    empty: [...hollow], focus: focused.tagName + (["H2", "BUTTON"].includes(focused.tagName) ? ` ${flat(focused.textContent)}` : ""), saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked, followed: page.followed, scrolled: page.scrolled,
     typing: document.contains(page.typed),  // the field is still the one that the person types into
   };
   const keyed = (key) => document.querySelectorAll("[data-k]").find((e) => e.attributes["data-k"] === key);

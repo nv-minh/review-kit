@@ -299,6 +299,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
       "before": "Trước đây: {0}",
+      "source.old_line": "{0}, dòng {1} của file cũ",
       "change.new": "mới",
       "change.changed": "đổi",
       "change.removed": "bỏ",
@@ -333,6 +334,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "impact.unproven": "Chưa chứng minh",
       "impact.rollout": "Deploy và quay lại",
       "impact.undo": "Hoàn tác: {0}",
+      "impact.outside": "Nằm ngoài diff nên chưa tra được",
       "impact.one_way": "không hoàn tác được",
       "impact.map": "Quan hệ giữa các repo",
       "outcome.impacted": "bị ảnh hưởng",
@@ -509,6 +511,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
       "before": "Before: {0}",
+      "source.old_line": "{0}, line {1} of the old file",
       "change.new": "new",
       "change.changed": "changed",
       "change.removed": "removed",
@@ -543,6 +546,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "impact.unproven": "Not proven",
       "impact.rollout": "Deploying and going back",
       "impact.undo": "To undo it: {0}",
+      "impact.outside": "Not in the diff, so nobody has looked it up",
       "impact.one_way": "cannot be undone",
       "impact.map": "How the repos are connected",
       "outcome.impacted": "affected",
@@ -663,21 +667,39 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   ];
   const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
 
-  // Where a text names files of the pull requests, such as `refund.service.ts:42`; the line may be missing. Folders in the text must be those of the file.
-  // `from` and `to` are the ends of the place in the text, and `at` is where the name of the file begins.
+  // Where a text names files of the pull requests, such as `refund.service.ts:42`; the line may be missing. `rk verify` looks sources up in
+  // the same way, in `core/source_refs.py`. In the text a place goes from `from` to `to`: its `owner`, folders, the `name` of the file, its `lines`.
+  const BREAK = /[\s,;|"'“”‘’()[\]{}<>=&→·]/;  // what ends a name in a text, except in the name of a file: `app/(shop)/page.tsx`
   function placesIn(text) {
     const places = [];
     for (const file of files) {
-      const path = `/${file.repo}/${file.filename}`, name = base(path);
+      const path = file.filename, name = base(path);
       for (let at = name ? text.indexOf(name) : -1; at >= 0; at = text.indexOf(name, at + 1)) {
-        const end = at + name.length, after = /^(?![\w-]|\.\w)(?:(?::|#L)(-?\d+)(?:[-–]L?\d+)?)?/.exec(text.slice(end, end + 24));
+        const lines = at + name.length;
         let same = name.length;  // so much of the path stands in the text
-        while (same < path.length && path[path.length - same - 1] === text[end - same - 1]) same += 1;
-        const isName = same === path.length || (path[path.length - same - 1] === "/" && !/[\w./-]/.test(text.charAt(end - same - 1)));
-        if (after && isName) places.push({ file, line: +after[1] || 0, at, from: end - same, to: end + after[0].length });
+        while (same < path.length && path[path.length - same - 1] === text[lines - same - 1]) same += 1;
+        const isWhole = same === path.length;
+        if (!isWhole && path[path.length - same - 1] !== "/") continue;
+        const before = text.slice(0, lines - same).split(BREAK).pop(), after = /^(?![\w/-]|\.\w)(?:(?::|#)L?(-?\d+)(?:\s?[-–]\s?L?\d+)?(?!\w))?/.exec(text.slice(lines, lines + 24));
+        if (after && isBehind(before, isWhole, file)) {
+          places.push({ file, line: +after[1] || 0, isWhole, from: lines - same - before.length, owner: before.endsWith(":") ? before : "", name: at, lines, to: lines + after[0].length });
+        }
       }
     }
-    return places.sort((x, y) => x.at - y.at);
+    // `src/a.py` is that file, and not `web/src/a.py`
+    return places.filter((place) => place.isWhole || !places.some((other) => other.isWhole && other.to === place.to)).sort((x, y) => x.name - y.name);
+  }
+  // Can this stand in front of the path? Nothing, the repository, the pull request, or an address that ends with the whole path.
+  function isBehind(before, isWhole, file) {
+    const address = /([^/]+)\/(?:blob|blame|raw|tree)\/./.exec(before), owner = address ? address[1] : before.slice(0, -1).split("/").pop();
+    return !before || (isWhole && ["/", "./", "a/", "b/"].includes(before)) || ([file.repo, file.pr_id].includes(owner) && (before.endsWith(":") || (isWhole && before.endsWith("/"))));
+  }
+  // `REQ-01`, `req 1` and `REQ1` are the same requirement
+  const plainId = (id) => String(id || "").toLowerCase().replace(/(\p{L})[-_ #]+(?=\d)/gu, "$1").replace(/(^|\D)0+(?=\d)/g, "$1");
+  const checkOf = new Map(checks.map((check) => [plainId(check.id), check]).reverse());
+  function checksIn(text) {
+    const words = text.matchAll(/\p{L}+(?:-\p{L}+)*[-_ #]{0,2}\d+(?:\.\d+)*(?![\p{L}\d_]|\.\d)|[\p{L}\d_][\p{L}\d_-]*(?:\.[\p{L}\d_]+)*/gu);
+    return [...words].map((word) => ({ check: checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
   }
   // Is this the line that a number means? `-22` is line 22 of the old file, and a deleted file has only old lines.
   const isLine = (row, line, file) => (line < 0 || file.status === "removed" ? row.a === Math.abs(line) : row.b === line);
@@ -956,22 +978,25 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   /* ---- The overview: what the pull request does and what to check, then all that the board knows, in closed sections */
   const outcome = (status) => word("outcome", String(status || "").toLowerCase());
   // Where something comes from. A place in the diff opens the code and a requirement opens its check; anything else is only text.
-  // The folder of a file, and its name the second time, are only in the title.
-  function reference(source) {
-    const text = String(source || "").replace(/`/g, ""), places = placesIn(text), kids = [];
-    const named = [...text.matchAll(/[\w-]+(?:\.\w+)*/g)].map((m) => ({ check: checks.find(({ id }) => id === m[0]), from: m.index, to: m.index + m[0].length })).filter(({ check }) => check);
+  // The folder of a file, and its name the second time, are only in the title. When several files can be meant, each one has a link.
+  function reference(source, tip) {
+    const text = String(source || "").normalize("NFKC").replace(/`/g, ""), places = placesIn(text), kids = [];
+    const opens = ({ file, line }, label) => button("text-btn", label, () => go("file", file.key, line), { title: line < 0 ? t("source.old_line", file.filename, -line) : file.filename });
     let at = 0, last = null;
-    for (const first of [...places, ...named].sort((x, y) => x.from - y.from)) {
+    for (const first of [...places, ...checksIn(text)].sort((x, y) => x.from - y.from)) {
       const { from, to, check } = first;
-      if (from < at) continue;  // the same words again: another pull request has this file as well
-      const { file, line } = check ? {} : places.find((place) => place.to === to && hasLine(place)) || first;
-      const opens = check ? button("text-btn", text.slice(from, to), () => go("check", check.key), { title: check.title })
-        : button("text-btn", text.slice(line && file === last ? first.at + base(file.filename).length : first.at, to), () => go("file", file.key, line));
+      if (from < at) continue;  // the same words again
+      const all = places.filter((place) => place.to === to), shown = all.filter(hasLine), fits = shown.length ? shown : all, [one] = fits;
+      const label = check ? text.slice(from, to) : one.line && one.file === last ? text.slice(one.lines, to) : one.owner + text.slice(one.name, to);
+      const nameOf = ({ file }) => (fits.filter((other) => other.file.pr_id === file.pr_id).length > 1 ? file.filename : file.pr_id);
+      const links = check ? button("text-btn", label, () => go("check", check.key), { title: check.title })
+        : fits.length === 1 ? opens(one, label)
+        : [label, fits.length < 5 && [" (", fits.map((place, i) => [i > 0 && ", ", opens(place, nameOf(place))]), ")"]];
       const end = to + /^[,;.)]?/.exec(text.slice(to))[0].length;
-      kids.push(text.slice(at, from), h("span", { className: "source" }, opens, text.slice(to, end)));
-      [at, last] = [end, file || last];
+      kids.push(text.slice(at, from), h("span", { className: "source" }, links, text.slice(to, end)));
+      [at, last] = [end, check ? last : fits.length === 1 ? one.file : null];
     }
-    return text ? h("span", { className: "muted", title: text }, kids, text.slice(at)) : null;
+    return text ? h("span", { className: "muted", title: [text, !kids.length && tip].filter(Boolean).join("\n") }, kids, text.slice(at)) : null;
   }
   // What an AI says, a row each: the text and what is not certain about it, and at the right what the pull request does there and where that stands.
   // `read` gives the text of a row and the lines below it. What all rows have in common stands once, in the title; `said` is what the title says already.
@@ -981,7 +1006,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const changeOf = (value) => value && value !== "same" && h("span", { className: "claim__change" }, word("change", value));
     const doubtOf = (value) => value && value !== said && [" ", h("span", { className: "sev", sev: "MEDIUM" }, word("doubt", value))];
     return block([title, changeOf(change), doubtOf(doubt)], bullets(rows.map((row) => {
-      const [text, ...more] = read(row), from = present([!change && changeOf(row.change), reference(row.source_ref)]);
+      const [text, ...more] = read(row), from = present([!change && changeOf(row.change), reference(row.source_ref, row.tip)]);
       return h("div", { className: "claim" },
         h("div", {}, say(text), row.one_way && [" ", h("span", { className: "sev", sev: "MEDIUM" }, t("impact.one_way"))], !doubt && doubtOf(row.doubt), more.map((line) => line && h("p", { className: "muted" }, say(line)))),
         from && h("div", { className: "claim__from" }, from));
@@ -1040,7 +1065,9 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   }
   function impactSection() {
     const impact = data.blast_radius || {}, code = (text) => (text ? `\`${text}\`` : "");
-    const variants = list(data.variant_matrix), known = list(impact.safety_facts), rollout = list(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
+    // `rk-impact` also reads code that is not in the diff. `rk verify` cannot look that up.
+    const tipped = (rows) => list(rows).map((row) => ({ ...row, tip: !row.doubt && t("impact.outside") }));
+    const variants = tipped(data.variant_matrix), known = list(impact.safety_facts), rollout = tipped(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
     const isOpen = (check) => isDoubtful(check) || !/^(pass|checked_additive)$/i.test(check.status || check.parity_status);
     return section(counted(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
       block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
@@ -1210,7 +1237,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     draw([renderList]);
   }
   const openItem = (kind) => (state.kind === kind ? LISTS[kind].items.find((item) => item.key === state.id) : undefined);
-  let overview = null, scrolled = 0;  // drawn once: its sections stay open while the reader looks at the code
+  // The overview is drawn once: its sections stay open while the reader looks at the code. Then the reader comes back to the same place and link.
+  let overview = null, scrolled = 0, scrolledWindow = 0, used = null;  // on a narrow page the window scrolls
   const VIEWS = {
     home: () => [overview = overview || home()],
     finding: (f) => [stage(fileOf(f), f, f.severity, f.snippet), findingNote(f)],
@@ -1222,25 +1250,29 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   };
   function renderMain() {
     const isHome = state.kind === "home", wasHome = ui.main.contains(overview);
-    if (wasHome) scrolled = overview.scrollTop;
+    if (wasHome) [scrolled, scrolledWindow] = [overview.scrollTop, window.scrollY];
     if (!isHome || !wasHome) ui.main.replaceChildren(...VIEWS[state.kind](isHome ? null : openItem(state.kind)));
     const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff"), keys = ui.main.querySelector(".keys");
     if (hit) code.scrollTop = hit.offsetTop - code.clientHeight * 0.3;
     if (isHome) {
       overview.scrollTop = scrolled;
-      keys.open = state.help;
-      if (state.help) keys.scrollIntoView({ block: "nearest" });
-    }
+      if (!wasHome) window.scrollTo(0, scrolledWindow);
+      if (state.help) {
+        keys.open = true;
+        keys.scrollIntoView({ block: "nearest" });
+      }
+    } else if (wasHome && ui.main.getBoundingClientRect().top < 0) ui.main.scrollIntoView();
     leader();
   }
 
   // Drawing removes the control that has the focus. Then the focus goes to the title of what has opened, or back to the same control.
   function draw(parts, hasMoved) {
     const old = document.activeElement;
+    if (overview && overview.contains(old)) used = old;
     parts.forEach((part) => part());
     if (!old || document.contains(old)) return;
     const same = [...document.querySelectorAll("[data-k]")].find((control) => control.getAttribute("data-k") === old.getAttribute("data-k"));
-    ((!hasMoved && same) || ui.main.querySelector("h2")).focus({ preventScroll: true });
+    ((!hasMoved && same) || (document.contains(used) && used) || ui.main.querySelector("h2")).focus({ preventScroll: true });
   }
   function go(kind, id = "", line = 0) {
     const before = `${state.kind}/${state.id}`;
