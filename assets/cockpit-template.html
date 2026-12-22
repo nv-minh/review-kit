@@ -35,6 +35,7 @@ a, .text-btn { color: inherit; text-decoration: underline; text-decoration-color
 a:hover, .text-btn:hover { text-decoration-color: currentColor; }
 :focus-visible { outline: 2px solid var(--pen); outline-offset: 1px; }
 h1, h2, h3, p, ul, dl, dd { margin: 0; padding: 0; }
+h2:focus { outline: none; }
 h2 { font-size: 19px; line-height: 1.32; font-weight: 680; letter-spacing: -0.01em; text-wrap: balance; overflow-wrap: anywhere; }
 h3 { font-size: 13px; font-weight: 650; margin-bottom: 2px; }
 p { white-space: pre-line; overflow-wrap: anywhere; }
@@ -54,7 +55,8 @@ summary .muted { font-weight: 400; margin-left: 8px; }
 
 .top { grid-column: 1 / -1; display: flex; align-items: center; gap: 18px; padding: 0 16px; border-bottom: 1px solid var(--line); white-space: nowrap; }
 .top h1 { font-size: 14px; font-weight: 600; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
-.top__prs { display: flex; gap: 12px; flex: 1; min-width: 0; overflow: hidden; color: var(--ink-2); }
+.top__prs { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--ink-2); }
+.top__prs > * { margin-right: 12px; }
 .strip { display: flex; align-items: center; gap: clamp(1px, 0.2vw, 3px); min-width: 0; max-width: 30vw; }
 .strip button { flex: 0 1 9px; min-width: 2px; width: 9px; height: 18px; border-radius: 2px; background: var(--sev); }
 .strip button.is-done { background: var(--pen); height: 8px; }
@@ -75,7 +77,7 @@ summary .muted { font-weight: 400; margin-left: 8px; }
 .rows { flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
 .rows > p { padding: 14px; }
 .group { display: flex; justify-content: space-between; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
-.row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; }
+.row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; scroll-margin: 36px 0 12px; }
 .row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
 .row.is-open { background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
 .row__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
@@ -161,6 +163,24 @@ li { overflow-wrap: anywhere; }
 .send::backdrop { background: color-mix(in srgb, black 40%, transparent); }
 
 @media (max-height: 800px), (max-width: 1180px) { .decide textarea { height: 62px; } }
+@media (max-width: 1180px) {
+  .frame { grid-template-columns: 264px minmax(0, 1fr); }
+  .top { gap: 12px; }
+  .switch button { font-size: 12px; }
+  .main { grid-template: minmax(0, 46fr) minmax(0, 54fr) / minmax(0, 1fr); }
+  .note { border-left: 0; border-top: 1px solid var(--line); }
+  .leader { display: none; }
+  .diff { padding-bottom: 12vh; }
+  .home { grid-row: 1 / -1; padding: 24px; }
+  .home__grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .frame, .main { display: block; height: auto; }
+  .top { flex-wrap: wrap; gap: 8px 14px; padding: 10px 14px; }
+  .top h1, .top__prs { flex: 1 0 100%; }
+  .list { max-height: 40vh; border-right: 0; border-bottom: 1px solid var(--line); }
+  .stage { height: 45vh; }
+}
 </style>
 </head>
 <body>
@@ -774,7 +794,7 @@ li { overflow-wrap: anywhere; }
   const drawRow = (list, row) => {
     const isOpen = state.kind === list && state.id === row.key;
     return button("row" + (isOpen ? " is-open" : "") + (row.done ? " is-done" : ""), [h("span", { className: "row__title" }, rich(row.title)), h("span", { className: "row__meta" }, h("span", {}, row.meta), row.mark && h("span", { className: "row__mark", sev: row.sev }, row.mark))],
-      () => go(list, row.key), { title: row.tip, "aria-current": isOpen && "true" });
+      () => go(list, row.key), { "data-k": `row-${row.key}`, title: row.tip, "aria-current": isOpen && "true" });
   };
 
   /* ---- Pieces of text. Each of them is null when the board has nothing for it. */
@@ -799,7 +819,7 @@ li { overflow-wrap: anywhere; }
   function findingNote(f) {
     const { act, done } = decisions.get(f.id), kind = act === "none" ? "comment" : act, noise = f.rule_health;
     const main = peer ? ["comment", "question", "none"] : ["fix", "comment", "none"], more = Object.keys(KEY_OF).filter((other) => !main.includes(other));
-    const choice = (className) => (other) => button(className + (act !== other ? "" : done ? " is-chosen" : other === "none" ? "" : " is-hint"), [word("act", other), h("kbd", {}, KEY_OF[other])], () => decide(other), { "aria-pressed": done && act === other ? "true" : "false" });
+    const choice = (className) => (other) => button(className + (act !== other ? "" : done ? " is-chosen" : other === "none" ? "" : " is-hint"), [word("act", other), h("kbd", {}, KEY_OF[other])], () => decide(other), { "data-k": `act-${other}`, "aria-pressed": done && act === other ? "true" : "false" });
     const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
     return note(f.severity,
       [h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
@@ -844,7 +864,7 @@ li { overflow-wrap: anywhere; }
       block(t("hand_edit"), file.suspect_hand_edit && bullets(file.suspect_reasons)),
       block(t("ask"), questions.map((q) => para(questionOf(q)))),
       block(t("look_at"), bullets(hints)),
-    ], button("btn" + (done ? " is-chosen" : ""), [t(done ? "read" : "mark_read"), h("kbd", {}, "r")], toggleRead, { "aria-pressed": done ? "true" : "false" }));
+    ], button("btn" + (done ? " is-chosen" : ""), [t(done ? "read" : "mark_read"), h("kbd", {}, "r")], toggleRead, { "data-k": "read", "aria-pressed": done ? "true" : "false" }));
   }
 
   // The bar on the border of code and note: it ties the title to its line while the code scrolls.
@@ -1046,13 +1066,13 @@ li { overflow-wrap: anywhere; }
   function renderList() {
     const lists = Object.keys(LISTS).filter((list) => list !== "check" || checks.length);
     ui.home.className = "list__home" + (state.kind === "home" ? " is-open" : "");
-    ui.lists.replaceChildren(...lists.map((list) => button(state.list === list ? "is-open" : "", `${t(`list.${list}`)} ${LISTS[list].items.length}`, () => showList(list), { "aria-pressed": state.list === list ? "true" : "false" })));
+    ui.lists.replaceChildren(...lists.map((list) => button(state.list === list ? "is-open" : "", `${t(`list.${list}`)} ${LISTS[list].items.length}`, () => showList(list), { "data-k": `list-${list}`, "aria-pressed": state.list === list ? "true" : "false" })));
     renderRows();
   }
   function showList(list) {
     if (list === "check" && !checks.length) return;
     state.list = list;
-    renderList();
+    draw([renderList]);
   }
   const openItem = (kind) => (state.kind === kind ? LISTS[kind].items.find((item) => item.key === state.id) : undefined);
   const VIEWS = {
@@ -1071,14 +1091,21 @@ li { overflow-wrap: anywhere; }
     leader();
   }
 
+  // Drawing removes the control that has the focus. Then the focus goes to the title of what has opened, or back to the same control.
+  function draw(parts, hasMoved) {
+    const old = document.activeElement;
+    parts.forEach((part) => part());
+    if (!old || document.contains(old)) return;
+    const same = [...document.querySelectorAll("[data-k]")].find((control) => control.getAttribute("data-k") === old.getAttribute("data-k"));
+    ((!hasMoved && same) || ui.main.querySelector("h2")).focus({ preventScroll: true });
+  }
   function go(kind, id = "", line = 0) {
+    const before = `${state.kind}/${state.id}`;
     Object.assign(state, { kind, id, line, help: kind === "help" });
     if (kind === "help") state.kind = kind = "home";
     if (kind !== "home") state.list = kind;
     try { history.replaceState(null, "", kind === "home" ? "#home" : `#${kind}/${encodeURIComponent(id)}`); } catch (e) { /* the page works without an address */ }
-    renderTop();
-    renderList();
-    renderMain();
+    draw([renderTop, renderList, renderMain], before !== `${kind}/${id}`);
     if (kind !== "home" && !rows.some((row) => row.key === id)) {
       state.query = ui.search.value = "";  // the search hides what is open now
       renderRows();
@@ -1149,6 +1176,7 @@ li { overflow-wrap: anywhere; }
     run();
   });
   window.addEventListener("resize", leader);
+  window.addEventListener("hashchange", () => go(...addressed()));
 
   document.title = data.title || `${brand.name || "PR"} Review Cockpit`;
   document.documentElement.lang = language;

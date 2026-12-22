@@ -252,6 +252,19 @@ class OverviewTests(CockpitTestCase):
         self.assertIn("Danh sách này trống", empty["list"])
 
 
+class FocusTests(CockpitTestCase):
+    def test_focus_stays_where_the_work_is(self) -> None:
+        def focus(*steps: tuple) -> str:
+            return self.play(list(steps))[0]["focus"]
+
+        self.assertEqual(focus(("search", "sec")), "INPUT")
+        self.assertEqual(focus(("key", "j"), ("click", "Comment")), "H2 Second")  # the next finding
+        self.assertEqual(focus(("click", "First")), "H2 First")
+        self.assertEqual(focus(("click", "File 3")), "BUTTON File 3")
+        self.assertEqual(focus(("key", "3"), ("key", "j"), ("key", "r"), ("key", "k"), ("click", "Đã đọc")), "BUTTON Đánh dấu đã đọcr")
+        self.assertEqual(focus(("key", "j")), "BODY")
+
+
 class SendTests(CockpitTestCase):
     def test_the_panel_says_what_it_will_send(self) -> None:
         result = self.play([("key", "j"), ("key", "d")], board=self.full)[0]
@@ -312,6 +325,7 @@ class SendTests(CockpitTestCase):
     def test_the_address_opens_the_same_item(self) -> None:
         self.assertEqual(self.play([("key", "j")])[0]["hash"], "#finding/F-1")
         self.assertIn("Second", self.play([], hash="#finding/F-2")[0]["note"])
+        self.assertIn("Third", self.play([("key", "j"), ("address", "#finding/F-3")])[0]["note"])  # typed into the page that is open
         for unknown in ("#finding/NOPE", "#offline", "#%", "#finding/%", "#finding/a%FF", "#constructor/x"):
             self.assertTrue(self.play([], hash=unknown)[0]["home"])
 

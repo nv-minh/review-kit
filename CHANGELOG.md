@@ -3,6 +3,29 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- **The Review Cockpit is one frame instead of five tabs.** The findings are on the left, the code at the line of the open finding is in the middle, and why it matters stands on the right, above the decision. A decision opens the next finding. The same list also shows the requirements and the files.
+- **The Cockpit opens with an overview:** what the pull request does, what to check yourself, what to ask the author, and which documents could not be read. The rest of the data is in closed sections below it.
+- The board keeps up to 1000 diff lines of a file, also of a test file. Before, it kept 240 and 60.
+- The Markdown copy lists every finding. Before, it stopped after 30 without saying so.
+- `#finding/<id>` at the end of the address opens that finding.
+- The page fits windows down to 720 px without scrolling as a whole. Below that, its parts stand under each other.
+
+### Fixed
+
+- Reloading the Cockpit lost every decision. The browser now keeps them for this run of the review.
+- Dismissing a finding sent its draft comment as the reason, and `rk action` wrote that to `feedback/dismissed.jsonl`. The Cockpit now sends a reason only when you typed one.
+- Without Lavish the main button only showed a hint. It now downloads `decisions.json`, and the page shows the `rk action` command to run.
+
+### Removed
+
+- The Cockpit loads nothing from the network any more. It fetched seven modules from `esm.sh` and used none of them. `#offline` has no effect now.
+- The heat map of the layers, the bar of changed lines and the drawing of the repositories. The overview lists the connections between repositories as text.
+- The filter buttons and the floating table of keys. The search field finds a category, a rule, a CWE or a file, and `?` opens the keys in the overview.
+
 ## [3.5.0] - 2026-12-22
 
 A review now says what it did not check, and a pull request can no longer hide files from its review or run code in it.

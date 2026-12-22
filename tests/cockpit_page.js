@@ -4,7 +4,7 @@
 //   ["key", key]              press a key; ["key", key, "TEXTAREA"] presses it in a field
 //   ["search", text]          type into the search field; ["note", text] types into the comment
 //   ["click", text]           click the first button whose text starts with `text`; ["choose", value] picks it in the panel
-//   ["reload"]                open the page again with the same storage and address
+//   ["reload"]                open the page again with the same storage and address; ["address", hash] changes the address of the open page
 //   ["walk"]                  open everything that the page has, and keep all that a person can read
 // Prints for each scenario what the page shows after the steps, and what it sends when the person presses the button for that.
 "use strict";
@@ -36,6 +36,7 @@ class Element {
   }
   contains(node) { return !!node && (node === this || this.contains(node.parentNode)); }
   setAttribute(name, value) { this.attributes[name] = String(value); }
+  getAttribute(name) { return name in this.attributes ? this.attributes[name] : null; }
   addEventListener(type, listener) { (this.listeners[type] = this.listeners[type] || []).push(listener); }
   fire(type, event = {}) { (this.listeners[type] || []).forEach((listener) => listener({ preventDefault() {}, target: this, currentTarget: this, ...event })); }
   click() {
@@ -73,7 +74,7 @@ function open() {
   document.getElementById = (id) => (id === "rk-data" ? new Element("script", json) : [...document.all()].find((e) => e.id === id) || null);
   Object.defineProperty(document, "activeElement", { get: () => (document.contains(page.focus) ? page.focus : document.body) });
   Object.assign(page, { document, focus: null });
-  const window = new Element("window");
+  const window = page.window = new Element("window");
   if (job.lavish) window.lavish = { queuePrompt: (_, prompt) => { page.payload = prompt.data; } };
   const blocked = () => { throw new Error("storage is blocked"); };
   const storage = job.storage === "blocked"
@@ -106,6 +107,10 @@ const STEPS = {
     field.fire("change");
   },
   reload: open,
+  address(hash) {
+    page.location.hash = hash;
+    page.window.fire("hashchange");
+  },
   walk() {
     const pages = [], keep = () => pages.push(read(page.document.body));
     press("o"); keep();
@@ -130,7 +135,7 @@ function play(steps) {
   const hollow = new Set(empty());
   for (const [action, ...args] of steps) { STEPS[action](...args); empty().forEach((title) => hollow.add(title)); }
 
-  const { document } = page, text = (selector) => { const e = document.querySelector(selector); return e ? read(e) : ""; };
+  const { document } = page, focused = document.activeElement, text = (selector) => { const e = document.querySelector(selector); return e ? read(e) : ""; };
   const cells = (row) => row.kids.filter((cell) => !cell.className.split(" ").includes("ln__dot")).map((cell) => cell.textContent);
   const result = {
     header: text(".top"), list: text(".list"), code: text(".stage"), note: text(".note"), home: text(".home"),
@@ -138,7 +143,7 @@ function play(steps) {
     lines: document.querySelectorAll(".ln").filter((row) => row.kids.length > 1).map(cells),
     hit: document.querySelectorAll(".ln--hit").map((row) => cells(row).pop()).join("\n"),
     tags: [...new Set([...document.all()].map((e) => e.tagName))], links: document.querySelectorAll("a").map((e) => e.href),
-    empty: [...hollow], focus: document.activeElement.tagName, saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked,
+    empty: [...hollow], focus: focused.tagName + (["H2", "BUTTON"].includes(focused.tagName) ? ` ${flat(focused.textContent)}` : ""), saved: page.saved, hash: page.location.hash, copied: page.copied, walked: page.walked,
   };
   const keyed = (key) => document.querySelectorAll("[data-k]").find((e) => e.attributes["data-k"] === key);
   if (!document.querySelector(".send").open) keyed("send").click();

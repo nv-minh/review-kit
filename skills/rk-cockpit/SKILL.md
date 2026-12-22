@@ -6,7 +6,7 @@ user-invocable: false
 
 # rk-cockpit
 
-Render the verified `review-kit.board.v1` JSON into the interactive **PR Review Cockpit** (with Lazy Diff DOM, Dual Scorecards, Ticket Brief, Figma Previews, and Bidirectional RTM), deliver the executive summary, and handle submitted decisions safely.
+Render the verified `review-kit.board.v1` JSON into the interactive **PR Review Cockpit** (one frame: findings, requirements and files on the left, the code in the middle, the decision on the right), deliver the executive summary, and handle submitted decisions safely.
 
 ## Render & Open
 
@@ -15,6 +15,8 @@ rk render "$RUN/review.json" --open
 ```
 
 - Uses `lavish-axi` when available; otherwise outputs a self-contained portable HTML file (`file://...`) openable in any browser.
+- `#finding/<id>` at the end of the address opens that finding, for example `<review_id>-cockpit.html#finding/SEC-01`. Use it to link the findings of the digest.
+- Without Lavish the reviewer downloads `<review_id>-decisions.json` from the page. Ask for that file, or look for it in the download folder.
 - Never claim a Lavish session is actively monitored unless a poll/watcher is actually running.
 
 ## Executive Chat Digest

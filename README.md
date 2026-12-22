@@ -47,7 +47,7 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 | **Golden Patterns & 4 Rule Modes** | Mines linter configs & real repo `exemplars[]` into `coding_conventions[]` (~150 tok filtered by lang/layer) plus 4 ReDoS-guarded JSON rule modes (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Adversarial Verification Firewall** | Fresh-context `rk-judge` + 5 deterministic gates + Tricorder `metrics.json` rule-health loop (`rk profile metrics`) eliminate hallucinations, out-of-diff lines, linter nitpicks, and chronically noisy rules. |
 | **4-Layer Hybrid Security** | Built-in OWASP/CWE/Secrets/Supply-Chain & L8 Lockfile diff probes + zero-install OSV.dev diff-scoped SCA + optional external SAST/Secrets scanners & universal SARIF 2.1.0 ingestion (`rk security`) + adaptive `rk-sec` IDOR/Authz lens + `rk-judge` Exploitability Proof. |
-| **Interactive Cockpit, MD & SARIF** | Single-file Warm Light / Slate Dark HTML Cockpit (Security Layers strip, CWE/OWASP/Exploit Scenario cards, Topology SVG, `/` search, `j/k` hotkeys, Delta badges) plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
+| **Interactive Cockpit, MD & SARIF** | Single-file HTML Cockpit in one frame: the list of findings, the code at the line of the open finding, and the decision next to it (`j`/`k` to move, `/` to search, light and dark). Plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
 | **Monthly Audit & Continuous Improvement** | Local-only append-only monthly ledger (`audit/events-YYYY-MM.jsonl`), `rk audit summary --format html --open` dashboard, `rk audit note` (missed-bug tracking), and prioritized monthly action plans. |
 | **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
 
@@ -149,10 +149,9 @@ rk profile validate --profile acme
    - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
-   - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar) with Lazy DOM diff rendering.
-   - The board works fully offline with a built-in diff renderer.
-   - When online, the Cockpit optionally loads a syntax-highlighting diff renderer from `esm.sh`; a Content-Security-Policy limits the page to that one host.
-   - Open the file with `#offline` appended to the URL (or block `esm.sh`) to keep everything 100% local.
+   - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar). The page loads nothing from the network; a Content-Security-Policy enforces that.
+   - The Cockpit opens with an overview: what the PR does, what to check yourself, what to ask the author. Then it shows one finding at a time: the code at its line, why it matters, and the decision. A decision opens the next finding.
+   - Decisions stay in the browser when you reload the page. *Send review* lists what goes out, and hands it to the agent (Lavish) or downloads `decisions.json`.
    - `rk action` converts reviewer decisions into local handoffs, idempotent Tricorder rule metrics (`metrics.json`), dismissal memory (`dismissed.jsonl`), and **strictly Pending/Draft GitHub reviews**.
 
 ---
@@ -177,7 +176,7 @@ rk profile validate --profile acme
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |
 | **Spec Requirement Noise** | 155 spurious hits | 0 spurious hits | **-100% noise** |
 | **Cross-Repo Probe Runtime** | Sequential per-symbol greps | Batched `git -C` grep | **-89% latency** |
-| **Cockpit Initial DOM Nodes** | 45,000+ eager DOM nodes | 2,768 lazy DOM nodes | **-94% DOM · -30.2% HTML** |
+| **Cockpit DOM Nodes** *(`tests/board-full.json`, reproducible)* | 1,937 nodes, 6,680 px high *(3.5.0)* | 381 nodes, one screen | **-80% DOM** |
 | **Golden Regression Suites** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---
