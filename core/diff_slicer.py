@@ -420,6 +420,7 @@ def fetch_pr_with_files(
     pr_meta["repo"] = repo
     pr_meta["id"] = f"{repo}#{number}"
     pr_meta["url"] = pr_meta.get("html_url") or rk.pr_url(owner, repo, number)
+    pr_meta["body"] = rk.strip_html_comments(pr_meta.get("body"))
     pr_meta["jira_keys"] = rk.extract_jira_keys(
         pr_meta.get("title"), pr_meta.get("head"), pr_meta.get("body")
     )

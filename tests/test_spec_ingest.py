@@ -6,7 +6,9 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import time
 import unittest
+import zipfile
 from pathlib import Path
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -172,6 +174,291 @@ class PrBodyCapTests(unittest.TestCase):
         ordered = cp._requirements_by_priority(reqs)
         self.assertEqual(ordered[0]["id"], "REQ-01")
         self.assertIn("REQ-01", [r["id"] for r in ordered[:80]])
+
+
+def statements(payload):
+    return [r["statement"] for r in payload["requirements"]]
+
+
+def texts(payload):
+    """Requirements and rules without their `[section]` prefix."""
+    return [s.split("] ", 1)[-1] for s in statements(payload)] + [r["expected_outcome"] for r in payload["business_rules"]]
+
+
+class NothingIsLostTests(unittest.TestCase):
+    """A criterion that is dropped or cut looks like a criterion the PR does not have to meet."""
+
+    LONG = "Given a signed-in customer who has a saved card, a valid shipping address and at least one item in the cart when they press Pay, "
+
+    def test_criteria_that_start_alike_are_kept(self):
+        self.assertGreater(len(self.LONG), 120)
+        ends = ["then the card is charged once", "then a receipt is emailed", "then the stock is reduced"]
+        items = "".join(f"- {self.LONG}{end}\n" for end in ends)
+        p = ingest(f"## Acceptance Criteria\n\n{items}")
+        self.assertEqual([s.rsplit(", ", 1)[1] for s in statements(p)], ends)
+        rules = ingest(f"## Notes\n\n{items.replace('Given', 'The API must ensure that for')}")["business_rules"]
+        self.assertEqual([r["expected_outcome"].rsplit(", ", 1)[1] for r in rules], ends)
+
+    def test_documents_that_start_alike_are_kept(self):
+        intro = "This page follows the company template. " * 20
+        p = ingest(*(f"{intro}\n\n## Requirements\n- Refunds above {usd} USD need a second approval\n" for usd in (100, 200)))
+        self.assertEqual(len(p["requirements"]), 2)
+
+    def test_a_wrapped_item_is_one_requirement(self):
+        first, second = "The coupon is not applied", "when the cart has a gift card"
+        for name, text in {
+            "indented": f"- {first}\n  {second}\n",
+            "not indented": f"- {first}\n{second}\n",
+            "checkbox": f"- [ ] {first}\n      {second}\n",
+            "numbered": f"1. {first}\n   {second}\n",
+            "numbered with a parenthesis": f"1) {first}\n   {second}\n",
+        }.items():
+            with self.subTest(name):
+                p = ingest(f"## Acceptance Criteria\n\n{text}- Every order has a receipt\n")
+                self.assertEqual(texts(p)[:2], [f"{first} {second}", "Every order has a receipt"])
+                self.assertEqual([r["source_ref"] for r in p["requirements"]], ["inline:1#L3", "inline:1#L5"])
+
+    def test_indented_text_below_an_item_belongs_to_it(self):
+        for name, below in {
+            "after an empty line": "\n  It is rounded.", "after code": "  ```\n  x = 1\n  ```\n  It is rounded.", "bold": "  **It is rounded.**",
+        }.items():
+            with self.subTest(name):
+                p = ingest(f"## Acceptance Criteria\n\n- The total includes tax\n{below}\n- Every order has a receipt\n")
+                self.assertEqual([s.replace("*", "") for s in texts(p)], ["The total includes tax It is rounded.", "Every order has a receipt"])
+        p = ingest("## Acceptance Criteria\n\n- The form checks these\n  parts of a card:\n  - the number of it\n")
+        self.assertEqual(statements(p), ["[Acceptance Criteria] The form checks these parts of a card:", "[Acceptance Criteria] the number of it"])
+
+    def test_wrapped_lines_of_numbered_criteria_and_scenarios_are_kept(self):
+        p = ingest("AC-1: Users can export invoices\nas CSV and as PDF\nAC-2: Viewers get a 403\n")
+        self.assertEqual(statements(p), ["AC-1: Users can export invoices as CSV and as PDF", "AC-2: Viewers get a 403"])
+        p = ingest("Given an order total\nabove the limit\n\nWhen the user exports\n\nThen a 422 error\nis returned\n")
+        self.assertEqual(statements(p), ["Given an order total above the limit When the user exports Then a 422 error is returned"])
+        p = ingest("## Requirements\n- When a card is declined\n  and the order is open\n  then sellers get an email\n")
+        self.assertEqual(texts(p), ["When a card is declined and the order is open then sellers get an email"])
+        p = ingest("Given a cart\nWhen I pay\nThen I get a receipt\n\nGiven a refund\nWhen it is approved\nThen the money is back\n")
+        self.assertEqual(len(statements(p)), 2)
+
+    def test_text_after_an_item_is_not_part_of_it(self):
+        for name, after in {
+            "paragraph": "\nThe design is not final.", "heading": "### Later", "table": "| a | b |", "code": "```\nx = 1\n```",
+            "quote": "> Said Alice", "rule": "---",
+        }.items():
+            with self.subTest(name):
+                p = ingest(f"## Acceptance Criteria\n\n- Every order has a receipt\n{after}\n")
+                self.assertEqual(texts(p), ["Every order has a receipt"])
+
+    def test_sub_headings_belong_to_the_section_above(self):
+        p = ingest(
+            "## Acceptance Criteria\n\n### Declined cards\n\n- The form shows a retry button\n\n#### Mobile\n\n- The button fills the row\n\n"
+            "## Team\n\n### History\n\n- The shop was founded in 2012 by two people\n"
+        )
+        self.assertEqual(texts(p), ["The form shows a retry button", "The button fills the row"])
+
+    def test_sub_headings_that_are_not_criteria_are_left_out(self):
+        for heading, item in {
+            "Out of scope": "Only refunds by bank transfer", "Background": "Sellers asked for this last year",
+            "Open questions": "Who pays the bank fee", "Deployment": "Release it on a Tuesday morning",
+        }.items():
+            with self.subTest(heading):
+                self.assertEqual(texts(ingest(f"## Requirements\n\n### {heading}\n\n- {item}\n")), [])
+
+    def test_the_title_of_a_document_is_not_a_section(self):
+        self.assertEqual(texts(ingest("# Payment spec\n\n## Team\n\n- The shop was founded in 2012 by two people\n")), [])
+        self.assertEqual(texts(ingest("# Acceptance Criteria\n\n## Mobile\n\n- The button fills the row\n")), ["The button fills the row"])
+        acc = si.SpecAccumulator(spec_id="t")
+        si._ingest_jira_obj(acc, {"key": "PAY-7", "summary": "Show the deployment status", "description": "- The page must show the last one"}, "x")
+        self.assertEqual([r["expected_outcome"] for r in acc.business_rules], ["The page must show the last one"])
+        acc = si.SpecAccumulator(spec_id="t")
+        si._ingest_jira_obj(acc, {"key": "REQ-7", "summary": "Payment limit", "description": "## Requirements\n- Every order has a receipt"}, "x")
+        self.assertEqual([r["statement"] for r in acc.requirements], ["[Requirements] Every order has a receipt"])
+
+    def test_which_headings_name_requirements(self):
+        for text, kept in {
+            "## Acceptance Criteria Checklist\n\n- [ ] Every order has a receipt": True,
+            "## Checklist\n\n### Acceptance Criteria\n\n- Every order has a receipt": True,
+            "## Changelog\n\n### May\n\n- Every order must have a receipt": False,
+            "## Special thanks\n\n- Alice wrote the first version of this": False,
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(bool(texts(ingest(text))), kept)
+
+    def test_lines_that_people_use_as_headings(self):
+        for heading in ("**Acceptance Criteria**", "**Acceptance criteria:**", "__Acceptance Criteria__:", "Acceptance criteria:", "受入条件："):
+            for end in ("**Out of scope**", "Out of scope:", "**Later**", "## Later"):
+                with self.subTest(heading=heading, end=end):
+                    p = ingest(f"Sellers asked for this.\n\n{heading}\n\n- Every order has a receipt\n\n{end}\n\n- Receipts by regular mail\n")
+                    self.assertEqual(texts(p), ["Every order has a receipt"])
+                with self.subTest(heading=heading, end=end, empty_lines=False):
+                    p = ingest(f"When a card fails, sellers lose money.\n{heading}\n- Every order has a receipt\n{end}\n- Receipts by regular mail\n")
+                    self.assertEqual(texts(p), ["Every order has a receipt"])
+        p = ingest("## Acceptance Criteria\n\nWhen a card is declined:\n- the form shows a retry button\n")
+        self.assertEqual(statements(p), ["[When a card is declined] the form shows a retry button"])
+
+    def test_code_does_not_hide_the_rest_of_the_document(self):
+        for name, code in {
+            "on one line": "```rk prepare```", "longer fence": "````md\n```\n- The sample must be ignored\n````",
+            "other fence inside": "~~~\n```\n- The sample must be ignored\n~~~",
+        }.items():
+            with self.subTest(name):
+                p = ingest(f"{code}\n\n## Acceptance Criteria\n\n- Every order has a receipt\n")
+                self.assertEqual(texts(p), ["Every order has a receipt"])
+
+    def test_a_criterion_below_its_heading_is_complete(self):
+        lines = [f"Detail number {n}." for n in range(1, 16)]
+        body = "\n".join([*lines, "```json", "{}", "```", "It also writes an audit row."])
+        p = ingest(f"### AC-1: Export\n\n{body}\n\n### AC-2: Audit\n\nGiven an export\nWhen it ends\nThen a row exists\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC-1", "AC-2"])
+        self.assertIn("Detail number 15. It also writes an audit row.", statements(p)[0])
+        p = ingest("## Acceptance Criteria\n\n**AC-1: Card form**\n\nIt checks:\n- the card number\n- the expiry date\n\nAC-2: It is translated\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC-1", "AC-2"])
+        self.assertEqual(statements(p)[0], "AC-1: Card form: It checks: the card number the expiry date")
+        p = ingest("## Acceptance Criteria\n\n### AC-1: Card form\n\nIt has two parts.\n\n#### Errors\n\n- The form shows a retry button\n")
+        self.assertEqual(statements(p), ["AC-1: Card form: It has two parts.", "[Errors] The form shows a retry button"])
+
+    def test_every_column_of_a_table_is_kept(self):
+        rows = {
+            "| ID | Requirement | Rows allowed | Owner |\n|---|---|---|---|\n| AC-1 | Export invoices | 500 | Alice |": "Export invoices — Rows allowed: 500",
+            "| Requirement | Condition | Expected |\n|---|---|---|\n| Refund an order | paid less than 30 days ago | money is returned |":
+                "Refund an order — Condition: paid less than 30 days ago — money is returned",
+            "| # | Rule | Value |\n|---|---|---|\n| 1 | Longest password | 64 characters |": "Longest password — Value: 64 characters",
+        }
+        for table, expected in rows.items():
+            with self.subTest(expected):
+                self.assertEqual(statements(ingest(table)), [expected])
+        p = ingest("| Item | Required | Longest text | Note |\n|---|---|---|---|\n| Name | yes | 50 | shown on the invoice |")
+        self.assertEqual(p["field_mappings"][0]["note"], "Longest text: 50 — shown on the invoice")
+        for first in ("Field", "Input"):
+            p = ingest(f"| {first} | Condition | Error code | Message |\n|---|---|---|---|\n| amount | above 500 | E_LIMIT | Too much money |")
+            self.assertEqual(p["business_rules"][0]["expected_outcome"], "E_LIMIT — Too much money")
+
+    def test_pipes_and_empty_cells_do_not_shift_the_columns(self):
+        for row, expected in {
+            "| Export format | csv\\|pdf | shown in the menu |": "Export format — Values: csv|pdf — shown in the menu",
+            "|| csv\\|pdf | shown in the menu |": "csv|pdf — shown in the menu",
+        }.items():
+            with self.subTest(row):
+                self.assertEqual(statements(ingest(f"| Requirement | Values | Note |\n|---|---|---|\n{row}")), [expected])
+        cell = lambda kind, text: {"type": kind, "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}]}  # noqa: E731
+        table = {"type": "table", "content": [
+            {"type": "tableRow", "content": [cell("tableHeader", h) for h in ("Requirement", "Values")]},
+            {"type": "tableRow", "content": [cell("tableCell", c) for c in ("Export format", "csv|pdf")]},
+        ]}
+        self.assertEqual(statements(ingest(si.adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
+
+    def test_a_long_text_is_read_quickly(self):
+        start = time.monotonic()
+        ingest("Given a cart\n" * 5000)
+        self.assertLess(time.monotonic() - start, 3)
+
+    def test_nested_jira_lists_are_separate_criteria(self):
+        def item(text, *children):
+            return {"type": "listItem", "content": [{"type": "paragraph", "content": [{"type": "text", "text": text}]}, *children]}
+
+        nested = {"type": "bulletList", "content": [item("Declined cards show a retry button"), item("Expired cards are removed")]}
+        heading = {"type": "heading", "attrs": {"level": 2}, "content": [{"type": "text", "text": "Acceptance Criteria"}]}
+        def text(words):
+            return {"type": "paragraph", "content": [{"type": "text", "text": words}]}
+
+        later = [text("The design is not final."), text("Out of scope:"), {"type": "bulletList", "content": [item("Payment by check")]}]
+        doc = {"type": "doc", "content": [heading, {"type": "bulletList", "content": [item("Payment by card works", nested)]}, *later]}
+        p = ingest(si.adf_to_markdown(doc))
+        self.assertEqual(texts(p), ["Payment by card works", "Declined cards show a retry button", "Expired cards are removed"])
+
+    def test_comments_in_a_template_are_not_requirements(self):
+        p = ingest("## Requirements\n<!-- Example:\n- The API must return 200 for everyone\n-->\n- Every order has a receipt\n")
+        self.assertEqual(texts(p), ["Every order has a receipt"])
+        self.assertEqual(p["requirements"][0]["source_ref"], "inline:1#L5")
+        self.assertEqual(texts(ingest("The tag is `<!--`.\n\n## Requirements\n- Every order has a receipt\n")), ["Every order has a receipt"])
+
+    def test_criteria_over_the_limit_are_reported(self):
+        rules = {**RULES, "discovery_limits": {**RULES.get("discovery_limits", {}), "max_total_spec_requirements": 3}}
+        text = "## Requirements\n" + "".join(f"- Report number {n} is sent by email\n" for n in range(5))
+        p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=None, rules=rules, discover_external=False)
+        self.assertEqual(len(p["requirements"]), 3)
+        self.assertTrue(any("2 requirement(s)" in w and "max_total_spec_requirements=3" in w for w in p["warnings"]), p["warnings"])
+
+
+class PrBodyIsNotTheSpecTests(unittest.TestCase):
+    """The PR author often pastes or renumbers the criteria. The ticket stays the source of truth."""
+
+    CRITERIA = "## Acceptance Criteria\n\n- AC-1: Payments above 500 USD are rejected\n- AC-2: Every refund has a receipt\n"
+
+    def ingest_with_body(self, body):
+        return ingest(self.CRITERIA, slice_data={"prs": [{"id": "svc#7", "url": "u", "title": "t", "body": body}]})
+
+    def test_pasted_criteria_keep_the_ticket_as_their_source(self):
+        p = self.ingest_with_body(self.CRITERIA.replace("AC-2: Every refund has a receipt", "AC-2: Refunds work"))
+        self.assertEqual([(r["id"], r["source_ref"].split("#")[0]) for r in p["requirements"]][:2], [("AC-1", "inline:1"), ("AC-2", "inline:1")])
+
+    def test_the_ticket_keeps_its_own_ids(self):
+        p = self.ingest_with_body("- AC-1: Payments above 900 USD are rejected\n")
+        by_id = {r["id"]: r["statement"] for r in p["requirements"]}
+        self.assertIn("500 USD", by_id["AC-1"])
+        self.assertTrue(any("900 USD" in s for i, s in by_id.items() if i != "AC-1"))
+
+
+class SpreadsheetTests(unittest.TestCase):
+    MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+
+    def workbook(self, rows, *, merge="", shared=()):
+        """Save an .xlsx with one sheet. A cell is a text, or a number: the index of an entry in `shared` (raw XML)."""
+        def cell(value, ref):
+            if isinstance(value, int):
+                return f'<c r="{ref}" t="s"><v>{value}</v></c>'
+            return f'<c r="{ref}" t="inlineStr"><is><t>{value}</t></is></c>'
+
+        body = "".join(
+            f'<row r="{r}">' + "".join(cell(v, f"{chr(65 + c)}{r}") for c, v in enumerate(row) if v != "") + "</row>"
+            for r, row in enumerate(rows, start=1)
+        )
+        merged = f'<mergeCells><mergeCell ref="{merge}"/></mergeCells>' if merge else ""
+        rel = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        path = self.tmp / "spec.xlsx"
+        with zipfile.ZipFile(path, "w") as zf:
+            zf.writestr("xl/workbook.xml", f'<workbook xmlns="{self.MAIN}" xmlns:r="{rel}"><sheets><sheet name="Items" sheetId="1" r:id="r1"/></sheets></workbook>')
+            zf.writestr("xl/_rels/workbook.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="r1" Target="worksheets/sheet1.xml"/></Relationships>')
+            zf.writestr("xl/sharedStrings.xml", f'<sst xmlns="{self.MAIN}">{"".join(f"<si>{s}</si>" for s in shared)}</sst>')
+            zf.writestr("xl/worksheets/sheet1.xml", f'<worksheet xmlns="{self.MAIN}"><sheetData>{body}</sheetData>{merged}</worksheet>')
+        return path
+
+    def test_furigana_is_not_part_of_the_text(self):
+        invoice = '<t>請求書番号</t><rPh sb="0" eb="5"><t>セイキュウショバンゴウ</t></rPh>'
+        p = ingest(doc_paths=[self.workbook([["項目名", "必須", "備考"], [0, "○", "10桁の数字のみ"]], shared=[invoice])])
+        self.assertEqual([m["screen_item"] for m in p["field_mappings"]], ["請求書番号"])
+
+    def test_the_header_is_found_below_a_title(self):
+        header, row = ["No", "Item", "Required", "Note"], ["1", "Name", "yes", "shown on the invoice"]
+        for name, title, merge in (("merged", ["Validation"], "A1:D1"), ("whole row", ["Validation"], "A1:XFD1"), ("words", ["Screen item", "note about the required field"], "")):
+            with self.subTest(name):
+                p = ingest(doc_paths=[self.workbook([title, header, row], merge=merge)])
+                self.assertEqual([m["screen_item"] for m in p["field_mappings"]], ["Name"])
+
+    def test_the_header_is_found_above_wordy_rows(self):
+        rows = [["ID", "Requirement"], ["AC-1", "Refunds"], ["the error status", "a required field", "the endpoint returns a message"]]
+        p = ingest(doc_paths=[self.workbook(rows)])
+        self.assertIn("AC-1", [r["id"] for r in p["requirements"]])
+
+    def test_the_header_of_a_csv_is_found_below_a_title(self):
+        path = self.tmp / "spec.csv"
+        path.write_text("Payment screen,,\nItem,Required,Note\nName,yes,shown on the invoice\n", encoding="utf-8")
+        self.assertEqual([m["screen_item"] for m in ingest(doc_paths=[path])["field_mappings"]], ["Name"])
+
+    def test_a_file_without_requirements_is_reported(self):
+        csv_file, broken, unknown = self.tmp / "list.csv", self.tmp / "broken.xlsx", self.tmp / "unknown.json"
+        csv_file.write_text("Name,Age\nBo,7\n", encoding="utf-8")
+        with zipfile.ZipFile(broken, "w") as zf:
+            zf.writestr("readme.txt", "not a workbook")
+        unknown.write_text('{"hello": "world"}', encoding="utf-8")
+        for path in (self.workbook([["Name", "Age"], ["Bo", "7"]]), csv_file, broken, unknown):
+            with self.subTest(path.name):
+                p = ingest(doc_paths=[path])
+                self.assertEqual(p["summary"]["sources_parsed"], 0)
+                self.assertTrue(any(path.name in w for w in rk.spec_warnings(p)), p)
 
 
 if __name__ == "__main__":

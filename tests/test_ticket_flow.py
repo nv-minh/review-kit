@@ -165,6 +165,27 @@ class GitHubIssueTests(TicketTestCase):
         self.assertIn("acme/shop#70", " ".join(self.artifact("review.json")["verdict"]["human_must_check"]))
         self.assertTrue(any("acme/shop#70" in w for w in self.warnings()), self.warnings())
 
+    def test_criteria_pasted_into_the_pr_still_come_from_the_issue(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))
+        self.review(body="Fixes #70\n\n" + limit_spec(500))
+        self.assertTrue(self.contract()["requirements"][0]["source_ref"].startswith("gh:acme/shop#70"))
+        self.assertIn("rk-biz", self.receipt["routing"]["active_lenses"])
+
+    def test_the_limit_per_document_is_not_shared_by_all_issues(self) -> None:
+        for n in (70, 71):
+            self.gh.add_issue("acme/shop", n, f"Part {n}", "## Requirements\n" + "".join(f"- Report {n}.{i} is sent by email\n" for i in range(40)))
+        self.review(body="Fixes #70, fixes #71")
+        self.assertEqual((len(self.contract()["requirements"]), self.warnings()), (80, []))
+
+    def test_examples_in_a_pr_template_are_not_looked_up(self) -> None:
+        design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop"
+        self.gh.add_issue("acme/shop", 70, "Payment limit", f"<!-- Link the design, e.g. {design} -->\n" + limit_spec(500))
+        self.review(body=f"<!-- Link the ticket: Fixes #1, PROJ-123 or {design} -->\nFixes #70", twg=True)
+        self.assertEqual((self.unread(), self.warnings()), ({}, []))
+        self.assertEqual([c for c in self.gh.calls if "/issues/1" in c], [])
+        self.assertNotIn("PROJ", json.dumps(self.twg.calls))
+        self.assertNotIn("Link the ticket", json.dumps(self.artifact("llm-pack.json")))
+
     def test_unread_comments_are_reported(self) -> None:
         self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))
         self.gh.errors["/repos/acme/shop/issues/70/comments"] = "API rate limit exceeded (HTTP 403)"

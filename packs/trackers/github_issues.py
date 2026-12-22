@@ -165,6 +165,7 @@ def hydrate_github_issues(
             if issue.get("pull_request"):
                 # Skip PRs referenced via `#123` (we only hydrate Issues as specs)
                 return None, "referenced number is a pull request, not an issue"
+            issue["body"] = rk.strip_html_comments(issue.get("body"))
             try:
                 raw_c = rk.gh_api_json(
                     f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",

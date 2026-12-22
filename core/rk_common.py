@@ -254,6 +254,21 @@ TRUSTED_ASSOCIATIONS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
 COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_association // \"\"), body: (.body // \"\")}]"
 
 
+def strip_html_comments(text: Any) -> str:
+    """`text` without `<!-- ... -->`, which nobody sees on GitHub; PR templates put example ticket numbers there.
+
+    Line breaks stay, so that line numbers do not change.
+    """
+    src, out, pos = str(text or ""), [], 0
+    while True:
+        start = src.find("<!--", pos)
+        end = src.find("-->", start + 4) if start >= 0 else -1
+        if end < 0:
+            return "".join([*out, src[pos:]])
+        out.append(src[pos:start] + "\n" * src.count("\n", start, end))
+        pos = end + 3
+
+
 def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
     """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`.
 
@@ -264,7 +279,7 @@ def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
-        author, body = str(c.get("author") or ""), str(c.get("body") or "").strip()
+        author, body = str(c.get("author") or ""), strip_html_comments(c.get("body")).strip()
         if body and (c.get("association") in TRUSTED_ASSOCIATIONS or (author and author == thread_author)):
             out.append({"author": author, "body": body})
     return out

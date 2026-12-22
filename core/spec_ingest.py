@@ -45,11 +45,26 @@ AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
 CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 COUNT_ONLY_RE = re.compile(r"^\d+(?:\s*[×xX*]\s*\d+)?$")
 NON_SPEC_HEADING_RE = re.compile(
-    r"(?<![A-Za-z])(?:how\s+has\s+this\s+been\s+tested|test\s+results?|test\s+configuration|type\s+of\s+change|checklist|screenshots?|local\s+test|deploy(?:ment|ments|ing|ed)?|changelog|revision\s+history|change\s+history|table\s+of\s+contents|related\s+(?:pages|docs|links)|references)(?![A-Za-z])"
-    r"|更新履歴|変更履歴|関連リンク|目次",
+    r"(?<![A-Za-z])(?:how\s+has\s+this\s+been\s+tested|test\s+results?|test\s+configuration|type\s+of\s+change|checklist|screenshots?|local\s+test|deploy(?:ment|ments|ing|ed)?|changelog|revision\s+history|change\s+history|table\s+of\s+contents|related\s+(?:pages|docs|links)|references|(?:out\s+of|not\s+in)\s+scope|non[- ]?goals?)(?![A-Za-z])"
+    r"|更新履歴|変更履歴|関連リンク|目次|対象外|範囲外",
     re.IGNORECASE,
 )
+SPEC_HEADING_RE = re.compile(
+    r"\b(?:acceptance|criteri(?:a|on)|requirements?|specs?|specifications?|logic|behaviou?rs?|validations?|business\s+rules?|constraints?|edge\s+cases?)\b"
+    r"|要件|仕様|受入|ルール|制約",
+    re.IGNORECASE,
+)
+# Sub-headings of a spec section that do not state requirements themselves.
+ASIDE_HEADING_RE = re.compile(
+    r"\b(?:background|context|motivation|notes?|open\s+questions?|examples?|links?|resources|appendix|glossary|faq|history)\b|背景|補足|参考|備考",
+    re.IGNORECASE,
+)
+BOLD_LEVEL, LEAD_IN_LEVEL = 7, 8  # a bold line and `Some words:` rank below the six levels of real headings
+LIST_ITEM_RE = re.compile(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)")
+FENCE_RE = re.compile(r"^(`{3,})[^`]*$|^(~{3,})")
 PLAIN_AC_LINE_RE = re.compile(r"^[*_]{0,2}(?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*[*_]{0,2}\s*[:.)\-\u2013]\s*\S")
+# A line that starts something new, so it does not continue the list item above it.
+NEW_BLOCK_RE = re.compile(rf"{LIST_ITEM_RE.pattern}|{PLAIN_AC_LINE_RE.pattern}|^(?:#{{1,6}}\s|\||>|(?:-{{3,}}|\*{{3,}}|_{{3,}}|={{3,}})$)")
 GWT_START_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?given(?:\*\*)?\s+\S", re.IGNORECASE)
 GWT_STEP_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?(given|when|then|and|but)(?:\*\*)?\s+\S", re.IGNORECASE)
 PR_BODY_MAX_REQS = 20
@@ -91,6 +106,10 @@ RULE_SIGNAL_RE = re.compile(
     r"(\b(?:MUST(?:\s+NOT)?|SHALL(?:\s+NOT)?|REQUIRED|FORBIDDEN|MAX(?:IMUM)?|MIN(?:IMUM)?|ONLY|EXACTLY|AT\s+LEAST|AT\s+MOST)\b"
     r"|<=|>=|!=|必須|不可|禁止|上限|下限|最大|最小|以上|以下|未満|以外|のみ|同一案件|削除済|非活性|無効|エラー|ex\d{3}|ex###|include_deleted)",
     re.IGNORECASE,
+)
+
+PRECISE_RULE_RE = re.compile(
+    r"(<=|>=|!=|\d+\s*[-–~]\s*\d+|ex\d{3}|ex###|include_deleted|PERMISSION_DENIED|INVALID_ARGUMENT|必須|禁止|上限|下限)"
 )
 
 # Column semantic matching (Japanese + English Mint specs + Confluence Validation tables)
@@ -202,7 +221,7 @@ def adf_to_markdown(node: Any) -> str:
     if isinstance(node, str):
         return node
     if isinstance(node, list):
-        return "\n".join(x for x in (adf_to_markdown(c) for c in node) if x)
+        return "\n\n".join(x for x in (adf_to_markdown(c) for c in node) if x)
     if not isinstance(node, dict):
         return str(node)
 
@@ -234,12 +253,15 @@ def adf_to_markdown(node: Any) -> str:
             body = adf_to_markdown(child).strip()
             if body:
                 prefix = f"{idx}. " if ntype == "orderedList" else "- "
-                items.append(prefix + body.replace("\n", " "))
+                items.append(prefix + body.replace("\n", "\n   "))
         return "\n".join(items)
     if ntype == "taskList":
         items = []
         for child in content:
             if not isinstance(child, dict):
+                continue
+            if child.get("type") == "taskList":
+                items.append("  " + adf_to_markdown(child).replace("\n", "\n  "))
                 continue
             done = str((child.get("attrs") or {}).get("state", "")).upper() == "DONE"
             body = "".join(adf_to_markdown(c) for c in (child.get("content") or [])).strip()
@@ -254,14 +276,14 @@ def adf_to_markdown(node: Any) -> str:
     if ntype == "table":
         rows_md: List[str] = []
         for r_idx, rnode in enumerate(content):
-            cells = [adf_to_markdown(c).replace("\n", " ").strip() for c in (rnode.get("content") or [])]
+            cells = [" ".join(adf_to_markdown(c).split()).replace("|", "\\|") for c in (rnode.get("content") or [])]
             if not cells:
                 continue
             rows_md.append("| " + " | ".join(cells) + " |")
             if r_idx == 0:
                 rows_md.append("|" + "|".join(["---"] * len(cells)) + "|")
         return "\n".join(rows_md)
-    return "\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
+    return "\n\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
 
 
 class SpecAccumulator:
@@ -293,7 +315,9 @@ class SpecAccumulator:
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
         self._doc_req_counts: Dict[str, int] = {}
-        self._active_doc_cap: Optional[int] = None
+        self._doc_limit: Optional[Tuple[str, int]] = None  # (setting, how many requirements one document may add)
+        self._left_out: Dict[Tuple[str, int], int] = {}
+        self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
 
     def add_jira_keys(self, *texts: Optional[str]) -> None:
@@ -310,12 +334,9 @@ class SpecAccumulator:
                 target_pool.add(cand)
                 return cand
 
-    def content_count(self) -> int:
-        return len(self.requirements) + len(self.business_rules) + len(self.field_mappings) + len(self.ui_states)
-
     def mark_content_seen(self, text: str) -> bool:
         """Return True if normalized content was already ingested (prevents PR body double-load)."""
-        norm = re.sub(r"\s+", " ", text or "").strip()[:600]
+        norm = re.sub(r"\s+", " ", text or "").strip()
         if not norm:
             return False
         if norm in self._source_digests:
@@ -348,6 +369,16 @@ class SpecAccumulator:
             }
         )
 
+    def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
+        """Record a document that was read. `before` is the value of `stated` from before reading it."""
+        empty = self.stated == before
+        self.add_source(src_type, title, ref, "parsed_empty" if empty else "parsed", note + (", 0 requirements/rules extracted" if empty else ""))
+        if empty and src_type != "pr_body":
+            self.warnings.append(
+                f"source `{title}` ({src_type}) parsed_empty: 0 requirements extracted - "
+                "check the document format or ingest it explicitly"
+            )
+
     def add_unavailable(self, src_type: str, ref: str, reason: str, *, force: bool = False) -> None:
         # Never re-add a source token (Confluence page ID, Jira key, exact Figma URL/node) that was already parsed!
         if not force and any(rk.mentions_key(ref, tok) for tok in self._parsed_tokens):
@@ -375,21 +406,22 @@ class SpecAccumulator:
         clean_stmt = re.sub(r"\s+", " ", _unescape_md_text(statement)).strip()
         if not clean_title or not clean_stmt:
             return ""
-        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs, except from the PR body:
-        # the PR author must not be able to flood or crowd out the real spec with self-numbered items)
-        if source_ref.startswith("pr:"):
-            pr_key = source_ref.split("!")[0].split("#")[0]
-            if self._doc_req_counts.get(pr_key, 0) >= PR_BODY_MAX_REQS:
-                return ""
-        if not explicit_id:
-            if len(self.requirements) >= self.max_total_reqs:
-                return ""
-            doc_key = source_ref.split("!")[0].split("#")[0]
-            if self._active_doc_cap is not None and self._doc_req_counts.get(doc_key, 0) >= self._active_doc_cap:
-                return ""
-        sig = f"{category}:{clean_title.lower()}:{clean_stmt[:120].lower()}"
+        self.stated += 1
+        sig = f"{category}:{clean_title.lower()}:{clean_stmt.lower()}"
         if sig in self._req_sigs:
             return ""
+        doc_key = re.sub(r"[#!][LR]\d+$", "", source_ref)
+        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs, except from the PR body:
+        # the PR author must not be able to flood or crowd out the real spec with self-numbered items)
+        if source_ref.startswith("pr:") and self._doc_req_counts.get(doc_key, 0) >= PR_BODY_MAX_REQS:
+            return ""
+        if not explicit_id:
+            limit = ("max_total_spec_requirements", self.max_total_reqs) if len(self.requirements) >= self.max_total_reqs else None
+            if not limit and self._doc_limit and self._doc_req_counts.get(doc_key, 0) >= self._doc_limit[1]:
+                limit = self._doc_limit
+            if limit:
+                self._left_out[limit] = self._left_out.get(limit, 0) + 1
+                return ""
         self._req_sigs.add(sig)
 
         prefix_map = {
@@ -405,7 +437,6 @@ class SpecAccumulator:
         else:
             rid = self._next_id(prefix)
 
-        doc_key = source_ref.split("!")[0].split("#")[0]
         self._doc_req_counts[doc_key] = self._doc_req_counts.get(doc_key, 0) + 1
         self.requirements.append(
             {
@@ -435,6 +466,7 @@ class SpecAccumulator:
         clean_item = re.sub(r"\s+", " ", _unescape_md_text(screen_item)).strip()
         if not clean_item:
             return ""
+        self.stated += 1
         mid = self._next_id("MAP")
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
@@ -465,6 +497,7 @@ class SpecAccumulator:
         figma_node: str = "",
         required: Optional[bool] = None,
     ) -> str:
+        self.stated += 1
         uid = self._next_id("UI")
         self.ui_states.append(
             {
@@ -496,7 +529,8 @@ class SpecAccumulator:
         exp = re.sub(r"\s+", " ", _unescape_md_text(expected_outcome)).strip()
         if not rname or not exp:
             return ""
-        rsig = f"{rname.lower()}:{exp[:120].lower()}"
+        self.stated += 1
+        rsig = f"{rname.lower()}:{exp.lower()}"
         if rsig in self._rule_sigs:
             return ""
         self._rule_sigs.add(rsig)
@@ -523,7 +557,11 @@ class SpecAccumulator:
             "transports": rk.detect_transports(),
             "sources": self.sources,
             "unavailable_sources": self.unavailable_sources,
-            "warnings": list(self.warnings),
+            "warnings": self.warnings + [
+                f"{count} requirement(s) left out: over the limit {setting}={limit}"
+                for (setting, limit), count in self._left_out.items()
+                if setting != "max_reqs_per_background_doc"  # by design: an umbrella page is not the spec of this PR
+            ],
             "summary": {
                 "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
                 "sources_parsed_empty": sum(1 for s in self.sources if s["status"] == "parsed_empty"),
@@ -558,7 +596,10 @@ def _ingest_table_rows(
     source_prefix: str,
     harvest_jira_keys: bool = True,
 ) -> int:
-    """Ingest a structured table into field_mappings, requirements, and business_rules."""
+    """Ingest a structured table into field_mappings, requirements, and business_rules.
+
+    A column without a field of its own ends up in the text as `Header: cell`: it may hold a limit or a default.
+    """
     role_to_idx: Dict[str, int] = {}
     for idx, h in enumerate(headers):
         role = _match_col_role(h)
@@ -583,6 +624,21 @@ def _ingest_table_rows(
                 return ""
             return _unescape_md_text(str(cells[cidx] or "")).strip()
 
+        def text_of_columns(*, skip: Sequence[str] = (), skip_idx: int = -1, plain: Sequence[str] = ("expected", "note")) -> List[str]:
+            """The cells in order, without those of the roles `skip`. Cells outside the roles `plain` keep their header."""
+            skipped = {skip_idx, *(role_to_idx.get(r) for r in ("no", *skip))}
+            out: List[str] = []
+            for idx, raw_cell in enumerate(cells):
+                header = _unescape_md_text(headers[idx]).strip() if idx < len(headers) else ""
+                cell = _unescape_md_text(str(raw_cell or "")).strip()
+                if idx in skipped or not cell or AC_ID_RE.fullmatch(cell):
+                    continue
+                if not header or idx in {role_to_idx.get(r) for r in plain}:
+                    out.append(cell)
+                elif idx in role_to_idx.values() or _norm_header(header) not in METADATA_TABLE_HEADERS:
+                    out.append(f"{header}: {cell}")
+            return out + ([f"[comment: {cell_comment}]"] if cell_comment else [])
+
         non_empty = [_unescape_md_text(str(c)).strip() for c in cells if str(c or "").strip()]
         if not non_empty:
             continue
@@ -590,6 +646,10 @@ def _ingest_table_rows(
         if harvest_jira_keys:
             acc.add_jira_keys(row_text)
         source_ref = f"{source_prefix}!R{row_num}"
+        # The first cell with text that is not just the row number.
+        filled = [idx for idx, c in enumerate(cells) if str(c or "").strip()]
+        first_idx = next((idx for idx in filled if idx != role_to_idx.get("no")), filled[0])
+        first_text = _unescape_md_text(str(cells[first_idx])).strip()
 
         note = get_col("note")
         if cell_comment:
@@ -598,9 +658,11 @@ def _ingest_table_rows(
 
         if is_validation_table:
             rpc_v = get_col("rpc")
-            param_v = get_col("param") or non_empty[0]
+            param_v = get_col("param") or first_text
             cond_v = get_col("condition")
-            err_v = get_col("error") or expected or note
+            err_v = " — ".join(text_of_columns(
+                skip=("rpc", "param", "condition"), skip_idx=-1 if get_col("param") else first_idx, plain=("error", "expected", "note")
+            ))
             if not cond_v or COUNT_ONLY_RE.match(cond_v):
                 continue
             rname = f"{rpc_v + ' · ' if rpc_v else ''}{param_v}: {cond_v}".strip()
@@ -619,7 +681,9 @@ def _ingest_table_rows(
             )
             extracted += 1
         elif is_mapping_table:
-            item_name = get_col("item") or get_col("display")
+            name_role = "item" if get_col("item") else "display"
+            item_name = get_col(name_role)
+            rule_text = " — ".join(text_of_columns(skip=(name_role, "io", "required", "db_table", "db_column", "db_path")))
             if not item_name or COUNT_ONLY_RE.match(item_name):
                 continue
             req_bool = _is_truthy_required(get_col("required"))
@@ -630,12 +694,11 @@ def _ingest_table_rows(
                 db_table=get_col("db_table"),
                 db_column=get_col("db_column"),
                 db_path=get_col("db_path"),
-                note=(note + (" " + expected if expected else "")).strip(),
+                note=rule_text,
                 source_ref=source_ref,
             )
             extracted += 1
             # Promote domain rules embedded in 備考 / validation cells into business_rules (without duplicating into requirements)
-            rule_text = " ".join(x for x in (note, expected) if x).strip()
             if rule_text and _meaningful_len(rule_text) >= 12 and RULE_SIGNAL_RE.search(rule_text):
                 acc.add_business_rule(
                     rule_name=f"{item_name} constraint",
@@ -645,14 +708,11 @@ def _ingest_table_rows(
                     source_ref=source_ref,
                 )
         else:
-            req_title = get_col("req_title") or get_col("item") or non_empty[0]
+            title_idx = next((role_to_idx[r] for r in ("req_title", "item") if get_col(r)), first_idx)
+            req_title = _unescape_md_text(str(cells[title_idx])).strip()
             if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not AC_ID_RE.search(row_text)):
                 continue
-            stmt_parts = [p for p in (req_title, expected, note) if p]
-            # If matched columns only yielded the 1st cell, combine remaining cells so 2-col spec tables aren't truncated into 1-word headings!
-            if len(stmt_parts) <= 1 and len(non_empty) >= 2:
-                stmt_parts = non_empty[:4]
-            statement = " — ".join(dict.fromkeys(stmt_parts)) if stmt_parts else row_text
+            statement = " — ".join(dict.fromkeys([req_title, *text_of_columns(skip_idx=title_idx)]))
             m_id = AC_ID_RE.search(row_text)
             explicit_id = m_id.group(1) if m_id else None
             # Reject single-word/short table fragments (<18 meaningful chars) unless they carry an explicit AC/REQ ID or rule signal
@@ -685,15 +745,35 @@ def _ingest_table_rows(
 # Zero-dependency OOXML (.xlsx) Parser
 # ---------------------------------------------------------------------------
 
+def _find_header_row(rows: Sequence[Sequence[str]]) -> int:
+    """Index of the row, among the first 12, that names the most known columns; -1 when none names two.
+
+    Exact names count first and every column counts once: a merged title repeats itself in each column, and a row
+    of prose contains words like "error" or "required".
+    """
+    best, best_rank = -1, (0, 0)
+    for idx, row in enumerate(rows[:12]):
+        roles = {role for role in map(_match_col_role, row) if role}
+        names = {_norm_header(c) for c in row}
+        rank = (sum(1 for role in roles if names & set(COL_ALIASES[role])), len(roles))
+        if len(roles) >= 2 and rank > best_rank:
+            best, best_rank = idx, rank
+    return best
+
+
+def _xlsx_text(node: Optional[ET.Element]) -> str:
+    """Text of an `si`, `is` or `text` element: one `t`, or one per formatted run. `rPh` (furigana) is not text."""
+    if node is None:
+        return ""
+    ns = f"{{{XML_MAIN_NS}}}"
+    return "".join(t.text or "" for path in (f"{ns}t", f"{ns}r/{ns}t") for t in node.findall(path))
+
+
 def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> List[str]:
     if "xl/sharedStrings.xml" not in zf.namelist():
         return []
     root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-    out: List[str] = []
-    for si in root.findall(f"{{{XML_MAIN_NS}}}si"):
-        parts = [t.text or "" for t in si.iter(f"{{{XML_MAIN_NS}}}t")]
-        out.append("".join(parts))
-    return out
+    return [_xlsx_text(si) for si in root.findall(f"{{{XML_MAIN_NS}}}si")]
 
 
 def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], str]:
@@ -730,7 +810,7 @@ def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int,
         ref = cnode.attrib.get("ref", "")
         if not ref:
             continue
-        text = "".join(t.text or "" for t in cnode.iter(f"{{{XML_MAIN_NS}}}t")).strip()
+        text = _xlsx_text(cnode.find(f"{{{XML_MAIN_NS}}}text")).strip()
         if text:
             comments[_parse_cell_ref(ref)] = text
     return comments
@@ -748,6 +828,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
     with zf:
         if "xl/workbook.xml" not in zf.namelist():
             acc.add_source("xlsx", path.name, str(path), status="unavailable", note="missing xl/workbook.xml")
+            acc.add_unavailable("xlsx", str(path), "not an Excel workbook: xl/workbook.xml is missing")
             return
         shared_strings = _read_xlsx_shared_strings(zf)
 
@@ -771,6 +852,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
             if spath and spath in zf.namelist():
                 sheets_meta.append((sname, spath))
 
+        before = acc.stated
         total_rows = 0
         for sname, spath in sheets_meta:
             sroot = ET.fromstring(zf.read(spath))
@@ -800,7 +882,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                             if 0 <= sidx < len(shared_strings):
                                 val = shared_strings[sidx]
                     elif ctype == "inlineStr":
-                        val = "".join(t.text or "" for t in c_el.iter(f"{{{XML_MAIN_NS}}}t"))
+                        val = _xlsx_text(c_el.find(f"{{{XML_MAIN_NS}}}is"))
                     elif ctype == "b":
                         v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
                         val = "TRUE" if (v_el is not None and v_el.text == "1") else "FALSE"
@@ -814,7 +896,8 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
-            # Expand merged cells so every row inherits the merged header/category
+            # Expand merged cells so every row inherits the merged header/category. A merge may span whole rows
+            # or columns (`A1:XFD1`), so it is filled in only as far as the sheet has cells.
             for mc in sroot.iter(f"{{{XML_MAIN_NS}}}mergeCell"):
                 mref = mc.attrib.get("ref", "")
                 if ":" not in mref:
@@ -825,37 +908,20 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                 anchor_val = grid.get((r1, c1), "")
                 if not anchor_val:
                     continue
-                for rr in range(r1, r2 + 1):
-                    for cc in range(c1, c2 + 1):
-                        if (rr, cc) not in grid:
-                            grid[(rr, cc)] = anchor_val
-                            max_row = max(max_row, rr)
-                            max_col = max(max_col, cc)
+                for rr in range(r1, min(r2, max_row) + 1):
+                    for cc in range(c1, min(c2, max_col) + 1):
+                        grid.setdefault((rr, cc), anchor_val)
 
             if max_row == 0:
                 continue
 
-            # Detect header row within first 12 non-empty rows
-            header_row_num = 0
-            best_score = 0
             candidate_rows = sorted({r for r, _ in grid.keys()})
-            for r_num in candidate_rows[:12]:
-                score = sum(
-                    1
-                    for c_num in range(max_col + 1)
-                    if _match_col_role(grid.get((r_num, c_num), "")) is not None
-                )
-                if score > best_score:
-                    best_score = score
-                    header_row_num = r_num
-
-            if best_score >= 2 and header_row_num > 0:
-                headers = [grid.get((header_row_num, c), "") for c in range(max_col + 1)]
+            cells_by_row = [[grid.get((r_num, c), "") for c in range(max_col + 1)] for r_num in candidate_rows]
+            header_idx = _find_header_row(cells_by_row)
+            if header_idx >= 0:
+                headers = cells_by_row[header_idx]
                 data_rows: List[Tuple[int, List[str], Optional[str]]] = []
-                for r_num in candidate_rows:
-                    if r_num <= header_row_num:
-                        continue
-                    row_vals = [grid.get((r_num, c), "") for c in range(max_col + 1)]
+                for r_num, row_vals in list(zip(candidate_rows, cells_by_row))[header_idx + 1 :]:
                     row_comments = [
                         comments[(r_num, c)]
                         for c in range(max_col + 1)
@@ -871,10 +937,8 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                 )
             else:
                 # Freeform sheet (notes/messages/transitions)
-                for r_num in candidate_rows:
-                    vals = [grid.get((r_num, c), "") for c in range(max_col + 1) if grid.get((r_num, c), "")]
-                    if not vals:
-                        continue
+                for r_num, row_vals in zip(candidate_rows, cells_by_row):
+                    vals = [v for v in row_vals if v]
                     total_rows += 1
                     line = " — ".join(vals)
                     for u in URL_RE.findall(line):
@@ -890,13 +954,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                             source_ref=f"xlsx:{path.name}:{sname}!R{r_num}",
                         )
 
-        acc.add_source(
-            "xlsx",
-            path.name,
-            str(path),
-            status="parsed",
-            note=f"{len(sheets_meta)} tab(s), {total_rows} row(s)",
-        )
+        acc.add_parsed_source("xlsx", path.name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
 # ---------------------------------------------------------------------------
@@ -915,14 +973,136 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
     if text is None:
         acc.add_unavailable("csv", str(path), "unable to decode CSV encoding")
         return
+    before = acc.stated
     reader = list(csv.reader(io.StringIO(text)))
-    if not reader:
-        acc.add_source("csv", path.name, str(path), status="parsed", note="empty CSV")
+    header_idx = max(0, _find_header_row(reader))
+    data_rows = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
+    if data_rows:
+        _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{path.name}")
+    acc.add_parsed_source("csv", path.name, str(path), f"{len(data_rows)} row(s)", before=before)
+
+
+def _spec_lines(text: str) -> List[str]:
+    """The lines of `text` that can state a requirement; the index is still the line number.
+
+    Code blocks become empty lines, and a wrapped list item or scenario step becomes one line.
+    """
+    raw_lines = text.splitlines()
+    lines: List[str] = []
+    fence = ""
+    for line in map(str.strip, raw_lines):
+        opening = FENCE_RE.match(line)
+        if fence:
+            if line.startswith(fence) and not line.strip(fence[0]):
+                fence = ""
+            line = ""
+        elif opening:
+            fence = opening.group(1) or opening.group(2)
+            line = ""
+        lines.append(line)
+
+    item = -1  # the item that the next line may continue
+    after_gap = in_scenario = False
+    for i, line in enumerate(lines):
+        if not line:
+            after_gap = True
+            continue
+        indented = raw_lines[i][:1] in (" ", "\t")
+        is_step = bool(GWT_STEP_RE.match(line)) and (in_scenario or bool(GWT_START_RE.match(line)))
+        starts_block = bool(NEW_BLOCK_RE.match(line)) or (in_scenario and is_step)
+        if item >= 0 and not starts_block and (indented or not (after_gap or _heading_at(lines, i))):
+            lines[item] += " " + line
+            lines[i] = ""
+        else:
+            in_scenario = is_step
+            item = i if is_step or LIST_ITEM_RE.match(line) or PLAIN_AC_LINE_RE.match(line) else -1
+        after_gap = False
+    return lines
+
+
+def _table_cells(line: str) -> List[str]:
+    """The cells of a Markdown table row; `\\|` is a pipe inside a cell."""
+    return [c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line))]
+
+
+def _heading_at(lines: Sequence[str], i: int) -> Optional[Tuple[int, str]]:
+    """(level, text) of the heading in line `i`, also when people write it as a bold line or as `Some words:` above a list."""
+    line = lines[i]
+    m = re.match(r"^(#{1,6})\s+(.+)$", line)
+    if m:
+        return len(m.group(1)), m.group(2).strip()
+    m = re.match(r"^(\*\*|__)([^*_]+)\1\s*[:：]?$", line)
+    if m:
+        return BOLD_LEVEL, m.group(2).strip(" :：")
+    if line.endswith((":", "：")) and len(line) <= 100 and not LIST_ITEM_RE.match(line) and not GWT_START_RE.match(line):
+        following = next((ln for ln in lines[i + 1 : i + 4] if ln), "")
+        if LIST_ITEM_RE.match(following):
+            return LEAD_IN_LEVEL, line[:-1].strip()
+    return None
+
+
+def _section_kind(headings: Sequence[str]) -> str:
+    """What the closest telling heading makes of the lines below it: "spec", "skip", or "" when none tells."""
+    for h in reversed(headings):
+        if NON_SPEC_HEADING_RE.search(h) and not re.search(r"acceptance|criteria|requirement|受入|要件", h, re.IGNORECASE):
+            return "skip"
+        if SPEC_HEADING_RE.search(h) or AC_ID_RE.search(h):
+            return "spec"
+        if ASIDE_HEADING_RE.search(h):
+            return ""
+    return ""
+
+
+def _read_scenario(lines: Sequence[str], i: int) -> Tuple[List[str], int]:
+    """The Given/When/Then steps from line `i` on, and the index of the first line after them."""
+    steps = [LIST_ITEM_RE.sub("", lines[i])]
+    seen_then = False
+    j = i + 1
+    while j < len(lines):
+        if lines[j]:
+            if not GWT_STEP_RE.match(lines[j]) or (seen_then and GWT_START_RE.match(lines[j])):
+                break
+            steps.append(LIST_ITEM_RE.sub("", lines[j]))
+            seen_then = seen_then or bool(re.match(r"(?:\*\*)?then\b", steps[-1], re.IGNORECASE))
+        j += 1
+    return steps, j
+
+
+def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_section: bool, source_ref: str) -> None:
+    """A list item is a requirement in a spec section or with an ID, and else a rule when it sounds like one."""
+    m_id = AC_ID_RE.search(body)
+    if _meaningful_len(body) < 12 and not m_id:
         return
-    headers = reader[0]
-    data_rows = [(idx + 2, row, None) for idx, row in enumerate(reader[1:])]
-    _ingest_table_rows(acc, headers, data_rows, source_prefix=f"csv:{path.name}")
-    acc.add_source("csv", path.name, str(path), status="parsed", note=f"{len(data_rows)} row(s)")
+    is_rule = bool(RULE_SIGNAL_RE.search(body))
+    if m_id or in_spec_section:
+        category = "business_rule" if (is_rule and not m_id) else "functional"
+        if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", heading + " " + body, re.IGNORECASE):
+            category = "nfr"
+        acc.add_requirement(
+            title=body[:120],
+            statement=(f"[{heading}] {body}" if heading else body),
+            category=category,
+            explicit_id=m_id.group(1) if m_id else None,
+            source_ref=source_ref,
+        )
+        # Only a precise rule is booked twice, as a requirement and as a business rule.
+        is_rule = is_rule and not m_id and bool(PRECISE_RULE_RE.search(body))
+    if is_rule:
+        acc.add_business_rule(
+            rule_name=(heading or body[:80]),
+            condition=heading or "Spec constraint",
+            expected_outcome=body,
+            source_ref=source_ref,
+        )
+
+
+def _note_links(acc: SpecAccumulator, text: str) -> None:
+    """List the documents that `text` links to as not read yet. Reading one takes it off the list."""
+    for u in URL_RE.findall(text):
+        u = u.replace("\\_", "_").replace("\\-", "-").replace("\\&", "&")
+        ut = _classify_url(u)
+        if ut in ("confluence", "jira", "figma", "google_sheets", "google_drive"):
+            acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
 
 
 def parse_markdown_text(
@@ -935,163 +1115,94 @@ def parse_markdown_text(
     source_prefix: str,
     harvest_jira_keys: bool = True,
 ) -> None:
+    text = rk.strip_html_comments(text)
     if acc.mark_content_seen(text):
         return
-    lines = text.splitlines()
-    content_before = acc.content_count()
     if harvest_jira_keys:
         acc.add_jira_keys(text)
+    _note_links(acc, text)
 
-    # Extract external links so Confluence/Figma/Sheets references are tracked
-    for u in URL_RE.findall(text):
-        u = u.replace("\\_", "_").replace("\\-", "-").replace("\\&", "&")
-        ut = _classify_url(u)
-        if ut in ("confluence", "jira", "figma", "google_sheets", "google_drive"):
-            acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
-
-    cur_heading = ""
-    in_code_fence = False
+    before = acc.stated
+    lines = _spec_lines(text)
+    # A ticket or page starts with its own title, which may contain words like "checklist" or "deploy".
+    has_title = src_type in ("jira", "github_issue", "confluence")
+    heading = ""
+    path: List[Tuple[int, str]] = []  # the headings above the current line, without the title of the document
+    first_heading = True
+    kind = ""
+    criterion_end = 0  # up to here the lines are part of a criterion that has its own heading
+    no_scenario_until = 0  # up to here a "Given" was followed by no When or Then
+    previous = ""
     i = 0
     while i < len(lines):
-        raw_line = lines[i]
-        stripped = raw_line.strip()
-
-        # Track fenced code blocks (` ``` ` / `~~~`) so SQL/Go/JSON/ASCII blocks are never misparsed as specs
-        if stripped.startswith("```") or stripped.startswith("~~~"):
-            in_code_fence = not in_code_fence
-            i += 1
-            continue
-        if in_code_fence:
-            i += 1
-            continue
-
-        # Headings
-        hm = re.match(r"^(#{1,6})\s+(.+)$", stripped)
-        if hm:
-            cur_heading = _unescape_md_text(hm.group(2).strip())
-            heading_ac = AC_ID_RE.search(cur_heading)
-            if heading_ac and not NON_SPEC_HEADING_RE.search(cur_heading):
-                # Heading-style criterion (`### AC-1: Title` + body lines): the body is the statement
+        line = lines[i]
+        source_ref = f"{source_prefix}#L{i + 1}"
+        found = _heading_at(lines, i)
+        if found and (found[0] < LEAD_IN_LEVEL or i >= criterion_end):
+            level, heading = found[0], _unescape_md_text(found[1])
+            is_title = first_heading and level == 1 and (has_title or not re.search(r"acceptance\s+criteria|受入", heading, re.IGNORECASE))
+            first_heading = False
+            path = [p for p in path if p[0] < level] + ([] if is_title else [(level, heading)])
+            kind = _section_kind([h for _, h in path] or [heading])
+            if is_title and has_title and kind == "skip":
+                kind = ""
+            criterion = AC_ID_RE.search(heading)
+            if criterion and not (is_title and has_title) and not NON_SPEC_HEADING_RE.search(heading):
+                # `### AC-1: Title` with the criterion in the lines below it. Tables are read on their own.
                 detail: List[str] = []
-                j = i + 1
-                while j < len(lines) and len(detail) < 12:
-                    nxt = lines[j].strip()
-                    if re.match(r"^#{1,6}\s", nxt) or nxt.startswith("```") or nxt.startswith("~~~"):
+                criterion_end = i + 1
+                while criterion_end < len(lines):
+                    nxt = lines[criterion_end]
+                    below = _heading_at(lines, criterion_end)
+                    if (below and below[0] < LEAD_IN_LEVEL) or PLAIN_AC_LINE_RE.match(nxt):
                         break
-                    if nxt:
-                        detail.append(re.sub(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)", "", nxt))
-                    j += 1
+                    if nxt and not nxt.startswith("|"):
+                        detail.append(LIST_ITEM_RE.sub("", nxt))
+                    criterion_end += 1
                 acc.add_requirement(
-                    title=cur_heading[:120],
-                    statement=cur_heading + (": " + " ".join(detail) if detail else ""),
-                    explicit_id=heading_ac.group(1),
-                    source_ref=f"{source_prefix}#L{i + 1}",
+                    title=heading[:120],
+                    statement=heading + (": " + " ".join(detail) if detail else ""),
+                    explicit_id=criterion.group(1),
+                    source_ref=source_ref,
                 )
-            i += 1
-            continue
-
-        skip_section = bool(NON_SPEC_HEADING_RE.search(cur_heading))
-
-        # Markdown pipe tables
-        if stripped.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1].strip()):
-            headers = [c.strip() for c in stripped.strip("|").split("|")]
+        elif line.startswith("|") and i + 1 < len(lines) and re.match(r"^\|[\s:|-]+\|?$", lines[i + 1]):
+            headers = _table_cells(line)
+            rows: List[Tuple[int, List[str], Optional[str]]] = []
             i += 2
-            t_rows: List[Tuple[int, List[str], Optional[str]]] = []
-            while i < len(lines) and lines[i].strip().startswith("|"):
-                cells = [c.strip() for c in lines[i].strip().strip("|").split("|")]
-                t_rows.append((i + 1, cells, None))
+            while i < len(lines) and lines[i].startswith("|"):
+                rows.append((i + 1, _table_cells(lines[i]), None))
                 i += 1
-            if not skip_section:
-                _ingest_table_rows(
-                    acc,
-                    headers,
-                    t_rows,
-                    source_prefix=f"{source_prefix}",
-                    harvest_jira_keys=harvest_jira_keys,
-                )
+            if kind != "skip":
+                _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, harvest_jira_keys=harvest_jira_keys)
             continue
-
-        # Given/When/Then scenarios (Gherkin-style acceptance criteria)
-        if not skip_section and GWT_START_RE.match(stripped):
-            steps = [re.sub(r"^(?:[-*+]\s+)?", "", stripped)]
-            j = i + 1
-            while j < len(lines) and GWT_STEP_RE.match(lines[j].strip()) and len(steps) < 12:
-                steps.append(re.sub(r"^(?:[-*+]\s+)?", "", lines[j].strip()))
-                j += 1
-            if any(re.match(r"(?:\*\*)?(?:when|then)\b", st, re.IGNORECASE) for st in steps):
-                prev_line = lines[i - 1].strip() if i > 0 else ""
-                scen = re.sub(r"^[*_]*scenario[^:]*:\s*", "", prev_line, flags=re.IGNORECASE).strip("*_ ") if re.match(r"^[*_]*scenario", prev_line, re.IGNORECASE) else ""
-                statement = " ".join(steps)
-                acc.add_requirement(
-                    title=("Scenario: " + (scen or steps[0]))[:120],
-                    statement=(f"[{cur_heading}] {statement}" if cur_heading else statement),
-                    source_ref=f"{source_prefix}#L{i + 1}",
-                )
-                i = j
-                continue
-
-        # Checklist items or bullets with AC/REQ IDs or under AC/Requirements headings
-        bm = re.match(r"^(?:[-*+]\s+(?:\[[ xX]\]\s+)?|\d+\.\s+)(.+)$", stripped)
-        if bm is None and PLAIN_AC_LINE_RE.match(stripped):
-            bm = re.match(r"^()(.+)$", stripped)  # plain `AC-1: ...` line (no bullet marker)
-            body_text = stripped
-        else:
-            body_text = bm.group(1).strip() if bm else ""
-        if bm and not skip_section:
-            body = _unescape_md_text(body_text)
-            if _meaningful_len(body) < 12 and not AC_ID_RE.search(body):
-                i += 1
-                continue
-            m_id = AC_ID_RE.search(body)
-            in_req_section = bool(
-                re.search(
-                    r"(acceptance|criteria|requirement|spec|logic|behaviour|behavior|validation|business\s+rule|constraint|edge\s+case|要件|仕様|受入|ルール|制約)",
-                    cur_heading,
-                    re.IGNORECASE,
-                )
-            )
-            has_rule_sig = bool(RULE_SIGNAL_RE.search(body))
-            if m_id or in_req_section or has_rule_sig:
-                cat = "business_rule" if (has_rule_sig and not m_id) else "functional"
-                if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", cur_heading + " " + body, re.IGNORECASE):
-                    cat = "nfr"
-                # Avoid double-booking: pure rule bullets outside AC/REQ sections go to business_rules; AC/REQ sections go to requirements
-                if m_id or in_req_section:
+        elif line and kind != "skip":
+            steps, after = _read_scenario(lines, i) if i >= no_scenario_until and GWT_START_RE.match(line) else ([], i)
+            if any(re.match(r"(?:\*\*)?(?:when|then)\b", s, re.IGNORECASE) for s in steps):
+                if i >= criterion_end:
+                    named = re.match(r"^[*_]*scenario[^:]*:\s*(.*)$", previous, re.IGNORECASE)
+                    name = named.group(1).strip("*_ ") if named else ""
+                    statement = " ".join(steps)
                     acc.add_requirement(
-                        title=body[:120],
-                        statement=(f"[{cur_heading}] {body}" if cur_heading else body),
-                        category=cat,
-                        explicit_id=m_id.group(1) if m_id else None,
-                        source_ref=f"{source_prefix}#L{i + 1}",
+                        title=("Scenario: " + (name or steps[0]))[:120],
+                        statement=(f"[{heading}] {statement}" if heading else statement),
+                        source_ref=source_ref,
                     )
-                    if has_rule_sig and not m_id and re.search(r"(<=|>=|!=|\d+\s*[-–~]\s*\d+|ex\d{3}|ex###|include_deleted|PERMISSION_DENIED|INVALID_ARGUMENT|必須|禁止|上限|下限)", body):
-                        acc.add_business_rule(
-                            rule_name=(cur_heading or body[:80]),
-                            condition=cur_heading or "Spec constraint",
-                            expected_outcome=body,
-                            source_ref=f"{source_prefix}#L{i + 1}",
-                        )
-                elif has_rule_sig:
-                    acc.add_business_rule(
-                        rule_name=(cur_heading or body[:80]),
-                        condition=cur_heading or "Spec constraint",
-                        expected_outcome=body,
-                        source_ref=f"{source_prefix}#L{i + 1}",
-                    )
+                previous = lines[i]
+                i = after
+                continue
+            no_scenario_until = max(no_scenario_until, after)
+            item = LIST_ITEM_RE.match(line)
+            if item or PLAIN_AC_LINE_RE.match(line):
+                _add_list_item(
+                    acc,
+                    _unescape_md_text(line[item.end():] if item else line).strip(),
+                    heading,
+                    in_spec_section=kind == "spec" and i >= criterion_end,
+                    source_ref=source_ref,
+                )
+        previous = line or previous
         i += 1
-
-    if acc.content_count() == content_before:
-        acc.add_source(
-            src_type, title, ref, status="parsed_empty",
-            note=f"{len(lines)} line(s), 0 requirements/rules extracted",
-        )
-        if src_type != "pr_body":
-            acc.warnings.append(
-                f"source `{title}` ({src_type}) parsed_empty: 0 requirements extracted - "
-                "check the document format or ingest it explicitly"
-            )
-    else:
-        acc.add_source(src_type, title, ref, status="parsed", note=f"{len(lines)} line(s)")
+    acc.add_parsed_source(src_type, title, ref, f"{len(lines)} line(s)", before=before)
 
 
 def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
@@ -1260,6 +1371,8 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
         return
 
     acc.add_source("json", path.name, str(path), status="unavailable", note="unrecognized JSON spec format")
+    acc.add_unavailable("json", str(path), "unrecognized JSON spec format")
+
 
 def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> bool:
     """Ingest a Jira workitem from twg CLI, Atlassian MCP, or Jira REST JSON."""
@@ -1547,8 +1660,8 @@ def ingest_investigation_data(
 ) -> None:
     """Ingest all cached GitHub/Jira/Confluence/Figma artifacts and lineage from `review-kit.investigation.v1`."""
     limits = (rules or {}).get("discovery_limits", {})
-    primary_doc_cap = int(limits.get("max_reqs_per_primary_doc", 45))
-    bg_doc_cap = int(limits.get("max_reqs_per_background_doc", 15))
+    primary = ("max_reqs_per_primary_doc", int(limits.get("max_reqs_per_primary_doc", 45)))
+    background = ("max_reqs_per_background_doc", int(limits.get("max_reqs_per_background_doc", 15)))
     signals = inv_data.get("pr_signals") or {}
     for k in signals.get("jira_keys", []):
         acc.add_jira_keys(k)
@@ -1587,7 +1700,7 @@ def ingest_investigation_data(
         ]
         if c_lines:
             parts.extend(["", "## Issue Comments", *c_lines])
-        acc._active_doc_cap = primary_doc_cap
+        acc._doc_limit = primary
         try:
             parse_markdown_text(
                 acc,
@@ -1598,7 +1711,7 @@ def ingest_investigation_data(
                 source_prefix=f"gh:{gkey}",
             )
         finally:
-            acc._active_doc_cap = None
+            acc._doc_limit = None
 
     # Pre-register all fetched Confluence page IDs & Jira keys so cross-links between fetched pages NEVER re-add to unavailable_sources
     for bucket in ("primary_issues", "parent_epics", "linked_issues"):
@@ -1633,11 +1746,11 @@ def ingest_investigation_data(
             cp = str(iss.get("cached_path") or "")
             if cp and cp not in seen_cached and Path(cp).is_file():
                 seen_cached.add(cp)
-                acc._active_doc_cap = primary_doc_cap if bucket == "primary_issues" else bg_doc_cap
+                acc._doc_limit = primary if bucket == "primary_issues" else background
                 try:
                     parse_json_file(acc, Path(cp))
                 finally:
-                    acc._active_doc_cap = None
+                    acc._doc_limit = None
 
     # 2. Confluence pages (sorted highest relevance first so primary PRDs get full cap before umbrella background docs)
     sorted_cf = sorted(
@@ -1662,11 +1775,11 @@ def ingest_investigation_data(
         )
         if fetched and cached not in seen_cached:
             seen_cached.add(cached)
-            acc._active_doc_cap = primary_doc_cap if rel_score >= 80 else bg_doc_cap
+            acc._doc_limit = primary if rel_score >= 80 else background
             try:
                 parse_json_file(acc, Path(cached))
             finally:
-                acc._active_doc_cap = None
+                acc._doc_limit = None
         elif not fetched and pid and rel_score >= 45:
             acc.add_unavailable(
                 "confluence",
@@ -1751,18 +1864,9 @@ def ingest_specs(
     for k in jira_keys:
         acc.add_jira_keys(k)
 
-    if slice_data:
-        for pr in slice_data.get("prs", []):
-            acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
-            if pr.get("body"):
-                parse_markdown_text(
-                    acc,
-                    str(pr["body"]),
-                    src_type="pr_body",
-                    title=f"PR {pr.get('id', '')}",
-                    ref=str(pr.get("url", pr.get("id", ""))),
-                    source_prefix=f"pr:{pr.get('id', '')}",
-                )
+    prs = (slice_data or {}).get("prs") or []
+    for pr in prs:
+        acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
 
     for p in doc_paths:
         if not p.is_file():
@@ -1818,6 +1922,8 @@ def ingest_specs(
         )
         ingest_investigation_data(acc, inv_payload, rules=rules)
     elif fetch_atlassian and resolved_site:
+        for pr in prs:
+            _note_links(acc, str(pr.get("body") or ""))
         fetch_atlassian_via_cli(
             acc,
             site=resolved_site,
@@ -1825,6 +1931,18 @@ def ingest_specs(
             explicit_jira_keys=jira_keys,
             cache_dir=cache_dir,
         )
+
+    # Last, because the author often pastes the criteria: the ticket keeps its ids and stays the source of its text.
+    for pr in prs:
+        if pr.get("body"):
+            parse_markdown_text(
+                acc,
+                str(pr["body"]),
+                src_type="pr_body",
+                title=f"PR {pr.get('id', '')}",
+                ref=str(pr.get("url", pr.get("id", ""))),
+                source_prefix=f"pr:{pr.get('id', '')}",
+            )
 
     payload = acc.to_payload()
     errs = rk.validate_spec_contract(payload)

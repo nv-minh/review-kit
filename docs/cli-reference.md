@@ -44,6 +44,8 @@ Pipeline warnings (degraded investigation, scanner failures, judge verdicts that
 
 - `rk prepare` reads linked tickets, pages and designs again on every run. When one cannot be read again, it uses the copy an earlier run saved in `<out-dir>/specs/` and prints a warning.
 - `rk investigate` reads the copies in `--cache-dir` first, because an agent may have saved them there through an MCP. `--no-cache` ignores them.
+- A list item counts as a requirement when it has an ID such as `AC-1`, or when it is below a heading such as Acceptance Criteria, Requirements, Validation or Business Rules. A bold line and `Acceptance criteria:` above a list count as headings too, and sub-headings belong to the section above them. Given/When/Then scenarios and tables are read anywhere.
+- What the author writes in the PR description is compared with the ticket, but it is never the only spec: it does not activate the business lens.
 - A linked ticket or page that cannot be read is named, with the reason, in the warnings, on the board and in `spec-contract.json` (`unavailable_sources`).
 - `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
 
