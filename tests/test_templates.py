@@ -82,7 +82,7 @@ class CockpitTemplateTests(unittest.TestCase):
         for name, block in themes:
             theme = {**light, **dict(re.findall(r"--([\w-]+):\s*(#[0-9a-f]{6})", block))}
             light = light or theme
-            rows = {f"row of a {s} finding": _mix(theme[s], theme["page"], 0.17) for s in severities}
+            rows = {f"row marked with {s}": _mix(theme[s], theme["page"], 0.17) for s in [*severities, "ink-2"]}
             pairs = [(text, theme[text], ground, theme[ground]) for text in ["ink", "ink-2", "pen", *severities] for ground in ("page", "rail", "pen-soft")]
             for text in ("ink", "kw", "str", "com", "num"):
                 pairs += [(text, theme[text], ground, color) for ground, color in [*((g, theme[g]) for g in ("page", "add", "del")), *rows.items()]]

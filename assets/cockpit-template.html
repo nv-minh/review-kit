@@ -75,7 +75,7 @@ summary { cursor: pointer; font-weight: 600; }
 .rows > p { padding: 14px; }
 .group { display: flex; justify-content: space-between; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
 .row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; }
-button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
+.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
 .row.is-open { background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
 .row__title { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; font-size: 13px; font-weight: 550; }
 .row.is-done .row__title { color: var(--ink-2); font-weight: 450; }
@@ -92,7 +92,7 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
 .stage__path { min-width: 0; overflow: hidden; text-overflow: ellipsis; direction: rtl; text-align: left; }
 .stage__path b { font-weight: 650; }
 .diff { flex: 1; min-height: 0; overflow: auto; font: 12.5px/1.6 var(--mono); tab-size: 4; padding-bottom: 40vh; position: relative; }
-.diff > p { padding: 30px 14px; font: 14px/1.55 var(--sans); }
+.diff > p, .stage__empty { padding: 16px 14px; font: 14px/1.55 var(--sans); }
 .ln { display: grid; grid-template-columns: 40px 40px 12px 12px minmax(0, 1fr); padding-right: 10px; }
 .diff--added .ln { grid-template-columns: 0 40px 12px 0 minmax(0, 1fr); }
 .diff--removed .ln { grid-template-columns: 40px 0 12px 0 minmax(0, 1fr); }
@@ -111,6 +111,9 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
 .note__text { flex: 1; min-height: 0; overflow: auto; padding: 16px 20px 18px; display: grid; gap: 12px; align-content: start; }
 .note__kind { display: flex; flex-wrap: wrap; gap: 2px 12px; font-size: 13px; color: var(--ink-2); }
 .note__kind > :last-child { margin-left: auto; }
+.note .row { padding: 6px 0; }
+.note .row.is-done .row__title { color: inherit; }
+ul { padding-left: 18px; }
 .note details { font-size: 13px; border-top: 1px solid var(--line); padding-top: 9px; }
 .facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 3px 14px; margin-top: 7px; }
 .facts dt { color: var(--ink-2); }
@@ -151,6 +154,40 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
       "search": "Tìm (phím /)",
       "no_match": "Không có mục nào khớp.",
       "list.finding": "Finding",
+      "list.check": "Yêu cầu",
+      "list.file": "File",
+      "matched": "{0}/{1} khớp",
+      "check.req": "Yêu cầu",
+      "check.case": "Case nghiệp vụ",
+      "check.field": "Map field",
+      "status.MISSING": "Thiếu",
+      "status.GAP": "Thiếu",
+      "status.DRIFT": "Lệch",
+      "status.PARTIAL": "Một phần",
+      "status.UNTESTED": "Chưa có test",
+      "status.SCOPE_CREEP": "Ngoài spec",
+      "status.UNVERIFIABLE": "Chưa kiểm được",
+      "status.MATCH": "Khớp",
+      "fact.source": "Nguồn",
+      "fact.rule": "Quy tắc",
+      "fact.input": "Đầu vào",
+      "fact.column": "Cột DB",
+      "fact.spec": "Spec",
+      "fact.code": "Code",
+      "fact.test": "Test",
+      "fact.evidence": "Bằng chứng",
+      "fact.note": "Ghi chú",
+      "related": "Finding liên quan",
+      "unclaimed": "Chưa có finding nào cho mục này. Nên hỏi author.",
+      "generated": "File tự sinh, không cần đọc",
+      "hand_edit": "Có thể đã sửa tay",
+      "findings": "{0} finding",
+      "in_file": "{0} finding trong file này",
+      "clean_file": "Không có finding trong file này",
+      "look_at": "Khi đọc, chú ý",
+      "ask": "Hỏi author",
+      "mark_read": "Đánh dấu đã đọc",
+      "read": "Đã đọc",
       "exploit": "Cách bị khai thác",
       "action": "Cách sửa",
       "sure": "Độ tin cậy {0}%",
@@ -168,7 +205,8 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
       "file.renamed": "Đổi tên",
       "excerpt": "Trích đoạn, vì diff đã lưu không có dòng này",
       "cut": "Còn {0} dòng diff không được lưu. Xem tiếp trên GitHub.",
-      "no_diff": "Không có diff nào được lưu cho mục này.",
+      "no_diff": "Diff của file này không được lưu.",
+      "no_code": "PR không có dòng code nào cho mục này.",
       "on_github": "Mở trên GitHub",
       "act.comment": "Comment",
       "act.question": "Hỏi author",
@@ -210,6 +248,40 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
       "search": "Search (press /)",
       "no_match": "Nothing matches.",
       "list.finding": "Findings",
+      "list.check": "Requirements",
+      "list.file": "Files",
+      "matched": "{0}/{1} match",
+      "check.req": "Requirements",
+      "check.case": "Business cases",
+      "check.field": "Field mapping",
+      "status.MISSING": "Missing",
+      "status.GAP": "Missing",
+      "status.DRIFT": "Differs",
+      "status.PARTIAL": "Partial",
+      "status.UNTESTED": "No test",
+      "status.SCOPE_CREEP": "Not in the spec",
+      "status.UNVERIFIABLE": "Not checked",
+      "status.MATCH": "Matches",
+      "fact.source": "Source",
+      "fact.rule": "Rule",
+      "fact.input": "Input",
+      "fact.column": "Column",
+      "fact.spec": "Spec",
+      "fact.code": "Code",
+      "fact.test": "Test",
+      "fact.evidence": "Evidence",
+      "fact.note": "Note",
+      "related": "Findings for this",
+      "unclaimed": "No finding covers this. Ask the author.",
+      "generated": "Generated files, no need to read",
+      "hand_edit": "May be edited by hand",
+      "findings": "{0} finding(s)",
+      "in_file": "{0} finding(s) in this file",
+      "clean_file": "No findings in this file",
+      "look_at": "What to look at",
+      "ask": "Ask the author",
+      "mark_read": "Mark as read",
+      "read": "Read",
       "exploit": "How it can be exploited",
       "action": "How to fix it",
       "sure": "{0}% confident",
@@ -227,7 +299,8 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
       "file.renamed": "Renamed",
       "excerpt": "An excerpt: the stored diff does not have this line",
       "cut": "{0} more lines of this diff are not stored. Read on on GitHub.",
-      "no_diff": "No diff is stored for this.",
+      "no_diff": "The diff of this file is not stored.",
+      "no_code": "The pull request has no code for this.",
       "on_github": "Open on GitHub",
       "act.comment": "Comment",
       "act.question": "Ask author",
@@ -277,16 +350,47 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
   const nameOf = (severity) => severity[0] + severity.slice(1).toLowerCase();
   const base = (path) => String(path || "").split("/").pop();
 
-  const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity));
-  const files = (data.reading_tour || []).flatMap((stop) => (stop.files || []).map((file, i) => ({ ...file, stop, key: `${stop.id}/${i}` })));
+  // What the three lists hold. Every item has a `key`.
+  const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity).map((f) => ({ ...f, key: f.id })));
+  const generated = { title: t("generated") };
+  const files = [
+    ...(data.reading_tour || []).flatMap((stop) => (stop.files || []).map((file, i) => ({ ...file, stop, key: `${stop.id}/${i}` }))),
+    ...(data.generated_files || []).map((file, i) => ({ ...file, stop: generated, key: `generated/${i}` })).sort((a, b) => !!b.suspect_hand_edit - !!a.suspect_hand_edit),
+  ];
   const samePr = (a, b) => a.repo === b.repo && (!a.pr_id || !b.pr_id || a.pr_id === b.pr_id);
   const fileOf = (f) => files.find((file) => file.filename === f.file && samePr(file, f));
+  const findingsIn = (file) => findings.filter((f) => fileOf(f) === file);
+
+  const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "MATCH"];
+  const STATUS_COLOUR = { MISSING: "CRITICAL", GAP: "CRITICAL", DRIFT: "CRITICAL", PARTIAL: "MEDIUM", UNTESTED: "MEDIUM", SCOPE_CREEP: "MEDIUM" };
+  const rank = ({ status }) => STATUSES.indexOf(status) + 1 || STATUSES.length - 0.5;
+  const checksOf = (kind, records, read) => (records || []).map((record, i) => {
+    const status = String(record.status || "").toUpperCase();
+    return { key: `${kind}/${i}`, kind, ids: record.finding_ids || [], status: ["PASS", "COVERED"].includes(status) ? "MATCH" : status, ...read(record) };
+  }).sort((a, b) => rank(a) - rank(b));
+  const checks = [
+    ...checksOf("req", data.spec_coverage, (r) => ({ id: r.req_id, title: r.requirement || r.req_id, meta: r.req_id, facts: { source: r.source_ref, code: r.code_evidence || r.evidence, test: r.test_evidence, note: r.note } })),
+    ...checksOf("case", data.business_truth_table, (r) => ({ id: r.rule_id, title: r.case_label || r.input_condition || r.rule_name, meta: r.input_condition, facts: { rule: r.rule_name, input: r.input_condition, spec: r.spec_expected, code: r.code_actual, evidence: r.evidence } })),
+    ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, note: r.note } })),
+  ];
+  const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
+
+  // The first place that a text names as `file:line`, such as the evidence of a requirement
+  function placeIn(text) {
+    for (const nameIn of [(file) => file.filename, (file) => base(file.filename)]) {
+      for (const file of files) {
+        const name = nameIn(file), at = text.indexOf(`${name}:`), line = at < 0 || /[\w.-]/.test(text.charAt(at - 1)) ? 0 : parseInt(text.slice(at + name.length + 1), 10);
+        if (line) return { file, line };
+      }
+    }
+    return null;
+  }
 
   /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `text` is there once the reviewer has typed. */
   const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
   const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, text: "" }]));
   const isDone = (f) => decisions.get(f.id).done;
-  const state = { list: "finding", kind: "home", id: "", query: "", overall: "draft_pending_review" };
+  const state = { list: "finding", kind: "home", id: "", query: "", overall: "draft_pending_review", read: new Set() };
 
   // The text that goes with a decision. Without one, `rk action` uses its own for a dismissal, a ticket and a fix.
   const draftOf = (f, act) => (["comment", "question"].includes(act) ? f.draft_comment || f.action || "" : "");
@@ -366,6 +470,7 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
 
   // The diff of `file` with the line of `target` in the colour of `sev`, or the snippet when the stored diff does not have that line.
   function stage(file, target, sev, snippet) {
+    if (!file && !target) return h("section", { className: "stage" }, h("p", { className: "stage__empty muted" }, t("no_code")));
     const whole = file ? parse(file.patch_preview) : [], excerpt = !!target && !!snippet && !whole.some((line) => line.b === target.line);
     const lines = excerpt ? parse(snippet) : whole, place = file || target || {}, path = String(place.filename || place.file || "");
     const pr = prs.find((p) => p.id === place.pr_id) || prs.find((p) => p.repo === place.repo) || {};
@@ -385,36 +490,67 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
         TEXT[language][`file.${place.status}`] && h("span", { className: "muted" }, word("file", place.status)),
         excerpt && h("span", { className: "muted" }, t("excerpt")),
         h("span", { className: "muted" }, link(prs.length > 1 || !safeUrl(pr.url) ? pr.id || place.repo || "" : t("on_github"), pr.url && `${pr.url}/files`))),
-      h("div", { className: "diff" + (oneSided ? ` diff--${place.status}` : ""), on: { scroll: leader } }, lines.length ? lines.map(row) : h("p", { className: "muted" }, t("no_diff"))));
+      h("div", { className: "diff" + (oneSided ? ` diff--${place.status}` : ""), on: { scroll: leader } }, lines.length ? lines.map(row) : h("p", { className: "muted" }, t("no_diff"), " ", safeUrl(pr.url) && link(t("on_github"), `${pr.url}/files`))));
   }
 
-  /* ---- Lists: groups of rows. A row with an id can be opened. */
+  /* ---- Lists: groups of rows. `sev` colours the mark on the right; without it the mark is a decision of the reviewer. */
   const matches = (...texts) => state.query.split(/\s+/).every((part) => texts.join(" ").toLowerCase().includes(part));
+  const findingRow = (f) => ({ key: f.key, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) });
+  const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: check.status === "MATCH" });
+  function fileRow(file) {
+    const inside = findingsIn(file), done = state.read.has(file.key), twins = files.some((other) => other.filename !== file.filename && base(other.filename) === base(file.filename));
+    const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: inside[0].severity } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
+    return { key: file.key, title: file.filename.split("/").slice(twins ? -2 : -1).join("/"), tip: [file.filename, ...(file.suspect_reasons || [])].join("\n"), meta: [prs.filter((p) => file.stop === generated || p.repo === file.repo).length > 1 && file.pr_id, `+${file.additions || 0} −${file.deletions || 0}`].filter(Boolean).join("  "), ...mark };
+  }
   const LISTS = {
-    finding: () => SEVERITIES.map((severity) => ({
-      name: nameOf(severity), sev: severity,
-      rows: findings.filter((f) => f.severity === severity && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status)))
-        .map((f) => ({ id: f.id, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) })),
-    })),
+    finding: {
+      items: findings,
+      groups: () => SEVERITIES.map((severity) => ({
+        name: nameOf(severity), sev: severity,
+        rows: findings.filter((f) => f.severity === severity && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+      })),
+    },
+    check: {
+      items: checks,
+      groups: () => ["req", "case", "field"].map((kind) => {
+        const all = checks.filter((check) => check.kind === kind);
+        return { name: t(`check.${kind}`), count: t("matched", all.filter((check) => check.status === "MATCH").length, all.length), rows: all.filter((check) => matches(check.id, check.title, word("status", check.status), ...Object.values(check.facts))).map(checkRow) };
+      }),
+    },
+    file: {
+      items: files,
+      groups: () => [...new Set(files.map((file) => file.stop))].map((stop) => ({ name: stop.title, rows: files.filter((file) => file.stop === stop && matches(file.filename, file.repo, file.pr_id)).map(fileRow) })),
+    },
+  };
+  const drawRow = (list, row) => {
+    const isOpen = state.kind === list && state.id === row.key;
+    return button("row" + (isOpen ? " is-open" : "") + (row.done ? " is-done" : ""), [h("span", { className: "row__title" }, rich(row.title)), h("span", { className: "row__meta" }, h("span", {}, row.meta), row.mark && h("span", { className: "row__mark", sev: row.sev }, row.mark))],
+      () => go(list, row.key), { title: row.tip, "aria-current": isOpen && "true" });
   };
 
-  /* ---- A finding: why it matters, and the decision */
-  const facts = (pairs) => h("dl", { className: "facts" }, pairs.filter(([, value]) => value).map(([name, value]) => [h("dt", {}, name), h("dd", {}, rich(value))]));
+  /* ---- The right column: why it matters, and what to do with it */
+  const facts = (pairs) => h("dl", { className: "facts" }, pairs.filter(([, value]) => value && value !== "—").map(([name, value]) => [h("dt", {}, name), h("dd", {}, rich(value))]));
+  const block = (title, ...body) => h("div", {}, h("h3", {}, title), ...body);
+  const bullets = (texts) => h("ul", {}, texts.map((text) => h("li", {}, rich(text))));
+  const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: nameOf(f.severity), sev: f.severity }));
+  const note = (sev, kind, title, body, footer) => h("aside", { className: "note" }, sev && h("i", { className: "leader", sev }),
+    h("div", { className: "note__text" }, kind.length > 0 && h("div", { className: "note__kind" }, kind), h("h2", { tabIndex: -1 }, rich(title)), body),
+    footer && h("div", { className: "decide" }, footer));
 
   function findingNote(f) {
     const { act, done } = decisions.get(f.id), kind = act === "none" ? "comment" : act, noise = f.rule_health;
     const main = peer ? ["comment", "question", "none"] : ["fix", "comment", "none"], more = Object.keys(KEY_OF).filter((other) => !main.includes(other));
     const choice = (className) => (other) => button(className + (act !== other ? "" : done ? " is-chosen" : other === "none" ? "" : " is-hint"), [word("act", other), h("kbd", {}, KEY_OF[other])], () => decide(other), { "aria-pressed": done && act === other ? "true" : "false" });
     const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
-    return h("aside", { className: "note" }, h("i", { className: "leader", sev: f.severity }),
-      h("div", { className: "note__text" },
-        h("div", { className: "note__kind" }, h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)),
-          f.delta_status && h("span", {}, word("delta", f.delta_status)),
-          h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)),
-        h("h2", { tabIndex: -1 }, rich(f.title)),
+    return note(f.severity,
+      [h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
+        checks.filter((check) => check.kind === "req" && isAbout(f, check)).map((check) => button("text-btn", check.id, () => go("check", check.key), { title: check.title })),
+        h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)],
+      f.title,
+      [
         h("p", {}, rich(f.why)),
-        f.exploit_scenario && h("div", {}, h("h3", {}, t("exploit")), h("p", {}, rich(f.exploit_scenario))),
-        f.action && h("div", {}, h("h3", {}, t("action")), h("p", {}, rich(f.action))),
+        f.exploit_scenario && block(t("exploit"), h("p", {}, rich(f.exploit_scenario))),
+        f.action && block(t("action"), h("p", {}, rich(f.action))),
         h("details", {}, h("summary", {}, checked), facts([
           [t("proof.judge"), f.challenge_note],
           [t("proof.tier"), f.evidence_tier],
@@ -423,11 +559,33 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
           [t("proof.standard"), [f.cwe, f.owasp && `OWASP ${f.owasp}`].filter(Boolean).join(", ")],
           [t("proof.noise"), noise && ["noisy", "watch"].includes(noise.status) && t("noise", Math.round((noise.dismiss_rate || 0) * 100), noise.decided || 0)],
           [t("proof.id"), f.id],
-        ]))),
-      h("div", { className: "decide" }, h("label", { htmlFor: "draft" }, word("label", kind)),
+        ])),
+      ],
+      [
+        h("label", { htmlFor: "draft" }, word("label", kind)),
         h("textarea", { id: "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: (e) => { decisions.get(f.id).text = e.target.value; } } }),
         h("div", { className: "decide__main" }, main.map(choice("btn"))),
-        h("div", { className: "decide__more" }, more.map(choice("text-btn")))));
+        h("div", { className: "decide__more" }, more.map(choice("text-btn"))),
+      ]);
+  }
+  function checkNote(check) {
+    const some = findings.filter((f) => isAbout(f, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
+    return note(sev, [h("span", { className: "sev", sev }, word("status", check.status)), h("span", {}, check.id)], check.title, [
+      facts(Object.entries(check.facts).map(([name, value]) => [t(`fact.${name}`), value])),
+      some.length > 0 && block(t("related"), linkedFindings(some)),
+      !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
+    ]);
+  }
+  const questionOf = (q) => (language === "en" ? q.draft_en || q.question_vi : q.question_vi || q.draft_en);
+  function fileNote(file) {
+    const inside = findingsIn(file), done = state.read.has(file.key), questions = (brief.reviewer_questions || []).filter((q) => String(q.source_ref || "").includes(base(file.filename)));
+    const hints = [...new Set([file.stop.why_read, ...(file.stop.focus_checks || [])])].filter((hint) => hint && !findings.some((f) => hint.includes(f.title)));
+    return note(null, [], inside.length ? t("in_file", inside.length) : t("clean_file"), [
+      inside.length > 0 && h("div", {}, linkedFindings(inside)),
+      file.suspect_hand_edit && block(t("hand_edit"), bullets(file.suspect_reasons || [])),
+      questions.length > 0 && block(t("ask"), questions.map((q) => h("p", {}, rich(questionOf(q))))),
+      hints.length > 0 && block(t("look_at"), bullets(hints)),
+    ], button("btn" + (done ? " is-chosen" : ""), [t(done ? "read" : "mark_read"), h("kbd", {}, "r")], toggleRead, { "aria-pressed": done ? "true" : "false" }));
   }
 
   // The bar on the border of code and note: it ties the title to its line while the code scrolls.
@@ -477,7 +635,7 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
     main: h("main", { className: "main" }),
     send: h("dialog", { className: "send" }),
   };
-  let rows = [];  // the rows of the list that can be opened, in their order
+  let rows = [];  // what the list shows, in this order
 
   function renderTop() {
     const title = brief.ticket_title || (brief.ticket_key ? "" : data.title), author = brief.pr_author || (prs[0] || {}).author;
@@ -491,22 +649,33 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
       button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }));
   }
   function renderRows() {
-    const groups = LISTS[state.list]().filter((group) => group.rows.length), isOpen = (row) => state.kind === state.list && state.id === row.id;
-    const draw = (row) => h(row.id ? "button" : "div", { className: "row" + (isOpen(row) ? " is-open" : "") + (row.done ? " is-done" : ""), title: row.tip, "aria-current": isOpen(row) && "true", on: row.id && { click: () => go(state.list, row.id) } },
-      h("span", { className: "row__title" }, rich(row.title)), h("span", { className: "row__meta" }, h("span", {}, row.meta), row.mark && h("span", { className: "row__mark", sev: row.sev }, row.mark)));
-    rows = groups.flatMap((group) => group.rows).filter((row) => row.id);
-    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map(draw)]) : [h("p", { className: "muted" }, t("no_match"))]));
+    const groups = LISTS[state.list].groups().filter((group) => group.rows.length);
+    rows = groups.flatMap((group) => group.rows);
+    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map((row) => drawRow(state.list, row))]) : [h("p", { className: "muted" }, t("no_match"))]));
   }
   function renderList() {
-    const pick = (list, count) => button(state.list === list ? "is-open" : "", `${t(`list.${list}`)} ${count}`, () => { state.list = list; renderList(); }, { "aria-pressed": state.list === list ? "true" : "false" });
+    const lists = Object.keys(LISTS).filter((list) => list !== "check" || checks.length);
     ui.home.className = "list__home" + (state.kind === "home" ? " is-open" : "");
-    ui.lists.replaceChildren(pick("finding", findings.length));
+    ui.lists.replaceChildren(...lists.map((list) => button(state.list === list ? "is-open" : "", `${t(`list.${list}`)} ${LISTS[list].items.length}`, () => showList(list), { "aria-pressed": state.list === list ? "true" : "false" })));
     renderRows();
   }
+  function showList(list) {
+    if (list === "check" && !checks.length) return;
+    state.list = list;
+    renderList();
+  }
+  const openItem = (kind) => (state.kind === kind ? LISTS[kind].items.find((item) => item.key === state.id) : undefined);
+  const VIEWS = {
+    home: () => [home()],
+    finding: (f) => [stage(fileOf(f), f, f.severity, f.snippet), findingNote(f)],
+    check(check) {
+      const place = placeIn(Object.values(check.facts).join("\n")), f = findings.find((some) => isAbout(some, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
+      return [place ? stage(place.file, place, sev) : f ? stage(fileOf(f), f, sev, f.snippet) : stage(), checkNote(check)];
+    },
+    file: (file) => [stage(file), fileNote(file)],
+  };
   function renderMain() {
-    if (state.kind === "home") return ui.main.replaceChildren(home());
-    const f = openFinding();
-    ui.main.replaceChildren(stage(fileOf(f), f, f.severity, f.snippet), findingNote(f));
+    ui.main.replaceChildren(...VIEWS[state.kind](state.kind === "home" ? null : openItem(state.kind)));
     const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff");
     if (hit) code.scrollTop = hit.offsetTop - code.clientHeight * 0.3;
     leader();
@@ -518,30 +687,38 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
     renderTop();
     renderList();
     renderMain();
+    if (kind !== "home" && !rows.some((row) => row.key === id)) {
+      state.query = ui.search.value = "";  // the search hides what is open now
+      renderRows();
+    }
     const row = ui.rows.querySelector(".is-open");
     if (row) row.scrollIntoView({ block: "nearest" });
   }
   function step(by) {
     if (!rows.length) return;
-    const at = state.kind === state.list ? rows.findIndex((row) => row.id === state.id) : -1;
-    go(state.list, rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : (at + by + rows.length) % rows.length].id);
+    const at = state.kind === state.list ? rows.findIndex((row) => row.key === state.id) : -1;
+    go(state.list, rows[at < 0 ? (by > 0 ? 0 : rows.length - 1) : (at + by + rows.length) % rows.length].key);
   }
 
-  const openFinding = () => (state.kind === "finding" ? findings.find((f) => f.id === state.id) : undefined);
   function decide(act) {
-    const f = openFinding();
+    const f = openItem("finding");
     if (!f) return;
     Object.assign(decisions.get(f.id), { act, done: true });
-    const next = nextUndecided(f);
-    go("finding", (next || f).id);
+    const next = nextLeft(findings, f, (other) => !isDone(other));
+    go("finding", (next || f).key);
     if (!next) openSend();
   }
-  // The next finding without a decision: first in what the search shows, then in the whole review
-  function nextUndecided(f) {
-    const after = (all) => { const at = all.indexOf(f); return [...all.slice(at + 1), ...all.slice(0, Math.max(at, 0))].find((other) => !isDone(other)); };
-    const found = state.query && after(findings.filter((other) => rows.some((row) => row.id === other.id)));
-    if (!found) state.query = ui.search.value = "";
-    return found || after(findings);
+  function toggleRead() {
+    const file = openItem("file");
+    if (!file) return;
+    if (!state.read.delete(file.key)) state.read.add(file.key);
+    const next = state.read.has(file.key) && nextLeft(files, file, (other) => !state.read.has(other.key) && (other.stop !== generated || other.suspect_hand_edit));
+    go("file", (next || file).key);
+  }
+  // The next item that is left to do: first among what the search shows, then among all
+  function nextLeft(items, item, isLeft) {
+    const after = (some) => { const at = some.indexOf(item); return [...some.slice(at + 1), ...some.slice(0, Math.max(at, 0))].find(isLeft); };
+    return after(items.filter((other) => rows.some((row) => row.key === other.key))) || after(items);
   }
 
   /* ---- Theme and keys */
@@ -554,7 +731,8 @@ button.row:hover { background: color-mix(in srgb, var(--line) 45%, transparent);
   try { if (localStorage.getItem("review-kit-theme") === "dark") toggleTheme(); } catch (e) { /* the page works without storage */ }
 
   const KEYS = {
-    j: () => step(1), k: () => step(-1), o: () => go("home"), s: openSend, t: toggleTheme,
+    j: () => step(1), k: () => step(-1), o: () => go("home"), s: openSend, t: toggleTheme, r: toggleRead,
+    1: () => showList("finding"), 2: () => showList("check"), 3: () => showList("file"),
     "/": () => ui.search.focus(),
     e: () => { const draft = ui.main.querySelector("textarea"); if (draft) draft.focus(); },
     ...Object.fromEntries(Object.entries(KEY_OF).map(([act, key]) => [key, () => decide(act)])),

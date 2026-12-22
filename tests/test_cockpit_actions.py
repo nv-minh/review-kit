@@ -129,5 +129,45 @@ class CodeTests(CockpitTestCase):
             self.assertIn(text, note)
 
 
+class ListTests(CockpitTestCase):
+    def test_requirements_that_need_attention_come_first(self) -> None:
+        def req(i: int, status: str, **more: object) -> dict:
+            return {"req_id": f"REQ-{i}", "requirement": f"Requirement {i}", "status": status, **more}
+
+        board = {**self.board, "spec_coverage": [req(1, "MATCH"), req(2, "PARTIAL"), req(3, "MISSING", finding_ids=["F-2"])]}
+        result, back = self.play([("key", "2"), ("key", "j")], [("key", "j"), ("key", "j"), ("click", "REQ-3")], board=board)
+        self.assertEqual(result["rows"], ["Requirement 3", "Requirement 2", "Requirement 1"])
+        self.assertIn("Second", result["note"])  # the finding of this requirement, and its line
+        self.assertEqual(result["hit"], "k = 1")
+        self.assertIn("Requirement 3", back["note"])
+
+    def test_the_code_next_to_a_requirement_is_its_evidence(self) -> None:
+        cases = [{"case_label": "Two refunds", "status": "DRIFT", "evidence": "see b.py:11, not checked"}, {"case_label": "No refund", "status": "MATCH", "evidence": "web.py:3"}]
+        two, none = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "business_truth_table": cases})
+        self.assertIn("svc/b.py", two["code"])
+        self.assertEqual(two["hit"], "k = 1")
+        self.assertIn("không có dòng code nào", none["code"])
+
+    def test_files_follow_the_reading_order(self) -> None:
+        def generated(name: str, suspect: bool) -> dict:
+            return {"pr_id": "app#1", "repo": "app", "filename": name, "status": "modified", "additions": 1, "deletions": 0, "loc": 1,
+                    "suspect_hand_edit": suspect, "suspect_reasons": ["line 3: TODO"] if suspect else []}
+
+        board = {**self.board, "generated_files": [generated("a.lock", False), generated("api.gen.ts", True)]}
+        result, last = self.play([("key", "3"), ("key", "j"), ("key", "r")], [("key", "3"), ("key", "k"), ("key", "k")], board=board)
+        self.assertEqual(result["rows"], ["a.py", "a.py", "b.py", "api.gen.ts", "a.lock"])
+        for text in ("app#1", "Đã đọc", "Có thể đã sửa tay"):
+            self.assertIn(text, result["list"])
+        self.assertIn("app#2", result["code"])  # a file that is read opens the next one
+        self.assertIn("line 3: TODO", last["note"])
+        self.assertIn("Mở trên GitHub", last["code"])  # the board has no diff of a generated file
+
+    def test_files_with_the_same_name_show_their_folder(self) -> None:
+        board = review([(pr(1), change("web/cart/index.ts", 1, "a") + change("web/user/index.ts", 1, "b") + change("web/user/id.ts", 1, "c"))], [])
+        result = self.play([("key", "3")], board=board)[0]
+        self.assertCountEqual(result["rows"], ["cart/index.ts", "user/index.ts", "id.ts"])
+        self.assertNotIn("app#1", result["list"])  # the only pull request
+
+
 if __name__ == "__main__":
     unittest.main()
