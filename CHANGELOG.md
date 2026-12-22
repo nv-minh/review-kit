@@ -20,6 +20,8 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - Reloading the Cockpit lost every decision. The browser now keeps them for this run of the review.
 - Dismissing a finding sent its draft comment as the reason, and `rk action` wrote that to `feedback/dismissed.jsonl`. The Cockpit now sends a reason only when you typed one.
 - Without Lavish the main button only showed a hint. It now downloads `decisions.json`, and the page shows the `rk action` command to run.
+- The diff of a file on the review page showed credentials that the text of a finding masks. It masks them too now.
+- A masked private key took the place of all its lines, so the lines after it had wrong numbers. And after code that only names the first line of a key, everything was masked.
 
 ### Removed
 

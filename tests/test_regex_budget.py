@@ -68,7 +68,7 @@ class PathologicalLineTests(unittest.TestCase):
 
     def test_masking_a_long_line(self):
         """Masking runs on whole lines, not on the clipped text the heuristics see."""
-        for unit in ("redis://a:", "https://a:", "Bearer  ", "-----BEGIN AAAA ", "xoxb-----", "AKIA glpat- npm_ sk-ant- "):
+        for unit in ("redis://a:", "https://a:", "Bearer  ", "-----BEGIN AAAA ", "-----BEGIN PRIVATE " + "KEY-----", "xoxb-----", "AKIA glpat- npm_ sk-ant- "):
             with self.subTest(unit=unit):
                 t0 = time.process_time()
                 secret_patterns.redact(unit * (200_000 // len(unit)))
