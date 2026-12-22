@@ -454,7 +454,7 @@ def build_stack_graph_and_rank(
         levels: List[str] = []
         score = 0
 
-        if pr["mergeable_state"] == "dirty":
+        if pr["mergeable_state"] == "dirty" and str(pr.get("state") or "open") == "open":
             levels.append("BLOCKER")
             reasons.append("Merge conflict with base branch (dirty)")
             score += 45

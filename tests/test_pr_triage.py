@@ -224,6 +224,12 @@ class TriageCommandTests(PipelineTestCase):
         _, by_number = self.triage("--prs", "https://github.com/acme/api/pull/3", "acme/api#2")
         self.assertEqual(sorted(by_number), [2, 3])
 
+    def test_a_merged_pull_request_has_no_merge_conflict(self):
+        self.answers["pulls/3"].update(state="closed", merged=True, mergeable_state="dirty")
+        self.assertEqual(self.triage("--prs", "acme/api#3")[1][3]["risk_level"], "LOW")
+        self.answers["pulls/3"].update(state="open", merged=False)
+        self.assertEqual(self.triage("--prs", "acme/api#3")[1][3]["risk_level"], "BLOCKER")
+
     def test_what_could_not_be_read_is_not_called_clean(self):
         failed = rk.ReviewKitError("HTTP 502")
         self.answers["pulls/3/files"] = self.answers[f"commits/{3:040d}/check-runs"] = failed

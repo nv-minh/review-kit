@@ -98,6 +98,23 @@ class GateOptionTests(PipelineTestCase):
         self.assertFalse((self.tmp / "run/review.json").exists())
 
 
+class MergeConflictTests(PipelineTestCase):
+    """GitHub also says `dirty` about a pull request that was merged or closed long ago."""
+
+    def rules_found(self, **meta):
+        gh = FakeGitHub()
+        url = gh.add_pr("acme/shop", 5, [{"filename": "svc/pay.py", "patch": PAY_PATCH}])
+        gh.prs[("acme/shop", 5)]["meta"].update(mergeable_state="dirty", **meta)
+        with gh.installed():
+            self.prepare(prs=[url], no_investigate=True)
+        return [f["rule_id"] for f in self.artifact("probe.json")["findings"]]
+
+    def test_only_an_open_pull_request_can_be_rebased(self) -> None:
+        self.assertEqual(self.rules_found(), ["RK-STALE-BASE"])
+        self.assertEqual(self.rules_found(state="closed", merged=True), [])
+        self.assertEqual(self.rules_found(state="closed"), [])
+
+
 class LocalDiffCannotHideCodeTests(PipelineTestCase):
     """`rk prepare --git-range` on a checked-out branch: the branch must not be able to blind the gate."""
 

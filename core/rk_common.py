@@ -898,6 +898,8 @@ def _repo_skip_layers(rules: Dict[str, Any], repo: Optional[str], filename: str)
 
 
 # Config / delivery files that carry credentials or deployment behaviour but match no profile layer pattern.
+# Migrations and schemas below such a folder only reach a test database.
+_TEST_FOLDER_RE = re.compile(r"(?:^|/)(?:tests?|__tests__|spec|e2e|component-test|integration-test|fixtures|testdata)/")
 _CONFIG_DELIVERY_FILE_RE = re.compile(
     r"(?:^|/)(?:[Dd]ockerfile|Containerfile)(?:\.[^/]*)?$|\.(?:[Dd]ockerfile|[Cc]ontainerfile)$"
     r"|(?:^|/)\.env(?:\.[^/]*)?$"
@@ -944,7 +946,7 @@ def classify_file_layer(
         return None
 
     # Check tests BEFORE general L3/L4/L5/L6 patterns so test files stay in L7 unless L0/L1/L2.
-    layer = first_match(("L0", "L1", "L2", "L7"))
+    layer = first_match(("L1", "L2", "L7") if _TEST_FOLDER_RE.search(filename) else ("L0", "L1", "L2", "L7"))
     if layer:
         return layer
     # Config/delivery files: neither "docs" (L7) nor the code of the service whose folder they are in (L3-L6).

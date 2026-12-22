@@ -80,6 +80,8 @@ def _extract_comment_text(code_line: str, filename: str) -> Optional[str]:
 def run_impact_probes(ctx: ProbeContext) -> None:
     # 1. Stale-base / Dirty-branch / Foreign-ticket commit contamination (0-token BLOCKER)
     for pr in ctx.slice_data.get("prs", []):
+        if str(pr.get("state") or "open") != "open":
+            continue  # GitHub calls a merged branch `dirty` too, but nobody can rebase it any more
         mstate = str(pr.get("mergeable_state", "")).lower()
         c_cnt = int(pr.get("commit_count", 0) or 0)
         f_cnt = int(pr.get("foreign_commit_count", 0) or 0)
