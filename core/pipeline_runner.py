@@ -423,7 +423,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--out-dir", "--out", dest="out_dir", required=True, help="Run artifact directory (e.g. $REVIEW_KIT_STATE_DIR/runs/<id>)")
     ap.add_argument("--since-run", help="Prior review.json path for Round 2+ incremental delta mode")
     ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
-    ap.add_argument("--doc", action="append", default=[], help="Optional local spec document(s) (.md/.xlsx/.csv/.json)")
+    ap.add_argument("--doc", action="extend", nargs="+", default=[], help="Local spec documents (.md/.xlsx/.csv/.json), or a pattern such as 'specs/*.md'")
     ap.add_argument("--no-investigate", action="store_true", help="Skip external ticket/doc/Figma discovery")
     ap.add_argument("--offline", action="store_true", help="Do not fetch tickets, documents or designs, and do not look dependencies up on OSV.dev")
     ap.add_argument("--no-local-grep", action="store_true", help="Disable local clone cross-repo grep")
@@ -467,7 +467,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         auto_since=args.auto_since,
         no_investigate=args.no_investigate,
         offline=args.offline,
-        docs=[Path(d) for d in args.doc],
+        docs=[Path(d) for d in rk.expand_files(args.doc)],
         enable_local_grep=not args.no_local_grep,
         sarif_paths=[Path(s) for s in args.sarif],
         scanners=args.scanners,

@@ -29,6 +29,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - A lens can confirm that a finding of the last round is fixed: `resolved_prior_findings`.
 - A requirement that `rk-biz` did not report on is listed as UNVERIFIABLE instead of left out.
 - PGP private keys, AWS secret keys and more token formats are recognised.
+- `schemas/contracts.md` shows a complete lens file, and the skills name every field that a finding needs.
 - A golden eval case can list its exact findings in `expected_findings`: severity, rule, file and line.
 - `rk profile list` and `validate` accept `--json`.
 - CI checks every change with ruff, mypy, a minimum test coverage, Python 3.10 and 3.14, and an installation with pip. `make static` and `make coverage` run the same checks locally.
@@ -73,7 +74,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 **Findings of the AI lenses**
 
 - Two different problems within five lines became one card, and nothing showed the second one. Findings are merged only when they report the same problem, and the card names the other lines. This also applies to credentials on neighbouring lines and to vulnerable packages in one manifest.
-- A finding was dropped, or lowered to LOW, because of how its place was written: a path with a space or a backslash, `user.go:39`, the line `L39`, no line, or a confidence of `0.8`. `rk verify` now warns when it drops or lowers a finding that does not fit the diff.
+- A finding was dropped, or lowered to LOW, because of how its place was written: a path with a space or a backslash, `user.go:39`, the line `L39`, no line, a repository without its owner, or a confidence of `0.8`. `rk verify` now warns when it drops or lowers a finding that does not fit the diff.
 - `rk verify` ended with an internal error, or the cockpit stayed empty, when a model wrote `null` or a text instead of a list. A field of the wrong type is now named, with its file.
 - A row of the requirement table could link to the finding of another lens. What `rk-impact` reports about callers and safety was not shown.
 
@@ -115,6 +116,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - `rk init --refresh` lost roles, `skip_layers` and links that you had made by hand. It now only adds, and lists what it did not find again.
 - `rk profile verify-draft` checks up to 250 files in every repository, not 250 in total.
 - A repository is linked only when its exact name is used, not a part of it.
+- `--lens` and `--doc` accept several files and patterns such as `"$RUN/lens-*.json"`. The skills told the agent to write such a pattern, but `rk verify` looked for a file with that name.
 - An input file that is missing or not valid JSON is named in the message. Before, the command ended with a traceback.
 - `rk` works when it is installed with pip and started through a link. `rk clean` only offers folders that a run has created.
 

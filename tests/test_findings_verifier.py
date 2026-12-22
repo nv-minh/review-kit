@@ -407,6 +407,10 @@ class RepoLabelTests(unittest.TestCase):
         self.s, self.p = make_slice()
 
     def test_other_spellings_of_the_repo_do_not_skip_the_line_check(self):
+        self.assertEqual(rk.known_repo_label("svc", ["acme/svc", "acme/web"]), "acme/svc")
+        self.assertEqual(rk.known_repo_label("other/svc", ["acme/svc"]), "other/svc")
+        self.assertEqual(rk.known_repo_label("svc", ["acme/svc", "other/svc"]), "svc")
+        self.assertEqual(rk.known_repo_label("acme/svc", ["svc", "svc"]), "svc", "two pull requests of one repo")
         for label in ("acme/svc", "SVC", "svc#7", "https://github.com/acme/svc"):
             with self.subTest(label):
                 out = by_id(verify(self.s, self.p, lens_outputs=[lens(finding(repo=label, line=900))]), "A-01")

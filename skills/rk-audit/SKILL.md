@@ -23,3 +23,5 @@ Hunt for **real production bugs and security vulnerabilities** in the changed co
 ## Output (`$RUN/lens-audit.json` — `review-kit.lens.v1`)
 
 Emit valid `review-kit.lens.v1` (`lens: "audit"`) with grounded `findings[]` (`category: "CORRECTNESS"|"SECURITY"|"TEST"`, exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence`, polite English `draft_comment`, `comment_kind`). Drop speculative guesses (`confidence < 50`).
+
+Every finding needs `id` (for example `A-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

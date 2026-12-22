@@ -27,3 +27,5 @@ Read **ONLY** `$RUN/llm-pack.json` (`spec_digest`, `prod_diffs`, `test_index`, `
 ## Output (`$RUN/lens-biz.json` — `review-kit.lens.v1`)
 
 Emit valid `review-kit.lens.v1` (`lens: "biz"`) containing `findings[]`, `spec_coverage[]`, `business_truth_table[]`, and `field_mapping_checks[]`.
+
+Every finding needs `id` (for example `B-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

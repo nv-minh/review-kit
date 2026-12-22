@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import base64
 import functools
+import glob
 import json
 import os
 import re
@@ -37,6 +38,7 @@ KIT_ROOT = pl.KIT_ROOT
 SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
 SEVERITY_RANK = {name: idx for idx, name in enumerate(SEVERITY_ORDER)}
 EVIDENCE_TIERS = ["T1", "T2", "T3", "T4", "T5"]
+FINDING_TEXTS = ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action")  # a lens must fill them in
 EVIDENCE_RANK = {name: idx for idx, name in enumerate(EVIDENCE_TIERS)}
 FINDING_CATEGORIES = ["BIZ", "QUALITY", "IMPACT", "SECURITY", "CORRECTNESS", "TEST"]
 VERIFICATION_STATUSES = [
@@ -239,6 +241,15 @@ def load_json_object(path: Union[str, Path], label: str) -> Dict[str, Any]:
     if not isinstance(data, dict):
         raise ReviewKitError(f"{label} must be a JSON object: {path}")
     return data
+
+
+def expand_files(names: Iterable[str]) -> List[str]:
+    """The files that the user names, with each pattern such as `lens-*.json` replaced by what matches it.
+
+    The shell does this only without quotes. A name that matches nothing stays, so that the command can report it.
+    """
+    found = ([name] if os.path.exists(name) else sorted(glob.glob(os.path.expanduser(name))) or [name] for name in names)
+    return [path for paths in found for path in paths]
 
 
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
@@ -1128,12 +1139,16 @@ def compute_finding_fingerprint_coarse(finding: Dict[str, Any]) -> str:
 
 
 def known_repo_label(label: str, known: Iterable[str]) -> str:
-    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL."""
-    names = list(known)
+    """The slice's name for a repo that a lens wrote as `acme/api`, `API`, `api#12` or a URL. The slice can name it with or without its owner."""
+    names = list(dict.fromkeys(known))
     if label in names:
         return label
-    short = label.split("#", 1)[0].rstrip("/").rsplit("/", 1)[-1].lower()
-    return next((name for name in names if name.lower() == short), label)
+
+    def parts(name: str) -> List[str]:
+        return name.lower().split("#", 1)[0].rstrip("/").split("/")[-2:]
+
+    same = [name for name in names if parts(name)[-1] == parts(label)[-1] and (len(parts(name)) + len(parts(label)) < 4 or parts(name) == parts(label))]
+    return same[0] if len(same) == 1 else label
 
 
 def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
@@ -1251,7 +1266,7 @@ def validate_lens_output(payload: Dict[str, Any]) -> List[str]:
         if not isinstance(f, dict):
             errors.append(f"findings[{idx}] must be an object")
             continue
-        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+        for req in FINDING_TEXTS:
             if not f.get(req):
                 errors.append(f"findings[{idx}] missing non-empty field {req!r}")
             elif not isinstance(f[req], (str, int) if req == "id" else str):
@@ -1404,7 +1419,7 @@ def validate_review_payload(payload: Dict[str, Any], low_cap: int = 5) -> List[s
         if not isinstance(f, dict):
             errors.append(f"findings[{idx}] must be an object")
             continue
-        for req in ("id", "severity", "pass_name", "evidence_tier", "repo", "file", "title", "why", "action"):
+        for req in FINDING_TEXTS:
             if not f.get(req):
                 errors.append(f"findings[{idx}] missing non-empty field {req!r}")
         fid = f.get("id")

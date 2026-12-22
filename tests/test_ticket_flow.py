@@ -12,9 +12,9 @@ from pathlib import Path
 from typing import Any, Dict, List
 from unittest import mock
 
-from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, only_binaries
+from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, new_file, only_binaries
 
-from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import cli, context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 SITE = "acme.atlassian.net"
 PAY_PATCH = "@@ -0,0 +1,2 @@\n+def pay(amount):\n+    return amount"
@@ -346,6 +346,18 @@ class SpecCommandTests(TicketTestCase):
         printed = self.spec("--doc", str(doc), "--doc", str(self.tmp / "gone.md"))
         self.assertIn("notes.md", printed)
         self.assertIn("gone.md", printed)
+
+    def test_a_pattern_stands_for_all_documents_that_match(self) -> None:
+        for name, limit in (("spec-a.md", 500), ("spec-b.md", 900)):
+            self.write(name, limit_spec(limit))
+        self.spec("--doc", str(self.tmp / "spec-*.md"))
+        both = self.requirements()
+        self.assertIn("above 500 USD", both)
+        self.assertIn("above 900 USD", both)
+        self.write("a.diff", new_file("src/a.py", "x = 1"))
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            cli.main(["prepare", "--local-diff", str(self.tmp / "a.diff"), "--doc", str(self.tmp / "spec-*.md"), "--out-dir", str(self.tmp / "run"), "--profile", "acme"])
+        self.assertEqual(self.requirements(), both)
 
 
 class WhichSiteTests(TicketTestCase):

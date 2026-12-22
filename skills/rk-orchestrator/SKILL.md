@@ -63,7 +63,7 @@ rk verify \
   --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" \
   [--security "$RUN/security.json"] [--spec "$RUN/spec-contract.json"] \
   [--brief "$RUN/ticket-brief.json"] --brief-md "$RUN/ticket-brief.md" \
-  [--lens "$RUN/lens-*.json" ...] [--judge "$RUN/judge-verdicts.json"] \
+  [--lens "$RUN/lens-*.json"] [--judge "$RUN/judge-verdicts.json"] \
   --tier auto --out "$RUN/review.json"
 ```
 

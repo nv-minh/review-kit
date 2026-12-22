@@ -11,9 +11,10 @@ from typing import Any, Dict, Tuple
 
 from pipeline_support import PipelineTestCase, new_file
 
-from core import cli  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import cli, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 QUERY = 'def find(db, x):\n    return db.execute(f"SELECT * FROM t WHERE id = {x}")'
+LENS = json.loads((rk.KIT_ROOT / "schemas/contracts.md").read_text(encoding="utf-8").partition("```json\n")[2].partition("```")[0] or "{}")
 
 
 class StepCommandTests(PipelineTestCase):
@@ -64,6 +65,39 @@ class StepCommandTests(PipelineTestCase):
                 code, printed = self.rk(command, name)
                 self.assertEqual(code, 2)
                 self.assertIn(reason, printed)
+
+    def verify_with(self, *lens: str) -> Tuple[int, str]:
+        self.run_ok("probe", "slice.json", "--out", "probe.json")
+        return self.rk("verify", "--slice", "slice.json", "--probe", "probe.json", "--lens", *lens, "--out", "review.json")
+
+    def test_verify_reads_all_files_of_a_pattern(self) -> None:
+        """The skills write the pattern in quotes, as every other path, so the shell does not replace it."""
+        for name, title in (("a", "Nobody checks who asks"), ("b", "The result can be empty")):
+            found = {**LENS["findings"][0], "id": "F-01", "file": "svc/find.py", "line": 2, "title": title, "why": title, "rule_id": ""}
+            self.write(f"lens-{name}.json", json.dumps({**LENS, "lens": name, "findings": [found]}))
+        for files in (["lens-*.json"], ["lens-a.json", "lens-b.json"]):
+            code, printed = self.verify_with(*files)
+            self.assertEqual(code, 0, printed)
+            self.assertLessEqual({"Nobody checks who asks", "The result can be empty"}, {f["title"] for f in self.result("review.json")["findings"]}, files)
+        code, printed = self.verify_with("lens-x*.json")
+        self.assertEqual(code, 2)
+        self.assertIn("lens-x*.json", printed)
+
+    def test_the_lens_file_of_the_documentation_is_complete(self) -> None:
+        self.write("b.diff", new_file("internal/order/refund.go", "package order\n\nfunc Refund(o Order, amount int64) error {\n\treturn pay.Refund(o.ID, amount)\n}"))
+        self.run_ok("slice", "--local-diff", "b.diff", "--repo", "acme/orders", "--profile", "acme", "--out", "slice.json")
+        self.write("lens-audit.json", json.dumps(LENS))
+        code, printed = self.verify_with("lens-audit.json")
+        self.assertEqual(code, 0, printed)
+        self.assertNotIn("warning", printed)
+        (shown,) = self.result("review.json")["findings"]
+        written = LENS["findings"][0]
+        self.assertEqual({key: shown.get(key) for key in written}, {**written, "id": shown["id"], "repo": "acme/orders"})
+
+    def test_the_skills_name_the_fields_that_a_finding_needs(self) -> None:
+        for name in ("audit", "biz", "impact", "quality", "sec"):
+            output = (rk.KIT_ROOT / f"skills/rk-{name}/SKILL.md").read_text(encoding="utf-8").partition("## Output")[2]
+            self.assertEqual([field for field in rk.FINDING_TEXTS if f"`{field}`" not in output], [], name)
 
     def test_verify_refuses_a_previous_review_that_does_not_exist(self) -> None:
         self.run_ok("probe", "slice.json", "--out", "probe.json")

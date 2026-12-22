@@ -1863,7 +1863,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--quality", help="Optional path to rk quality output JSON")
     ap.add_argument("--security", help="Optional path to rk security output JSON")
     ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON")
-    ap.add_argument("--lens", action="append", default=[], help="Path to specialist review-kit.lens.v1 JSON (repeatable)")
+    ap.add_argument("--lens", action="extend", nargs="+", default=[], help="Specialist review-kit.lens.v1 JSON files, or a pattern such as 'lens-*.json' (repeatable)")
     ap.add_argument("--judge", help="Optional path to review-kit.judge.v1 JSON")
     ap.add_argument("--brief", help="Optional path to review-kit.brief.v1 JSON from rk-brief")
     ap.add_argument("--brief-md", help="Optional destination path for standalone Markdown ticket-brief.md")
@@ -1908,13 +1908,14 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         recorded_id=(slice_data or {}).get("profile_id"),
         pr_refs=(slice_data or {}).get("prs") or (),
     )
-    lenses = [rk.load_json_object(path, "lens JSON") for path in args.lens]
+    lens_files = rk.expand_files(args.lens)
+    lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
     # These files can come from a model.
     for label, path, data, validate in (
         ("spec contract", args.spec, spec_data, rk.validate_spec_contract),
         ("judge verdicts", args.judge, judge_data, rk.validate_judge_verdicts),
         ("ticket brief", args.brief, brief_data, rk.validate_ticket_brief),
-        *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(args.lens, lenses)),
+        *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(lens_files, lenses)),
     ):
         errors = validate(data) if data is not None else []
         if errors:

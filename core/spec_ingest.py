@@ -1964,7 +1964,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     )
     ap.add_argument("--spec-id", help="Identifier for the spec contract (defaults to ticket key or slice id)")
     ap.add_argument("--slice", help="Optional path to review-kit.slice.v1 JSON")
-    ap.add_argument("--doc", action="append", default=[], help="Path to input spec file (.xlsx, .csv, .md, .txt, .json, .xml); repeatable")
+    ap.add_argument("--doc", action="extend", nargs="+", default=[], help="Input spec files (.xlsx, .csv, .md, .txt, .json, .xml), or a pattern such as 'specs/*.md'; repeatable")
     ap.add_argument("--text", action="append", default=[], help="Inline business requirement text; repeatable")
     ap.add_argument("--discover-external", action="store_true", help="Discover matching links from profile external_sources & local_spec_dirs")
     ap.add_argument("--fetch-atlassian", action="store_true", help="Auto-fetch discovered Jira/Confluence specs via `twg` CLI when installed")
@@ -2003,7 +2003,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     payload = ingest_specs(
         spec_id=spec_id,
-        doc_paths=[Path(d) for d in args.doc],
+        doc_paths=[Path(d) for d in rk.expand_files(args.doc)],
         inline_texts=args.text,
         slice_data=slice_data,
         rules=rules,
