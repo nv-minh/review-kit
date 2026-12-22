@@ -1502,7 +1502,7 @@ class _LensResults:
                     self.blast_radius["codebase_memory_traces"] += _table_rows(facts.get("codebase_memory_traces"), "symbol")
                     safe = _table_rows(facts.get("safety_facts"), "fact")
                     self.blast_radius["safety_facts"] += [fact if _is_proven(fact) else {**fact, "doubt": "guess"} for fact in safe]
-                    steps = _table_rows(facts.get("rollout"), "step")
+                    steps = [{**step, "one_way": str(step.get("one_way")).lower() in ("true", "yes", "1")} for step in _table_rows(facts.get("rollout"), "step")]
                     self.blast_radius["rollout"] += sources.mark(f"Lens {name}", steps, "step", may_be_outside=True)
             self._add_must_check(rk.as_str_list(output.get("human_must_check")))
         if isinstance(brief_data, dict):

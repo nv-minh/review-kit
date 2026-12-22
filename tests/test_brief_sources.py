@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from typing import Optional
 
-from core import diff_slicer, findings_verifier as fv, probe_runner
+from core import diff_slicer, findings_verifier as fv, probe_runner, rk_common as rk
 from security_test_support import RULES
 from test_multi_pr import change, pr
 
@@ -165,11 +165,33 @@ class ImpactTests(unittest.TestCase):
             self.assertEqual([row["step"] for row in shown], [*(step["step"] for step in steps), "restart"])
         self.assertEqual(verify()["blast_radius"]["rollout"], [])
 
+    def test_a_step_can_be_undone_or_not(self) -> None:
+        said = {True: True, "true": True, "Yes": True, False: False, "false": False, "": False, None: False}
+        shown = verify(lens={"rollout": [*({"step": "s", "one_way": word} for word in said), {"step": "s"}]})["blast_radius"]["rollout"]
+        self.assertEqual([step["one_way"] for step in shown], [*said.values(), False])
+
     def test_a_safe_thing_needs_a_proof(self) -> None:
         proven = [{"fact": "a", "tier": "T3", "proof": "svc/a.py:11"}, {"fact": "b", "tier": "T5", "proof": "pytest -k refund"}, {"fact": "c", "proof": "git grep refunds → 0"}]
         claimed = [{"fact": "d", "tier": "T3"}, {"fact": "e", "tier": "T1", "proof": "the author says so"}, {"fact": "f", "tier": "T2", "proof": "x"}, "g"]
         facts = verify(lens={"safety_facts": [*proven, *claimed]})["blast_radius"]["safety_facts"]
         self.assertEqual([fact.get("doubt") for fact in facts], [None] * 3 + ["guess"] * 4)
+
+
+class ExampleTests(unittest.TestCase):
+    def test_the_board_has_all_that_the_skills_ask_for(self) -> None:
+        def example(skill: str) -> dict:
+            return json.loads((rk.KIT_ROOT / "skills" / skill / "SKILL.md").read_text(encoding="utf-8").rpartition("```json\n")[2].partition("```")[0])
+
+        def rows(shown: list) -> list:
+            return [{k: v for k, v in row.items() if k != "doubt"} for row in shown]
+
+        said, impact = example("rk-brief"), example("rk-impact")
+        board = verify({"biz_summary": {k: said[k] for k in ("user_flow", "key_business_rules")}, "tech_summary": {"data_flow": said["data_flow"]}}, impact)
+        brief, radius = board["ticket_brief"], board["blast_radius"]
+        self.assertEqual(rows(steps_of(board)), said["user_flow"])
+        self.assertEqual(rows(brief["biz_summary"]["key_business_rules"]), said["key_business_rules"])
+        self.assertEqual(rows(brief["tech_summary"]["data_flow"]), said["data_flow"])
+        self.assertEqual({"variant_matrix": rows(board["variant_matrix"]), "safety_facts": rows(radius["safety_facts"]), "rollout": rows(radius["rollout"])}, impact)
 
 
 class BriefTests(unittest.TestCase):
