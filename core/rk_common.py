@@ -1024,7 +1024,7 @@ def classify_file_layer(
         return by_id.get("L6", by_id["L3"])
     if re.search(r"\.(ts|js|mjs|cjs|mts|cts)$", filename) and role not in ("backend", "be", "be-bff", "contract", "infra"):
         return by_id.get("L6", by_id["L3"])
-    if re.search(r"\.(go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|ex|exs|lua|ps1|mjs|cjs|mts|cts)$", filename):
+    if re.search(r"\.(go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|ex|exs|lua|ps1|ts|js|mjs|cjs|mts|cts)$", filename):
         return by_id["L3"]
     return by_id["L7"]
 

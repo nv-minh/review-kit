@@ -33,12 +33,30 @@ LAYERS = {
     "locales/vi.yaml": "L7",
 }
 
+# A repository with the role "backend", in the layout of NestJS: the name of the file tells the layer, not the folder.
+NEST_BACKEND = {
+    "src/main.ts": "L3",
+    "src/modules/refund/refund.service.ts": "L3",
+    "src/modules/refund/refund.repository.ts": "L4",
+    "src/modules/refund/refund.entity.ts": "L4",
+    "src/modules/refund/refund.controller.ts": "L5",
+    "src/modules/refund/dto/create-refund.dto.ts": "L5",
+    "src/common/guards/roles.guard.ts": "L2",
+    "src/modules/refund/refund.service.spec.ts": "L7",
+}
+
 
 class LayerTests(unittest.TestCase):
     def test_layer_follows_the_path(self) -> None:
         for filename, layer in LAYERS.items():
             with self.subTest(filename):
                 self.assertEqual(rk.classify_file_layer(filename, RULES)["id"], layer)
+
+    def test_typescript_of_a_backend_is_code(self) -> None:
+        rules = {**RULES, "repos": [{"name": "api", "role": "backend"}]}
+        for filename, layer in NEST_BACKEND.items():
+            with self.subTest(filename):
+                self.assertEqual(rk.classify_file_layer(filename, rules, repo="api")["id"], layer)
 
     def test_a_kubernetes_object_is_delivery_config_in_any_folder(self) -> None:
         for lines, layer in ((["apiVersion: v1", "kind: Pod"], "L2"), (["kind: Pod", "apiVersion: v1"], "L2"), (["title: Hello", "kind: news"], "L7")):
