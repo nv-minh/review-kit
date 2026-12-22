@@ -37,9 +37,9 @@ class SqlInjectionProbe(unittest.TestCase):
 
 class SqlRedos(unittest.TestCase):
     def _timed(self, fname, line):
-        t = time.time()
+        t = time.process_time()
         scan(fname, [line], only=("REV-SQL",))
-        return time.time() - t
+        return time.process_time() - t
 
     def test_long_lines_stay_fast(self):
         n = 20000

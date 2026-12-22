@@ -19,6 +19,7 @@ from typing import Any, Dict, List, Tuple
 
 from core import regex_guard
 from packs.stacks import ProbeContext
+from packs.stacks.statements import new_side
 
 # `.innerHTML`/`.outerHTML` ASSIGNMENT only (a `=` that is not part of `==`/`===`/`=>`), `insertAdjacentHTML`,
 # `document.write`, bare `eval(` (not `obj.eval(`) and `new Function(`. No leading `\b` before `\.`:
@@ -41,6 +42,8 @@ FE_TYPE_ESCAPE_RE = re.compile(r"(@ts-ignore|@ts-nocheck|\bas\s+any\b|eslint-dis
 FE_CONSOLE_RE = re.compile(r"\b(console\.log\s*\(|debugger\b)")
 FE_HEX_COLOR_RE = re.compile(r"['\"]#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})['\"]")
 FE_TARGET_BLANK_RE = re.compile(r"""\btarget\s*=\s*["']_blank["']""")
+FE_SAFE_REL_RE = re.compile(r"\bno(?:opener|referrer)\b", re.IGNORECASE)
+FE_MAX_TAG_LINES = 15
 FE_EMPTY_CATCH_RE = re.compile(
     r"""\.catch\s*\(\s*(?:\([^)]*\)|[A-Za-z_$][A-Za-z0-9_$]*)?\s*=>\s*\{\s*\}\s*\)"""
     r"""|\bcatch\s*(?:\([^)]*\))?\s*\{\s*\}"""
@@ -48,6 +51,17 @@ FE_EMPTY_CATCH_RE = re.compile(
 TS_JS_EXTS = (".ts", ".tsx", ".js", ".jsx")
 # Per-line scan cap: minified bundles must not make every regex pay for megabytes.
 MAX_SCAN_LINE_LEN = regex_guard.MAX_LINE_LEN
+
+
+def _has_safe_rel(lines: List[str], idx: int) -> bool:
+    """True when the tag around line `idx` has `rel="noopener"` or `rel="noreferrer"`, which implies it."""
+    first = idx
+    while first > 0 and idx - first < FE_MAX_TAG_LINES and not re.search(r"<[A-Za-z]", lines[first]):
+        first -= 1
+    last = idx
+    while last < len(lines) - 1 and last - idx < FE_MAX_TAG_LINES and not re.search(r"(?<!=)>\s*$|/>|</", lines[last]):
+        last += 1
+    return bool(FE_SAFE_REL_RE.search("\n".join(lines[first : last + 1])))
 
 
 def run_impact_probes(ctx: ProbeContext) -> None:
@@ -122,17 +136,10 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         # FE-TARGET-BLANK: target="_blank" without rel="noopener..."
         found_blank = False
         for h in hunks:
-            added_list = list(h.get("added", []))
-            for idx_a, a in enumerate(added_list):
-                txt = str(a["text"])
-                if txt.strip().startswith(("//", "/*", "*")):
-                    continue
-                if FE_TARGET_BLANK_RE.search(txt):
-                    lo = max(0, idx_a - 2)
-                    hi = min(len(added_list), idx_a + 3)
-                    ctx_window = "\n".join(str(x["text"]) for x in added_list[lo:hi])
-                    if "noopener" not in ctx_window.lower():
-                        ln = int(a["line"])
+            side = [line for line in new_side(h) if not line[1].strip().startswith(("//", "/*", "*"))]
+            for idx_a, (ln, txt, was_added) in enumerate(side):
+                if was_added and FE_TARGET_BLANK_RE.search(txt):
+                    if not _has_safe_rel([text for _, text, _ in side], idx_a):
                         ctx.add_finding(
                             severity="HIGH",
                             pass_name="Security",

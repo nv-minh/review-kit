@@ -236,9 +236,9 @@ class RedosGuardTests(unittest.TestCase):
                 self.assertIsNone(pl.check_regex_safety(pat))
 
     def test_guard_itself_is_fast_on_hostile_patterns(self):
-        start = time.perf_counter()
+        start = time.process_time()
         pl.check_regex_safety(r"(\w+\s?)+$" * 20)
-        self.assertLess(time.perf_counter() - start, 1.0)
+        self.assertLess(time.process_time() - start, 1.0)
 
 
 if __name__ == "__main__":

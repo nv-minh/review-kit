@@ -10,7 +10,6 @@ Covers:
 from __future__ import annotations
 
 import re
-from typing import Dict, List
 
 from packs.stacks import ProbeContext
 
@@ -77,8 +76,12 @@ def run_impact_probes(ctx: ProbeContext) -> None:
                         )
 
         if fname.endswith(".proto"):
-            all_added = "\n".join(a["text"] for h in hunks for a in h.get("added", []))
-            for rpc in sorted(set(PROTO_RPC_RE.findall(all_added))):
+            added, removed = (
+                {name for h in hunks for row in h.get(side, []) for name in PROTO_RPC_RE.findall(row["text"])}
+                for side in ("added", "removed")
+            )
+            # A removed or renamed RPC breaks its callers, so these come first.
+            for rpc in sorted(removed - added) + sorted(added):
                 ctx.changed_symbols.append(("rpc", rpc, repo, fname))
 
     # Cross-service protobuf pin drift / stale pin behind protobuf PR HEAD

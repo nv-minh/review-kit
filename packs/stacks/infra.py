@@ -19,8 +19,9 @@ import re
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
 
-from core import regex_guard
+from core import rk_common as rk
 from packs.stacks import ProbeContext
+from packs.stacks.statements import expression_with, new_side, workflow_script_lines
 
 DOCKER_FROM_LATEST_RE = re.compile(r"^\s*FROM\s+(?:--platform=\S+\s+)?([A-Za-z0-9._/-]+:latest)\b", re.IGNORECASE)
 DOCKER_USER_RE = re.compile(r"^\s*USER\s+(\S+)", re.IGNORECASE)
@@ -42,21 +43,19 @@ TF_RULE_RESOURCES = {
     "aws_vpc_security_group_egress_rule": "egress",
     "google_compute_firewall": None,  # `direction = "EGRESS"` opts out, default is INGRESS
 }
-MAX_SCAN_LINE_LEN = regex_guard.MAX_LINE_LEN
-GHA_UNTRUSTED_EXPR_RE = re.compile(
-    r"\$\{\{\s*(?:"
-    r"github\.(?:head_ref|base_ref)"
-    r"|github\.event\.(?:"
-    r"pull_request\.(?:title|body|head\.ref|head\.label)"
+GHA_UNTRUSTED_FIELD_RE = re.compile(
+    r"\bgithub\.(?:head_ref|base_ref)\b"
+    r"|\bgithub\.event\.(?:"
+    r"pull_request\.(?:title|body|head\.ref|head\.label|head\.repo\.default_branch)"
     r"|issue\.(?:title|body)"
     r"|comment\.body"
     r"|review\.body"
     r"|review_comment\.body"
     r"|discussion\.(?:title|body)"
-    r"|head_commit\.(?:message|author\.name|author\.email)"
+    r"|(?:head_commit|commits(?:\[\d+\]|\.\*))\.(?:message|author\.name|author\.email)"
+    r"|workflow_run\.(?:head_branch|display_title|head_commit\.message)"
     r"|inputs\.[A-Za-z0-9_.-]+"
-    r")"
-    r")\s*\}\}"
+    r")\b"
 )
 
 
@@ -69,12 +68,14 @@ def _is_dockerfile(fname: str) -> bool:
     )
 
 
-def _is_k8s_or_helm_yaml(fname: str) -> bool:
+def _is_k8s_or_helm_yaml(fname: str, hunks: List[Dict]) -> bool:
     low = fname.lower()
     if not low.endswith((".yml", ".yaml")):
         return False
     if ".github/workflows/" in low:
         return False
+    if rk.is_kubernetes_yaml(fname, "\n".join(text for h in hunks for _, text, _ in new_side(h))):
+        return True
     return any(
         tok in low
         for tok in ("/k8s/", "/kubernetes/", "/manifests/", "/helm/", "/charts/", "deploy/charts/", "deployment", "statefulset", "daemonset", "pod", "values")
@@ -233,22 +234,6 @@ class _TfFrame:
         self.subtree: List[Tuple[int, str, bool]] = []
 
 
-def _hunk_new_side(h: Dict) -> List[Tuple[int, str, bool]]:
-    """New-side lines of a hunk as (line_no, text, is_added), so context lines (ports) are visible."""
-    out: List[Tuple[int, str, bool]] = []
-    raw = h.get("raw_lines") or []
-    if raw:
-        ln = int(h.get("new_start", 1))
-        for rln in raw[1:]:
-            if rln.startswith("-") or rln.startswith("\\"):
-                continue
-            added = rln.startswith("+")
-            out.append((ln, rln[1:][:MAX_SCAN_LINE_LEN], added))
-            ln += 1
-        return out
-    return [(int(a["line"]), str(a["text"])[:MAX_SCAN_LINE_LEN], True) for a in h.get("added", [])]
-
-
 def _tf_code(text: str) -> str:
     stripped = text.strip()
     if stripped.startswith(("#", "//")):
@@ -355,8 +340,7 @@ def _tf_rule_entries(frame: _TfFrame) -> Optional[List[Tuple[int, str, bool]]]:
             return frame.subtree if direction == "ingress" else None
         return None
     if frame.name == "":
-        # Hunk started inside an unknown block: evaluate bare attributes unless an egress block was seen.
-        return frame.attrs
+        return frame.attrs  # The hunk starts inside a block whose head is not visible.
     return None
 
 
@@ -365,7 +349,7 @@ def _check_terraform(ctx: ProbeContext, fentry: Dict, hunks: List[Dict]) -> None
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
     for h in hunks:
-        for frame in _tf_frames(_hunk_new_side(h)):
+        for frame in _tf_frames(new_side(h)):
             entries = _tf_rule_entries(frame)
             if not entries:
                 continue
@@ -373,6 +357,30 @@ def _check_terraform(ctx: ProbeContext, fentry: Dict, hunks: List[Dict]) -> None
             if not label:
                 continue
             all_ports = label == "all ports"
+            if all_ports and frame.name == "":
+                # Every port to anywhere is the usual egress rule, and the lines that say which it is are not in the diff.
+                ctx.add_finding(
+                    severity="MEDIUM",
+                    pass_name="Infra Security",
+                    rule_id="INFRA-TF-PUBLIC-CIDR",
+                    category="SECURITY",
+                    cwe="CWE-284",
+                    owasp="A05:2021",
+                    scanner="builtin",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="Terraform rule opens all ports to `0.0.0.0/0`; the diff does not show whether it is ingress",
+                    why="For egress this is common. For ingress it exposes every service of the resource to the internet.",
+                    action="Check the head of the block. If it is an ingress rule, restrict the CIDR range and the ports.",
+                    evidence_tier="T2",
+                    confidence=60,
+                    verification_status="NEEDS_HUMAN_CHECK",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="Is this an ingress rule? If so, it opens all ports to `0.0.0.0/0`.",
+                )
+                return
             ctx.add_finding(
                 severity="CRITICAL" if all_ports else "HIGH",
                 pass_name="Infra Security",
@@ -431,28 +439,10 @@ def _check_github_actions(ctx: ProbeContext, fentry: Dict, hunks: List[Dict]) ->
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
     for h in hunks:
-        in_run_block = False
-        run_indent = 0
-        for a in h.get("added", []):
-            txt = str(a["text"])[:MAX_SCAN_LINE_LEN]
-            stripped = txt.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(txt) - len(txt.lstrip(" "))
-            if re.match(r"^\s*(?:-\s+)?run\s*:", txt):
-                in_run_block = True
-                # Indent of the `run` KEY itself (after any `- `), so sibling keys of the same step end the block.
-                run_indent = len(txt) - len(txt.lstrip(" -"))
-            elif in_run_block and indent <= run_indent and re.match(r"^\s*(?:-\s+)?[a-zA-Z0-9_-]+\s*:", txt):
-                in_run_block = False
-                continue
-            elif not in_run_block:
-                continue
-            m_expr = GHA_UNTRUSTED_EXPR_RE.search(txt)
-            if m_expr:
-                _emit_gha_injection(
-                    ctx, repo=repo, fname=fname, pr_id=pr_id, h=h, ln=int(a["line"]), expr=m_expr.group(0).strip()
-                )
+        for ln, txt, added in workflow_script_lines(h):
+            expr = expression_with(txt, GHA_UNTRUSTED_FIELD_RE) if added else ""
+            if expr:
+                _emit_gha_injection(ctx, repo=repo, fname=fname, pr_id=pr_id, h=h, ln=ln, expr=expr)
                 return
 
 
@@ -472,7 +462,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
             _check_terraform(ctx, fentry, hunks)
         elif (".github/workflows/" in low or ".github/actions/" in low) and low.endswith((".yml", ".yaml")):
             _check_github_actions(ctx, fentry, hunks)
-        elif _is_k8s_or_helm_yaml(fname):
+        elif _is_k8s_or_helm_yaml(fname, hunks):
             _check_k8s_yaml(ctx, fentry, hunks)
 
 

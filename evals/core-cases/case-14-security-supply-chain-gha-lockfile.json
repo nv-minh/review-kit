@@ -24,7 +24,7 @@
     "SEC-LOCKFILE-TAMPER"
   ],
   "expected_findings": [
-    "BLOCKER SEC-GHA-PWN-REQUEST web-app:.github/workflows/pr-check.yml:2",
+    "BLOCKER SEC-GHA-PWN-REQUEST web-app:.github/workflows/pr-check.yml:10",
     "CRITICAL SEC-LOCKFILE-TAMPER web-app:package-lock.json:5",
     "CRITICAL SEC-SUPPLY-CHAIN-HOOK web-app:package.json:4",
     "HIGH SEC-GHA-WRITE-ALL web-app:.github/workflows/pr-check.yml:3"

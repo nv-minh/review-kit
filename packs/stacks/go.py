@@ -18,10 +18,11 @@ from __future__ import annotations
 import re
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from core import profile_loader as pl
 from packs.stacks import ProbeContext
+from packs.stacks.statements import Line, new_side
 
 # Optional receiver and optional type-parameter list (`func Map[T any](...)`, `func (s *Set[T]) Add(...)`).
 GO_FUNC_DECL_RE = re.compile(r"^\s*func\s+(?:\([^)]+\)\s*)?([A-Za-z_][A-Za-z0-9_]*)\s*(?:\[[^\]]*\]\s*)?\(")
@@ -91,66 +92,68 @@ def strip_go_code_stateful(line: str, in_raw: bool) -> Tuple[str, bool]:
     return code, scrubbed.count("`") % 2 == 1
 
 
-GoFunc = Tuple[str, int, int, str, Dict[str, Any], List[int]]
+class GoFunc(NamedTuple):
+    """The part of a Go function that a hunk shows, as it is after the change."""
+
+    name: str  # empty when neither the `func` line nor the hunk header shows it
+    line: int  # of the `func` line, or the first visible line
+    lines: List[Line]  # starts with the `func` line if that is known, also from the hunk header
+    is_new: bool  # the pull request added its `func` line
+    closed: bool  # its end is visible
+    hunk: Dict[str, Any]
 
 
-def measure_go_funcs_in_hunks(ctx: ProbeContext, fentry: Dict[str, Any]) -> List[GoFunc]:
-    """Measure non-comment line count and full added body of Go functions per hunk.
+def go_functions(hunk: Dict[str, Any]) -> List[GoFunc]:
+    """The functions in `hunk` that have at least one added line."""
+    out: List[GoFunc] = []
+    head = str(hunk.get("context") or "")
+    m = GO_FUNC_DECL_RE.match(head)
+    name = m.group(1) if m else ""
+    lines: List[Line] = [(int(hunk.get("new_start", 1)), head, False)] if m else []
+    # A hunk may start in the middle of a function: `partial` until that one ends.
+    inside = partial = True
+    is_new = opened = in_raw = False
+    depth = 0
 
-    Each result is `(name, first_line, non_comment_lines, body_text, hunk, line_numbers)` where
-    `line_numbers[i]` is the new-file line of `body_text.splitlines()[i]` (added lines of a hunk need
-    not be contiguous, so offsets from `first_line` would misattribute findings).
-    """
-    results: List[GoFunc] = []
-    for hunk in ctx.get_file_hunks(fentry):
-        cur_name: Optional[str] = None
-        cur_line = 1
-        brace_depth = 0
-        started_body = False
-        non_comment_lines = 0
-        body_lines: List[str] = []
-        body_nos: List[int] = []
-        in_raw = False
+    def finish(closed: bool) -> None:
+        if inside and any(added for _, _, added in lines):
+            out.append(GoFunc(name, lines[0][0], lines, is_new, closed, hunk))
 
-        def _finish() -> None:
-            results.append((str(cur_name), cur_line, non_comment_lines, "\n".join(body_lines), hunk, list(body_nos)))
+    for number, text, added in new_side(hunk):
+        was_raw = in_raw
+        code, in_raw = strip_go_code_stateful(text, in_raw)
+        m = None if was_raw else GO_FUNC_DECL_RE.match(text)
+        if m:
+            finish(False)
+            name, lines, is_new, inside, partial = m.group(1), [], added, True, False
+            depth, opened = 0, False
+        elif inside and partial and not was_raw and text[:1].strip() and not text.startswith("}") and not text.rstrip().endswith(":"):
+            # Code in the first column is outside every function, so the partial one ended above.
+            finish(False)
+            inside = False
+        if not inside:
+            continue
+        lines.append((number, text, added))
+        depth += code.count("{") - code.count("}")
+        opened = opened or "{" in code
+        if (text.startswith("}") and not was_raw) if partial else (opened and depth <= 0):
+            finish(True)
+            inside = False
+    finish(False)
+    return out
 
-        for item in hunk.get("added", []):
-            ln = int(item["line"])
-            text = str(item["text"])
-            stripped = text.strip()
-            code_only, in_raw = strip_go_code_stateful(text, in_raw)
-            if cur_name is None:
-                if in_raw and not GO_FUNC_DECL_RE.match(text):
-                    continue
-                m = GO_FUNC_DECL_RE.match(text)
-                if m:
-                    cur_name = m.group(1)
-                    cur_line = ln
-                    brace_depth = code_only.count("{") - code_only.count("}")
-                    started_body = "{" in code_only
-                    non_comment_lines = 1
-                    body_lines = [text]
-                    body_nos = [ln]
-                    if started_body and brace_depth <= 0:
-                        # One-line function (`func f() int { return 1 }`): complete on its declaration line.
-                        _finish()
-                        cur_name = None
-                        started_body = False
-                continue
 
-            body_lines.append(text)
-            body_nos.append(ln)
-            if stripped and not stripped.startswith("//"):
-                non_comment_lines += 1
-            brace_depth += code_only.count("{") - code_only.count("}")
-            if "{" in code_only:
-                started_body = True
-            if started_body and brace_depth <= 0:
-                _finish()
-                cur_name = None
-                started_body = False
-    return results
+def _shows_what_follows(func: GoFunc, offset: int) -> bool:
+    """False when the hunk ends right after line `offset` and its error check, so a cleanup may be out of sight."""
+    if func.closed:
+        return True
+    depth = 0
+    for idx, (_, text, _) in enumerate(func.lines[offset:]):
+        if idx and depth <= 0 and not re.match(r"\s*(?:if\s+err\b|\}|$)", text):
+            return True
+        code = strip_go_strings_and_comments(text)
+        depth += code.count("{") - code.count("}")
+    return False
 
 
 def _measure_max_go_nesting(added: List[Tuple[int, str, Dict[str, Any]]]) -> Tuple[int, int, Optional[Dict[str, Any]]]:
@@ -276,9 +279,13 @@ def run_quality_probes(ctx: ProbeContext) -> None:
         if not added:
             continue
 
-        # 1. Function-scoped checks (QUAL-GO-FUNLEN + reliability rules)
-        for fn_name, fn_line, fn_len, fn_body, fn_hunk, fn_nos in measure_go_funcs_in_hunks(ctx, fentry):
-            if fn_len > go_max_fn:
+        # 1. Function-scoped checks (QUAL-GO-FUNLEN + reliability rules).
+        # They read unchanged lines too, but report only a line that the pull request added.
+        for func in (fn for h in ctx.get_file_hunks(fentry) for fn in go_functions(h)):
+            fn_name, fn_line, fn_hunk = func.name, func.line, func.hunk
+            fn_label = f"`{fn_name}`" if fn_name else "the changed function"
+            fn_len = sum(1 for _, text, was_added in func.lines if was_added and text.strip() and not text.strip().startswith("//"))
+            if func.is_new and fn_len > go_max_fn:
                 sev = "HIGH" if fn_len > go_high_fn else "MEDIUM"
                 ctx.add_finding(
                     rule_id="QUAL-GO-FUNLEN",
@@ -299,31 +306,34 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     snippet=ctx.slice_hunk_snippet(fn_hunk, fn_line),
                 )
 
-            body_lines = fn_body.splitlines()
+            body_lines = [text for _, text, _ in func.lines]
+            code_lines = [strip_go_strings_and_comments(text) for text in body_lines]
+            fn_body = "\n".join(body_lines)
             # Signature = everything up to the line that opens the body (multi-line parameter lists).
             sig_parts: List[str] = []
-            for sig_line in body_lines[:12]:
+            for sig_line, sig_code in zip(body_lines[:12], code_lines):
                 sig_parts.append(sig_line)
-                if "{" in strip_go_strings_and_comments(sig_line):
+                if "{" in sig_code:
                     break
             fn_sig = " ".join(p.strip() for p in sig_parts)
 
-            def _ln_at(offset: int) -> int:
-                return fn_nos[offset] if 0 <= offset < len(fn_nos) else fn_line
+            def first_added(pattern: "re.Pattern[str]") -> Optional[int]:
+                """Offset of the first added line whose code matches."""
+                return next((i for i, code in enumerate(code_lines) if func.lines[i][2] and pattern.search(code)), None)
 
             # 1b. GO-DEFER-IN-LOOP: defer Close/Unlock inside a `for` loop
             # Scope stack of ("loop"|"func", brace depth before opening). A `defer` inside a function
             # literal runs when that literal returns, so only a defer whose innermost scope is a loop leaks.
             scopes: List[Tuple[str, int]] = []
             cur_depth = 0
-            for offset, bline in enumerate(body_lines):
-                code_only = strip_go_strings_and_comments(bline)
-                if offset > 0 and GO_FUNC_LITERAL_RE.search(code_only):
+            for offset, code_only in enumerate(code_lines):
+                in_body = offset > 0 or not fn_name
+                if in_body and GO_FUNC_LITERAL_RE.search(code_only):
                     scopes.append(("func", cur_depth))
-                elif offset > 0 and re.match(r"^\s*for\b", code_only):
+                elif in_body and re.match(r"^\s*for\b", code_only):
                     scopes.append(("loop", cur_depth))
-                if scopes and scopes[-1][0] == "loop" and GO_DEFER_RES_RE.match(code_only):
-                    hit_ln = _ln_at(offset)
+                hit_ln, _, hit_added = func.lines[offset]
+                if hit_added and scopes and scopes[-1][0] == "loop" and GO_DEFER_RES_RE.match(code_only):
                     ctx.add_finding(
                         rule_id="GO-DEFER-IN-LOOP",
                         severity="HIGH",
@@ -336,7 +346,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                         filename=fname,
                         line=hit_ln,
                         pr_id=str(fentry.get("pr_id") or ""),
-                        title=f"`defer` resource cleanup inside `for` loop in `{fn_name}`",
+                        title=f"`defer` resource cleanup inside `for` loop in {fn_label}",
                         why="Deferred `Close()`/`Unlock()` inside a loop does not execute until the enclosing function returns, risking file-descriptor or mutex exhaustion.",
                         action="Close/unlock explicitly at the end of each iteration or extract the loop body into a helper function.",
                         draft_comment="Calling `defer ...Close()/Unlock()` inside a `for` loop delays cleanup until the outer function exits. Consider extracting the loop body into a helper or closing explicitly per iteration.",
@@ -348,16 +358,14 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     scopes.pop()
 
             # 1c. GO-HTTP-BODY-LEAK: http.Get/Post/Do without Body.Close() (skip helpers returning *http.Response)
+            hit = first_added(GO_HTTP_CALL_RE)
             if (
-                GO_HTTP_CALL_RE.search(fn_body)
+                hit is not None
                 and "*http.Response" not in fn_sig
                 and "Body.Close" not in fn_body
+                and _shows_what_follows(func, hit)
             ):
-                hit_off = next(
-                    (idx for idx, bl in enumerate(body_lines) if GO_HTTP_CALL_RE.search(strip_go_strings_and_comments(bl))),
-                    0,
-                )
-                hit_ln = _ln_at(hit_off)
+                hit_ln = func.lines[hit][0]
                 ctx.add_finding(
                     rule_id="GO-HTTP-BODY-LEAK",
                     severity="HIGH",
@@ -370,7 +378,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     filename=fname,
                     line=hit_ln,
                     pr_id=str(fentry.get("pr_id") or ""),
-                    title=f"HTTP response body not closed in `{fn_name}`",
+                    title=f"HTTP response body not closed in {fn_label}",
                     why="Failing to call `defer resp.Body.Close()` prevents HTTP connection reuse and leaks sockets/file descriptors.",
                     action="Add `defer resp.Body.Close()` immediately after checking the request error.",
                     draft_comment="Should we add `defer resp.Body.Close()` right after checking `err != nil` so the HTTP connection isn't leaked?",
@@ -378,12 +386,9 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                 )
 
             # 1d. GO-SQL-ROWS-ERR: `for rows.Next()` without `rows.Err()`
-            if GO_ROWS_NEXT_RE.search(fn_body) and not re.search(r"\b[A-Za-z0-9_]*rows\.Err\s*\(\s*\)", fn_body):
-                hit_off = next(
-                    (idx for idx, bl in enumerate(body_lines) if GO_ROWS_NEXT_RE.search(strip_go_strings_and_comments(bl))),
-                    0,
-                )
-                hit_ln = _ln_at(hit_off)
+            hit = first_added(GO_ROWS_NEXT_RE)
+            if hit is not None and not re.search(r"\b[A-Za-z0-9_]*rows\.Err\s*\(\s*\)", fn_body) and _shows_what_follows(func, hit):
+                hit_ln = func.lines[hit][0]
                 ctx.add_finding(
                     rule_id="GO-SQL-ROWS-ERR",
                     severity="HIGH",
@@ -396,7 +401,7 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                     filename=fname,
                     line=hit_ln,
                     pr_id=str(fentry.get("pr_id") or ""),
-                    title=f"`rows.Next()` loop missing `rows.Err()` check in `{fn_name}`",
+                    title=f"`rows.Next()` loop missing `rows.Err()` check in {fn_label}",
                     why="A mid-stream DB or network error terminates `rows.Next()` cleanly; omitting `if err := rows.Err(); err != nil` silently returns partial results.",
                     action="Check `if err := rows.Err(); err != nil` after the scan loop.",
                     draft_comment="Please check `if err := rows.Err(); err != nil` after the `rows.Next()` loop so mid-stream scan errors aren't silently dropped.",
@@ -404,16 +409,9 @@ def run_quality_probes(ctx: ProbeContext) -> None:
                 )
 
             # 1e. GO-CONTEXT-TODO: context.Background()/TODO() inside a function that already receives `ctx context.Context`
-            if (
-                fn_name not in ("main", "init")
-                and re.search(r"\bctx\s+context\.Context\b", fn_sig)
-                and GO_CTX_TODO_RE.search(fn_body)
-            ):
-                hit_off = next(
-                    (idx for idx, bl in enumerate(body_lines) if GO_CTX_TODO_RE.search(strip_go_strings_and_comments(bl))),
-                    0,
-                )
-                hit_ln = _ln_at(hit_off)
+            hit = first_added(GO_CTX_TODO_RE)
+            if hit is not None and fn_name not in ("main", "init") and re.search(r"\bctx\s+context\.Context\b", fn_sig):
+                hit_ln = func.lines[hit][0]
                 ctx.add_finding(
                     rule_id="GO-CONTEXT-TODO",
                     severity="MEDIUM",

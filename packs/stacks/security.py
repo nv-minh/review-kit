@@ -34,50 +34,48 @@ Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a li
 
 from __future__ import annotations
 
-import math
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 from urllib.parse import urlparse
 
-from core import regex_guard
-from core.secret_patterns import CONN_STRING_RE, PEM_LABEL, SECRET_PATTERNS, mask_token, redact
+from core import regex_guard, rk_common as rk
+from core.secret_patterns import (
+    CONN_STRING_RE,
+    DUMMY_PASSWORDS,
+    PEM_LABEL,
+    PLACEHOLDER_RE,
+    SECRET_PATTERNS,
+    assigned_credential,
+    has_plain_values,
+    mask_token,
+    redact,
+    shannon_entropy,
+)
 from packs.stacks import ProbeContext
+from packs.stacks.statements import (
+    Statement,
+    argument_at,
+    expression_with,
+    is_harmless,
+    language_of,
+    new_side,
+    statements,
+    strings,
+    workflow_script_lines,
+)
 
 # ---------------------------------------------------------------------------
 # 1. Secrets & Credentials
 # ---------------------------------------------------------------------------
-SECRET_PLACEHOLDER_RE = re.compile(
-    r"(?:EXAMPLE|YOUR_|DUMMY|FAKE|PLACEHOLDER|REDACTED|TEST_KEY|SAMPLE|CHANGEME|REPLACE_ME|XXXX|\*\*\*\*)",
-    re.IGNORECASE,
-)
-
 CONN_LOCAL_HOSTS = {
     "localhost", "127.0.0.1", "::1", "0.0.0.0", "host.docker.internal",
     "postgres", "postgresql", "mysql", "mariadb", "redis", "mongo", "mongodb", "db", "rabbitmq",
 }
-CONN_DUMMY_PASSWORDS = {
-    "pass", "password", "passwd", "secret", "postgres", "root", "admin",
-    "test", "testing", "dev", "local", "example", "changeme", "dummy", "fake", "1234", "123456",
-}
-
-# The credential keyword may be the tail of a longer identifier (`STRIPE_API_KEY`, `stripeApiKey`) or a quoted key
-# (`"api_key": "..."`, `cfg["api_key"] = "..."`).
-# The identifier prefix is bounded so the pattern stays linear on long lines.
-HIGH_ENTROPY_ASSIGN_RE = re.compile(
-    r"""\b[A-Za-z0-9_]{0,40}?(?:api[_-]?key|api[_-]?secret|client[_-]?secret|jwt[_-]?secret|signing[_-]?key|"""
-    r"""private[_-]?key|secret[_-]?key|access[_-]?token|auth[_-]?token|webhook[_-]?secret|"""
-    r"""encryption[_-]?key|master[_-]?key)["']?\]?\s*(?::=|=|:)\s*["']([A-Za-z0-9+/=_-]{24,128})["']""",
-    re.IGNORECASE,
-)
-# Human-chosen credentials: shorter than machine keys, so they need more structure to count as secrets.
-PASSWORD_ASSIGN_RE = re.compile(
-    r"""\b[A-Za-z0-9_]{0,30}?(?:password|passwd|pwd|passphrase|secret|token)["']?\]?\s*(?::=|=|:)\s*["']([^"'\s]{8,128})["']""",
-    re.IGNORECASE,
-)
-TEMPLATED_VALUE_RE = re.compile(r"[${}<>%]|\{\{|://|^(?:your|my|enter|insert|xxx|todo|none|null|undefined|changeme|env)", re.IGNORECASE)
-PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
-UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+# `$VAR`, `{{ x }}`, `%s` and `<password>` are filled in elsewhere; `%40` is an encoded character of a real password.
+CONN_TEMPLATE_RE = re.compile(r"[${}<>]|%(?![0-9A-Fa-f]{2})")
+# A Firebase web config is sent to every browser; these names appear next to its key.
+FIREBASE_CONFIG_RE = re.compile(r"\b(?:authDomain|messagingSenderId)\b|\.firebaseapp\.com\b")
 
 # ---------------------------------------------------------------------------
 # 2. Supply Chain & Trojan Source
@@ -107,12 +105,17 @@ ZERO_WIDTH_ALWAYS = {
 # ZWNJ / ZWJ are legitimate in emoji and in several scripts, so they only count inside an ASCII identifier-like run.
 ZERO_WIDTH_IN_IDENT_RE = re.compile(r"[A-Za-z0-9_][\u200c\u200d][A-Za-z0-9_]")
 
-GHA_PRT_RE = re.compile(r"\bpull_request_target\b")
-GHA_UNSAFE_REF_RE = re.compile(
-    r"\$\{\{\s*(?:github\.event\.pull_request\.head\.(?:sha|ref)|github\.head_ref)\s*\}\}"
+# The trigger itself (`on: pull_request_target`, a list item or a key), not a condition that names the event.
+GHA_PRT_RE = re.compile(r"""^\s*(?:-\s+|["']?on["']?\s*:[^#\n]*)?["']?\bpull_request_target\b""")
+_GHA_PR_HEAD = r"(?:github\.event\.pull_request\.(?:head\.|merge_commit_sha)|github\.head_ref\b|refs/pull/)"
+# Only code that is checked out can run. A head ref in a concurrency group or a status call is harmless.
+GHA_PR_CHECKOUT_RE = re.compile(
+    rf"^\s*(?:-\s+)?(?:ref|repository)\s*:[^#\n]*{_GHA_PR_HEAD}"
+    r"|\bgh\s+pr\s+checkout\b"
+    rf"|\bgit\s+(?:fetch|checkout|switch|pull|merge|clone|reset)\b[^#\n]*(?:{_GHA_PR_HEAD}|\bpull/)"
 )
 GHA_WRITE_ALL_RE = re.compile(r"^\s*permissions\s*:\s*write-all\b", re.IGNORECASE)
-GHA_INPUT_EXPR_RE = re.compile(r"\$\{\{\s*inputs\.[A-Za-z0-9_.-]+\s*\}\}")
+GHA_INPUT_FIELD_RE = re.compile(r"(?<![\w.])inputs\.[A-Za-z0-9_-]+")
 GHA_SECRETS_INHERIT_RE = re.compile(r"^\s*secrets\s*:\s*inherit\b", re.IGNORECASE)
 GHA_USES_RE = re.compile(
     r"""^\s*(?:-\s+)?uses\s*:\s*["']?([A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+)@([^\s#"'`]+)"""
@@ -125,16 +128,23 @@ GHA_MUTABLE_BRANCH_REFS = {"main", "master", "latest", "dev", "develop", "head"}
 # Chained `[^\n|]*` / `[^\n]*` groups around several optional anchors are cubic on crafted lines.
 _FETCH_CMD_RE = re.compile(r"\b(?:curl|wget)\b", re.IGNORECASE)
 _HTTP_URL_RE = re.compile(r"https?://", re.IGNORECASE)
-_PIPE_TARGET_RE = re.compile(r"\s*(?:sudo\s+)?(?:ba|z|da|a)?sh\b")
+_PIPE_TARGET_RE = re.compile(r"\s*(?:sudo\s+(?:-\S+\s+){0,4})?(?:env\s+)?(?:[A-Z_][A-Z0-9_]*=\S*\s+){0,4}(?:/(?:usr/)?(?:local/)?bin/)?(?:ba|z|da|a|k)?sh\b")
+_PRINT_CMD_RE = re.compile(r"\s*(?:-\s+)?(?:run:\s*|RUN\s+)?(?:echo|printf)\b")
 _SHELL_FETCH_SUBST_RE = re.compile(
     r"\b(?:ba|z|da|a)?sh\s+(?:<\(|-[A-Za-z]*c\s+[\"']?\$\()\s*(?:curl|wget)\b[^)\n]{0,400}?https?://",
     re.IGNORECASE,
 )
+_NO_FILE_RE = re.compile(r"\s(?:-[A-Za-z]*[oO]\s*|--output(?:-document)?[\s=])(?:-|/dev/null)(?=[\s|;&)\"']|$)|\s--spider\b")
 _OUTPUT_FLAG_RE = re.compile(r"(?:^|\s)(?:-[A-Za-z]*[oO]|--output|--output-document)(?=[\s=]|$)")
 
 
+def _without_printed_text(text: str) -> str:
+    """`echo "Install with: curl … | sh"` prints a command, it does not run it."""
+    return _blank_quoted_literals(text) if _PRINT_CMD_RE.match(text) else text
+
+
 def pipes_remote_script_to_shell(text: str) -> bool:
-    """`curl|wget <url> | [sudo] [ba|z|da|a]sh`, `sh <(curl <url>)` or `sh -c "$(curl <url>)"`."""
+    """`curl|wget <url> | [sudo -E] [/bin/]bash`, `sh <(curl <url>)` or `sh -c "$(curl <url>)"`."""
     text = regex_guard.clip_line(text)
     if _SHELL_FETCH_SUBST_RE.search(text):
         return True
@@ -152,13 +162,15 @@ def pipes_remote_script_to_shell(text: str) -> bool:
 
 
 def downloads_remote_file(text: str) -> bool:
-    """`curl|wget` with an output flag (`-o`, `-O`, `--output`) and an http(s) URL on the same line."""
+    """`wget`, or `curl` with an output flag (`-o`, `-O`, `--output`), that writes an http(s) URL to a file."""
     text = regex_guard.clip_line(text)
     fetch = _FETCH_CMD_RE.search(text)
     if not fetch:
         return False
     rest = text[fetch.start():]
-    return bool(_HTTP_URL_RE.search(rest) and _OUTPUT_FLAG_RE.search(rest))
+    if not _HTTP_URL_RE.search(rest) or _NO_FILE_RE.search(rest):
+        return False
+    return fetch.group(0).lower() == "wget" or bool(_OUTPUT_FLAG_RE.search(rest))
 
 
 CHMOD_EXEC_RE = re.compile(r"\bchmod\s+(?:[^\n]{0,100}\s)?(?:\+x|[0-7]*[1357][0-7]{0,2})\b")
@@ -200,10 +212,13 @@ DEFAULT_ALLOWED_REGISTRIES: Set[str] = {
 }
 # `resolved "<url>"` (yarn v1, no separator), `"resolved": "<url>"` (npm), `tarball: <url>` (pnpm).
 LOCKFILE_URL_RE = re.compile(
-    r"""\b(?:resolved|tarball|url)["']?(?:\s*[:=]\s*|\s+)["']?"""
+    r"""\b(resolved|tarball|url)["']?(?:\s*[:=]\s*|\s+)["']?"""
     r"""((?:git\+)?https?://[^\s"'`>,}]+)""",
     re.IGNORECASE,
 )
+# In these files `url` is only a funding link; packages come from `resolved`.
+NPM_LOCKFILES = {"package-lock.json", "npm-shrinkwrap.json"}
+MAX_LOCKFILE_FINDINGS = 5  # different hosts or problems per file
 RAW_IPV4_RE = re.compile(r"^\d{1,3}(?:\.\d{1,3}){3}$")
 # Decimal / hex / octal / dotted-int spellings of an IPv4 address.
 NUMERIC_HOST_RE = re.compile(r"^(?:0x[0-9a-f]+|\d+)(?:\.(?:0x[0-9a-f]+|\d+))*$", re.IGNORECASE)
@@ -216,9 +231,17 @@ CODE_HOST_ARCHIVE_PATH_RE = re.compile(r"/(?:archive|tarball|zipball|tar\.gz|zip
 TLS_BYPASS_RE = re.compile(
     r"\bInsecureSkipVerify\s*(?::|:?=)\s*true\b"
     r"|\brejectUnauthorized\s*:\s*false\b"
-    r"|\bNODE_TLS_REJECT_UNAUTHORIZED[\"'\]]*\s*=\s*[\"']?0[\"']?"
+    r"|\bNODE_TLS_REJECT_UNAUTHORIZED[\"'\]]*\s*=\s*[\"']?0\b"
     r"|\bssl\._create_unverified_context\b"
+    r"|\bcheck_hostname\s*=\s*False\b"
+    r"|\b(?:verify_mode|cert_reqs)[\"']?\s*[=:]\s*[\"']?(?:ssl\.)?CERT_NONE\b"
+    r"|\b(?:\w{0,40}(?:session|client|sess|http)|s)\.verify\s*=\s*False\b"
     r"|\bverify\s*=\s*False\b"
+)
+VERIFY_ARGUMENT_RE = re.compile(r"verify\s*=")
+# The same switch in YAML, `.env` files and Dockerfiles; Kubernetes writes the value on the next line.
+TLS_BYPASS_CONFIG_RE = re.compile(
+    r"\bNODE_TLS_REJECT_UNAUTHORIZED[\"']?(?:\s*[:=]|\s*\n\s*value\s*:)\s*[\"']?0\b"
 )
 # `verify=False` only means "skip TLS verification" on an HTTP client call (and never on `jwt.decode`).
 HTTP_CALL_LINE_RE = re.compile(
@@ -232,9 +255,15 @@ JWT_CALL_LINE_RE = re.compile(r"\bjwt\b|\bdecode\s*\(", re.IGNORECASE)
 WEAK_HASH_RE = re.compile(
     r"\b(?:md5\.(?:New|Sum)|sha1\.(?:New|Sum)|hashlib\.(?:md5|sha1)|createHash\s*\(\s*[\"'](?:md5|sha1)[\"']\s*\))"
 )
-AUTH_CRYPTO_CTX_RE = re.compile(
-    r"\b(?:password|passwd|pwd|secret|token|auth|hmac|sign|signature|credential|otp|session|apikey|api_key)\b",
-    re.IGNORECASE,
+# Words that make a hash or a random number security-relevant, also inside `hash_password` and `newSessionToken`.
+AUTH_WORD_RE = re.compile(
+    r"(?i:passw(?:or)?d|passphrase|credential|signature|hmac|api_?key|session_?(?:id|key|token))"
+    r"|(?<![A-Za-z])(?i:pwd|secrets?|tokens?|auth|sign|otp|nonce)(?![a-z])"
+    r"|[a-z](?:Pwd|Secret|Token|Auth|Sign|Otp|Nonce)s?(?![a-z])"
+)
+FUNCTION_HEAD_RE = re.compile(
+    r"^\s*(?:(?:export|default|async|public|private|protected|static|final|override)\s+)*(?:def|func|function|fun|fn)\b"
+    r"|^\s*(?:export\s+)?(?:const|let|var)\s+\w+\s*=\s*(?:async\s*)?(?:\([^)]*\)|\w+)\s*(?::[^=]+)?=>"
 )
 JWT_UNSAFE_RE = re.compile(
     r"""\balgorithms\s*[:=]\s*\[[^\]]*["']none["']"""
@@ -251,31 +280,32 @@ GO_MATH_ONLY_CALL_RE = re.compile(r"\brand\.(?:Intn|Int63n?|Int31n?|Uint32|Uint6
 GO_RAND_READ_CALL_RE = re.compile(r"\brand\.Read\s*\(")
 
 CORS_WILDCARD_RE = re.compile(
-    r"""(?:AllowOrigins?|allowedOrigins?|Access-Control-Allow-Origin|origin)\s*[:=]\s*(?:\[\s*)?["']\*["']""",
+    r"""(?:Allow(?:ed)?_?Origins?|Access-Control-Allow-Origin|\borigins?)["']?\s*[:=,]\s*(?:\[\]string\{\s*|\[\s*)?["']\*["']""",
     re.IGNORECASE,
 )
-CORS_CREDS_RE = re.compile(
-    r"""(?:AllowCredentials|allow_credentials|credentials|Access-Control-Allow-Credentials)\s*[:=]\s*(?:true|True|["']true["'])""",
-    re.IGNORECASE,
-)
+CORS_CREDS_RE = re.compile(r"""credentials["']?\s*[:=,]\s*["']?true\b""", re.IGNORECASE)
+CORS_MAX_DISTANCE = 15  # lines; further apart they belong to different handlers
 
 # ---------------------------------------------------------------------------
 # 4. Injection, SSRF, Path Traversal, XXE, PII Logging & LLM Prompt Injection
 # ---------------------------------------------------------------------------
-GO_CMD_INJ_RE = re.compile(
-    r"""\bexec\.Command(?:Context)?\s*\([^)]*["'](?:sh|bash|zsh|/bin/sh|/bin/bash)["']\s*,\s*["']-c["']\s*,\s*(?!["'`][^"`']*["'`]\s*\))"""
-)
-# Template-literal interpolation is checked on the original line.
-JS_CMD_TEMPLATE_RE = re.compile(
-    r"""(?:\bchild_process\.exec|\bexecSync|\bcp\.exec|(?<![.\w])exec)\s*\(\s*`[^`\n]{0,1000}\$\{[^}\n]+\}"""
-)
-# Concatenation is checked on the line with string-literal contents removed, so `'chmod +x ./tool'` is not a concat.
-JS_CMD_CONCAT_RE = re.compile(r"""(?:\bchild_process\.exec|\bexecSync|\bcp\.exec)\s*\([^)\n]{0,500}?\+""")
-JS_BARE_EXEC_CONCAT_RE = re.compile(r"""(?<![.\w])exec\s*\([^)\n]{0,500}?\+""")
-PY_CMD_FSTRING_RE = re.compile(r"""\b(?:os\.system|os\.popen)\s*\(\s*[rR]?f["']""")
-PY_CMD_DYNAMIC_RE = re.compile(r"""\b(?:os\.system|os\.popen)\s*\([^)\n]{0,500}?(?:\+|%|\.format\s*\()""")
+# Calls whose next argument is run by a shell.
+_SH = r"""["'`](?:/(?:usr/)?bin/)?(?:ba|z|da)?sh["'`]"""
+_SH_C = r"""["'`]-\w{0,6}c["'`]\s*,\s*"""
+SHELL_CALL_RE = {
+    "go": re.compile(rf"\bexec\.Command(?:Context)?\s*\((?:\s*[\w.()]{{1,80}}\s*,)?\s*{_SH}\s*,\s*{_SH_C}"),
+    "ts": re.compile(
+        r"(?:\b(?:child_process|cp)\.exec(?:Sync)?|(?<![.\w])exec(?:Sync|Async|Promise|P|Cmd|Command|Shell)?)\s*\(\s*"
+        rf"|\bspawn(?:Sync)?\s*\(\s*(?=[^;]*\bshell\s*:\s*(?:true|[\"']))|{_SH}\s*,\s*\[\s*{_SH_C}"
+    ),
+    "py": re.compile(rf"\bos\.(?:system|popen)\s*\(\s*|\bsubprocess\.get(?:status)?output\s*\(\s*|\[\s*{_SH}\s*,\s*{_SH_C}"),
+}
+# A plain `exec("…" + x)` may be any function; it is a shell only where one of these is visible.
+JS_SHELL_MODULE_RE = re.compile(r"child_process|shelljs|\bpromisify\b|child_process\.exec|\bcp\.exec|\bexecSync\b|\bspawn")
 
 CLOUD_METADATA_RE = re.compile(r"\b(?:169\.254\.169\.254|metadata\.google\.internal)\b", re.IGNORECASE)
+# A guard has to name the address that it blocks.
+BLOCK_LIST_RE = re.compile(r"block|den(?:y|ied)|forbid|disallow|blacklist|reserved|unsafe|link_?local", re.IGNORECASE)
 OUTBOUND_HTTP_RE = re.compile(
     r"\b(?:http\.(?:Get|Post|Head|NewRequest(?:WithContext)?)|fetch|axios\.(?:get|post|put|delete|request)|"
     r"requests\.(?:get|post|put|delete|request)|httpx\.(?:get|post|request)|urllib\.request\.urlopen)\s*\("
@@ -306,19 +336,22 @@ XXE_UNSAFE_RE = re.compile(
 )
 
 LOG_CALL_RE = re.compile(
-    r"\b(?:log|slog|zap|logger|console|logging)\.(?:Info|Infof|Infow|Debug|Debugf|Debugw|Warn|Warnf|"
-    r"Error|Errorf|Print|Printf|Println|log|info|debug|warn|error)\s*\("
+    r"\b(?:log|slog|zap|logger|console|logging)\."
+    r"(?:info|debug|warn(?:ing)?|error|fatal|critical|exception|trace|panic|print|log)[A-Za-z]{0,12}\s*\(",
+    re.IGNORECASE,
+)
+_SENSITIVE_NAME = (
+    r"(?:[pP]assword|[pP]asswd|[a-z]{1,20}Password|[sS]ecretKey|secret_key|[aA]piKey|APIKey|api_key|"
+    r"[aA]ccessToken|access_token|[rR]efreshToken|refresh_token|[pP]rivateKey|private_key|"
+    r"[cC]reditCard|credit_card|[cC]ardNumber|[cC]vv|CVV|[sS]sn|SSN|[aA]uthToken|auth_token)"
 )
 # The `<obj>.` prefix is a fixed-width lookbehind: an unbounded `[\w.]+\.` prefix is quadratic on `a.a.a.a...`.
-SENSITIVE_VAR_ARG_RE = re.compile(
-    r"(?:,\s*|\{\s*|\(\s*|(?<=[\w.]\.))\b("
-    r"password|passwd|userPassword|rawPassword|secretKey|apiKey|api_key|"
-    r"accessToken|access_token|refreshToken|refresh_token|privateKey|private_key|"
-    r"creditCard|credit_card|cardNumber|cvv|ssn|authToken|auth_token"
-    r")\b(?=\s*[,)\}\n.]|$)"
-)
-SENSITIVE_INTERP_RE = re.compile(
-    r"""(?:\$\{|%s|%v|\{)\s*[A-Za-z0-9_.]*\b(?:password|passwd|secret_?key|api_?key|access_?token|refresh_?token|private_?key|credit_?card|cvv|ssn)\b""",
+SENSITIVE_VAR_ARG_RE = re.compile(rf"(?:,\s*|\{{\s*|\(\s*|(?<=[\w.]\.)|(?<==)|(?<=:\s))\b({_SENSITIVE_NAME})\b(?=\s*[,)\}}\n.]|$)")
+SENSITIVE_INTERP_RE = re.compile(rf"(?:\$\{{|\{{)\s*(?:[A-Za-z0-9_]{{1,40}}\.){{0,6}}({_SENSITIVE_NAME})\b")
+# `password.length`, `password != ""`, `len(password)` and `mask(password)` do not write the value.
+_VALUE_NOT_WRITTEN_AFTER_RE = re.compile(r"\s*(?:\??\.(?:length|size|empty|present|is[A-Z]\w*|strip\(\)\s*[!=]=)\b|[!=]==?|\?(?!\.)|is\s+(?:not\s+)?None)")
+_VALUE_NOT_WRITTEN_BEFORE_RE = re.compile(
+    r"(?:\b(?:len|bool|Boolean|typeof|isset|empty|hash\w*|sha\w*|mask\w*|redact\w*|obfuscate\w*|sanitize\w*)\s*\(?\s*|!)(?:\w+\.){0,6}$",
     re.IGNORECASE,
 )
 
@@ -349,6 +382,7 @@ TEST_PATH_RE = re.compile(
     r"|(?:^|/)(?:test_[^/]+\.py|conftest\.py|mock_[^/]+)$"
     r"|_test\.(?:go|py|rb|exs?)$"
     r"|\.(?:test|spec)\.[cm]?[jt]sx?$"
+    r"|\.(?:example|sample|dist)$|(?:^|/)\.env\.(?:template|defaults?)$"
     r"|Tests?\.(?:java|kt|swift|cs)$",
     re.IGNORECASE,
 )
@@ -369,40 +403,17 @@ def classify_security_scope(filename: str, layer_id: str = "") -> str:
     return SCOPE_FULL
 
 
-def _shannon_entropy(s: str) -> float:
-    if not s:
-        return 0.0
-    freq: Dict[str, int] = {}
-    for ch in s:
-        freq[ch] = freq.get(ch, 0) + 1
-    n = float(len(s))
-    return -sum((c / n) * math.log2(c / n) for c in freq.values())
-
-
-def _char_class_count(s: str) -> int:
-    classes = 0
-    if any("a" <= c <= "z" for c in s):
-        classes += 1
-    if any("A" <= c <= "Z" for c in s):
-        classes += 1
-    if any("0" <= c <= "9" for c in s):
-        classes += 1
-    if any(c in "+/=_-" for c in s):
-        classes += 1
-    return classes
-
-
 def _is_comment_line(txt: str) -> bool:
     s = txt.strip()
     return s.startswith(("//", "#", "--", "/*", "*"))
 
 
-def _strip_quoted_literals(line: str) -> str:
-    """Remove simple string literals so static log prose like `'invalid password'` does not trigger PII checks."""
-    out = re.sub(r'"(?:\\.|[^"\\])*"', '""', line)
-    out = re.sub(r"'(?:\\.|[^'\\])*'", "''", out)
-    out = re.sub(r"`(?:\\.|[^`\\])*`", "``", out)
-    return out
+_QUOTED_RE = re.compile(r"""\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
+
+
+def _blank_quoted_literals(text: str) -> str:
+    """Blank string contents, keeping every offset, so prose like `'invalid password'` does not look like code."""
+    return _QUOTED_RE.sub(lambda m: m.group(0)[0] + " " * (len(m.group(0)) - 2) + m.group(0)[-1], text)
 
 
 def _allowed_registries(ctx: ProbeContext) -> Set[str]:
@@ -498,15 +509,15 @@ def _check_trojan_source(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[
             return
 
 
+# Between a private key header and the key: `\\n`, quotes, `+`.
+_KEY_GLUE_RE = re.compile(r"""^(?:\\[nrt]|[\s"'`+,;\\])*""")
+_KEY_BODY_RE = re.compile(r"""[A-Za-z0-9+/=]{16,}(?=[\s"'`\\]|$)|[A-Z][A-Za-z-]+: """)
 _BASE64_BODY_LINE_RE = re.compile(r"[A-Za-z0-9+/=]{40,}")
 
 
 def _redact_snippet(snippet: str, values: Sequence[str] = ()) -> str:
     """Mask credential values so a finding never re-publishes the secret it reports (first 4 chars + `***`)."""
     out = redact(snippet)
-    for rx in (HIGH_ENTROPY_ASSIGN_RE, PASSWORD_ASSIGN_RE):
-        for m in rx.finditer(out):
-            out = out.replace(m.group(1), mask_token(m.group(1)))
     for v in values:
         if v and len(v) > 4:
             out = out.replace(v, mask_token(v))
@@ -514,21 +525,12 @@ def _redact_snippet(snippet: str, values: Sequence[str] = ()) -> str:
     return "\n".join(regex_guard.clip_line(ln, 300) for ln in out.split("\n"))
 
 
-def _password_literal_ok(val: str) -> bool:
-    """A human-chosen credential literal worth reporting: structured, not a template, not a dummy."""
-    if TEMPLATED_VALUE_RE.search(val) or SECRET_PLACEHOLDER_RE.search(val):
-        return False
-    if val.lower() in CONN_DUMMY_PASSWORDS or len(set(val)) < 5:
-        return False
-    classes = sum(
-        (
-            any(c.islower() for c in val),
-            any(c.isupper() for c in val),
-            any(c.isdigit() for c in val),
-            any(not c.isalnum() for c in val),
-        )
-    )
-    return classes >= 3 and _shannon_entropy(val) >= 3.0
+def _starts_a_key(rest_of_line: str, next_line: Optional[str]) -> bool:
+    """False when a private key header is only compared or searched: `pem.startsWith("-----BEGIN PRIVATE KEY-----")`."""
+    rest = _KEY_GLUE_RE.sub("", rest_of_line, count=1)
+    if not rest and next_line is not None:
+        rest = _KEY_GLUE_RE.sub("", next_line, count=1)
+    return not rest or bool(_KEY_BODY_RE.match(rest))
 
 
 def _check_secrets(
@@ -557,11 +559,15 @@ def _check_secrets(
     def status(default: str) -> str:
         return "LIKELY" if reduced else default
 
-    found_provider = False
+    plain = has_plain_values(fname)
+    provider_line = 0
+    firebase_line: Optional[Tuple[int, Dict[str, Any]]] = None
     found_conn = False
     found_entropy = False
 
     for h in hunks:
+        side = {number: text for number, text, _ in new_side(h)}
+        new_text = "\n".join(side.values())
         for a in h.get("added", []):
             full_txt = regex_guard.clip_line(str(a["text"]), regex_guard.MAX_SECRET_SCAN_LEN)
             txt = regex_guard.clip_line(full_txt)
@@ -571,10 +577,15 @@ def _check_secrets(
             # 1a. Provider tokens & PEM keys.
             # Comments are scanned too: a token in a comment is still in git history.
             # The placeholder test looks at the matched token only, so a trailing `# not an example` cannot disable it.
-            if not found_provider:
+            if not provider_line:
                 for label, rx in SECRET_PATTERNS:
                     pm = rx.search(full_txt)
-                    if not pm or SECRET_PLACEHOLDER_RE.search(pm.group(0)):
+                    if not pm or PLACEHOLDER_RE.search(pm.group(0)):
+                        continue
+                    if label == "Google API Key" and FIREBASE_CONFIG_RE.search(new_text):
+                        firebase_line = firebase_line or (ln, h)
+                        continue
+                    if label == PEM_LABEL and not _starts_a_key(full_txt[pm.end() :], side.get(ln + 1)):
                         continue
                     ctx.add_finding(
                         severity=sev("BLOCKER"),
@@ -598,7 +609,7 @@ def _check_secrets(
                         snippet=_redact_snippet(ctx.slice_hunk_snippet(h, ln), [pm.group(0)]),
                         draft_comment=f"Looks like a hardcoded {label} was added here - please remove it from git history, rotate the key, and load it via secret manager / env.",
                     )
-                    found_provider = True
+                    provider_line = ln
                     break
 
             if scope == SCOPE_DOC or is_cmt:
@@ -607,15 +618,14 @@ def _check_secrets(
             # 1b. DB / broker connection string with embedded password
             if not found_conn:
                 cm = CONN_STRING_RE.search(txt)
-                if cm and not SECRET_PLACEHOLDER_RE.search(cm.group(0)):
+                if cm and not PLACEHOLDER_RE.search(cm.group(0)):
                     pwd = cm.group(2).strip()
                     host = cm.group(3).split(":", 1)[0].strip().lower()
-                    is_template = any(tok in pwd for tok in ("$", "{", "}", "%", "<", ">"))
                     if (
-                        not is_template
+                        not CONN_TEMPLATE_RE.search(pwd)
                         and host not in CONN_LOCAL_HOSTS
                         and not host.endswith((".local", ".localhost", ".example", ".test"))
-                        and pwd.lower() not in CONN_DUMMY_PASSWORDS
+                        and pwd.lower() not in DUMMY_PASSWORDS
                     ):
                         ctx.add_finding(
                             severity=sev("BLOCKER"),
@@ -641,71 +651,84 @@ def _check_secrets(
                         )
                         found_conn = True
 
-            # 1c. Credential literal assigned to a credential-named variable (machine keys by entropy, passwords by structure)
-            if reduced or found_entropy or found_provider:
+            # 1c. Credential assigned to a credential-named variable (machine keys by entropy, passwords by structure)
+            if reduced or found_entropy or provider_line == ln:
                 continue
-            em = HIGH_ENTROPY_ASSIGN_RE.search(txt)
-            if em:
-                val = em.group(1)
-                if (
-                    not SECRET_PLACEHOLDER_RE.search(val)
-                    and not PURE_HEX_RE.match(val)
-                    and not UUID_RE.match(val)
-                    and "://" not in val
-                    and "/" not in val[:8]
-                    and _char_class_count(val) >= 3
-                    and _shannon_entropy(val) >= 4.3
-                ):
-                    ctx.add_finding(
-                        severity="CRITICAL",
-                        pass_name="Security (Secrets)",
-                        rule_id="SEC-HIGH-ENTROPY-SECRET",
-                        category="SECURITY",
-                        cwe="CWE-798",
-                        owasp="A07:2021",
-                        scanner="builtin",
-                        confidence=91,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title="High-entropy secret literal assigned to credential variable",
-                        why=f"A high-entropy literal (Shannon entropy {_shannon_entropy(val):.2f} bits/char, len {len(val)}) is hardcoded into a secret/token variable.",
-                        action="Inject this secret via environment/secret manager at runtime and rotate it if it was ever used outside local tests.",
-                        exploit_scenario="Static extraction of this signing/API secret enables forged tokens or unauthorized upstream API calls.",
-                        evidence_tier="T3",
-                        snippet=_redact_snippet(ctx.slice_hunk_snippet(h, ln), [val]),
-                        draft_comment="This looks like a hardcoded high-entropy secret literal. Please inject it via environment/secret manager and rotate if active.",
-                    )
-                    found_entropy = True
-                    continue
-            pm2 = PASSWORD_ASSIGN_RE.search(txt)
-            if pm2 and _password_literal_ok(pm2.group(1)):
-                val = pm2.group(1)
+            assigned = assigned_credential(txt, plain)
+            if assigned is None:
+                continue
+            found_entropy = True
+            val = assigned.value
+            if assigned.machine:
                 ctx.add_finding(
-                    severity="HIGH",
+                    severity="CRITICAL",
                     pass_name="Security (Secrets)",
                     rule_id="SEC-HIGH-ENTROPY-SECRET",
                     category="SECURITY",
                     cwe="CWE-798",
                     owasp="A07:2021",
                     scanner="builtin",
-                    confidence=84,
-                    verification_status="LIKELY",
+                    confidence=91,
+                    verification_status="PROVEN",
                     repo=repo,
                     filename=fname,
                     line=ln,
                     pr_id=pr_id,
-                    title="Hardcoded password/secret literal assigned to credential variable",
-                    why=f"A structured literal (len {len(val)}, mixed character classes) is hardcoded into a password/secret/token variable.",
-                    action="Load this credential from an environment variable or secret manager and rotate it if it was ever used outside local tests.",
-                    exploit_scenario="Anyone with repository read access can reuse this credential against the service it protects.",
+                    title="High-entropy secret literal assigned to credential variable",
+                    why=f"A high-entropy literal (Shannon entropy {shannon_entropy(val):.2f} bits/char, len {len(val)}) is hardcoded into a secret/token variable.",
+                    action="Inject this secret via environment/secret manager at runtime and rotate it if it was ever used outside local tests.",
+                    exploit_scenario="Static extraction of this signing/API secret enables forged tokens or unauthorized upstream API calls.",
                     evidence_tier="T3",
                     snippet=_redact_snippet(ctx.slice_hunk_snippet(h, ln), [val]),
-                    draft_comment="This looks like a hardcoded password/secret literal. Please inject it via environment/secret manager and rotate if active.",
+                    draft_comment="This looks like a hardcoded high-entropy secret literal. Please inject it via environment/secret manager and rotate if active.",
                 )
-                found_entropy = True
+                continue
+            ctx.add_finding(
+                severity="HIGH",
+                pass_name="Security (Secrets)",
+                rule_id="SEC-HIGH-ENTROPY-SECRET",
+                category="SECURITY",
+                cwe="CWE-798",
+                owasp="A07:2021",
+                scanner="builtin",
+                confidence=84,
+                verification_status="LIKELY",
+                repo=repo,
+                filename=fname,
+                line=ln,
+                pr_id=pr_id,
+                title="Hardcoded password/secret literal assigned to credential variable",
+                why=f"A structured literal (len {len(val)}, mixed character classes) is hardcoded into a password/secret/token variable.",
+                action="Load this credential from an environment variable or secret manager and rotate it if it was ever used outside local tests.",
+                exploit_scenario="Anyone with repository read access can reuse this credential against the service it protects.",
+                evidence_tier="T3",
+                snippet=_redact_snippet(ctx.slice_hunk_snippet(h, ln), [val]),
+                draft_comment="This looks like a hardcoded password/secret literal. Please inject it via environment/secret manager and rotate if active.",
+            )
+
+    if firebase_line and not provider_line:
+        ln, h = firebase_line
+        ctx.add_finding(
+            severity="LOW",
+            pass_name="Security (Secrets)",
+            rule_id="SEC-HARDCODED-SECRET",
+            category="SECURITY",
+            cwe="CWE-798",
+            owasp="A07:2021",
+            scanner="builtin",
+            confidence=70,
+            verification_status="NEEDS_HUMAN_CHECK",
+            repo=repo,
+            filename=fname,
+            line=ln,
+            pr_id=pr_id,
+            title="Google API key in a Firebase web config: check its restrictions",
+            why="This key is public by design, because every browser receives it. Without restrictions it also works for other Google APIs of the project.",
+            action="In the Google Cloud console, limit the key to the Firebase APIs and to your domains.",
+            evidence_tier="T2",
+            snippet=_redact_snippet(ctx.slice_hunk_snippet(h, ln)),
+            draft_comment="This Firebase key is public by design. Is it restricted to the Firebase APIs and to our domains?",
+        )
 
 
 def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
@@ -714,10 +737,14 @@ def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: Li
     pr_id = str(fentry.get("pr_id") or "")
 
     all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not _is_comment_line(str(a["text"]))]
-    joined = "\n".join(t for _, t, _ in all_added)
 
-    if GHA_PRT_RE.search(joined) and GHA_UNSAFE_REF_RE.search(joined):
-        hit = next(((ln, h) for ln, t, h in all_added if GHA_UNSAFE_REF_RE.search(t) or GHA_PRT_RE.search(t)), (1, hunks[0]))
+    # 2a. `pull_request_target` together with a checkout of the pull request's own code
+    visible = [(line, h) for h in hunks for line in new_side(h) if not _is_comment_line(line[1])]
+    triggers = [(line, h) for line, h in visible if GHA_PRT_RE.match(line[1])]
+    checkouts = [(line, h) for line, h in visible if GHA_PR_CHECKOUT_RE.search(line[1])]
+    changed = next(((line[0], h) for line, h in checkouts + triggers if line[2]), None)
+    if triggers and checkouts and changed:
+        hit = changed
         ctx.add_finding(
             severity="BLOCKER",
             pass_name="Security (CI/CD Supply Chain)",
@@ -795,80 +822,40 @@ def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: Li
             break
 
     # 2c. `${{ inputs.* }}` interpolated directly into `run:` shell commands
-    found_input_inj = False
-    for h in hunks:
-        if found_input_inj:
-            break
-        in_run_block = False
-        run_indent = 0
-        for a in h.get("added", []):
-            txt = str(a["text"])
-            stripped = txt.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            indent = len(txt) - len(txt.lstrip(" "))
-            if re.match(r"^\s*(?:-\s+)?run\s*:", txt):
-                in_run_block = True
-                run_indent = indent
-                m_in = GHA_INPUT_EXPR_RE.search(txt)
-                if m_in:
-                    ln = int(a["line"])
-                    ctx.add_finding(
-                        severity="HIGH",
-                        pass_name="Security (CI/CD Supply Chain)",
-                        rule_id="SEC-GHA-INPUT-INJECTION",
-                        category="SECURITY",
-                        cwe="CWE-78",
-                        owasp="A03:2021",
-                        scanner="builtin",
-                        confidence=94,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title=f"GitHub Actions shell injection via `{m_in.group(0).strip()}` in `run:`",
-                        why="Interpolating `${{ inputs.* }}` directly into a `run:` shell script evaluates the raw string before bash parses quotes, allowing command injection via crafted workflow inputs.",
-                        action="Bind `${{ inputs.* }}` to a step `env:` variable (e.g. `INPUT_VAL: ${{ inputs.foo }}`) and quote `\"$INPUT_VAL\"` inside `run:`.",
-                        exploit_scenario="A caller or `workflow_dispatch` user passes shell metacharacters (`$(...)`, `\"`, `;`) in the workflow input to execute arbitrary commands with runner credentials.",
-                        evidence_tier="T4",
-                        snippet=ctx.slice_hunk_snippet(h, ln),
-                        draft_comment=f"Interpolating `{m_in.group(0).strip()}` directly in `run:` risks shell injection - please pass it via a step `env:` variable and reference `\"$VAR\"`.",
-                    )
-                    found_input_inj = True
-                    break
-                continue
-            if in_run_block:
-                if indent <= run_indent and re.match(r"^\s*(?:-\s+)?[a-zA-Z0-9_-]+\s*:", txt):
-                    in_run_block = False
-                    continue
-                m_in = GHA_INPUT_EXPR_RE.search(txt)
-                if m_in:
-                    ln = int(a["line"])
-                    ctx.add_finding(
-                        severity="HIGH",
-                        pass_name="Security (CI/CD Supply Chain)",
-                        rule_id="SEC-GHA-INPUT-INJECTION",
-                        category="SECURITY",
-                        cwe="CWE-78",
-                        owasp="A03:2021",
-                        scanner="builtin",
-                        confidence=94,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title=f"GitHub Actions shell injection via `{m_in.group(0).strip()}` in `run:`",
-                        why="Interpolating `${{ inputs.* }}` directly into a `run:` shell script evaluates the raw string before bash parses quotes, allowing command injection via crafted workflow inputs.",
-                        action="Bind `${{ inputs.* }}` to a step `env:` variable (e.g. `INPUT_VAL: ${{ inputs.foo }}`) and quote `\"$INPUT_VAL\"` inside `run:`.",
-                        exploit_scenario="A caller or `workflow_dispatch` user passes shell metacharacters (`$(...)`, `\"`, `;`) in the workflow input to execute arbitrary commands with runner credentials.",
-                        evidence_tier="T4",
-                        snippet=ctx.slice_hunk_snippet(h, ln),
-                        draft_comment=f"Interpolating `{m_in.group(0).strip()}` directly in `run:` risks shell injection - please pass it via a step `env:` variable and reference `\"$VAR\"`.",
-                    )
-                    found_input_inj = True
-                    break
+    input_hit = next(
+        (
+            (ln, h, expr)
+            for h in hunks
+            for ln, txt, added in workflow_script_lines(h)
+            for expr in [expression_with(txt, GHA_INPUT_FIELD_RE) if added else ""]
+            if expr
+        ),
+        None,
+    )
+    if input_hit:
+        ln, h, expr = input_hit
+        ctx.add_finding(
+            severity="HIGH",
+            pass_name="Security (CI/CD Supply Chain)",
+            rule_id="SEC-GHA-INPUT-INJECTION",
+            category="SECURITY",
+            cwe="CWE-78",
+            owasp="A03:2021",
+            scanner="builtin",
+            confidence=94,
+            verification_status="PROVEN",
+            repo=repo,
+            filename=fname,
+            line=ln,
+            pr_id=pr_id,
+            title=f"GitHub Actions shell injection via `{expr}` in `run:`",
+            why="Interpolating `${{ inputs.* }}` directly into a `run:` shell script evaluates the raw string before bash parses quotes, allowing command injection via crafted workflow inputs.",
+            action="Bind `${{ inputs.* }}` to a step `env:` variable (e.g. `INPUT_VAL: ${{ inputs.foo }}`) and quote `\"$INPUT_VAL\"` inside `run:`.",
+            exploit_scenario="A caller or `workflow_dispatch` user passes shell metacharacters (`$(...)`, `\"`, `;`) in the workflow input to execute arbitrary commands with runner credentials.",
+            evidence_tier="T4",
+            snippet=ctx.slice_hunk_snippet(h, ln),
+            draft_comment=f"Interpolating `{expr}` directly in `run:` risks shell injection - please pass it via a step `env:` variable and reference `\"$VAR\"`.",
+        )
 
     # 2d. Unpinned third-party / mutable-branch GitHub Actions (1 consolidated finding per workflow)
     unpinned: List[Tuple[int, str, Dict[str, Any]]] = []
@@ -922,11 +909,12 @@ def _check_unverified_binary_download(ctx: ProbeContext, fentry: Dict[str, Any],
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
 
+    # A command may go on over several lines with `\`.
     all_added = [
-        (int(a["line"]), str(a["text"]), h)
+        (stmt.added_line(), _without_printed_text(stmt.flat.replace("\\ ", " ")), h)
         for h in hunks
-        for a in h.get("added", [])
-        if not _is_comment_line(str(a["text"]))
+        for stmt in statements(h, fname)
+        if stmt.added_line() and not _is_comment_line(stmt.flat)
     ]
     if not all_added:
         return
@@ -1041,7 +1029,7 @@ def _lockfile_url_problem(raw_url: str, allowed: Set[str]) -> Tuple[str, str]:
     if not host or host in ("localhost", "127.0.0.1", "::1"):
         return "", ""
     if scheme == "http":
-        return "CRITICAL", f"plaintext unencrypted `{raw_url[:80]}` package URL"
+        return "CRITICAL", f"package downloaded without encryption from `http://{host}`"
     if RAW_IPV4_RE.match(host) or NUMERIC_HOST_RE.match(host) or ":" in host:
         return "CRITICAL", f"package resolved from raw IP address `{host}`"
     if host in CODE_HOST_ARCHIVE_HOSTS and (
@@ -1065,64 +1053,151 @@ def _check_lockfile_tampering(ctx: ProbeContext) -> None:
         repo = str(item.get("repo") or "")
         fname = str(item.get("filename") or "")
         pr_id = str(item.get("pr_id") or "")
-        added_lines = item.get("added_lines") or []
-        for entry in added_lines:
+        problems: Dict[str, Tuple[str, int, str]] = {}  # the first line of each different problem
+        for entry in item.get("added_lines") or []:
             ln = int(entry.get("line") or 1)
             txt = regex_guard.clip_line(str(entry.get("text") or ""))
             m = LOCKFILE_URL_RE.search(txt)
-            if not m:
+            if not m or (m.group(1).lower() == "url" and Path(fname).name.lower() in NPM_LOCKFILES):
                 continue
-            raw_url = m.group(1).strip()
+            raw_url = m.group(2).strip()
             severity, reason = _lockfile_url_problem(raw_url, allowed)
             if reason:
-                ctx.add_finding(
-                    severity=severity,
-                    pass_name="Security (Supply Chain)",
-                    rule_id="SEC-LOCKFILE-TAMPER",
-                    category="SECURITY",
-                    cwe="CWE-494",
-                    owasp="A08:2021",
-                    scanner="builtin",
-                    confidence=94,
-                    verification_status="PROVEN",
-                    repo=repo,
-                    filename=fname,
-                    line=ln,
-                    pr_id=pr_id,
-                    title=f"Potential lockfile tampering: {reason}",
-                    why="Lockfiles are often skipped during visual review, making them a prime target for redirecting packages to rogue registries or MITM `http://` tarballs.",
-                    action="Verify the dependency resolution source, regenerate the lockfile against the official/approved registry (or add your private registry to `profile.security.allowed_registries`), and check integrity hashes.",
-                    exploit_scenario="A tampered lockfile silently installs a trojanized package archive from an attacker-controlled host during CI/dev install.",
-                    evidence_tier="T4",
-                    snippet=f"+ {ln}: {txt.strip()[:160]}",
-                    draft_comment=f"Lockfile points to {reason}. Please confirm this registry is legitimate or regenerate against the standard package registry.",
-                )
-                break
+                problems.setdefault(reason, (severity, ln, txt))
+        ranked = sorted(problems.items(), key=lambda p: rk.SEVERITY_RANK[p[1][0]])
+        for reason, (severity, ln, txt) in ranked[:MAX_LOCKFILE_FINDINGS]:
+            ctx.add_finding(
+                severity=severity,
+                pass_name="Security (Supply Chain)",
+                rule_id="SEC-LOCKFILE-TAMPER",
+                category="SECURITY",
+                cwe="CWE-494",
+                owasp="A08:2021",
+                scanner="builtin",
+                confidence=94,
+                verification_status="PROVEN",
+                repo=repo,
+                filename=fname,
+                line=ln,
+                pr_id=pr_id,
+                title=f"Potential lockfile tampering: {reason}",
+                why="Lockfiles are often skipped during visual review, making them a prime target for redirecting packages to rogue registries or MITM `http://` tarballs.",
+                action="Verify the dependency resolution source, regenerate the lockfile against the official/approved registry (or add your private registry to `profile.security.allowed_registries`), and check integrity hashes.",
+                exploit_scenario="A tampered lockfile silently installs a trojanized package archive from an attacker-controlled host during CI/dev install.",
+                evidence_tier="T4",
+                snippet=f"+ {ln}: {txt.strip()[:160]}",
+                draft_comment=f"Lockfile points to {reason}. Please confirm this registry is legitimate or regenerate against the standard package registry.",
+            )
 
 
-def _go_uses_math_rand(hunk_text: str, file_text: str) -> bool:
-    """True when the added Go code visibly uses math/rand (not crypto/rand)."""
+def _go_uses_math_rand(code: str, file_text: str) -> bool:
+    """True when the Go code visibly uses math/rand (not crypto/rand)."""
     imports_math = bool(GO_MATH_RAND_IMPORT_RE.search(file_text))
-    imports_crypto = bool(GO_CRYPTO_RAND_IMPORT_RE.search(file_text))
-    if imports_crypto and not imports_math:
+    if GO_CRYPTO_RAND_IMPORT_RE.search(file_text) and not imports_math:
         return False
-    if GO_MATH_ONLY_CALL_RE.search(hunk_text):
-        return True
-    return imports_math and bool(GO_RAND_READ_CALL_RE.search(hunk_text) or GO_MATH_RAND_IMPORT_RE.search(hunk_text))
+    return bool(GO_MATH_ONLY_CALL_RE.search(code) or (imports_math and GO_RAND_READ_CALL_RE.search(code)))
 
 
-def _command_injection_hit(low: str, txt: str, hunk_text: str, file_text: str) -> bool:
-    if low.endswith(".go"):
-        return bool(GO_CMD_INJ_RE.search(txt))
-    if low.endswith(JS_TS_EXTS):
-        stripped = _strip_quoted_literals(txt)
-        if JS_CMD_TEMPLATE_RE.search(txt) or JS_CMD_CONCAT_RE.search(stripped):
-            return True
-        # Bare `exec(...)` is only a shell sink when child_process is visibly imported in the file.
-        return bool(JS_BARE_EXEC_CONCAT_RE.search(stripped) and "child_process" in file_text)
-    if low.endswith(".py"):
-        return bool(PY_CMD_FSTRING_RE.search(txt) or PY_CMD_DYNAMIC_RE.search(_strip_quoted_literals(txt)))
-    return False
+def _tls_bypass_line(stmts: Sequence[Statement]) -> int:
+    """The added line that switches TLS verification off, or 0."""
+    for stmt in stmts:
+        call = HTTP_CALL_LINE_RE.search(stmt.flat)
+        for m in TLS_BYPASS_RE.finditer(stmt.flat):
+            # As an argument, `verify=False` is about TLS only in an HTTP client call; in `jwt.decode` it is not.
+            if VERIFY_ARGUMENT_RE.match(m.group(0)) and not (call and call.start() < m.start()):
+                continue
+            ln = stmt.added_line(m.start(), m.end())
+            if ln:
+                return ln
+    return 0
+
+
+def _auth_line(stmts: Sequence[Statement], hunk_context: str, uses: Callable[[Statement], Optional["re.Match[str]"]]) -> int:
+    """The added line of the first statement that `uses` something and is about credentials.
+
+    That is told by the statement itself or by the head of its function: `def hash_password(raw):`.
+    """
+    head = hunk_context
+    for stmt in stmts:
+        if FUNCTION_HEAD_RE.match(stmt.flat):
+            head = stmt.lines[0][1]  # without the options of a long signature, such as `auth=None`
+        m = uses(stmt)
+        ln = stmt.added_line(m.start(), m.end()) if m else 0
+        if ln and (AUTH_WORD_RE.search(stmt.flat) or AUTH_WORD_RE.search(head)):
+            return ln
+    return 0
+
+
+def _open_cors_line(stmts: Sequence[Statement]) -> int:
+    """The added line of a `*` origin that has credentials enabled near it, or 0."""
+    code = Statement([line for stmt in stmts for line in stmt.lines])
+    allowed = [(m, code.text.count("\n", 0, m.start())) for m in CORS_CREDS_RE.finditer(code.text)]
+    for m in CORS_WILDCARD_RE.finditer(code.text):
+        row = code.text.count("\n", 0, m.start())
+        for creds, creds_row in allowed:
+            if abs(creds_row - row) <= CORS_MAX_DISTANCE:
+                ln = code.added_line(m.start(), m.end()) or code.added_line(creds.start(), creds.end())
+                if ln:
+                    return ln
+    return 0
+
+
+def _command_injection_line(stmts: Sequence[Statement], language: str, file_text: str) -> int:
+    """The added line of a call that runs a string with a value in it in a shell, or 0."""
+    call_re = SHELL_CALL_RE.get(language)
+    if call_re is None:
+        return 0
+    for stmt in stmts:
+        end = 0
+        while True:
+            m = call_re.search(stmt.text, end)
+            if m is None:
+                break
+            script = argument_at(stmt.text, m.end(), language)
+            end = m.end() + len(script)
+            found = strings(script, language)
+            if language == "go":
+                # Anything but one constant string, also a variable: the shell is named in the call.
+                constant = len(found) == 1 and not found[0].values and not script[: found[0].start].strip() and not script[found[0].end :].strip()
+                risky = not constant and not is_harmless(script.strip())
+            else:
+                values = [v for expr in found for v in expr.values]
+                named = language != "ts" or JS_SHELL_MODULE_RE.search(m.group(0)) or JS_SHELL_MODULE_RE.search(file_text)
+                risky = any(v.inline or named for v in values)
+            ln = stmt.added_line(m.start(), end) if risky else 0
+            if ln:
+                return ln
+    return 0
+
+
+def _metadata_line(stmts: Sequence[Statement]) -> int:
+    """The added line that calls a cloud metadata address, or 0."""
+    for stmt in stmts:
+        for m in CLOUD_METADATA_RE.finditer(stmt.flat):
+            is_url = stmt.flat[: m.start()].endswith("://") or OUTBOUND_HTTP_RE.search(stmt.flat)
+            ln = stmt.added_line(m.start(), m.end())
+            if ln and is_url and not BLOCK_LIST_RE.search(stmt.flat):
+                return ln
+    return 0
+
+
+def _logged_secret(stmts: Sequence[Statement]) -> Tuple[int, str]:
+    """The added line that writes a credential to a log, and the name of the variable; or `(0, "")`."""
+    for stmt in stmts:
+        call = LOG_CALL_RE.search(stmt.flat)
+        if not call:
+            continue
+        code = _blank_quoted_literals(stmt.flat)
+        found = [m for m in SENSITIVE_VAR_ARG_RE.finditer(code, call.end() - 1)]
+        found += [m for m in SENSITIVE_INTERP_RE.finditer(stmt.flat, call.end())]
+        for m in found:
+            before, after = stmt.flat[max(0, m.start(1) - 120) : m.start(1)], stmt.flat[m.end(1) :]
+            if _VALUE_NOT_WRITTEN_AFTER_RE.match(after) or _VALUE_NOT_WRITTEN_BEFORE_RE.search(before):
+                continue
+            ln = stmt.added_line(m.start(1), m.end(1))
+            if ln:
+                return ln, m.group(1)
+    return 0, ""
 
 
 def _llm_system_prompt_hit(code_added: List[Tuple[int, str]]) -> Optional[int]:
@@ -1148,7 +1223,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
     repo = str(fentry.get("repo") or "")
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
-    low = fname.lower()
+    language = language_of(fname)
 
     found_flags: Set[str] = set()
     # Imports usually sit in a different hunk than the call, so import checks use every added line of the file.
@@ -1163,21 +1238,13 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
         if not code_added:
             continue
         hunk_text = "\n".join(t for _, t in code_added)
+        stmts = statements(h, fname)
+        hunk_context = str(h.get("context") or "")
 
         # 3a. TLS verification disabled
         if "tls" not in found_flags:
-            for idx_t, (ln, txt) in enumerate(code_added):
-                m = TLS_BYPASS_RE.search(txt)
-                if not m:
-                    continue
-                if "verify=False" in m.group(0).replace(" ", ""):
-                    # `verify=False` disables TLS only on an HTTP client call (this line or the few lines that open it)
-                    # and never on `jwt.decode`.
-                    if JWT_CALL_LINE_RE.search(txt) and not HTTP_CALL_LINE_RE.search(txt):
-                        continue
-                    window = "\n".join(t for _, t in code_added[max(0, idx_t - 3): idx_t + 1])
-                    if not HTTP_CALL_LINE_RE.search(window):
-                        continue
+            ln = _tls_bypass_line(stmts)
+            if ln:
                 ctx.add_finding(
                     severity="BLOCKER",
                     pass_name="Security (Crypto & TLS)",
@@ -1201,7 +1268,6 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                     draft_comment="TLS certificate verification is disabled here (`InsecureSkipVerify`/`verify=False`/`rejectUnauthorized: false`). Please keep TLS verification enabled and configure the CA bundle if needed.",
                 )
                 found_flags.add("tls")
-                break
 
         # 3b. Weak crypto / JWT unsafe verify / Go math/rand for secrets
         if "jwt" not in found_flags:
@@ -1232,46 +1298,41 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                     found_flags.add("jwt")
                     break
         if "crypto" not in found_flags:
-            for idx_c, (ln, txt) in enumerate(code_added):
-                if WEAK_HASH_RE.search(txt):
-                    lo = max(0, idx_c - 2)
-                    hi = min(len(code_added), idx_c + 3)
-                    near_ctx = "\n".join(t for _, t in code_added[lo:hi])
-                    if AUTH_CRYPTO_CTX_RE.search(near_ctx):
-                        ctx.add_finding(
-                            severity="HIGH",
-                            pass_name="Security (Crypto & Auth)",
-                            rule_id="SEC-WEAK-CRYPTO",
-                            category="SECURITY",
-                            cwe="CWE-327",
-                            owasp="A02:2021",
-                            scanner="builtin",
-                            confidence=91,
-                            verification_status="PROVEN",
-                            repo=repo,
-                            filename=fname,
-                            line=ln,
-                            pr_id=pr_id,
-                            title="Weak hash algorithm (`MD5`/`SHA1`) used in auth/secret context",
-                            why="MD5 and SHA-1 are cryptographically broken and unsuitable for passwords, tokens, or message authentication.",
-                            action="Use Argon2id/bcrypt/scrypt for passwords and SHA-256/HMAC-SHA256 for integrity or tokens.",
-                            exploit_scenario="Offline cracking or collision attacks recover passwords or forge signatures.",
-                            evidence_tier="T3",
-                            snippet=ctx.slice_hunk_snippet(h, ln),
-                            draft_comment="MD5/SHA1 is used in an auth/secret context here - please switch to Argon2id/bcrypt (for passwords) or SHA-256/HMAC-SHA256.",
-                        )
-                        found_flags.add("crypto")
-                        break
-            if (
-                "crypto" not in found_flags
-                and low.endswith(".go")
-                and AUTH_CRYPTO_CTX_RE.search(hunk_text)
-                and _go_uses_math_rand(hunk_text, file_added_text)
-            ):
-                hit_ln = next(
-                    (l for l, t in code_added if GO_MATH_ONLY_CALL_RE.search(t) or GO_RAND_READ_CALL_RE.search(t)),
-                    code_added[0][0],
+            ln = _auth_line(stmts, hunk_context, lambda stmt: WEAK_HASH_RE.search(stmt.flat))
+            if ln:
+                ctx.add_finding(
+                    severity="HIGH",
+                    pass_name="Security (Crypto & Auth)",
+                    rule_id="SEC-WEAK-CRYPTO",
+                    category="SECURITY",
+                    cwe="CWE-327",
+                    owasp="A02:2021",
+                    scanner="builtin",
+                    confidence=91,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="Weak hash algorithm (`MD5`/`SHA1`) used in auth/secret context",
+                    why="MD5 and SHA-1 are cryptographically broken and unsuitable for passwords, tokens, or message authentication.",
+                    action="Use Argon2id/bcrypt/scrypt for passwords and SHA-256/HMAC-SHA256 for integrity or tokens.",
+                    exploit_scenario="Offline cracking or collision attacks recover passwords or forge signatures.",
+                    evidence_tier="T3",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="MD5/SHA1 is used in an auth/secret context here - please switch to Argon2id/bcrypt (for passwords) or SHA-256/HMAC-SHA256.",
                 )
+                found_flags.add("crypto")
+            hit_ln = 0
+            if "crypto" not in found_flags and language == "go":
+                hit_ln = _auth_line(
+                    stmts,
+                    hunk_context,
+                    lambda stmt: (GO_MATH_ONLY_CALL_RE.search(stmt.flat) or GO_RAND_READ_CALL_RE.search(stmt.flat))
+                    if _go_uses_math_rand(stmt.flat, file_added_text)
+                    else None,
+                )
+            if hit_ln:
                 ctx.add_finding(
                     severity="HIGH",
                     pass_name="Security (Crypto & Auth)",
@@ -1297,8 +1358,8 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                 found_flags.add("crypto")
 
         # 3c. CORS wildcard origin + credentials
-        if "cors" not in found_flags and CORS_WILDCARD_RE.search(hunk_text) and CORS_CREDS_RE.search(hunk_text):
-            hit_ln = next((l for l, t in code_added if CORS_WILDCARD_RE.search(t)), code_added[0][0])
+        hit_ln = _open_cors_line(stmts) if "cors" not in found_flags else 0
+        if hit_ln:
             ctx.add_finding(
                 severity="CRITICAL",
                 pass_name="Security (Access Control)",
@@ -1325,61 +1386,61 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 
         # 4a. OS Command Injection
         if "cmdi" not in found_flags:
-            for ln, txt in code_added:
-                if _command_injection_hit(low, txt, hunk_text, file_added_text):
-                    ctx.add_finding(
-                        severity="BLOCKER",
-                        pass_name="Security (Injection)",
-                        rule_id="SEC-CMD-INJECTION",
-                        category="SECURITY",
-                        cwe="CWE-78",
-                        owasp="A03:2021",
-                        scanner="builtin",
-                        confidence=96,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title="Dynamic shell command execution (OS Command Injection risk)",
-                        why="Passing interpolated or concatenated strings to a shell (`sh -c`, `child_process.exec`, `os.system`) allows arbitrary command execution via shell metacharacters.",
-                        action="Invoke executables directly with an argument array (`exec.Command(bin, arg1, arg2)`, `execFileSync`, `subprocess.run([...], shell=False)`) and validate inputs.",
-                        exploit_scenario="Attacker-supplied input containing `;`, `|`, or `$(...)` breaks out of the command argument and runs arbitrary OS commands.",
-                        evidence_tier="T4",
-                        snippet=ctx.slice_hunk_snippet(h, ln),
-                        draft_comment="Dynamic shell interpolation here risks OS command injection. Please invoke the binary directly with an argument array instead of a shell string.",
-                    )
-                    found_flags.add("cmdi")
-                    break
+            ln = _command_injection_line(stmts, language, file_added_text)
+            if ln:
+                ctx.add_finding(
+                    severity="BLOCKER",
+                    pass_name="Security (Injection)",
+                    rule_id="SEC-CMD-INJECTION",
+                    category="SECURITY",
+                    cwe="CWE-78",
+                    owasp="A03:2021",
+                    scanner="builtin",
+                    confidence=96,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="Dynamic shell command execution (OS Command Injection risk)",
+                    why="Passing interpolated or concatenated strings to a shell (`sh -c`, `child_process.exec`, `os.system`) allows arbitrary command execution via shell metacharacters.",
+                    action="Invoke executables directly with an argument array (`exec.Command(bin, arg1, arg2)`, `execFileSync`, `subprocess.run([...], shell=False)`) and validate inputs.",
+                    exploit_scenario="Attacker-supplied input containing `;`, `|`, or `$(...)` breaks out of the command argument and runs arbitrary OS commands.",
+                    evidence_tier="T4",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="Dynamic shell interpolation here risks OS command injection. Please invoke the binary directly with an argument array instead of a shell string.",
+                )
+                found_flags.add("cmdi")
 
         # 4b. SSRF (cloud metadata IP or direct request-param outbound HTTP)
         if "ssrf" not in found_flags:
+            ln = _metadata_line(stmts)
+            if ln:
+                ctx.add_finding(
+                    severity="CRITICAL",
+                    pass_name="Security (SSRF)",
+                    rule_id="SEC-SSRF-RISK",
+                    category="SECURITY",
+                    cwe="CWE-918",
+                    owasp="A10:2021",
+                    scanner="builtin",
+                    confidence=95,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title="Direct cloud metadata endpoint reference (`169.254.169.254` / `metadata.google.internal`)",
+                    why="Accessing cloud instance metadata endpoints directly in application code risks credential exfiltration if reachable or exposed to user-controlled paths.",
+                    action="Use official cloud SDK metadata clients with IMDSv2 / Metadata-Flavor headers and ensure no user-controlled URL can reach link-local addresses.",
+                    exploit_scenario="An attacker abuses this path to retrieve cloud IAM temporary credentials from the instance metadata service.",
+                    evidence_tier="T4",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment="Direct cloud metadata endpoint reference detected - please verify this cannot be influenced by user input and uses official SDK/IMDSv2 protections.",
+                )
+                found_flags.add("ssrf")
+        if "ssrf" not in found_flags:
             for ln, txt in code_added:
-                if CLOUD_METADATA_RE.search(txt):
-                    ctx.add_finding(
-                        severity="CRITICAL",
-                        pass_name="Security (SSRF)",
-                        rule_id="SEC-SSRF-RISK",
-                        category="SECURITY",
-                        cwe="CWE-918",
-                        owasp="A10:2021",
-                        scanner="builtin",
-                        confidence=95,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title="Direct cloud metadata endpoint reference (`169.254.169.254` / `metadata.google.internal`)",
-                        why="Accessing cloud instance metadata endpoints directly in application code risks credential exfiltration if reachable or exposed to user-controlled paths.",
-                        action="Use official cloud SDK metadata clients with IMDSv2 / Metadata-Flavor headers and ensure no user-controlled URL can reach link-local addresses.",
-                        exploit_scenario="An attacker abuses this path to retrieve cloud IAM temporary credentials from the instance metadata service.",
-                        evidence_tier="T4",
-                        snippet=ctx.slice_hunk_snippet(h, ln),
-                        draft_comment="Direct cloud metadata endpoint reference detected - please verify this cannot be influenced by user input and uses official SDK/IMDSv2 protections.",
-                    )
-                    found_flags.add("ssrf")
-                    break
                 if (
                     OUTBOUND_HTTP_RE.search(txt)
                     and UNTRUSTED_REQ_INPUT_RE.search(txt)
@@ -1470,40 +1531,31 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 
         # 4e. PII / Secret variable leakage in logs
         if "pii_log" not in found_flags:
-            for ln, txt in code_added:
-                if not LOG_CALL_RE.search(txt):
-                    continue
-                if "redact" in txt.lower() or "mask" in txt.lower():
-                    continue
-                unquoted = _strip_quoted_literals(txt)
-                m_arg = SENSITIVE_VAR_ARG_RE.search(unquoted)
-                m_int = SENSITIVE_INTERP_RE.search(txt)
-                if m_arg or m_int:
-                    var_hint = m_arg.group(1) if m_arg else "sensitive credential/PII"
-                    ctx.add_finding(
-                        severity="HIGH",
-                        pass_name="Security (Data Exposure)",
-                        rule_id="SEC-PII-IN-LOGS",
-                        category="SECURITY",
-                        cwe="CWE-532",
-                        owasp="A09:2021",
-                        scanner="builtin",
-                        confidence=91,
-                        verification_status="PROVEN",
-                        repo=repo,
-                        filename=fname,
-                        line=ln,
-                        pr_id=pr_id,
-                        title=f"Sensitive credential/PII variable (`{var_hint}`) logged directly",
-                        why="Logging raw passwords, tokens, keys, or PII persists secrets into centralized log aggregators and monitoring systems.",
-                        action="Remove sensitive fields from log statements or apply explicit redaction/masking before logging.",
-                        exploit_scenario="Anyone with read access to application logs or APM dashboards can harvest live user passwords or bearer tokens.",
-                        evidence_tier="T3",
-                        snippet=ctx.slice_hunk_snippet(h, ln),
-                        draft_comment=f"Looks like `{var_hint}` is logged directly here - please omit or redact sensitive credentials/PII before logging.",
-                    )
-                    found_flags.add("pii_log")
-                    break
+            ln, var_hint = _logged_secret(stmts)
+            if ln:
+                ctx.add_finding(
+                    severity="HIGH",
+                    pass_name="Security (Data Exposure)",
+                    rule_id="SEC-PII-IN-LOGS",
+                    category="SECURITY",
+                    cwe="CWE-532",
+                    owasp="A09:2021",
+                    scanner="builtin",
+                    confidence=91,
+                    verification_status="PROVEN",
+                    repo=repo,
+                    filename=fname,
+                    line=ln,
+                    pr_id=pr_id,
+                    title=f"Sensitive credential/PII variable (`{var_hint}`) logged directly",
+                    why="Logging raw passwords, tokens, keys, or PII persists secrets into centralized log aggregators and monitoring systems.",
+                    action="Remove sensitive fields from log statements or apply explicit redaction/masking before logging.",
+                    exploit_scenario="Anyone with read access to application logs or APM dashboards can harvest live user passwords or bearer tokens.",
+                    evidence_tier="T3",
+                    snippet=ctx.slice_hunk_snippet(h, ln),
+                    draft_comment=f"Looks like `{var_hint}` is logged directly here - please omit or redact sensitive credentials/PII before logging.",
+                )
+                found_flags.add("pii_log")
 
         # 4f. LLM System Prompt Injection (OWASP LLM01)
         hit_ln_llm = _llm_system_prompt_hit(code_added) if "llm_pi" not in found_flags else None
@@ -1532,6 +1584,39 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                 draft_comment="Untrusted input is interpolated directly into the `system` prompt here. Please keep system instructions static and pass untrusted data in a separate `user` message.",
             )
             found_flags.add("llm_pi")
+
+
+def _check_config_tls(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
+    """`NODE_TLS_REJECT_UNAUTHORIZED: "0"` in Compose, Kubernetes, `.env` files and Dockerfiles."""
+    for h in hunks:
+        code = Statement([line for line in new_side(h) if not _is_comment_line(line[1])])
+        m = TLS_BYPASS_CONFIG_RE.search(code.text)
+        ln = code.added_line(m.start(), m.end()) if m else 0
+        if not ln:
+            continue
+        ctx.add_finding(
+            severity="BLOCKER",
+            pass_name="Security (Crypto & TLS)",
+            rule_id="SEC-TLS-VERIFY-DISABLED",
+            category="SECURITY",
+            cwe="CWE-295",
+            owasp="A02:2021",
+            scanner="builtin",
+            confidence=97,
+            verification_status="PROVEN",
+            repo=str(fentry.get("repo") or ""),
+            filename=str(fentry.get("filename") or ""),
+            line=ln,
+            pr_id=str(fentry.get("pr_id") or ""),
+            title="TLS certificate verification switched off for every Node.js connection",
+            why="`NODE_TLS_REJECT_UNAUTHORIZED=0` makes the whole process accept any certificate, so traffic can be read and changed on the way.",
+            action="Remove the variable. For a private CA, point `NODE_EXTRA_CA_CERTS` to its certificate.",
+            exploit_scenario="An on-path attacker presents a self-signed certificate and intercepts or tampers with traffic/tokens.",
+            evidence_tier="T4",
+            snippet=ctx.slice_hunk_snippet(h, ln),
+            draft_comment="`NODE_TLS_REJECT_UNAUTHORIZED=0` turns off certificate checks for the whole process. Could we add the CA with `NODE_EXTRA_CA_CERTS` instead?",
+        )
+        return
 
 
 def run_impact_probes(ctx: ProbeContext) -> None:
@@ -1576,6 +1661,8 @@ def run_impact_probes(ctx: ProbeContext) -> None:
 
         if low.endswith(PROD_CODE_EXTS):
             _check_code_security_sinks(ctx, fentry, hunks)
+        elif has_plain_values(fname):
+            _check_config_tls(ctx, fentry, hunks)
 
 
 def run_quality_probes(ctx: ProbeContext) -> None:
