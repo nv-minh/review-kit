@@ -190,8 +190,7 @@ def record_prepare_event(
         "pending_mcp_figma": int(mcp.get("figma_mcp_calls") or 0),
         "pending_mcp_atlassian": int(mcp.get("atlassian_mcp_calls") or 0),
         "spec_sources_found": len((spec_data or {}).get("sources") or []),
-        "spec_sources_unavailable": len((spec_data or {}).get("unavailable_sources") or [])
-        + len((inv_data or {}).get("unavailable_sources") or []),
+        "spec_sources_unavailable": len((spec_data or inv_data or {}).get("unavailable_sources") or []),
         "investigate_degraded": bool((inv_data or {}).get("degraded_error")),
         "timings_ms": dict(receipt.get("timings_ms") or {}),
     }

@@ -329,9 +329,9 @@ class SpecAccumulator:
             return
         self._parsed_tokens.add(tok)
         self.unavailable_sources = [
-            u for u in self.unavailable_sources if tok not in str(u.get("ref", ""))
+            u for u in self.unavailable_sources if not rk.mentions_key(str(u.get("ref", "")), tok)
         ]
-        self._unavail_refs = {k for k in self._unavail_refs if tok not in k}
+        self._unavail_refs = {k for k in self._unavail_refs if not rk.mentions_key(k, tok)}
 
     def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> None:
         skey = (src_type, ref)
@@ -350,7 +350,7 @@ class SpecAccumulator:
 
     def add_unavailable(self, src_type: str, ref: str, reason: str, *, force: bool = False) -> None:
         # Never re-add a source token (Confluence page ID, Jira key, exact Figma URL/node) that was already parsed!
-        if not force and any(tok in ref for tok in self._parsed_tokens):
+        if not force and any(rk.mentions_key(ref, tok) for tok in self._parsed_tokens):
             return
         key = f"{src_type}:{ref}"
         if key in self._unavail_refs:
@@ -1409,12 +1409,8 @@ def fetch_atlassian_via_cli(
         return
 
     # 1. Batch-fetch Jira workitems first (so Confluence links inside Jira descriptions are discovered!)
-    jira_keys: List[str] = []
-    for k in list(explicit_jira_keys) + list(acc.jira_keys):
-        if k and k not in jira_keys:
-            jira_keys.append(k)
-    jira_keys = jira_keys[:5]
-
+    wanted = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
+    jira_keys = wanted[:5]
     if jira_keys:
         j_data, j_err = rk.twg_run_json(
             ["jira", "workitem", "get", *jira_keys, "--site", site, "--comments", "--remote-links", "-o", "json"]
@@ -1426,8 +1422,11 @@ def fetch_atlassian_via_cli(
                     json.dumps(j_data, ensure_ascii=False, indent=2), encoding="utf-8"
                 )
             _ingest_json_data(acc, j_data, name="twg-jira", ref=f"https://{site}/browse/{jira_keys[0]}")
-        elif j_err:
-            acc.add_unavailable("jira", f"https://{site}/browse/{jira_keys[0]}", f"twg fetch failed ({j_err}); use Atlassian MCP fallback")
+        for k in jira_keys:  # the ones that were read just now are skipped by `add_unavailable`
+            reason = f"twg fetch failed ({j_err or 'it was not returned'}); use Atlassian MCP fallback"
+            acc.add_unavailable("jira", f"https://{site}/browse/{k}", reason)
+        for k in wanted[len(jira_keys):]:
+            acc.add_unavailable("jira", f"https://{site}/browse/{k}", f"only {len(jira_keys)} tickets are fetched at a time")
 
     # 2. Collect Confluence page IDs from explicit flags + discovered unavailable URLs
     page_ids: List[str] = []
@@ -1479,7 +1478,7 @@ def discover_external_sources(
             active_key: Optional[str] = None
             for ln in lines:
                 if ln.startswith("## "):
-                    matched = [k for k in acc.jira_keys if k in ln]
+                    matched = [k for k in acc.jira_keys if rk.mentions_key(ln, k)]
                     active_key = matched[0] if matched else None
                     continue
                 if active_key:
@@ -1500,7 +1499,7 @@ def discover_external_sources(
                 continue
             for md in sorted(sdir.glob("*.md")):
                 content = md.read_text(encoding="utf-8", errors="replace")
-                if any(k in md.name or k in content[:400] for k in acc.jira_keys):
+                if any(rk.mentions_key(md.name, k) or rk.mentions_key(content[:400], k) for k in acc.jira_keys):
                     parse_markdown_text(
                         acc,
                         content,
@@ -1559,6 +1558,8 @@ def ingest_investigation_data(
     acc.figma_targets = list(inv_data.get("figma_targets") or [])
     acc.google_drive_links = list(inv_data.get("google_drive_links") or [])
     acc.mcp_handoff_queries = list(inv_data.get("mcp_handoff_queries") or [])
+    for u in inv_data.get("unavailable_sources") or []:
+        acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")))
 
     # 0. Native GitHub Issues (non-Jira projects)
     for gi in acc.github_issues:
@@ -1909,6 +1910,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_path.write_text(out_text + "\n", encoding="utf-8")
     else:
         print(out_text)
+    for w in rk.spec_warnings(payload):
+        sys.stderr.write(f"warning: {w}\n")
     return 0
 
 

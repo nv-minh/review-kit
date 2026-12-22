@@ -9,10 +9,10 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk doctor` | Inspect Python runtime, state/profile paths, active profile, rule health telemetry, security scanners & transports | `--profile <name\|path>` |
 | `rk profile list\|show\|validate\|metrics\|verify-draft\|apply-draft` | Inspect/validate profiles, view Tricorder rule health metrics, or verify & safely apply/refresh AI onboarding drafts | `--profile`, `--pr`, `--workspace`, `--no-dry-run`, `--json`, `--out`, `--personal`, `--refresh`, `--accept-rules`, `--apply` |
 | `rk init [path]` | Auto-scan a local git repo or multi-repo workspace to generate/refresh `profile.json` or emit `onboard-pack.json` (with `style_signals` + exemplars) | `--scan-pack`, `--refresh`, `--personal`, `--id`, `--brand`, `--ui-lang`, `--comment-lang`, `--atlassian-site`, `--dry-run`, `--force`, `--out` |
-| `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
+| `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--doc <path>`, `--no-investigate`, `--offline`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
 | `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--check-conflicts`, `--profile`, `--out` |
 | `rk slice` | Slice PR(s), read-only local git range/staged diff, or unified diff into `L0`–`L8`, Guided Reading Tour, and optional Round 2+ Delta context | `--prs <url...>`, `--local-diff <file>`, `--git-range <rev1..rev2>`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--perspective`, `--profile`, `--out` |
-| `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
+| `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--no-cache`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
 | `rk spec` | Compile Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira/Confluence/Figma into `review-kit.spec.v1` | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
 | `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
 | `rk quality <slice.json>` | Run zero-token code quality, 4-mode declarative rules & cross-language AI-slop probes | `--profile`, `--workspace`, `--out` |
@@ -39,6 +39,13 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 Pipeline warnings (degraded investigation, scanner failures, judge verdicts that match no finding, profile warnings) are printed to stderr as `warning: ...` by default.
 
 `rk prepare --fail-on <severity>` and `--ci-format <format>` imply `--ci`.
+
+## Tickets and Documents
+
+- `rk prepare` reads linked tickets, pages and designs again on every run. When one cannot be read again, it uses the copy an earlier run saved in `<out-dir>/specs/` and prints a warning.
+- `rk investigate` reads the copies in `--cache-dir` first, because an agent may have saved them there through an MCP. `--no-cache` ignores them.
+- A linked ticket or page that cannot be read is named, with the reason, in the warnings, on the board and in `spec-contract.json` (`unavailable_sources`).
+- `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
 
 ## Review Rounds
 

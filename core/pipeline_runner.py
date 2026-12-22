@@ -212,6 +212,7 @@ def run_prepare_pipeline(
                 rules=rules,
                 cache_dir=specs_dir,
                 offline=is_offline,
+                refresh=True,
                 workspace_root=ws,
             )
             return res, int((time.monotonic() - st) * 1000), ""
@@ -222,15 +223,9 @@ def run_prepare_pipeline(
                 "profile_id": str(rules.get("id") or "default"),
                 "review_id": slice_data.get("review_id", ""),
                 "degraded_error": err_msg,
-                "jira_issues": [],
-                "github_issues": [],
-                "confluence_pages": [],
-                "figma_targets": [],
-                "local_docs": [],
-                "figma_mcp_calls": [],
-                "atlassian_mcp_calls": [],
-                "context_lineage": [],
-                "unavailable_sources": [{"type": "investigator", "ref": "context_investigator", "reason": err_msg}],
+                "unavailable_sources": [
+                    {"type": "investigator", "ref": "tickets, documents and designs of this PR", "reason": err_msg}
+                ],
             }
             return degraded, int((time.monotonic() - st) * 1000), err_msg
 
@@ -283,21 +278,19 @@ def run_prepare_pipeline(
         inv_path = out_dir / "investigation.json"
         inv_path.write_text(json.dumps(inv_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         artifacts["investigation"] = str(inv_path)
-        pending_mcp_handoffs["figma_mcp_calls"] = len(inv_data.get("figma_mcp_calls") or [])
-        pending_mcp_handoffs["atlassian_mcp_calls"] = len(inv_data.get("atlassian_mcp_calls") or [])
+        for query in inv_data.get("mcp_handoff_queries") or []:
+            pending_mcp_handoffs[f"{query.get('capability')}_mcp_calls"] += 1
 
     # 3. Spec compilation (whenever investigation found docs or explicit --doc supplied)
     t2 = time.monotonic()
     spec_data: Optional[Dict[str, Any]] = None
-    has_spec_inputs = bool(docs) or bool(
-        inv_data
-        and (
-            inv_data.get("jira_issues")
-            or inv_data.get("github_issues")
-            or inv_data.get("confluence_pages")
-            or inv_data.get("figma_targets")
-            or inv_data.get("local_docs")
-        )
+    found = inv_data or {}
+    has_spec_inputs = bool(
+        docs
+        or any((found.get("jira_context") or {}).values())
+        or any(found.get(k) for k in ("github_issues", "confluence_pages", "figma_targets", "google_drive_links"))
+        or found.get("unavailable_sources")
+        or (rules.get("ssot") or {}).get("local_spec_dirs")
     )
     if has_spec_inputs:
         keys: List[str] = []
@@ -402,6 +395,10 @@ def run_prepare_pipeline(
     warnings_list: List[str] = []
     if inv_warning:
         warnings_list.append(f"investigate degraded gracefully: {inv_warning}")
+    warnings_list.extend(rk.spec_warnings(spec_data))
+    for e in (inv_data or {}).get("discovery_log") or []:
+        if e.get("status") == "stale":
+            warnings_list.append(f"{e['target']} could not be read again ({e['note']}); using the copy saved by an earlier run")
     if security_data and security_data.get("warnings"):
         warnings_list.extend(str(w) for w in security_data["warnings"])
     warnings_list.extend(str(w) for w in (rules.get("_meta") or {}).get("warnings") or [])
@@ -447,7 +444,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--auto-since", action="store_true", help="Auto-detect latest prior review.json for the same PR(s)")
     ap.add_argument("--doc", action="append", default=[], help="Optional local spec document(s) (.md/.xlsx/.csv/.json)")
     ap.add_argument("--no-investigate", action="store_true", help="Skip external ticket/doc/Figma discovery")
-    ap.add_argument("--offline", action="store_true", help="Avoid network calls in investigator")
+    ap.add_argument("--offline", action="store_true", help="Do not fetch tickets, documents or designs, and do not look dependencies up on OSV.dev")
     ap.add_argument("--no-local-grep", action="store_true", help="Disable local clone cross-repo grep")
     ap.add_argument("--sarif", action="append", default=[], help="External SARIF 2.1.0 report to ingest & diff-scope (repeatable)")
     ap.add_argument("--scanners", default="", help="External security scanners: auto|builtin|none|semgrep,gitleaks,trivy,...")

@@ -294,15 +294,11 @@ def _recommend_routing(
         or (probe_data or {}).get("sql_stub_pairs")
         or any(f.get("severity") in ("BLOCKER", "CRITICAL") for f in (p_findings + s_findings))
     )
-    has_spec = bool(
-        spec_data
-        and (
-            spec_data.get("requirements")
-            or spec_data.get("field_mappings")
-            or spec_data.get("business_rules")
-            or spec_data.get("ui_states")
-            or [s for s in (spec_data.get("sources") or []) if s.get("status") == "parsed"]
-        )
+    # Like the business scorecard: what the PR author wrote in the PR body is a claim, not a spec.
+    spec = spec_data or {}
+    stated = [r for k in ("requirements", "field_mappings", "business_rules", "ui_states") for r in spec.get(k) or []]
+    has_spec = any(not str(r.get("source_ref") or "").startswith("pr:") for r in stated) or any(
+        s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or []
     )
 
     if prod_loc >= deep_min or len(repos) >= 2 or pr_count >= 2 or has_high_risk:
@@ -733,6 +729,7 @@ def build_llm_pack(
                     for u in spec_data.get("ui_states", [])[:40]
                 ],
                 "unavailable_count": len(spec_data.get("unavailable_sources", [])),
+                "unavailable": rk.describe_unread_specs(spec_data),
             }
         )
 

@@ -5,7 +5,7 @@ Enables zero-config spec & ticket context discovery for projects that track
 work in GitHub Issues (without Jira or Confluence):
   - Extracts `#123`, `Fixes #123`, `Closes owner/repo#123`, and issue URLs from PRs
   - Hydrates issue title, body, labels, state, and comments read-only via `gh-axi`/`gh`
-  - Caches responses per `(owner, repo, number)` under `cache_dir`
+  - Saves responses per `(owner, repo, number)` under `cache_dir`
 """
 
 from __future__ import annotations
@@ -59,9 +59,13 @@ MAX_TEXT_SCAN = 200_000  # characters of any one PR title/body/comment that are 
 def extract_github_issue_refs(
     slice_data: Dict[str, Any],
     *,
-    max_issues: int = 4,
+    max_issues: int = 25,
 ) -> List[Dict[str, Any]]:
-    """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments."""
+    """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
+
+    `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
+    How many of them are fetched is up to `discovery_limits.max_github_issues`; the investigator names the others.
+    """
     pr_self_nums: Set[Tuple[str, str, int]] = set()
     for p in slice_data.get("prs", []):
         o = str(p.get("owner") or "").strip()
@@ -126,8 +130,13 @@ def extract_github_issue_refs(
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
     for e in ordered[:max_issues]:
-        out.append({k: v for k, v in e.items() if not k.startswith("_")})
+        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] == 0})
     return out
+
+
+def _reason(error: Any) -> str:
+    """What the command said, without the `command failed (exit 1): gh api ...` line in front of it."""
+    return " ".join(str(error or "failed to fetch GitHub issue").split("\n", 1)[-1].split())[:160]
 
 
 def hydrate_github_issues(
@@ -135,8 +144,12 @@ def hydrate_github_issues(
     *,
     cache_dir: Optional[Path] = None,
     gh_fetcher: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None,
+    refresh: bool = False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
-    """Fetch GitHub Issue details + comments (read-only), returning (hydrated_issues, discovery_log)."""
+    """Fetch GitHub Issue details + comments (read-only), returning (hydrated_issues, discovery_log).
+
+    A copy saved in `cache_dir` saves the request, or with `refresh` is only used when GitHub cannot be read.
+    """
     hydrated: List[Dict[str, Any]] = []
     log: List[Dict[str, Any]] = []
 
@@ -158,15 +171,19 @@ def hydrate_github_issues(
                     rk.COMMENTS_JQ,
                     timeout=20,
                 )
-            except rk.ReviewKitError:
+            except rk.ReviewKitError as exc:
                 raw_c = []
+                issue["comments_error"] = _reason(exc)
             # GitHub returns the oldest comments first; decisions are usually in the latest ones.
             issue["comments"] = rk.trusted_comments(raw_c, str(issue.get("user") or ""))[-MAX_ISSUE_COMMENTS:]
             return issue, None
         except rk.ReviewKitError as exc:
-            return None, str(exc)
+            return None, _reason(exc)
 
     fetcher = gh_fetcher or _default_fetch
+
+    def _log(target: str, status: str, note: str) -> None:
+        log.append({"hop": 1, "source": "github-issue", "target": target, "status": status, "note": note})
 
     for ref in issue_refs:
         owner = str(ref.get("owner") or "")
@@ -174,15 +191,7 @@ def hydrate_github_issues(
         num = int(ref.get("number") or 0)
         key = str(ref.get("key") or f"{owner}/{repo}#{num}")
         if num <= 0 or not is_valid_issue_target(owner, repo):
-            log.append(
-                {
-                    "hop": 1,
-                    "source": "github-issue",
-                    "target": key,
-                    "status": "skipped",
-                    "note": "invalid GitHub owner/repo/number; not fetched",
-                }
-            )
+            _log(key, "skipped", "invalid GitHub owner/repo/number; not fetched")
             continue
         # Readable prefix plus a digest of the canonical (case-folded) identity, so two different issues can
         # never share a cache file even if sanitising would otherwise collapse their names.
@@ -190,24 +199,20 @@ def hydrate_github_issues(
         readable = re.sub(r"[^a-zA-Z0-9._-]+", "_", f"{owner}_{repo}_{num}")[:80]
         cache_path = (cache_dir / f"gh-issue-{readable}-{digest}.json") if cache_dir else None
 
-        data: Optional[Dict[str, Any]] = None
+        saved = rk.read_json_file(cache_path) if cache_path else None
+        if not (isinstance(saved, dict) and saved.get("title")):
+            saved = None
+        data: Optional[Dict[str, Any]] = None if refresh else saved
         err: Optional[str] = None
-        from_cache = False
-
-        if cache_path and cache_path.is_file():
-            try:
-                cached = json.loads(cache_path.read_text(encoding="utf-8"))
-                if isinstance(cached, dict) and cached.get("title"):
-                    data = cached
-                    from_cache = True
-            except Exception:
-                data = None
-
+        status = "cache_hit"
         if data is None:
             data, err = fetcher(owner, repo, num)
+            status = "fetched"
             if data is not None and cache_path:
                 cache_path.parent.mkdir(parents=True, exist_ok=True)
                 cache_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+            elif data is None and saved is not None:
+                data, status = saved, "stale"
 
         if data is not None:
             hydrated.append(
@@ -226,24 +231,12 @@ def hydrate_github_issues(
                     "cache_path": str(cache_path) if cache_path else "",
                 }
             )
-            log.append(
-                {
-                    "hop": 1,
-                    "source": "github-issue",
-                    "target": key,
-                    "status": "cache_hit" if from_cache else "fetched",
-                    "note": str(data.get("title") or "")[:90],
-                }
-            )
+            _log(key, status, _reason(err) if status == "stale" else str(data.get("title") or "")[:90])
+            if data.get("comments_error"):
+                _log(f"{key} comments", "unavailable", str(data["comments_error"]))
         else:
-            log.append(
-                {
-                    "hop": 1,
-                    "source": "github-issue",
-                    "target": key,
-                    "status": "skipped" if (err and "pull request" in err) else "unavailable",
-                    "note": str(err or "failed to fetch GitHub issue")[:160],
-                }
-            )
+            # A bare `#12` that GitHub does not know is most likely not an issue number.
+            not_an_issue = "pull request" in str(err) or (not ref.get("closing", True) and re.search(r"\b404\b", str(err)))
+            _log(key, "skipped" if not_an_issue else "unavailable", _reason(err))
 
     return hydrated, log

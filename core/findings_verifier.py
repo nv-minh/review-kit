@@ -619,6 +619,41 @@ def compute_scorecards(
     }
 
 
+def _why_no_spec(slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
+    """Tell "nobody linked a spec" apart from a spec that could not be read, or that states no requirement."""
+    unread = rk.describe_unread_specs(spec_data)
+    empty = [
+        str(s.get("title") or s.get("ref") or "")
+        for s in (spec_data or {}).get("sources") or []
+        if s.get("status") == "parsed_empty" and s.get("type") != "pr_body"
+    ]
+    keys = (slice_data.get("signals") or {}).get("primary_jira_keys") or []
+    if unread:
+        return (
+            f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
+            if is_en
+            else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
+        )
+    if empty:
+        names = ", ".join(empty[:3])
+        return (
+            f"No requirement was found in {names}. Check its acceptance criteria, or pass the spec with `--doc`."
+            if is_en
+            else f"Không tìm thấy yêu cầu nào trong {names}. Kiểm tra lại phần acceptance criteria, hoặc truyền spec bằng `--doc`."
+        )
+    if keys:
+        return (
+            f"Ticket {keys[0]} was not read. Set `trackers.atlassian` in the profile, or pass the spec with `--doc`."
+            if is_en
+            else f"Chưa đọc ticket {keys[0]}. Khai báo `trackers.atlassian` trong profile, hoặc truyền spec bằng `--doc`."
+        )
+    return (
+        "No business spec linked: attach a GitHub Issue / Confluence / Jira / .xlsx / Figma doc to enable `rk-biz` verification."
+        if is_en
+        else "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
+    )
+
+
 def build_baseline_ticket_brief(
     *,
     slice_data: Dict[str, Any],
@@ -1690,6 +1725,8 @@ def verify_and_assemble(
     unchecked = [str(x) for x in (security_data or {}).get("unchecked") or []]
     highest = rk.severity_max([f["severity"] for f in all_verified]) if all_verified else "CLEAN"
     biz_card = scorecards["business_accuracy"]
+    if biz_card["status"] == "NO_SPEC" and not biz_card["spec_sources_count"]:
+        biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
     has_biz_blocker = (
         biz_card.get("missing_reqs", 0) > 0
         or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in all_verified)
@@ -1789,11 +1826,7 @@ def verify_and_assemble(
         if item not in human_must_check:
             human_must_check.append(item)
     if biz_card["status"] == "NO_SPEC" and len(human_must_check) < 4:
-        human_must_check.append(
-            "No business spec linked: attach a GitHub Issue / Confluence / Jira / .xlsx / Figma doc to enable `rk-biz` verification."
-            if is_en
-            else "Chưa có Spec đầu vào: đính kèm GitHub Issue / Confluence / Jira / .xlsx / Figma để chạy `rk-biz` đối chiếu độ chính xác nghiệp vụ."
-        )
+        human_must_check.append(_why_no_spec(slice_data, spec_data, is_en))
     if not human_must_check:
         human_must_check.append(
             "Walk the Guided Reading Tour starting from Stop 1 (Contracts / Core Logic)."
