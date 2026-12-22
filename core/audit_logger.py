@@ -366,7 +366,7 @@ def record_action_event(
         rule_outcomes.append(rec)
 
     draft_submitted = any(
-        d.get("status") == "pending-draft-created"
+        d.get("status") in ("pending-draft-created", "already-created")
         for d in (action_result.get("draft_reviews") or [])
         if isinstance(d, dict)
     )

@@ -39,3 +39,4 @@ rk action --review "$RUN/review.json" --decisions "$RUN/decisions.json" [--apply
 ```
 
 - **Draft Safety:** `rk action` NEVER sets `event` on GitHub PR reviews (strictly Pending/Draft) and prints an item-by-item receipt accounting for every submitted finding ID.
+- **Retry:** if one PR fails, run the same command again. Drafts that already exist are kept, and only the missing ones are created.

@@ -72,7 +72,7 @@ def _is_earlier_round(rev_path: Path, shas: Dict[Tuple[str, str, int, str], str]
 
 # What later commands read back from a run folder. Finding ids repeat in every round, so a verdict or a
 # decision about round 1's F-01 must never meet round 2's F-01.
-ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json")
+ROUND_FILES = ("review.json", "lens-*.json", "judge-verdicts.json", "ticket-brief.json", "decisions.json", "posted-drafts.json")
 
 
 def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Optional[Path]:

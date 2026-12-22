@@ -3,6 +3,11 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
+import json
+import os
+import re
 import shutil
 import sys
 import tempfile
@@ -14,6 +19,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
+from core import audit_logger  # noqa: E402
 from core import review_action as ra  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
@@ -85,6 +91,127 @@ class ExecutePlanTests(unittest.TestCase):
                 _plan([_entry("api", 1)]), out_dir=self.tmp / "o", feedback_dir=self.tmp / "fb", apply_draft_review=True
             )
         self.assertNotIn("draft_apply_error", res)
+
+
+class FakeGitHub:
+    """Keeps one PENDING review per pull request and refuses a second one, as GitHub does."""
+
+    def __init__(self):
+        self.reviews = {}
+        self.down = set()
+
+    def __call__(self, endpoint, jq="", *, method="GET", input_obj=None, **_):
+        repo, number, _, review_id = re.fullmatch(r"/repos/acme/(\w+)/pulls/(\d+)/reviews(/(\d+))?", endpoint).groups()
+        if repo in self.down:
+            raise rk.ReviewKitError("command failed (exit 1): gh api\nHTTP 502: Bad Gateway")
+        if method == "GET":
+            if review_id not in self.reviews.get(repo, {}):
+                raise rk.ReviewKitError("command failed (exit 1): gh api\ngh: Not Found (HTTP 404)")
+            return {"id": int(review_id), "state": "PENDING"}
+        if self.reviews.get(repo):
+            raise rk.ReviewKitError("command failed (exit 1): gh api\nHTTP 422: User can only have one pending review per pull request")
+        self.reviews[repo] = {number + "00": input_obj}
+        return {"id": int(number + "00"), "state": "PENDING", "html_url": f"https://github.test/{repo}/{number}"}
+
+
+class DraftRetryTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rk-draft-retry-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.github = FakeGitHub()
+
+    def apply(self, *repos, body="x", **kw):
+        entries = [_entry(repo, number) for number, repo in enumerate(repos, start=1)]
+        entries[0]["payload"]["comments"][0]["body"] = body
+        with mock.patch.object(rk, "gh_api_json", self.github):
+            res = ra.execute_plan(_plan(entries), out_dir=self.tmp / "run" / "new", feedback_dir=self.tmp / "fb", apply_draft_review=True, **kw)
+        return res, [d["status"] for d in res["draft_reviews"]]
+
+    def test_a_retry_goes_on_after_the_drafts_that_exist(self):
+        self.github.down = {"web"}
+        _, first = self.apply("api", "web", "docs")
+        self.assertEqual(first, ["pending-draft-created", "failed", "not-attempted"])
+        self.github.down = set()
+        res, second = self.apply("api", "web", "docs")
+        self.assertEqual(second, ["already-created", "pending-draft-created", "pending-draft-created"])
+        self.assertNotIn("draft_apply_error", res)
+        self.assertEqual({r["outcome"] for r in res["receipt"]}, {"github-pending-draft-created"})
+        self.assertEqual(res["receipt"][0]["detail"], "https://github.test/api/1")
+
+    def test_a_draft_that_was_deleted_on_github_is_created_again(self):
+        self.apply("api")
+        self.github.reviews.clear()
+        self.assertEqual(self.apply("api")[1], ["pending-draft-created"])
+
+    def test_changed_comments_are_not_taken_for_the_old_draft(self):
+        self.apply("api", "web")
+        res, statuses = self.apply("api", "web", body="reworded")
+        self.assertEqual(statuses, ["failed", "not-attempted"])
+        self.assertIn("https://github.test/api/1", res["draft_apply_error"]["error"])
+
+    def test_an_unknown_state_is_a_failure_not_a_second_draft(self):
+        self.apply("api")
+        self.github.down = {"api"}
+        res, statuses = self.apply("api")
+        self.assertEqual(statuses, ["failed"])
+        self.assertIn("502", res["draft_apply_error"]["error"])
+
+    def test_the_report_of_a_second_failure_names_the_drafts_of_the_first_run(self):
+        self.github.down = {"web"}
+        self.apply("api", "web")
+        res, _ = self.apply("api", "web")
+        self.assertEqual(res["draft_apply_error"]["posted"], ["api#1"])
+
+    def test_the_ledger_counts_a_retry_as_submitted(self):
+        result = {"draft_reviews": [{"status": "already-created"}]}
+        with mock.patch.dict(os.environ, {"REVIEW_KIT_AUDIT_LOG": "1"}):
+            path = audit_logger.record_action_event({"review_id": "r-1"}, {"items": []}, result, audit_dir=self.tmp)
+        self.assertTrue(json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["payload"]["draft_review_submitted"])
+
+    def test_a_damaged_record_is_ignored(self):
+        self.apply("api")
+        (self.tmp / "run" / "new" / "posted-drafts.json").write_text("[1, 2", encoding="utf-8")
+        res, statuses = self.apply("api")
+        self.assertEqual(statuses, ["failed"])
+        self.assertIn("only one PENDING review", res["draft_apply_error"]["error"])
+
+
+class ActionCommandTests(unittest.TestCase):
+    """`rk action` as a person runs it."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rk-action-cmd-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.github = FakeGitHub()
+
+    def action(self, findings, *args):
+        prs = [{"id": f"api#{n}", "repo": "api", "number": n, "url": f"https://github.com/{owner}/api/pull/{n}"} for n, owner in ((7, "acme"),)]
+        board = {"schema": "review-kit.board.v1", "review_id": "r-1", "prs": prs, "diff_lines": {"api#7": {"a.py": [[1, 9]]}}, "findings": findings}
+        decisions = {"schema": "review-kit.decisions.v1", "review_id": "r-1", "items": [{"id": f["id"], "disposition": "comment"} for f in findings]}
+        for name, data in (("review.json", board), ("decisions.json", decisions)):
+            (self.tmp / name).write_text(json.dumps(data), encoding="utf-8")
+        argv = ["--review", str(self.tmp / "review.json"), "--decisions", str(self.tmp / "decisions.json"), "--profile", "default"]
+        out = io.StringIO()
+        with mock.patch.object(rk, "gh_api_json", self.github), contextlib.redirect_stdout(out), contextlib.redirect_stderr(io.StringIO()):
+            code = ra.main([*argv, "--feedback-dir", str(self.tmp / "fb"), "--no-audit-log", *args])
+        return code, json.loads(out.getvalue())
+
+    def test_a_dry_run_never_sends(self):
+        finding = {"id": "F-1", "repo": "api", "file": "a.py", "line": 2, "title": "t", "action": "fix it"}
+        with self.assertRaises(rk.ReviewKitError):
+            self.action([finding], "--dry-run", "--apply-draft-review")
+        self.assertEqual(self.github.reviews, {})
+
+    def test_no_empty_review_is_created(self):
+        code, res = self.action([{"id": "F-1", "repo": "api", "file": "", "line": 2, "title": "t", "action": "fix it"}], "--apply-draft-review")
+        self.assertEqual((code, self.github.reviews, res["draft_reviews"]), (0, {}, []))
+        self.assertEqual(res["receipt"][0]["outcome"], "skipped")
+
+    def test_previews_of_two_owners_do_not_overwrite_each_other(self):
+        entries = [{**_entry("api", 7), "owner": owner} for owner in ("acme", "other")]
+        res = ra.execute_plan(_plan(entries), out_dir=self.tmp / "o", feedback_dir=self.tmp / "fb")
+        self.assertEqual(sorted(p.name for p in (self.tmp / "o").glob("draft-*")), ["draft-review-acme-api-7.json", "draft-review-other-api-7.json"])
+        self.assertEqual(len([k for k in res["artifacts"] if k.startswith("draft_preview")]), 2)
 
 
 if __name__ == "__main__":

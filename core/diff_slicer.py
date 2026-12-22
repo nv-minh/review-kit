@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import hashlib
 import json
 import re
 import sys
@@ -674,6 +675,7 @@ def slice_entries(
     suspect_generated: List[Dict[str, Any]] = []
     lockfile_security_diffs: List[Dict[str, Any]] = []
     unread_files: List[Dict[str, Any]] = []
+    diff_lines: Dict[str, Dict[str, List[List[int]]]] = {}
     tour_previews: Dict[Tuple[str, str], Tuple[str, bool]] = {}
 
     total_real_loc = 0
@@ -699,6 +701,9 @@ def slice_entries(
             layer = rk.classify_file_layer(fname, rules, repo=repo, patch=patch)
             lid = layer["id"]
             hunks = parse_patch_hunks(patch)
+            shown = [[h["new_start"], h["new_start"] + h["new_count"] - 1] for h in hunks if h["new_count"]]
+            if shown:
+                diff_lines.setdefault(str(pr_meta["id"]), {})[fname] = shown
 
             layer_loc[lid] += loc
             layer_file_counts[lid] += 1
@@ -878,7 +883,10 @@ def slice_entries(
             for j in p.get("jira_keys", []):
                 if j not in jiras:
                     jiras.append(j)
-        review_id = (jiras[0].lower() if jiras else "review-slice") + f"-{len(pr_summaries)}prs"
+        # The PRs and their commits tell two reviews apart in the ledger, dismissals and metrics.
+        heads = sorted(f"{p.get('owner', '')}/{p['repo']}#{p['number']}@{p.get('sha', '')}" for p in pr_summaries)
+        digest = hashlib.sha1("\n".join(heads).encode("utf-8")).hexdigest()[:7]
+        review_id = (jiras[0].lower() if jiras else "review-slice") + f"-{len(pr_summaries)}prs-{digest}"
         title = (
             f"{', '.join(jiras[:2])} Cross-Repo Review ({len(pr_summaries)} PRs)"
             if jiras
@@ -921,6 +929,8 @@ def slice_entries(
         "suspect_generated": suspect_generated,
         "lockfile_security_diffs": lockfile_security_diffs,
         "unread_files": unread_files,
+        # The first and last line of each hunk, by PR and file: GitHub takes comments only on these lines.
+        "diff_lines": diff_lines,
     }
 
 
