@@ -10,7 +10,7 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk profile list\|show\|validate\|metrics\|verify-draft\|apply-draft` | Inspect/validate profiles, view Tricorder rule health metrics, or verify & safely apply/refresh AI onboarding drafts | `--profile`, `--pr`, `--workspace`, `--no-dry-run`, `--json`, `--out`, `--personal`, `--refresh`, `--accept-rules`, `--apply` |
 | `rk init [path]` | Auto-scan a local git repo or multi-repo workspace to generate/refresh `profile.json` or emit `onboard-pack.json` (with `style_signals` + exemplars) | `--scan-pack`, `--refresh`, `--personal`, `--id`, `--brand`, `--ui-lang`, `--comment-lang`, `--atlassian-site`, `--dry-run`, `--force`, `--out` |
 | `rk prepare` | One-shot concurrent Stage 0 pipeline (`slice` → parallel `investigate`+`probe`+`quality`+`security` → `spec` → `llm-pack`, plus optional zero-token `--ci`) | `--prs` (`--pr`), `--local-diff`, `--git-range`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--doc <path>`, `--no-investigate`, `--offline`, `--sarif`, `--scanners`, `--sca`, `--no-security`, `--out-dir` (`--out`), `--ci`, `--ci-format`, `--fail-on`, `--json` |
-| `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--check-conflicts`, `--profile`, `--out` |
+| `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--limit`, `--check-conflicts`, `--no-files`, `--no-checks`, `--profile`, `--out` |
 | `rk slice` | Slice PR(s), read-only local git range/staged diff, or unified diff into `L0`–`L8`, Guided Reading Tour, and optional Round 2+ Delta context | `--prs <url...>`, `--local-diff <file>`, `--git-range <rev1..rev2>`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--perspective`, `--profile`, `--out` |
 | `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--no-cache`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
 | `rk spec` | Compile Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira/Confluence/Figma into `review-kit.spec.v1` | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
@@ -38,6 +38,8 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 
 Pipeline warnings (degraded investigation, scanner failures, judge verdicts that match no finding, profile warnings) are printed to stderr as `warning: ...` by default.
 
+Every command refuses an argument that it does not know, and names an input file that is missing or not valid JSON.
+
 `rk prepare --fail-on <severity>` and `--ci-format <format>` imply `--ci`.
 
 ## Tickets and Documents
@@ -56,6 +58,24 @@ Pipeline warnings (degraded investigation, scanner failures, judge verdicts that
 - You can keep one `--out-dir` per PR. When it holds a review of another commit, `rk prepare` and `rk slice` first move that round's `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json`, `decisions.json` and `posted-drafts.json` into `previous-round/`, because finding ids repeat in every round.
 - An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
 - A finding you dismissed is not carried over.
+
+## What a Verdict Says
+
+| Verdict | When |
+|---|---|
+| `DO_NOT_MERGE` | A BLOCKER finding |
+| `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
+| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
+| `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
+
+`rk probe --emit-review` sends its findings through the same gates as `rk verify`, but without a lens or a spec.
+
+## Triage
+
+`rk triage` shows the open PRs of a repository that were updated last, 15 by default. It prints a warning when there are more than `--limit`, or more than the 100 that it searches for `--author` and `--query`.
+
+- `--check-conflicts` test-merges PRs that change the same files, in its own bare clone and never in yours. For each repository it merges the 25 pairs with the largest overlap and lists the others as `merge-tree-unknown`.
+- When the files, checks or reviews of a PR could not be read, its `risk_reasons` say so.
 
 ## Draft Reviews on GitHub
 

@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "review-kit"
-version = "3.4.1"
+version = "3.5.0"
 description = "Portable multi-project Code Review, Layered Hybrid Security, Peer-PR Onboarding, Business-Accuracy Verification & Monthly Audit Ecosystem"
 readme = "README.md"
 license = { file = "LICENSE" }
@@ -31,6 +31,8 @@ classifiers = [
   "Programming Language :: Python :: 3.10",
   "Programming Language :: Python :: 3.11",
   "Programming Language :: Python :: 3.12",
+  "Programming Language :: Python :: 3.13",
+  "Programming Language :: Python :: 3.14",
   "Topic :: Software Development :: Quality Assurance",
 ]
 dependencies = []

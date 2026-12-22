@@ -4,7 +4,7 @@
 
 **Hệ sinh thái Review Code, Onboarding Peer-PR & Kiểm chứng Business Accuracy — Di động, Đa dự án, Tối ưu Token**
 
-[![Version](https://img.shields.io/badge/version-3.4.1-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.5.0-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-10b981?style=flat-square)](pyproject.toml)
 [![Golden Evals](https://img.shields.io/badge/golden%20evals-100%25%20F1-10b981?style=flat-square)](#kiểm-thử--golden-evals)
@@ -20,7 +20,7 @@
 
 Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợp trước hàng nghìn dòng diff, phải mở hàng loạt tab GitHub Issues, Jira, Confluence, Figma chỉ để hiểu ticket làm gì, trong khi các AI reviewer thông thường dễ tràn context window và spam nhận xét sai (false positives).
 
-**Review Kit v3** giải quyết tận gốc bài toán này bằng **Core Engine deterministic-first không phụ thuộc thư viện ngoài**, kết hợp **8 Stack Packs tự kích hoạt** (bao gồm `infra` cho Docker/K8s/Terraform/GitHub Actions), **điều tra Spec & Figma 4-hop**, **các ống kính chuyên môn chạy clean-context**, **Adversarial Judge + Tường lửa 5 cổng kiểm chứng**, **Monthly Audit Log (`rk audit`)** và **Review Cockpit HTML tương tác** — dùng lại ngay cho **mọi repo GitHub mà không cần fork hay copy-paste**.
+**Review Kit v3** giải quyết tận gốc bài toán này bằng **Core Engine deterministic-first không phụ thuộc thư viện ngoài**, kết hợp **9 Stack Packs tự kích hoạt** (bao gồm `security` và `infra` cho Docker/K8s/Terraform/GitHub Actions), **điều tra Spec & Figma 4-hop**, **các ống kính chuyên môn chạy clean-context**, **Adversarial Judge + Tường lửa 5 cổng kiểm chứng**, **Monthly Audit Log (`rk audit`)** và **Review Cockpit HTML tương tác** — dùng lại ngay cho **mọi repo GitHub mà không cần fork hay copy-paste**.
 
 ---
 
@@ -46,6 +46,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 | **Giảm tới 91%–96.5% Token LLM** *(đo một lần)* | Lệnh 1 bước `rk prepare` chạy song song `investigate`+`probe`+`quality`, cắt file generated (`L8`), lập chỉ mục test (`L7`), và chế độ **Delta Round 2+** (`--auto-since`) cắt tiếp **60–85%** token ở các vòng review sau. |
 | **Golden Patterns & 4 Chế độ Rule** | Tự quét linter config & file mẫu chuẩn (`exemplars[]`) thành `coding_conventions[]` (~150 tok lọc theo ngôn ngữ/layer) + 4 chế độ rule JSON có bảo vệ ReDoS (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Tường lửa kiểm chứng & Telemetry** | `rk-judge` clean-context + 5 cổng lọc deterministic + vòng phản hồi Tricorder `metrics.json` (`rk profile metrics`) loại bỏ hallucination, dòng ngoài diff và cảnh báo rule nhiễu. |
+| **Bảo mật 4 lớp** | Rule có sẵn cho OWASP/CWE, secret, supply chain và lockfile + tra CVE của dependency thay đổi trên OSV.dev + kết quả từ scanner ngoài hoặc file SARIF (`rk security`) + lens `rk-sec` cho IDOR/phân quyền, và `rk-judge` kiểm tra khả năng khai thác. |
 | **Cockpit, Markdown & SARIF CI** | Cockpit HTML hỗ trợ **Dark/Light (`t`)**, đồ thị Topology SVG, tìm kiếm `/`, phím tắt `j/k`, Delta drawer, Copy Markdown, cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
 | **Audit Định Kỳ Hàng Tháng (`rk audit`)** | Tự ghi nhật ký cục bộ an toàn theo tháng (`audit/events-YYYY-MM.jsonl`), sinh Dashboard HTML Light/Dark đo độ chính xác/nhiễu của từng rule, ghi nhận bug bị sót (`rk audit note`) và đề xuất kế hoạch cải thiện cho tháng sau. |
 | **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
@@ -85,7 +86,8 @@ rk prepare --prs https://github.com/org/repo/pull/42 --out-dir "$RUN" --auto-sin
 # rk prepare --git-range main..HEAD --repo-path /path/to/repo --out-dir "$RUN" --ci --ci-format sarif --fail-on high
 
 # Stage 3–4 — Kiểm chứng qua 5 cổng, mở Cockpit hoặc xuất Markdown / SARIF 2.1.0
-rk verify --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --brief-md "$RUN/ticket-brief.md" --out "$RUN/review.json"
+# (thêm --spec "$RUN/spec-contract.json" cho `rk verify` khi `rk prepare` đã tạo file đó)
+rk verify --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --brief-md "$RUN/ticket-brief.md" --out "$RUN/review.json"
 rk render "$RUN/review.json" --open
 rk export "$RUN/review.json" --format sarif --out "$RUN/review.sarif.json" --fail-on critical
 ```
@@ -152,6 +154,37 @@ rk profile validate --profile acme
 
 ---
 
+## Stack Packs & nguồn lấy ticket
+
+### Stack Packs (`packs/stacks/`)
+
+Tự kích hoạt theo loại file mà PR chạm tới (hoặc ghim qua `profile.stacks`; tắt từng rule bằng `disabled_rules[]`):
+
+| Pack | Loại file | Kiểm tra những gì |
+|---|---|---|
+| `universal` | Mọi ngôn ngữ | Nhánh gốc đã cũ, file không đọc được (`REV-UNREAD-FILE`), comment kiểu AI viết thừa, TODO không có ticket, file generated bị sửa tay |
+| `security` | Mọi ngôn ngữ, file cấu hình, lockfile, `.github/workflows` | Secret và chuỗi kết nối, command injection, SSRF, path traversal, XXE, mã hoá yếu, tắt kiểm tra TLS, CORS mở, mật khẩu trong log, prompt injection, ký tự Unicode ẩn, workflow và lệnh tải về không an toàn, lockfile trỏ sang host lạ |
+| `sql` | `.sql`, migration, `L4` | Lệnh xoá dữ liệu trong SQL và thư viện migration (Alembic, Django, TypeORM, Knex, Sequelize, Rails), SQL injection kể cả khi viết nhiều dòng, `UPDATE`/`DELETE` không có `WHERE`, `LIKE`/`ILIKE` không escape, phân trang không ổn định |
+| `go` | `.go` | `defer` trong vòng lặp, không đóng HTTP body, thiếu `rows.Err()`, `context.Background()` trong hàm đã có ctx, `err ==` thay vì `errors.Is`, hàm quá dài hoặc lồng sâu, thiếu doc comment, bọc lỗi |
+| `ts_react` | `.ts`, `.tsx`, `.js`, `.jsx` | `dangerouslySetInnerHTML`/`eval`, `target="_blank"` thiếu `noopener`/`noreferrer`, `catch` rỗng, `useEffect` thiếu cleanup, `as any`, console còn sót, màu viết cứng |
+| `python` | `.py` | `eval`/`exec`/`pickle`/`yaml.load`/`shell=True`, `requests` không có `timeout=`, `except` nuốt lỗi, tham số mặc định mutable, debugger, test bị skip |
+| `infra` | `Dockerfile`, `.tf`, Helm, YAML Kubernetes ở mọi thư mục, `.github/workflows` | `USER root`, image `:latest`, K8s `privileged: true`/`runAsUser: 0`, Terraform mở `0.0.0.0/0` cho cổng quản trị hoặc DB, chèn lệnh qua `${{ github.event.* }}` |
+| `proto_grpc` | `.proto`, `go.mod` | Ghim protobuf vào bản chưa release, các service ghim lệch nhau, truy vết nơi gọi RPC |
+| `graphql` | `.graphql`, `.gql`, hook FE | Mutation thiếu xử lý lỗi, thiếu kiểm tra `userErrors`, cache không được làm mới |
+
+### Nguồn ticket & spec (`packs/trackers/` và `core/`)
+
+| Nguồn | Cách đọc | Dùng để |
+|---|---|---|
+| **GitHub Issues** | `gh-axi` → `gh` CLI | Mặc định, không cần cấu hình: issue và PR được nhắc tới (`#123`, `Fixes #123`, URL) |
+| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Epic cha, ticket liên quan, trang Confluence và whiteboard |
+| **Figma** | `figma_figma` MCP → REST API → cache cục bộ | Thông tin màn hình, ảnh chụp và `get_design_context` (tối đa 2 node chính) |
+| **Tài liệu cục bộ** | Đọc file trực tiếp | `.md`, `.xlsx`, `.csv`, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, thư mục RFC |
+
+Ticket hoặc trang nào không đọc được sẽ được nêu tên kèm lý do, trong cảnh báo và trên board.
+
+---
+
 ## Cơ chế tự nhận diện Profile (5 tầng)
 
 Mỗi lệnh `rk` tự chọn đúng profile theo thứ tự ưu tiên từ cao xuống thấp:
@@ -163,6 +196,26 @@ Mỗi lệnh `rk` tự chọn đúng profile theo thứ tự ưu tiên từ cao 
 5. Profile mặc định Zero-Config (`profiles/default/profile.json`)
 
 Bạn có thể khai báo luật riêng bằng **JSON thuần** (`custom_rules[]`) không cần viết Python, hoặc mở rộng bằng `probes.py`. Xem chi tiết tại [docs/profiles.md](docs/profiles.md).
+
+---
+
+## Agent Skills (`skills/rk-*`)
+
+| Skill | Vai trò |
+|---|---|
+| `rk-onboard` | Onboard workspace với AI: gói quét không tốn token, tìm liên kết giữa các repo (`topology.edges[]`), chạy thử rule qua 4 cổng, cập nhật an toàn bằng `--refresh` |
+| `rk-orchestrator` | Điều phối toàn bộ một lần review (Stage 0 → các lens → Judge → Cockpit) |
+| `rk-triage` | Quét PR đang mở ở nhiều repo, dựng thứ tự phụ thuộc, phát hiện conflict, xếp thứ tự review |
+| `rk-spec` | Truy vết GitHub Issues / Jira / Confluence / Figma và tạo `review-kit.spec.v1` |
+| `rk-brief` | Tóm tắt ticket cho người chưa biết gì về PR (nghiệp vụ, kỹ thuật, ý định so với diff, Figma, thứ tự đọc) |
+| `rk-map` | Chỉ tạo thứ tự đọc code và danh sách việc con người phải tự kiểm tra |
+| `rk-biz` | Đối chiếu nghiệp vụ với spec trong context cô lập (RTM hai chiều, Truth Table, ánh xạ field) |
+| `rk-audit` | Tìm lỗi logic, đồng thời, toàn vẹn dữ liệu và trường hợp biên |
+| `rk-sec` | Review bảo mật, chỉ chạy khi PR chạm bề mặt bảo mật: ranh giới tin cậy, phân quyền, IDOR/BOLA, mass assignment, TOCTOU, bảo mật AI/LLM |
+| `rk-quality` | Chất lượng code theo từng ngôn ngữ: cấu trúc, cách xử lý lỗi, chất lượng test |
+| `rk-impact` | Ảnh hưởng sang repo khác, thay đổi contract/schema, nơi gọi tới |
+| `rk-judge` | Phản biện từng finding trong context mới (`KEEP` / `DROP` / `DOWNGRADE`) và kiểm tra khả năng khai thác |
+| `rk-cockpit` | Mở Cockpit, tóm tắt kết quả và xử lý quyết định qua `rk action` |
 
 ---
 
@@ -201,7 +254,48 @@ Chạy toàn bộ cổng kiểm thử (compile check, validate profile, toàn b�
 make check
 ```
 
-Xem thêm tài liệu chi tiết:
+Hoặc chạy riêng từng phần:
+
+```sh
+make test          # unit & integration test
+make eval-core     # 16 golden eval không cần cấu hình (--strict: sai một case là fail)
+make eval-example  # 5 golden eval với profile nhiều repo
+make static        # ruff và mypy (pip install -r requirements-dev.txt)
+make coverage      # test kèm branch coverage và ngưỡng tối thiểu
+make doctor        # kiểm tra transport, scanner, nhật ký audit và profile
+```
+
+---
+
+## Cấu trúc repo
+
+```text
+review-kit/
+├── bin/rk                     # Điểm vào của CLI
+├── core/                      # Engine review, chỉ dùng thư viện chuẩn
+├── packs/
+│   ├── stacks/                # 9 Stack Packs (universal, security, sql, go, ts_react, python, infra, proto_grpc, graphql)
+│   └── trackers/              # Adapter đọc ticket (github_issues)
+├── profiles/
+│   ├── default/               # Profile mặc định khi chưa cấu hình
+│   ├── _template/             # Mẫu profile.json + probes.py.example
+│   └── example-microservices/ # Profile mẫu cho 4 repo, kèm probes.py
+├── skills/rk-*/               # 13 agent skill
+├── assets/                    # Mẫu HTML của Cockpit, Triage Radar và Audit Dashboard
+├── schemas/contracts.md       # Các JSON contract review-kit.*.v1
+├── evals/                     # Golden eval (core-cases + example-cases)
+├── tests/                     # Unit & integration test
+├── docs/                      # Kiến trúc, profile, CLI và sơ đồ Excalidraw
+├── install.py                 # Lớp bọc tương thích cũ của core/installer.py
+├── SECURITY.md                # Cam kết bảo mật và cách báo lỗ hổng
+├── pyproject.toml             # Đóng gói theo PEP 621, không có dependency
+└── Makefile                   # Các lệnh check, test, eval, doctor và install
+```
+
+---
+
+## Tài liệu
+
 - [Kiến trúc hệ thống (Architecture Deep Dive)](docs/architecture.md)
 - [Hướng dẫn Profile & Custom Rules](docs/profiles.md)
 - [Bảng tra cứu lệnh CLI (`rk`)](docs/cli-reference.md)

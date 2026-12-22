@@ -14,7 +14,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 | Layer | Location | Owned By | Examples |
 |---|---|---|---|
 | **Core Engine** | `core/` | Review Kit (shared) | Diff slicing (`L0`–`L8`), 4-hop discovery, spec compiler, `llm-pack`, 5-gate firewall, Dual Scorecards, Lazy-DOM Cockpit, Pending Draft actions |
-| **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `sql`, `go`, `ts_react`, `proto_grpc`, `graphql`, `python` · `github_issues`, `atlassian_twg`, `figma_mcp`, `local_docs` |
+| **Pluggable Packs** | `packs/stacks/`, `packs/trackers/` | Review Kit (reusable across projects) | `universal`, `security`, `sql`, `go`, `ts_react`, `python`, `infra`, `proto_grpc`, `graphql` · `github_issues` (Atlassian, Figma and local documents are read by `core/context_investigator.py` and `core/spec_ingest.py`) |
 | **Project Profile** | `<repo>/.review-kit/` or `~/.config/review-kit/profiles/<id>/` | Project / Team | Repo list & `stack_order`, SSOT doc pointers, Confluence/Figma registries, declarative `custom_rules[]`, structural `probes.py` |
 
 ## 2. Four-Stage Review Pipeline

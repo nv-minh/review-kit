@@ -3,6 +3,107 @@
 All notable changes to Review Kit are documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [3.5.0] - 2026-12-22
+
+A review now says what it did not check, and a pull request can no longer hide files from its review or run code in it.
+
+### Before you upgrade
+
+- **A profile inside the repository under review is not trusted.** Review Kit ignores what could run code, hide files or choose a tracker in `<repo>/.review-kit/profile.json`, and prints what it ignored. For a repository that you control, pass `--trust-repo-profile` or set `REVIEW_KIT_TRUST_REPO_PROFILE=1`; do not do so in CI that reviews forks. See `SECURITY.md`.
+- **A folder needs `./`.** `--profile team` finds only known profiles. For a folder, write `--profile ./team`.
+- **Rules that only match text are now HIGH** instead of BLOCKER or CRITICAL: `FE-UNSAFE-HTML`, `INFRA-GHA-INJECTION`, `PY-UNSAFE-EXEC`, `REV-LIKE-ESCAPE`, `REV-SQL-DESTRUCTIVE`, `REV-SQL-INJECTION`, `REV-SQL-UNSAFE-WRITE`. `--fail-on critical` does not stop on them any more; `--fail-on high` does.
+- **Gates that passed can fail.** `rk prepare --fail-on` now works without `--ci`; before, it always exited with 0. `--fail-on high` also fails on code files that could not be read, and on findings of an earlier round that nobody confirmed as fixed. `rk eval --strict` fails when one case fails.
+- **Exit codes:** 1 means that a gate failed, 2 that the command could not do its work. `rk profile` and `rk doctor` refuse arguments that they do not know.
+- **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
+- **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round, the older round moves to `previous-round/`.
+- **Git caches of `rk triage --check-conflicts` have the owner in their path.** The old folders `cache/git/<repo>.git` in the state directory are not used any more; you can delete them.
+- **Internal functions and patterns that nothing used are gone.** This matters only for a `probes.py` that imports them, for example `synthesize_review_board`, `resolve_home_path` or `extract_added_dependencies`.
+
+### Added
+
+- `REV-UNREAD-FILE` reports a changed file that GitHub sends without its patch.
+- `llm-pack.json` starts with the files that have a HIGH or worse finding, and shows the code around the findings of a long file. Before, a lens or the judge could get a finding without its code.
+- A lens can confirm that a finding of the last round is fixed: `resolved_prior_findings`.
+- A requirement that `rk-biz` did not report on is listed as UNVERIFIABLE instead of left out.
+- PGP private keys, AWS secret keys and more token formats are recognised.
+- A golden eval case can list its exact findings in `expected_findings`: severity, rule, file and line.
+- `rk profile list` and `validate` accept `--json`.
+- CI checks every change with ruff, mypy, a minimum test coverage, Python 3.10 and 3.14, and an installation with pip. `make static` and `make coverage` run the same checks locally.
+
+### Changed
+
+- OSV.dev is asked in parallel: 75 dependencies take 7 seconds instead of 44. When it stops answering, `rk` gives up after three time-outs.
+- Deployment files, CI pipelines of all common systems, Kubernetes objects in any folder and web server configuration are reviewed as "Authz & Infra", and migrations of more frameworks as "Schema". Before, many of them were "Tests & Docs", the layer with the least attention.
+- The headline of a clean review names what was checked. A requirement that is only partly met, or not verified, makes the verdict APPROVE_WITH_NOTES.
+- Business Accuracy is not graded without a spec, and a requirement that nobody could verify does not lower the grade any more.
+- A Firebase web key is LOW. A Terraform rule that opens all ports, but does not show its direction, is MEDIUM.
+
+### Fixed
+
+**Nothing is called clean that was not checked**
+
+- pnpm packages without a scope, Yarn Berry packages and everything after the first 400 lines of a lockfile did not reach the CVE lookup. Incomplete answers of OSV.dev were stored as clean.
+- Skipped lookups, scanners that failed or are missing, and files that a scanner cannot read turn LOOKS_GOOD into APPROVE_WITH_NOTES.
+- Files such as `.env`, `appsettings.json`, `.npmrc` and `*.php` were not scanned for credentials, because their layer was skipped. Security findings in generated files were dropped.
+- On macOS, every OSV.dev and Figma request failed with the Python from python.org until its certificates were installed. Those of the system are used then.
+
+**Diffs**
+
+- Lines that start with `++` or `--`, unusual line separators, quoted paths and git settings such as `diff.noprefix` shifted line numbers or lost files. A diff that is not empty but has no files is now an error.
+
+**Second and later rounds**
+
+- A finding that a lens did not repeat was called resolved. It now stays open until its file changes, the file leaves the PR, or a lens confirms the fix.
+- `--auto-since` did not work with a reused run folder, as the README shows it.
+- Dismissing a finding could hide a different one of the same rule.
+
+**Judge**
+
+- One verdict was applied to every finding with the same id, also to those of another lens, and `new_severity` was ignored. A verdict that matches no finding, or several, is now a warning.
+- The judge can no longer drop or re-grade the finding of a scanner. A snippet that a model made up is replaced with the real code.
+
+**Tickets and specs**
+
+- `rk prepare` crashed whenever it found a spec, and a PR whose only spec was a Jira ticket got `NO_SPEC`.
+- A ticket or page that cannot be read is named with the reason. Before, it looked as if no spec was linked. The second round reads tickets again instead of using the text of the first.
+- Criteria were lost or cut: wrapped list items, items below a sub-heading or a bold heading, long documents, table columns, Given/When/Then, task lists of Jira and Confluence.
+- Template comments and "Out of scope" items became requirements.
+
+**Rules**
+
+- Rules read whole statements instead of single lines. They find SQL that is built over several lines, `TRUNCATE` and other drops in migrations (also Alembic, Django, TypeORM, Knex, Sequelize and Rails), credentials without quotes in `.env`, YAML and Dockerfiles, open CORS in FastAPI and Go, and pull request code that a `pull_request_target` workflow checks out.
+- No longer reported: funding links in npm lockfiles, `sh -c` with a constant script, `LIMIT 1`, `rel="noreferrer"`, constant table names, methods that are only called `eval` or `exec`, `yaml.load` with a safe loader, `egress` rules, and workflow values passed through `env`.
+
+**Several pull requests**
+
+- When two PRs of one repository changed the same file, findings dropped to LOW and comments were skipped. The changed line now decides which PR a finding belongs to.
+- One comment on a line outside the diff made GitHub refuse the whole draft. It now goes to the text of the review.
+- After a failed draft, `rk action --apply-draft-review` goes on with the missing ones.
+
+**Triage and cockpit**
+
+- `rk triage` lost a PR when two owners have a repository of the same name, and called a PR "clean" whose files or checks it could not read. It now lists pairs that it did not test for conflicts, and says when there are more open PRs than it shows.
+- The keys `c`, `q`, `d` and `f` could change another finding than the one in focus.
+- In the monthly audit, the second round of a review replaced the first.
+
+**Onboarding and command line**
+
+- `rk init --refresh` lost roles, `skip_layers` and links that you had made by hand. It now only adds, and lists what it did not find again.
+- `rk profile verify-draft` checks up to 250 files in every repository, not 250 in total.
+- A repository is linked only when its exact name is used, not a part of it.
+- An input file that is missing or not valid JSON is named in the message. Before, the command ended with a traceback.
+- `rk` works when it is installed with pip and started through a link. `rk clean` only offers folders that a run has created.
+
+### Security
+
+- **Code from a pull request.** The profile of the checkout (`.review-kit/profile.json`, or a folder called `default`) could run its own probes and hide files from the gate.
+- **Hidden changes.** `-diff` in `.gitattributes`, or a lone carriage return, could make code disappear from the diff.
+- **Requirements from strangers.** Anyone could link a spec with a comment on a public PR. Comments count only from owners, members, collaborators, and the author of the PR or issue.
+- **Credentials in local files.** The audit ledger kept several token formats, and a finding next to a token showed it. The scanner, findings, snippets and ledger now share one list. Every value that a rule recognises as a credential is masked.
+- **Long lines.** One line of about 20,000 characters could keep `rk` busy for more than 25 seconds. It now takes a fraction of a second.
+- **Links out of a repository.** `rk init --scan-pack` followed symbolic links and copied text from other folders into the pack.
+- The HTML pages have a Content-Security-Policy.
+
 ## [3.4.1] - 2026-12-16
 
 ### Added
