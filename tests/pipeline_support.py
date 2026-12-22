@@ -144,6 +144,8 @@ class FakeTwg:
     def __init__(self) -> None:
         self.issues: Dict[str, Dict[str, Any]] = {}
         self.pages: Dict[str, Dict[str, Any]] = {}
+        self.children: Dict[str, List[Dict[str, Any]]] = {}  # page id -> the pages below it
+        self.found: Dict[str, List[Dict[str, Any]]] = {}  # part of a search query -> what the search answers
         self.error = ""
         self.calls: List[List[str]] = []
 
@@ -164,7 +166,16 @@ class FakeTwg:
         if args[:3] == ["confluence", "content", "get"]:
             page = self.pages.get(args[3])
             return ({"data": page}, None) if page else (None, f"twg exited 1: page {args[3]} not found")
-        return {"data": []}, None  # searches and page trees find nothing
+        if args[:2] == ["confluence", "tree"]:
+            return {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}, None
+        return {"data": [row for part, rows in self.found.items() if part in self.query(args) for row in rows]}, None
+
+    @staticmethod
+    def query(args: Sequence[str]) -> str:
+        """The text that a search command looks for; empty for other commands."""
+        if args[:2] == ["rovo", "search"]:
+            return args[2]
+        return args[args.index("--cql") + 1] if "--cql" in args else ""
 
     @contextlib.contextmanager
     def installed(self) -> Iterator["FakeTwg"]:
