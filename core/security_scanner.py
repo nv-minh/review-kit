@@ -17,7 +17,6 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
-import re
 import shutil
 import sys
 import tempfile
@@ -308,7 +307,7 @@ def ingest_sarif_payload(
             suppression = _suppression(res)
             if suppression == "external":
                 continue
-            ref = res.get("rule") if isinstance(res.get("rule"), dict) else {}
+            ref = res["rule"] if isinstance(res.get("rule"), dict) else {}
             raw_rid = str(res.get("ruleId") or ref.get("id") or "").strip()
             rule_meta = rules_by_id.get(raw_rid) or {}
             rule_index = res.get("ruleIndex", ref.get("index"))

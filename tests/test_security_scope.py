@@ -146,17 +146,17 @@ class EntropyRuleTests(unittest.TestCase):
 
 class TrojanSourceTests(unittest.TestCase):
     def test_rtl_mark_in_i18n_string_is_not_trojan_source(self):
-        findings, _ = run_pack({"locales/ar.ts": ['export default { greeting: "‏مرحبا" };']})
+        findings, _ = run_pack({"locales/ar.ts": ['export default { greeting: "\u200fمرحبا" };']})
         self.assertNotIn("SEC-TROJAN-SOURCE", rule_ids(findings))
 
     def test_bidi_override_is_still_a_blocker(self):
-        findings, _ = run_pack({"src/a.py": ['access = "user‮ ⁦// admin⁩ ⁦"']})
+        findings, _ = run_pack({"src/a.py": ['access = "user\u202e \u2066// admin\u2069 \u2066"']})
         hit = [f for f in findings if f["rule_id"] == "SEC-TROJAN-SOURCE"]
         self.assertTrue(hit)
         self.assertEqual(hit[0]["severity"], "BLOCKER")
 
     def test_zero_width_space_in_identifier_is_flagged(self):
-        for ch in ("​", "‌", "‍", "⁠"):
+        for ch in ("\u200b", "\u200c", "\u200d", "\u2060"):
             with self.subTest(codepoint=hex(ord(ch))):
                 findings, _ = run_pack({"src/a.py": [f"is_admin{ch}_check = True"]})
                 self.assertIn("SEC-TROJAN-SOURCE", rule_ids(findings))
@@ -168,7 +168,7 @@ class TrojanSourceTests(unittest.TestCase):
         self.assertIn("SEC-TROJAN-SOURCE", rule_ids(findings))
 
     def test_zwj_inside_plain_emoji_text_is_ignored(self):
-        findings, _ = run_pack({"src/a.py": ['family = "\U0001F468‍\U0001F469‍\U0001F467"']})
+        findings, _ = run_pack({"src/a.py": ['family = "\U0001F468\u200d\U0001F469\u200d\U0001F467"']})
         self.assertNotIn("SEC-TROJAN-SOURCE", rule_ids(findings))
 
 

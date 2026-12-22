@@ -81,3 +81,22 @@ include = ["core*", "packs*"]
 "share/review-kit/skills/rk-sec" = ["skills/rk-sec/SKILL.md"]
 "share/review-kit/skills/rk-judge" = ["skills/rk-judge/SKILL.md"]
 "share/review-kit/skills/rk-cockpit" = ["skills/rk-cockpit/SKILL.md"]
+
+# Checks for contributors: pip install -r requirements-dev.txt
+[tool.ruff]
+target-version = "py39"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "B", "PLE"]
+ignore = ["B904"]  # the `__main__` blocks print the error and exit
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*" = ["E402"]  # the tests put the repository on the path before they import it
+
+[tool.mypy]
+files = ["core", "packs", "install.py"]
+python_version = "3.10"  # the oldest version that mypy checks; the tests also run on 3.9
+
+[tool.coverage.run]
+branch = true
+source = ["core", "packs"]

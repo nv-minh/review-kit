@@ -618,13 +618,20 @@ def _ingest_table_rows(
     extracted = 0
 
     for row_num, cells, cell_comment in rows:
-        def get_col(role: str) -> str:
+        def get_col(role: str, cells: List[str] = cells) -> str:
             cidx = role_to_idx.get(role)
             if cidx is None or cidx >= len(cells):
                 return ""
             return _unescape_md_text(str(cells[cidx] or "")).strip()
 
-        def text_of_columns(*, skip: Sequence[str] = (), skip_idx: int = -1, plain: Sequence[str] = ("expected", "note")) -> List[str]:
+        def text_of_columns(
+            *,
+            skip: Sequence[str] = (),
+            skip_idx: int = -1,
+            plain: Sequence[str] = ("expected", "note"),
+            cells: List[str] = cells,
+            cell_comment: Optional[str] = cell_comment,
+        ) -> List[str]:
             """The cells in order, without those of the roles `skip`. Cells outside the roles `plain` keep their header."""
             skipped = {skip_idx, *(role_to_idx.get(r) for r in ("no", *skip))}
             out: List[str] = []
@@ -976,7 +983,7 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
     before = acc.stated
     reader = list(csv.reader(io.StringIO(text)))
     header_idx = max(0, _find_header_row(reader))
-    data_rows = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
+    data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
         _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{path.name}")
     acc.add_parsed_source("csv", path.name, str(path), f"{len(data_rows)} row(s)", before=before)
@@ -1380,7 +1387,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     if not key:
         return False
     acc.add_jira_keys(key)
-    fields = issue.get("fields") if isinstance(issue.get("fields"), dict) else issue
+    fields = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
     summary = str(fields.get("summary", ""))
     desc = fields.get("description", "")
     desc_md = adf_to_markdown(desc) if isinstance(desc, (dict, list)) else str(desc or "")

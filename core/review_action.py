@@ -58,7 +58,7 @@ def _resolve_pr_for_item(
         for p in all_prs:
             if named and p.get("id") == named:
                 return p
-    repo, path = item.get("repo") or finding.get("repo"), item.get("file") or finding.get("file")
+    repo, path = item.get("repo") or finding.get("repo"), str(item.get("file") or finding.get("file") or "")
     line = rk.coerce_line(item.get("line") or finding.get("line"))
     candidates = [p for p in all_prs if p.get("repo") == repo] or all_prs
     if len(candidates) > 1:
@@ -510,7 +510,7 @@ def update_rule_metrics(
         else:
             rec["health_status"] = "healthy"
 
-    for cat, rec in by_category.items():
+    for rec in by_category.values():
         decided = int(rec.get("accepted", 0)) + int(rec.get("dismissed", 0))
         rec["decided"] = decided
         rec["dismiss_rate"] = round(int(rec.get("dismissed", 0)) / decided, 3) if decided > 0 else 0.0
@@ -547,8 +547,8 @@ def summarize_rule_health(
     profile: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Build a structured Rule Health Dashboard + concrete tuning hints from `metrics.json`."""
-    by_rule = metrics.get("by_rule") if isinstance(metrics.get("by_rule"), dict) else {}
-    by_category = metrics.get("by_category") if isinstance(metrics.get("by_category"), dict) else {}
+    by_rule = metrics["by_rule"] if isinstance(metrics.get("by_rule"), dict) else {}
+    by_category = metrics["by_category"] if isinstance(metrics.get("by_category"), dict) else {}
     custom_rule_ids = {
         str(r.get("id") or "").upper()
         for r in ((profile or {}).get("custom_rules") or [])

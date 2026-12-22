@@ -445,7 +445,7 @@ def build_llm_pack(
 ) -> Dict[str, Any]:
     """Build a compact, token-budgeted `review-kit.llm-pack.v1` JSON for specialist LLM lenses."""
     logic_files = list(slice_data.get("logic_files", []))
-    delta_ctx = slice_data.get("delta_context") if isinstance(slice_data.get("delta_context"), dict) else None
+    delta_ctx = slice_data["delta_context"] if isinstance(slice_data.get("delta_context"), dict) else None
     delta_file_paths: Set[str] = set()
     delta_file_qual: Set[str] = set()
     prior_open_files: Set[str] = set()

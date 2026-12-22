@@ -51,37 +51,37 @@ class FakeOsv:
 class LockfileParsingTests(unittest.TestCase):
     def test_yarn_v1_bump_with_unchanged_header_uses_resolved_url(self):
         s = lock_slice("yarn.lock", ['  version "4.17.21"', '  resolved "https://registry.yarnpkg.com/lodash/-/lodash-4.17.21.tgz#abc"', '  integrity sha512-x'])
-        deps = dep_map(sca_checker.extract_added_dependencies(s))
+        deps = dep_map(sca_checker.extract_all_added_dependencies(s))
         self.assertIn(("lodash", "4.17.21"), deps)
 
     def test_yarn_v1_scoped_package(self):
         s = lock_slice("yarn.lock", ['  resolved "https://registry.yarnpkg.com/@babel/core/-/core-7.24.0.tgz#abc"'])
-        self.assertIn(("@babel/core", "7.24.0"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("@babel/core", "7.24.0"), dep_map(sca_checker.extract_all_added_dependencies(s)))
 
     def test_yarn_v1_header_and_version_in_diff(self):
         s = lock_slice("yarn.lock", ['lodash@^4.17.20, lodash@^4.17.21:', '  version "4.17.21"'])
-        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_all_added_dependencies(s)))
 
     def test_yarn_berry_resolution_and_version(self):
         s = lock_slice("yarn.lock", ['"lodash@npm:^4.17.21":', "  version: 4.17.21", '  resolution: "lodash@npm:4.17.21"'])
-        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_all_added_dependencies(s)))
         s = lock_slice("yarn.lock", ['  resolution: "@scope/pkg@npm:1.2.3"'])
-        self.assertIn(("@scope/pkg", "1.2.3"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("@scope/pkg", "1.2.3"), dep_map(sca_checker.extract_all_added_dependencies(s)))
 
     def test_package_lock_bump_without_package_header(self):
         s = lock_slice("package-lock.json", ['      "version": "4.17.21",', '      "resolved": "https://registry.npmjs.org/lodash/-/lodash-4.17.21.tgz",'])
-        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("lodash", "4.17.21"), dep_map(sca_checker.extract_all_added_dependencies(s)))
 
     def test_package_lock_with_header_still_works(self):
         s = lock_slice("package-lock.json", ['    "node_modules/@scope/pkg": {', '      "version": "1.0.0",'])
-        self.assertIn(("@scope/pkg", "1.0.0"), dep_map(sca_checker.extract_added_dependencies(s)))
+        self.assertIn(("@scope/pkg", "1.0.0"), dep_map(sca_checker.extract_all_added_dependencies(s)))
 
     def test_pnpm_unscoped_and_scoped_and_peer_suffix(self):
         s = lock_slice(
             "pnpm-lock.yaml",
             ["  lodash@4.17.21:", "  /express@4.18.2:", "  '@scope/pkg@1.2.3':", "  /react-dom@18.2.0(react@18.2.0):", "  /left-pad/1.3.0:"],
         )
-        deps = dep_map(sca_checker.extract_added_dependencies(s))
+        deps = dep_map(sca_checker.extract_all_added_dependencies(s))
         for key in (("lodash", "4.17.21"), ("express", "4.18.2"), ("@scope/pkg", "1.2.3"), ("react-dom", "18.2.0"), ("left-pad", "1.3.0")):
             self.assertIn(key, deps)
 
@@ -89,7 +89,7 @@ class LockfileParsingTests(unittest.TestCase):
 class PinningTests(unittest.TestCase):
     def deps_for(self, filename, lines):
         sliced = sup.make_slice({filename: lines})
-        return dep_map(sca_checker.extract_added_dependencies(sliced))
+        return dep_map(sca_checker.extract_all_added_dependencies(sliced))
 
     def test_npm_ranges_are_not_exact_pins(self):
         deps = self.deps_for("package.json", ['  "dependencies": {', '    "lodash": "^4.17.20",', '    "express": "4.18.2",', '    "left-pad": ">=1.0.0"', "  }"])
@@ -120,7 +120,7 @@ class SeverityTests(unittest.TestCase):
         detail = dict(extra)
         if vector is not None:
             detail["severity"] = [{"type": "CVSS_V3", "score": vector}]
-        return sca_checker._map_osv_severity(detail)
+        return sca_checker._map_osv_severity(detail)[:2]
 
     def test_cvss31_critical_vector(self):
         self.assertEqual(self.sev("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"), ("CRITICAL", "9.8"))

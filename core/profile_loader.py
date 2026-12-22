@@ -21,7 +21,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 
 def _resolve_kit_root() -> Path:
@@ -775,7 +775,7 @@ def compute_topological_stack_order(
     repo_names: List[str] = []
     role_rank_map = {"contract": 1, "backend": 2, "fullstack": 2, "frontend": 3, "infra": 4}
     tie_meta: Dict[str, Tuple[int, int, str]] = {}
-    for idx, r in enumerate(repos):
+    for r in repos:
         if not isinstance(r, dict) or not r.get("name"):
             continue
         name = str(r["name"]).strip()

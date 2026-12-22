@@ -250,7 +250,6 @@ HTTP_CALL_LINE_RE = re.compile(
     r"|\b(?:Session|Client|AsyncClient|ClientSession|PoolManager)\s*\(",
     re.IGNORECASE,
 )
-JWT_CALL_LINE_RE = re.compile(r"\bjwt\b|\bdecode\s*\(", re.IGNORECASE)
 
 WEAK_HASH_RE = re.compile(
     r"\b(?:md5\.(?:New|Sum)|sha1\.(?:New|Sum)|hashlib\.(?:md5|sha1)|createHash\s*\(\s*[\"'](?:md5|sha1)[\"']\s*\))"
@@ -369,7 +368,6 @@ PROD_CODE_EXTS = (
     ".go", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts",
     ".py", ".java", ".kt", ".rb", ".rs", ".php", ".cs", ".swift", ".sh",
 )
-JS_TS_EXTS = (".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts")
 
 # ---------------------------------------------------------------------------
 # 5. Scan scope (independent of the review layer L0..L8)

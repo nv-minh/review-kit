@@ -167,9 +167,10 @@ def redact(text: str, mask: Callable[[str], str] = mask_token) -> str:
     for label, rx in SECRET_PATTERNS:
         if label != PEM_LABEL:
             out = rx.sub(lambda m: mask(m.group(0)), out)
-    for rx, group in ((_BEARER_RE, 1), (CONN_STRING_RE, 2)):
-        out = rx.sub(
-            lambda m, g=group: m.group(0)[: m.start(g) - m.start()] + mask(m.group(g)) + m.group(0)[m.end(g) - m.start() :],
-            out,
-        )
+
+    def mask_group(m: "re.Match[str]", group: int) -> str:
+        return m.string[m.start() : m.start(group)] + mask(m.group(group)) + m.string[m.end(group) : m.end()]
+
+    out = _BEARER_RE.sub(lambda m: mask_group(m, 1), out)
+    out = CONN_STRING_RE.sub(lambda m: mask_group(m, 2), out)
     return "\n".join(_redact_assigned(line, mask) if len(line) <= _MAX_ASSIGN_LINE else line for line in out.split("\n"))

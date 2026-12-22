@@ -1,6 +1,6 @@
 import unittest
 
-from stack_helpers import rule_ids, run_diff, new_file_diff
+from stack_helpers import new_file_diff
 
 from packs.stacks import extract_import_targets, match_file_glob
 

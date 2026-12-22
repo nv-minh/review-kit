@@ -408,6 +408,32 @@ def _import_matches_spec(imp: str, spec: str) -> bool:
     return imp == s or imp.startswith(s + "/") or (f"/{s}/" in imp) or imp.endswith(f"/{s}") or (s in imp)
 
 
+def _add_custom_finding(
+    ctx: ProbeContext, rule: Dict[str, Any], fentry: Dict[str, Any], line_no: int, snippet: str, captured: str
+) -> None:
+    title = str(rule.get("title") or rule.get("id")).replace("{match}", captured)
+    why = str(rule.get("why") or "Violates project custom rule.").replace("{match}", captured)
+    action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
+    draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
+    ctx.add_finding(
+        severity=str(rule.get("severity") or "MEDIUM").upper(),
+        pass_name=str(rule.get("pass_name") or "Project Conventions"),
+        rule_id=str(rule["id"]),
+        category=str(rule.get("category") or "QUALITY").upper(),
+        evidence_tier=str(rule.get("evidence_tier") or "T3"),
+        confidence=int(rule.get("confidence", 90)),
+        repo=str(fentry.get("repo") or ""),
+        filename=str(fentry.get("filename") or ""),
+        line=int(line_no or 1),
+        pr_id=str(fentry.get("pr_id") or ""),
+        title=title,
+        why=why,
+        action=action,
+        snippet=snippet,
+        draft_comment=draft,
+    )
+
+
 def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
     """Execute zero-code declarative JSON rules in `profile.custom_rules[]`.
 
@@ -449,29 +475,6 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
         forb_specs = [str(x) for x in (rule.get("forbidden_imports") or []) if str(x).strip()]
         allow_specs = [str(x) for x in (rule.get("allowed_imports") or []) if str(x).strip()]
 
-        def _emit(fentry: Dict[str, Any], line_no: int, snippet: str, captured: str) -> None:
-            title = str(rule.get("title") or rule.get("id")).replace("{match}", captured)
-            why = str(rule.get("why") or "Violates project custom rule.").replace("{match}", captured)
-            action = str(rule.get("action") or "Update code to comply with project rule.").replace("{match}", captured)
-            draft = str(rule.get("draft_comment") or action).replace("{match}", captured)
-            ctx.add_finding(
-                severity=str(rule.get("severity") or "MEDIUM").upper(),
-                pass_name=str(rule.get("pass_name") or "Project Conventions"),
-                rule_id=str(rule["id"]),
-                category=str(rule.get("category") or "QUALITY").upper(),
-                evidence_tier=str(rule.get("evidence_tier") or "T3"),
-                confidence=int(rule.get("confidence", 90)),
-                repo=str(fentry.get("repo") or ""),
-                filename=str(fentry.get("filename") or ""),
-                line=int(line_no or 1),
-                pr_id=str(fentry.get("pr_id") or ""),
-                title=title,
-                why=why,
-                action=action,
-                snippet=snippet,
-                draft_comment=draft,
-            )
-
         for fentry in ctx.logic_files:
             lid = str(fentry.get("layer_id") or "")
             if allow_layers and lid not in allow_layers:
@@ -500,7 +503,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                     hunks = ctx.get_file_hunks(fentry)
                     first_ln = int(hunks[0]["added"][0]["line"]) if (hunks and hunks[0].get("added")) else 1
                     snip = ctx.slice_hunk_snippet(hunks[0], first_ln) if hunks else f"+ {fname}"
-                    _emit(fentry, first_ln, snip, target_str)
+                    _add_custom_finding(ctx, rule, fentry, first_ln, snip, target_str)
                 continue
 
             hunks = ctx.get_file_hunks(fentry)
@@ -537,7 +540,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                         m = trig_rx.search(txt)
                         if m:
                             cap = str(m.group(1) if m.lastindex else m.group(0))[:80]
-                            _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), cap)
+                            _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), cap)
                             matched_req = True
                             break
                     if matched_req:
@@ -564,7 +567,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                             elif allow_specs and not any(_import_matches_spec(imp, sp) for sp in allow_specs):
                                 violated = True
                             if violated:
-                                _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), imp)
+                                _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), imp)
                                 matched_imp = True
                                 break
                         if matched_imp:
@@ -606,7 +609,7 @@ def run_declarative_rules(ctx: ProbeContext, *, track: str = "quality") -> None:
                         captured = ", ".join(disallowed)
                     elif m.lastindex:
                         captured = str(m.group(1) or "")
-                    _emit(fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), captured)
+                    _add_custom_finding(ctx, rule, fentry, int(a["line"]), ctx.slice_hunk_snippet(h, int(a["line"])), captured)
                     matched = True
                     break
                 if matched:

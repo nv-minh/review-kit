@@ -258,7 +258,7 @@ def record_verify_event(
             }
         )
 
-    delta_s = board.get("delta_summary") if isinstance(board.get("delta_summary"), dict) else None
+    delta_s = board["delta_summary"] if isinstance(board.get("delta_summary"), dict) else None
     spec_sources = [x for x in (board.get("spec_sources") or []) if isinstance(x, dict)]
     unavail_specs = sum(1 for x in spec_sources if x.get("status") == "unavailable")
     payload: Dict[str, Any] = {

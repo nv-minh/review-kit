@@ -33,7 +33,6 @@ from core import cli
 from core import context_pack as cp
 from core import delta_tracker as dt_mod
 from core import diff_slicer as ds
-from core import exporters
 from core import findings_verifier as fv
 from core import onboard_scanner as ob
 from core import pipeline_runner as prun
@@ -155,7 +154,6 @@ class OptimizationV32Tests(unittest.TestCase):
         big_body_lines = "\n".join(f"+func helper_{i}() int {{ return {i} }}" for i in range(60))
         files_r1_diff = []
         for idx in range(1, 5):
-            extra = "\n+\t_ = eval(cmd)\n" if idx == 1 else ""
             ext = "py" if idx == 1 else "go"
             if ext == "py":
                 files_r1_diff.append(

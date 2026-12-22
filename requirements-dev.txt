@@ -1,0 +1,4 @@
+# Tools for `make static` and `make coverage`. Review Kit itself needs nothing but Python.
+coverage==7.18.0
+mypy==2.5.0
+ruff==0.17.8

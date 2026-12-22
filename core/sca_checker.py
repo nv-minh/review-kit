@@ -15,7 +15,6 @@ using Python 3.9+ stdlib `urllib.request`, with:
 
 from __future__ import annotations
 
-import datetime as dt
 import fnmatch
 import json
 import math
@@ -89,11 +88,6 @@ def _tarball_dep(text: str) -> Optional[Tuple[str, str]]:
         return None
     version = fname[len(base) + 1:]
     return (name, version) if re.match(r"^\d+\.\d+\.\d+", version) else None
-
-
-def extract_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """Added or bumped dependencies, capped at `MAX_DEPENDENCIES` (see `extract_all_added_dependencies`)."""
-    return extract_all_added_dependencies(slice_data)[:MAX_DEPENDENCIES]
 
 
 def extract_all_added_dependencies(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -406,7 +400,7 @@ def _band(num: float) -> Tuple[str, str]:
     return "LOW", f"{num:.1f}"
 
 
-def _map_osv_severity_ex(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
+def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
     """Return `(rk_severity, numeric_score_str, known)`; `known` is False when OSV gave nothing usable."""
     db_spec = vuln_detail.get("database_specific") or {}
     raw_sev = str(db_spec.get("severity") or "").strip().upper() if isinstance(db_spec, dict) else ""
@@ -435,15 +429,9 @@ def _map_osv_severity_ex(vuln_detail: Dict[str, Any]) -> Tuple[str, str, bool]:
     return "MEDIUM", "5.0", False
 
 
-def _map_osv_severity(vuln_detail: Dict[str, Any]) -> Tuple[str, str]:
-    """Return `(rk_severity, numeric_score_str)` from an OSV vulnerability detail record."""
-    sev, score, _known = _map_osv_severity_ex(vuln_detail)
-    return sev, score
-
-
 def _distinct_advisories(vuln_ids: Sequence[str], details: Dict[str, Dict[str, Any]]) -> List[str]:
     """Drop ids that only rename a vulnerability already listed: GHSA, PYSEC, GO and CVE records alias each other."""
-    known_severity_first = sorted(vuln_ids, key=lambda v: not _map_osv_severity_ex(details.get(v) or {})[2])
+    known_severity_first = sorted(vuln_ids, key=lambda v: not _map_osv_severity(details.get(v) or {})[2])
     seen: set = set()
     out: List[str] = []
     for vid in known_severity_first:
@@ -719,7 +707,7 @@ def run_diff_sca(
         for vid in _distinct_advisories(emit_vids.get(idx, []), vuln_details):
             seq += 1
             detail = vuln_details.get(vid) or {}
-            sev, sec_score, sev_known = _map_osv_severity_ex(detail)
+            sev, sec_score, sev_known = _map_osv_severity(detail)
             summary = str(detail.get("summary") or f"Known vulnerability {vid}").strip()[:180]
             aliases = [str(a) for a in (detail.get("aliases") or []) if str(a).startswith("CVE-")]
             cve_tag = f" ({aliases[0]})" if aliases and not vid.startswith("CVE-") else ""

@@ -23,14 +23,13 @@ from urllib.parse import parse_qs, unquote
 try:
     import fcntl  # type: ignore
 except ImportError:
-    fcntl = None  # Windows fallback
+    fcntl = None  # type: ignore[assignment]  # Windows
 
 from core import profile_loader as pl
 from core import regex_guard
 from core import secret_patterns
 
 KIT_ROOT = pl.KIT_ROOT
-DEFAULT_RULES_PATH = pl.BUILTIN_PROFILES_DIR / "default" / "profile.json"
 
 SEVERITY_ORDER = ["BLOCKER", "CRITICAL", "HIGH", "MEDIUM", "LOW"]
 SEVERITY_RANK = {name: idx for idx, name in enumerate(SEVERITY_ORDER)}
@@ -56,15 +55,6 @@ SPEC_STATUSES = [
 REVIEW_TIERS = ["quick", "standard", "deep"]
 REVIEW_PERSPECTIVES = ["peer", "self"]
 COMMENT_KINDS = ["blocking", "question", "suggestion", "nit"]
-VALID_DISPOSITIONS = [
-    "comment",
-    "question",
-    "fix",
-    "dismiss",
-    "followup",
-    "verify",
-    "none",
-]
 
 # Accepted schema names (neutral v3 canonical + v1/v2 backward-compatible aliases)
 SCHEMA_ALIASES = {
@@ -148,20 +138,6 @@ def resolve_workspace_path(
     workspace_root: Optional[Path] = None,
 ) -> Path:
     return pl.resolve_workspace_path(rel_or_abs, profile or {}, workspace_root=workspace_root)
-
-
-def resolve_home_path(
-    rel_or_abs: str,
-    workspace_root: Optional[Path] = None,
-    profile: Optional[Dict[str, Any]] = None,
-) -> Path:
-    """Resolve a path relative to explicit workspace_root or profile workspace_root."""
-    p = Path(str(rel_or_abs)).expanduser()
-    if p.is_absolute():
-        return p
-    if workspace_root is not None:
-        return Path(workspace_root).expanduser() / p
-    return pl.resolve_workspace_path(rel_or_abs, profile or {})
 
 
 def resolve_repo_local_path(
@@ -269,7 +245,8 @@ def strip_html_comments(text: Any) -> str:
 
     Line breaks stay, so that line numbers do not change.
     """
-    src, out, pos = str(text or ""), [], 0
+    src, pos = str(text or ""), 0
+    out: List[str] = []
     while True:
         start = src.find("<!--", pos)
         end = src.find("-->", start + 4) if start >= 0 else -1

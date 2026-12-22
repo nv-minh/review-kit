@@ -1407,7 +1407,7 @@ def verify_profile_draft(
                         grounding_failed = True
 
     # Gate 3: Topology grounding & DAG topological ordering
-    topo = merged.get("topology") if isinstance(merged.get("topology"), dict) else {}
+    topo = merged["topology"] if isinstance(merged.get("topology"), dict) else {}
     edges = [e for e in (topo.get("edges") or []) if isinstance(e, dict)]
     for idx, e in enumerate(edges):
         efrom = str(e.get("from") or "").strip()
@@ -1609,7 +1609,7 @@ def apply_profile_draft(
             clean["topology"] = {**mine["topology"], **clean["topology"], "edges": edges}
 
     # Normalize stack_order from topology.edges if present
-    topo = clean.get("topology") if isinstance(clean.get("topology"), dict) else {}
+    topo = clean["topology"] if isinstance(clean.get("topology"), dict) else {}
     edges = [e for e in (topo.get("edges") or []) if isinstance(e, dict)]
     if edges and isinstance(clean.get("repos"), list) and clean["repos"]:
         topo_order, _ = pl.compute_topological_stack_order(clean["repos"], edges)

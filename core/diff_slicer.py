@@ -68,7 +68,7 @@ GENERIC_SIGNAL_STOPWORDS = {
     "component", "containers", "features", "modules", "helpers", "constants", "styles",
     "test", "tests", "mock", "mocks", "data", "file", "files", "item", "items",
     "error", "errors", "loading", "empty", "status", "result", "response", "request",
-    "query", "mutation", "select", "where", "values", "table", "schema", "public",
+    "query", "mutation", "select", "where", "values", "schema", "public",
     "true", "false", "null", "none", "default", "main", "src", "app", "apps",
 }
 

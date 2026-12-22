@@ -861,12 +861,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             raw_prs.extend(fetch_open_prs_for_repo(ro, rr, limit=args.limit, author=args.author, query=args.query))
         else:
             with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(repo_specs))) as pool:
-                futs = [
+                listings = [
                     pool.submit(fetch_open_prs_for_repo, ro, rr, limit=args.limit, author=args.author, query=args.query)
                     for ro, rr in repo_specs
                 ]
-                for fut in futs:
-                    raw_prs.extend(fut.result())
+                for listing in listings:
+                    raw_prs.extend(listing.result())
 
     enriched: List[Dict[str, Any]] = []
     if raw_prs:

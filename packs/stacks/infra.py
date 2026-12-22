@@ -276,17 +276,15 @@ def _tf_port_ranges(entries: List[Tuple[int, str, bool]]) -> Tuple[bool, List[Tu
     """Return (all_ports, [(from, to)]) declared by the rule lines."""
     all_ports = False
     ranges: List[Tuple[int, int]] = []
-    from_p = to_p = None
+    named: Dict[str, int] = {}
     for _, text, _added in entries:
         if TF_PROTOCOL_ALL_RE.match(text):
             all_ports = True
         m = TF_ATTR_INT_RE.match(text)
         if m:
             v = int(m.group(2))
-            if m.group(1) == "from_port":
-                from_p = v
-            elif m.group(1) == "to_port":
-                to_p = v
+            if m.group(1) in ("from_port", "to_port"):
+                named[m.group(1)] = v
             else:
                 ranges.append((v, v))
         lm = TF_PORTS_LIST_RE.match(text)
@@ -294,10 +292,9 @@ def _tf_port_ranges(entries: List[Tuple[int, str, bool]]) -> Tuple[bool, List[Tu
             for tok in re.findall(r"\d+(?:\s*-\s*\d+)?", lm.group(1)):
                 lo, _, hi = tok.partition("-")
                 ranges.append((int(lo), int(hi) if hi.strip() else int(lo)))
-    if from_p is not None or to_p is not None:
-        lo = from_p if from_p is not None else to_p
-        hi = to_p if to_p is not None else from_p
-        ranges.append((int(lo), int(hi)))
+    if named:
+        only = next(iter(named.values()))
+        ranges.append((named.get("from_port", only), named.get("to_port", only)))
     if any(lo <= 0 and hi >= 65535 for lo, hi in ranges):
         all_ports = True
     return all_ports, ranges
