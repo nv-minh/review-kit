@@ -73,6 +73,8 @@ class FormatSupportTests(unittest.TestCase):
         p = ingest("| ID | Criterion |\n|---|---|\n| AC1 | Every report is sent by email |\n")
         self.assertEqual([r["id"] for r in p["requirements"]], ["AC1"])
         self.assertEqual([r["id"] for r in ingest("AC-1:\n- Reports are sent by email\n\nAC-2:\n- Reports have a title\n")["requirements"]], ["AC-1", "AC-2"])
+        for text in ("- AC1\u2013AC6 are part of another change", "- AC2 - AC4 are done"):
+            self.assertEqual([r["id"] for r in ingest(f"## Acceptance criteria\n{text}\n")["requirements"]], ["REQ-01"], text)
         for text in ("AC1-3 are part of another change.", "AC 1\u20133 are done.", "AC1, AC2 and AC3 are done.", "AC3000 is a device.", "FRANCE1: a name", "AC 1200 units: a number"):
             self.assertEqual(ingest(text)["requirements"], [], text)
 
@@ -123,6 +125,7 @@ Feature: Checkout
         p = ingest(f"```\n\n{steps.format(1)}\n{steps.format(2)}```\n\n```\n{steps.format(3)}```\n")
         self.assertEqual([r["title"] for r in p["requirements"]], [f"Scenario: Given a cart with {n} items" for n in (1, 2, 3)])
         self.assertIn("Then 2 receipts are sent", p["requirements"][1]["statement"])
+        self.assertEqual(len(ingest(f"```gherkin\n{steps.format(1)}")["requirements"]), 1, "GitHub shows a code block without an end as code")
 
     def test_a_scenario_below_its_criterion_belongs_to_it(self):
         fence = "```gherkin\nScenario: By card\n  Given a cart\n  When the customer pays\n  Then an order is created\n```\n"

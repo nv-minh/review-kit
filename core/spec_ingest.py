@@ -44,7 +44,7 @@ URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 CONFLUENCE_PAGE_ID_RE = re.compile(r"atlassian\.net/wiki/(?:spaces/[^/]+/)?pages/(\d+)")
 AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
 # At the start of a line also `AC1`, `AC 1` or `AC1.2`, but not a range such as `AC1-3`.
-_AC_ID = r"(?:AC|REQ|BIZ|FR|NFR)(?:-[A-Za-z0-9][A-Za-z0-9._-]*|[ #_]?\d{1,3}[a-z]?(?:\.\d{1,3}){0,3}(?![A-Za-z0-9]|[-\u2013]\d))"
+_AC_ID = r"(?:AC|REQ|BIZ|FR|NFR)(?:-[A-Za-z0-9][A-Za-z0-9._-]*|[ #_]?\d{1,3}[a-z]?(?:\.\d{1,3}){0,3}(?![A-Za-z0-9]|[-\u2013]\d|\s?[-\u2013]\s?(?:AC|REQ|BIZ|FR|NFR)))"
 FIRST_AC_ID_RE = re.compile(rf"^[*_\s]*({_AC_ID})")
 CELL_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
 COUNT_ONLY_RE = re.compile(r"^\d+(?:\s*[×xX*]\s*\d+)?$")
@@ -1068,6 +1068,8 @@ def _spec_lines(text: str) -> Tuple[List[str], Dict[int, Tuple[str, str]]]:
             block = []
             line = ""
         lines.append(line)
+    if fence:
+        scenarios.update(_gherkin_scenarios(block))
 
     item = -1  # the item that the next line may continue
     after_gap = in_scenario = False
