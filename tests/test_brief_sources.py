@@ -121,6 +121,15 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(rules(SPEC), [("Above 500 USD: a manager", None)])
         self.assertEqual(rules({**SPEC, "business_rules": []}), [("Refund a part", None), ("Limit", None), ("Says the author", "no_spec")])
 
+    def test_the_scope_is_what_the_ticket_says(self) -> None:
+        def scope(brief: Optional[dict], **more: object) -> list:
+            return verify(brief, **more)["ticket_brief"]["biz_summary"]["in_scope"]
+
+        self.assertEqual(scope({"biz_summary": {"in_scope": ["Export"]}}), ["Export"])
+        self.assertEqual(scope({"biz_summary": {"in_scope": []}}), [])  # `rk-brief` has read the ticket, and it says nothing about that
+        self.assertEqual(scope(None), ["Refund a part", "Limit", "Says the author"])
+        self.assertEqual(scope(None, spec=None), [])
+
     def test_several_repos_can_have_the_file(self) -> None:
         entries = [(pr(1), change("svc/a.py", 10, "y = 1")), (pr(2, repo="web"), change("svc/a.py", 200, "k = 1"))]
         sliced = diff_slicer.slice_diff_texts(entries, RULES)

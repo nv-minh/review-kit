@@ -730,8 +730,6 @@ def build_baseline_ticket_brief(
 
     layers = sum(1 for node in probe_data.get("architecture_flow") or [] if node.get("touched"))
     in_scope = [str(r.get("title") or "")[:120] for r in ((spec_data or {}).get("requirements") or [])[:5] if r.get("title")]
-    if not in_scope:
-        in_scope = [f"Thay đổi trên {', '.join(repos) or 'repo'} ({stats.get('logic_files', 0)} file logic)"]
 
     return {
         "schema": "review-kit.brief.v1",
@@ -877,7 +875,7 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
         bz = dict(baseline.get("biz_summary") or {})
         base_fgs = list(bz.get("ui_figma_highlights") or [])
         for k, v in llm_brief["biz_summary"].items():
-            if v:
+            if v or k in ("in_scope", "out_of_scope"):  # an empty list is an answer: the ticket says nothing about its scope
                 bz[k] = v
         # Merge Figma highlights per (node, url) so LLM enrichment NEVER drops verified local screenshot_path
         llm_fgs = llm_brief["biz_summary"].get("ui_figma_highlights")
