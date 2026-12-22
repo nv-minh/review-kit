@@ -239,7 +239,7 @@ def _match_sarif_uri(
         parts = uri.strip("/").split("/")
         for repo in repos:
             if repo in parts:
-                # `/home/runner/work/shop/shop/src/a.py`: the checkout folder is one of the repeated names
+                # `/__w/shop/shop/src/a.py`: the checkout folder is one of the repeated names
                 i = parts.index(repo)
                 while i < len(parts) and parts[i] == repo:
                     i += 1

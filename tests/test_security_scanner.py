@@ -296,11 +296,11 @@ class SarifSemanticsTests(unittest.TestCase):
 
     def test_a_result_is_never_moved_to_another_file_with_a_similar_path(self):
         self.assertEqual(self.ingest(self.at("src/index.ts"), files=["packages/web/src/index.ts"]), [])
-        for uri in ("packages/web/src/index.ts", "/home/runner/work/api/api/packages/web/src/index.ts"):
+        for uri in ("packages/web/src/index.ts", "/__w/api/api/packages/web/src/index.ts"):
             with self.subTest(uri=uri):
                 self.assertEqual(self.ingest(self.at(uri), files=["src/index.ts"]), [])
         both = ["src/index.ts", "packages/web/src/index.ts"]
-        for uri in ("/home/runner/work/api/api/packages/web/src/index.ts", "file:///w/packages/web/src/index.ts", "packages/web/src/index.ts"):
+        for uri in ("/__w/api/api/packages/web/src/index.ts", "file:///w/packages/web/src/index.ts", "packages/web/src/index.ts"):
             with self.subTest(uri=uri):
                 self.assertEqual([f for _, _, f in self.ingest(self.at(uri), files=both)], ["packages/web/src/index.ts"])
 
