@@ -17,7 +17,7 @@ Read **ONLY** `$RUN/llm-pack.json` (never raw `slice.json` or raw Confluence dum
 Each step and each rule has a `source_ref`. `rk verify` looks it up, and the page links to it. It is one of these, or several with a comma between them:
 
 - the `id` of a row in `spec_digest`: `AC2`
-- a line that `prod_diffs` shows: `src/cart/cart.service.ts:42`. After `@@ -20,6 +31,9 @@`, the first line below is line 31 of the new file. A removed line has its number in the old file, here from 20, with the minus of that header: `src/cart/cart.service.ts:-21`.
+- a line that `prod_diffs` shows: `src/cart/cart.service.ts:42`. After `@@ -20,6 +31,9 @@`, the first line below is line 31 of the new file. A removed line has its number in the old file, here from 20, with the minus of that header: `src/cart/cart.service.ts:-21`. When the pack has more than one pull request, the `pr` of the file comes first: `shop-api#31:src/cart/cart.service.ts:42`.
 - the `id` of a pull request, for what only its description says: `shop-api#31`
 
 When the pack shows no source, write `""`. The page then marks the row as a guess, and the reviewer knows what to ask.
