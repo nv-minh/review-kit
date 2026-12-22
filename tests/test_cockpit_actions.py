@@ -252,5 +252,69 @@ class OverviewTests(CockpitTestCase):
         self.assertIn("Danh sách này trống", empty["list"])
 
 
+class SendTests(CockpitTestCase):
+    def test_the_panel_says_what_it_will_send(self) -> None:
+        result = self.play([("key", "j"), ("key", "d")], board=self.full)[0]
+        panel = result["panel"]
+        self.assertIn("Gửi 2 quyết định", panel)  # one dismissed, one suggested and not looked at
+        self.assertIn("Còn 11 finding bạn chưa quyết", panel)
+        self.assertEqual(panel.count("gợi ý, bạn chưa xem"), 1)
+        self.assertNotIn("--dry-run", panel)  # the agent runs it
+        self.assertIn("ở dạng draft trên GitHub", panel)
+        payload = result["payload"]
+        self.assertEqual([payload[k] for k in ("schema", "review_id", "overall_action")], ["review-kit.decisions.v1", self.full["review_id"], "draft_pending_review"])
+        first = {"id": "S-01", "severity": "BLOCKER", "repo": "orders-api", "pr_id": "orders-api#482", "file": "src/modules/refund/refund.controller.ts", "line": 11}
+        self.assertEqual(payload["items"][0], {**first, "label": "API hoàn tiền không kiểm tra quyền", "disposition": "dismiss", "note": ""})
+
+    def test_nothing_to_send(self) -> None:
+        result = self.play([])[0]
+        self.assertIsNone(result["payload"])
+        self.assertIn("Chưa có gì để gửi", result["panel"])
+
+    def test_without_lavish_the_button_downloads_the_decisions(self) -> None:
+        result = self.play([("key", "j"), ("key", "d")], lavish=False)[0]
+        self.assertEqual(result["downloaded"]["name"], self.board["review_id"] + "-decisions.json")
+        self.assertEqual([i["id"] for i in result["downloaded"]["json"]["items"]], ["F-1"])
+        self.assertIn("--dry-run", result["panel"])
+        self.assertNotIn("ở dạng draft trên GitHub", result["panel"])  # a dismissal is no comment
+
+    def test_the_review_can_be_copied(self) -> None:
+        board = {**self.board, "findings": [{**self.board["findings"][0], "title": "a | b\nc"}]}
+        markdown, data = self.play([("key", "s"), ("click", "Copy Markdown")], [("key", "j"), ("key", "d"), ("click", "Copy JSON")], board=board)
+        self.assertIn("### Verified Findings (1)", markdown["copied"])
+        self.assertIn("| **HIGH** | `CORRECTNESS` | `app/svc/a.py:11` | a \\| b c | please check |", markdown["copied"])
+        self.assertEqual(json.loads(data["copied"]), data["payload"])
+
+    def test_decisions_survive_a_reload(self) -> None:
+        r = ("key", "r")
+        typed = [("key", "j"), ("note", "why"), ("reload",), ("key", "d"), ("key", "s"), ("choose", "hold"), ("reload",)]
+        result, files = self.play(typed, [("key", "3"), ("key", "j"), r, r, ("reload",)])
+        self.assertEqual([(i["id"], i["disposition"], i["note"]) for i in result["items"]], [("F-1", "dismiss", "why")])
+        self.assertEqual(result["payload"]["overall_action"], "hold")
+        self.assertIn("1/3", result["header"])
+        self.assertEqual(files["list"].count("Đã đọc"), 2)
+
+    def test_saved_state_never_breaks_or_misleads_a_page(self) -> None:
+        saved = self.play([("key", "j"), ("key", "d")])[0]["saved"]
+        next_round = {**self.board, "generated_at": "2030-01-01T00:00:00Z"}
+        self.assertEqual(self.play([], board=next_round, storage=saved)[0]["items"], [])
+        broken = ["{", "[1]", "null", '{"decisions": [], "read": 7}', '{"decisions": {"F-1": {"act": "constructor", "done": true, "note": {}}}, "overall": "x"}']
+        for text in broken:
+            self.assertEqual(self.play([], storage={key: text for key in saved})[0]["items"], [], text)
+        half = '{"decisions": {"F-1": {"act": "dismiss", "note": {}}}}'
+        self.assertEqual([i["note"] for i in self.play([], storage={key: half for key in saved})[0]["items"]], [""])
+
+    def test_a_page_that_cannot_save_says_so(self) -> None:
+        d = [("key", "j"), ("key", "d")]
+        self.assertIn("không cho lưu", self.play(d, storage="blocked")[0]["panel"])
+        self.assertNotIn("không cho lưu", self.play(d)[0]["panel"])
+
+    def test_the_address_opens_the_same_item(self) -> None:
+        self.assertEqual(self.play([("key", "j")])[0]["hash"], "#finding/F-1")
+        self.assertIn("Second", self.play([], hash="#finding/F-2")[0]["note"])
+        for unknown in ("#finding/NOPE", "#offline", "#%", "#finding/%", "#finding/a%FF", "#constructor/x"):
+            self.assertTrue(self.play([], hash=unknown)[0]["home"])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -3,7 +3,7 @@
 // Every scenario gets a page of its own. The steps:
 //   ["key", key]              press a key; ["key", key, "TEXTAREA"] presses it in a field
 //   ["search", text]          type into the search field; ["note", text] types into the comment
-//   ["click", text]           click the first button whose text starts with `text`
+//   ["click", text]           click the first button whose text starts with `text`; ["choose", value] picks it in the panel
 //   ["reload"]                open the page again with the same storage and address
 //   ["walk"]                  open everything that the page has, and keep all that a person can read
 // Prints for each scenario what the page shows after the steps, and what it sends when the person presses the button for that.
@@ -100,6 +100,11 @@ const STEPS = {
   click: (text) => button(text).click(),
   search: (text) => type(page.document.querySelector(".search"), text),
   note: (text) => type(page.document.querySelector("textarea"), text),
+  choose(value) {
+    const field = page.document.querySelector("select");
+    field.value = value;
+    field.fire("change");
+  },
   reload: open,
   walk() {
     const pages = [], keep = () => pages.push(read(page.document.body));

@@ -148,6 +148,16 @@ li { overflow-wrap: anywhere; }
 
 .send { width: min(520px, 100vw); height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0 0 0 auto; padding: 22px 26px; border: 0; background: var(--page); color: inherit; overflow: auto; }
 .send[open] { display: flex; flex-direction: column; gap: 14px; }
+.send ul { list-style: none; padding: 0; }
+.send li { display: grid; grid-template-columns: 92px minmax(0, 1fr); gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.send li b { color: var(--pen); }
+.send p code { display: block; padding: 9px 11px; margin-top: 6px; }
+.send__overall { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; align-items: center; }
+.send__overall label { font-weight: 600; }
+.send__overall select { padding: 5px 8px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); }
+.send__overall .muted { grid-column: 2; font-size: 13px; }
+.send__more { display: flex; gap: 16px; font-size: 13px; }
+.send__more > :last-child { margin-left: auto; }
 .send::backdrop { background: color-mix(in srgb, black 40%, transparent); }
 
 @media (max-height: 800px), (max-width: 1180px) { .decide textarea { height: 62px; } }
@@ -338,8 +348,24 @@ li { overflow-wrap: anywhere; }
       "delta.NEW": "Mới ở vòng này",
       "delta.STILL_OPEN": "Còn từ vòng trước",
       "panel.title": "Gửi {0} quyết định",
+      "panel.nothing": "Chưa có gì để gửi. Chọn một quyết định khác Bỏ qua cho ít nhất một finding.",
+      "panel.left": "Còn {0} finding bạn chưa quyết.",
+      "panel.go_on": "Xem tiếp",
+      "panel.suggested": "gợi ý, bạn chưa xem",
+      "panel.draft": "Comment được tạo ở dạng draft trên GitHub. Chưa ai thấy cho tới khi bạn bấm Submit review ở đó.",
+      "panel.overall": "Kết luận chung",
+      "panel.recorded": "Chỉ được ghi lại, không approve hay chặn PR.",
+      "overall.draft_pending_review": "Để draft, tôi tự submit",
+      "overall.spawn_fix_crewmate": "Giao agent sửa",
+      "overall.approve": "Đồng ý merge",
+      "overall.hold": "Chờ trao đổi thêm",
       "panel.agent": "Gửi cho agent",
-      "panel.download": "Tải decisions.json"
+      "panel.download": "Tải decisions.json",
+      "panel.agent_done": "Đã xếp hàng. Bấm Send to Agent trên Lavish.",
+      "panel.download_done": "Đã tải decisions.json",
+      "panel.next": "Rồi đưa file cho agent, hoặc tự chạy:",
+      "panel.unsaved": "Trình duyệt không cho lưu: tải lại trang là mất các quyết định này.",
+      "panel.close": "Đóng"
     },
     "en": {
       "overview": "Overview",
@@ -518,8 +544,24 @@ li { overflow-wrap: anywhere; }
       "delta.NEW": "New in this round",
       "delta.STILL_OPEN": "Open since the last round",
       "panel.title": "Send {0} decision(s)",
+      "panel.nothing": "There is nothing to send yet. Decide something other than Skip for at least one finding.",
+      "panel.left": "You have not decided on {0} finding(s).",
+      "panel.go_on": "Go on",
+      "panel.suggested": "suggested, you have not looked at it",
+      "panel.draft": "Comments become a draft review on GitHub. Nobody sees them before you press Submit review there.",
+      "panel.overall": "Conclusion",
+      "panel.recorded": "This is only recorded. It does not approve or block the pull request.",
+      "overall.draft_pending_review": "Leave it as a draft, I submit it",
+      "overall.spawn_fix_crewmate": "Let the agent fix it",
+      "overall.approve": "OK to merge",
+      "overall.hold": "Wait, we need to talk",
       "panel.agent": "Send to the agent",
-      "panel.download": "Download decisions.json"
+      "panel.download": "Download decisions.json",
+      "panel.agent_done": "Queued. Press Send to Agent in Lavish.",
+      "panel.download_done": "Downloaded decisions.json",
+      "panel.next": "Then give the file to the agent, or run this yourself:",
+      "panel.unsaved": "The browser does not let the page save: these decisions are lost when you reload it.",
+      "panel.close": "Close"
     }
   };
 
@@ -574,15 +616,34 @@ li { overflow-wrap: anywhere; }
     return null;
   }
 
-  /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `text` is there once the reviewer has typed. */
+  /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `note` is what the reviewer typed. */
   const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
-  const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, text: "" }]));
+  const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, note: "" }]));
   const isDone = (f) => decisions.get(f.id).done;
   const state = { list: findings.length ? "finding" : "file", kind: "home", id: "", line: 0, help: false, query: "", overall: "draft_pending_review", read: new Set() };
 
   // The text that goes with a decision. Without one, `rk action` uses its own for a dismissal, a ticket and a fix.
   const draftOf = (f, act) => (["comment", "question"].includes(act) ? f.draft_comment || f.action || "" : "");
-  const noteFor = (f, act) => decisions.get(f.id).text || draftOf(f, act);
+  const noteFor = (f, act) => decisions.get(f.id).note || draftOf(f, act);
+
+  // What a reload must not lose. The next run on the same pull request has another `generated_at` and starts empty.
+  const storageKey = `review-kit.cockpit.${data.review_id}.${data.generated_at}`;
+  const OVERALL = ["draft_pending_review", "spawn_fix_crewmate", "approve", "hold"];
+  let unsaved = false;
+  function save() {
+    try { localStorage.setItem(storageKey, JSON.stringify({ decisions: Object.fromEntries(decisions), read: [...state.read], overall: state.overall })); } catch (e) { unsaved = true; }
+  }
+  function restore() {
+    let saved = null;
+    try { saved = JSON.parse(localStorage.getItem(storageKey)); } catch (e) { /* storage is blocked or broken: start empty */ }
+    if (!saved || typeof saved !== "object") return;
+    for (const [id, decision] of decisions) {
+      const { act, done, note } = (saved.decisions || {})[id] || {};
+      if (Object.keys(KEY_OF).includes(act)) Object.assign(decision, { act, done: done === true, note: typeof note === "string" ? note : "" });
+    }
+    if (Array.isArray(saved.read)) state.read = new Set(saved.read.filter((key) => files.some((file) => file.key === key)));
+    if (OVERALL.includes(saved.overall)) state.overall = saved.overall;
+  }
 
   function payload() {
     const chosen = findings.filter((f) => decisions.get(f.id).act !== "none");
@@ -761,7 +822,7 @@ li { overflow-wrap: anywhere; }
       ],
       [
         h("label", { htmlFor: "draft" }, word("label", kind)),
-        h("textarea", { id: "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: (e) => { decisions.get(f.id).text = e.target.value; } } }),
+        h("textarea", { id: "draft", value: noteFor(f, kind), placeholder: draftOf(f, kind) || (kind === "dismiss" ? t("optional") : f.action || ""), on: { input: (e) => { decisions.get(f.id).note = e.target.value; save(); } } }),
         h("div", { className: "decide__main" }, main.map(choice("btn"))),
         h("div", { className: "decide__more" }, more.map(choice("text-btn"))),
       ]);
@@ -809,7 +870,7 @@ li { overflow-wrap: anywhere; }
   function copyButton(className, label, text, props) {
     const copy = button(className, label, () => {
       const say = (key) => () => { copy.textContent = t(key); };
-      Promise.resolve().then(() => navigator.clipboard.writeText(text())).then(say("copied"), say("not_copied"));
+      try { navigator.clipboard.writeText(text()).then(say("copied"), say("not_copied")); } catch (e) { say("not_copied")(); }
     }, props);
     return copy;
   }
@@ -903,25 +964,53 @@ li { overflow-wrap: anywhere; }
       h("div", { className: "more" }, flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
   }
 
-  /* ---- What will be sent */
+  /* ---- The panel that says what will be sent */
+  const hasAgent = () => !!(window.lavish && window.lavish.queuePrompt);
   function openSend() {
-    const { items } = payload(), lavish = window.lavish && window.lavish.queuePrompt;
-    ui.send.replaceChildren(h("h2", {}, t("panel.title", items.length)), button("btn btn--pen", t(lavish ? "panel.agent" : "panel.download"), send, { "data-k": "send-now", disabled: !items.length }));
+    const { items } = payload(), left = findings.filter((f) => !isDone(f)), way = hasAgent() ? "agent" : "download";
+    const show = (id) => () => { ui.send.close(); go("finding", id); };
+    const line = (item) => h("li", {}, h("b", {}, word("act", item.disposition)), h("span", {}, button("text-btn", rich(item.label), show(item.id), { title: item.note }), !decisions.get(item.id).done && h("span", { className: "muted" }, ` (${t("panel.suggested")})`)));
+    ui.send.replaceChildren(...present([
+      h("h2", {}, t("panel.title", items.length)),
+      left.length > 0 && h("p", {}, h("b", {}, t("panel.left", left.length)), " ", button("text-btn", t("panel.go_on"), show(left[0].key))),
+      items.length ? h("ul", {}, items.map(line)) : para(t("panel.nothing")),
+      items.some((item) => ["comment", "question"].includes(item.disposition)) && h("p", { className: "muted" }, t("panel.draft")),
+      h("div", { className: "send__overall" }, h("label", { htmlFor: "overall" }, t("panel.overall")),
+        h("select", { id: "overall", on: { change: (e) => { state.overall = e.target.value; save(); } } }, OVERALL.map((overall) => h("option", { value: overall, selected: state.overall === overall }, word("overall", overall)))),
+        h("span", { className: "muted" }, t("panel.recorded"))),
+      button("btn btn--pen", t(`panel.${way}`), (e) => { send(e.currentTarget); e.currentTarget.textContent = t(`panel.${way}_done`); }, { "data-k": "send-now", disabled: !items.length }),
+      unsaved && h("p", { className: "sev", sev: "HIGH" }, t("panel.unsaved")),
+      way === "download" && h("p", {}, t("panel.next"), h("code", {}, `rk action --review "$RUN/review.json" --decisions ~/Downloads/${fileName} --dry-run`)),
+      h("div", { className: "send__more" }, copyButton("text-btn", "Copy JSON", () => JSON.stringify(payload(), null, 2)), copyButton("text-btn", "Copy Markdown", markdown), button("text-btn", [t("panel.close"), h("kbd", {}, "Esc")], () => ui.send.close())),
+    ]));
     if (!ui.send.open) ui.send.showModal();
   }
-  function send() {
+  function markdown() {
+    const cell = (text) => String(text || "").replace(/\s+/g, " ").slice(0, 160).replace(/\|/g, "\\|"), summary = data.summary || {}, delta = data.delta_summary;
+    return [
+      `## ${brand.name || "Review Kit"} — ${data.title || data.review_id}`, "",
+      `- **Verdict:** \`${verdict.status}\` — ${verdict.headline || ""}`,
+      `- **Scope:** ${summary.prod_loc || summary.real_loc || 0} prod LOC · ${summary.logic_files || 0} logic file(s) · ~${summary.est_review_minutes || 0} min`,
+      ...(delta ? [`- **Delta:** ${delta.resolved_count || 0} resolved · ${delta.still_open_count || 0} still open · ${delta.new_count || 0} new`] : []), "",
+      `### Verified Findings (${findings.length})`,
+      ...(findings.length ? ["| Sev | Cat | Location | Finding | Action |", "|---|---|---|---|---|"] : ["_No blocking or quality findings reported._"]),
+      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.draft_comment || f.action)} |`),
+    ].join("\n") + "\n";
+  }
+  const fileName = `${data.review_id || "review-kit"}-decisions.json`;
+  function send(element) {
     const decided = payload();
-    if (window.lavish && window.lavish.queuePrompt) {
+    if (hasAgent()) {
       window.lavish.queuePrompt("Process these review decisions using `rk action` (safe Pending Draft review + handoff artifacts). Account for every submitted finding ID in your completion receipt.", {
         tag: "tracked-batch",
         text: `Review ${data.review_id}: ${decided.overall_action} (${decided.items.length} finding action(s))`,
-        element: ui.send,
+        element,
         queueKey: `review-kit.${data.review_id}`,
         data: decided,
       });
     } else {
       const url = URL.createObjectURL(new Blob([JSON.stringify(decided, null, 2)], { type: "application/json" }));
-      h("a", { href: url, download: `${data.review_id || "review-kit"}-decisions.json` }).click();
+      h("a", { href: url, download: fileName }).click();
     }
   }
 
@@ -933,7 +1022,7 @@ li { overflow-wrap: anywhere; }
     search: h("input", { className: "search", type: "search", placeholder: t("search"), "aria-label": t("search"), on: { input: (e) => { state.query = e.target.value.trim().toLowerCase(); renderRows(); } } }),
     rows: h("nav", { className: "rows" }),
     main: h("main", { className: "main" }),
-    send: h("dialog", { className: "send" }),
+    send: h("dialog", { className: "send", "aria-label": t("send"), on: { click: (e) => { if (e.target === ui.send && e.clientX < ui.send.getBoundingClientRect().left) ui.send.close(); } } }),
   };
   let rows = [];  // what the list shows, in this order
 
@@ -986,6 +1075,7 @@ li { overflow-wrap: anywhere; }
     Object.assign(state, { kind, id, line, help: kind === "help" });
     if (kind === "help") state.kind = kind = "home";
     if (kind !== "home") state.list = kind;
+    try { history.replaceState(null, "", kind === "home" ? "#home" : `#${kind}/${encodeURIComponent(id)}`); } catch (e) { /* the page works without an address */ }
     renderTop();
     renderList();
     renderMain();
@@ -995,6 +1085,14 @@ li { overflow-wrap: anywhere; }
     }
     const row = ui.rows.querySelector(".is-open");
     if (row) row.scrollIntoView({ block: "nearest" });
+  }
+  // What the address names, such as `#finding/B-01`
+  function addressed() {
+    try {
+      const [kind, ...rest] = decodeURIComponent(location.hash.slice(1)).split("/"), key = rest.join("/");
+      if (LISTS[kind].items.some((item) => item.key === key)) return [kind, key];
+    } catch (e) { /* nothing on this page */ }
+    return ["home"];
   }
   function step(by) {
     if (!rows.length) return;
@@ -1006,6 +1104,7 @@ li { overflow-wrap: anywhere; }
     const f = openItem("finding");
     if (!f) return;
     Object.assign(decisions.get(f.id), { act, done: true });
+    save();
     const next = nextLeft(findings, f, (other) => !isDone(other));
     go("finding", (next || f).key);
     if (!next) openSend();
@@ -1014,6 +1113,7 @@ li { overflow-wrap: anywhere; }
     const file = openItem("file");
     if (!file) return;
     if (!state.read.delete(file.key)) state.read.add(file.key);
+    save();
     const next = state.read.has(file.key) && nextLeft(files, file, (other) => !state.read.has(other.key) && (other.stop !== generated || other.suspect_hand_edit));
     go("file", (next || file).key);
   }
@@ -1053,7 +1153,8 @@ li { overflow-wrap: anywhere; }
   document.title = data.title || `${brand.name || "PR"} Review Cockpit`;
   document.documentElement.lang = language;
   document.body.append(h("div", { className: "frame" }, ui.top, h("aside", { className: "list" }, h("div", { className: "list__top" }, ui.home, ui.lists, ui.search), ui.rows), ui.main), ui.send);
-  go("home");
+  restore();
+  go(...addressed());
 })();
 </script>
 </body>
