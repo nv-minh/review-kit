@@ -338,9 +338,6 @@ _COMMENT_PREFIXES_BY_EXT: Dict[str, Tuple[str, ...]] = {
     ".lua": ("--",),
     ".hs": ("--",),
 }
-_BLOCK_COMMENT_CONTINUATION_EXTS = frozenset(
-    ext for ext, pre in _COMMENT_PREFIXES_BY_EXT.items() if "/*" in pre
-)
 
 
 def is_comment_line(stripped: str, filename: str) -> bool:
@@ -351,6 +348,7 @@ def is_comment_line(stripped: str, filename: str) -> bool:
     decrement operator elsewhere); a leading `*` only continues a block comment where `/* */` exists
     and only when followed by space, `/` or `*` (so `*args` or `*ptr = 1` stay code).
     Unknown extensions fall back to the common `//`, `/*`, `#` prefixes.
+    A line with code after a closed comment, `/* x */ code`, is code.
     """
     if not stripped:
         return False
@@ -361,12 +359,13 @@ def is_comment_line(stripped: str, filename: str) -> bool:
     prefixes = _COMMENT_PREFIXES_BY_EXT.get(ext)
     if prefixes is None:
         prefixes = ("//", "/*", "#")
-    if stripped.startswith(prefixes):
-        return True
-    if ext in _BLOCK_COMMENT_CONTINUATION_EXTS or prefixes == ("//", "/*", "#"):
-        if stripped.startswith("*") and (len(stripped) == 1 or stripped[1] in " /*\t"):
-            return True
-    return False
+    if "/*" in prefixes:
+        while stripped.startswith(("/*", "* ", "*/", "**", "*\t")) or stripped == "*":
+            end = stripped.find("*/", 2 if stripped.startswith("/*") else 0)
+            stripped = stripped[end + 2 :].lstrip() if end >= 0 else ""
+            if not stripped:
+                return True
+    return stripped.startswith(prefixes)
 
 
 # Which IMPORT_LINE_PATTERNS apply to which language, by index. `import os` (Python) must not be

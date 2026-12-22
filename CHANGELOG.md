@@ -13,6 +13,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **A folder needs `./`.** `--profile team` finds only known profiles. For a folder, write `--profile ./team`.
 - **Rules that only match text are now HIGH** instead of BLOCKER or CRITICAL: `FE-UNSAFE-HTML`, `INFRA-GHA-INJECTION`, `PY-UNSAFE-EXEC`, `REV-LIKE-ESCAPE`, `REV-SQL-DESTRUCTIVE`, `REV-SQL-INJECTION`, `REV-SQL-UNSAFE-WRITE`. `--fail-on critical` does not stop on them any more; `--fail-on high` does.
 - **Gates that passed can fail.** `rk prepare --fail-on` now works without `--ci`; before, it always exited with 0. `--fail-on high` also fails on code files that could not be read, and on findings of an earlier round that nobody confirmed as fixed. `rk eval --strict` fails when one case fails.
+- **Dismiss once more:** the titles of `REV-SQL-UNSAFE-WRITE` and `INFRA-TF-PUBLIC-CIDR` have changed, so findings that you dismissed come back once.
 - **Exit codes:** 1 means that a gate failed, 2 that the command could not do its work. `rk profile` and `rk doctor` refuse arguments that they do not know.
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
 - **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`.
@@ -84,6 +85,10 @@ A review now says what it did not check, and a pull request can no longer hide f
 **Rules**
 
 - Rules read whole statements instead of single lines. They find SQL that is built over several lines, `TRUNCATE` and other drops in migrations (also Alembic, Django, TypeORM, Knex, Sequelize and Rails), credentials without quotes in `.env`, YAML and Dockerfiles, open CORS in FastAPI and Go, and pull request code that a `pull_request_target` workflow checks out.
+- Credentials are also found with a type (`password: string = "…"`), as the fallback of an environment variable (`process.env.DB_PASSWORD || "…"`) and in a web address (`https://user:…@host`).
+- A `DROP TABLE` was skipped when a comment above it began with "rollback", or when the file had a name like `0008_down_payment.sql`.
+- Code after a closed comment on the same line was not checked. `unquote` and `unescape` counted as protection against injection.
+- Every `UPDATE` or `DELETE` without `WHERE` is reported under its own title. Before, only the first one of a file was, and dismissing it hid the others.
 - No longer reported: funding links in npm lockfiles, `sh -c` with a constant script, `LIMIT 1`, `rel="noreferrer"`, constant table names, methods that are only called `eval` or `exec`, `yaml.load` with a safe loader, `egress` rules, workflow values passed through `env`, migrations in test folders, and the merge conflict of a pull request that is already merged or closed.
 
 **Several pull requests**

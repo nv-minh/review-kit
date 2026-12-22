@@ -11,7 +11,7 @@ Heuristic regexes see at most `core.regex_guard.MAX_LINE_LEN` characters of a li
 
   - Secrets & Credentials:
       * SEC-HARDCODED-SECRET (BLOCKER, CWE-798): 15+ live provider token & PEM key patterns
-      * SEC-CONN-STRING (BLOCKER, CWE-798): DB/broker URIs with embedded non-local passwords
+      * SEC-CONN-STRING (BLOCKER, CWE-798): DB/broker URIs with embedded non-local passwords; HIGH for web addresses
       * SEC-HIGH-ENTROPY-SECRET (CRITICAL, CWE-798): high-entropy strings assigned to secret vars
   - Supply-Chain & CI/CD Anti-Tampering:
       * SEC-TROJAN-SOURCE (BLOCKER, CWE-1007): Unicode Bidi override / invisible control chars
@@ -46,13 +46,14 @@ from core.secret_patterns import (
     PEM_LABEL,
     PLACEHOLDER_RE,
     SECRET_PATTERNS,
+    URL_LOGIN_RE,
     assigned_credential,
     has_plain_values,
     mask_token,
     redact,
     shannon_entropy,
 )
-from packs.stacks import ProbeContext
+from packs.stacks import ProbeContext, is_comment_line
 from packs.stacks.statements import (
     Statement,
     argument_at,
@@ -74,6 +75,7 @@ CONN_LOCAL_HOSTS = {
 }
 # `$VAR`, `{{ x }}`, `%s` and `<password>` are filled in elsewhere; `%40` is an encoded character of a real password.
 CONN_TEMPLATE_RE = re.compile(r"[${}<>]|%(?![0-9A-Fa-f]{2})")
+EXAMPLE_HOST_RE = re.compile(r"(?:^|\.)(?:example\.(?:com|org|net)|host(?:name)?|domain(?:\.com)?)(?::\d+)?$", re.IGNORECASE)
 # A Firebase web config is sent to every browser; these names appear next to its key.
 FIREBASE_CONFIG_RE = re.compile(r"\b(?:authDomain|messagingSenderId)\b|\.firebaseapp\.com\b")
 
@@ -401,11 +403,6 @@ def classify_security_scope(filename: str, layer_id: str = "") -> str:
     return SCOPE_FULL
 
 
-def _is_comment_line(txt: str) -> bool:
-    s = txt.strip()
-    return s.startswith(("//", "#", "--", "/*", "*"))
-
-
 _QUOTED_RE = re.compile(r"""\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""")
 
 
@@ -570,7 +567,7 @@ def _check_secrets(
             full_txt = regex_guard.clip_line(str(a["text"]), regex_guard.MAX_SECRET_SCAN_LEN)
             txt = regex_guard.clip_line(full_txt)
             ln = int(a["line"])
-            is_cmt = _is_comment_line(txt)
+            is_cmt = is_comment_line(txt.strip(), fname)
 
             # 1a. Provider tokens & PEM keys.
             # Comments are scanned too: a token in a comment is still in git history.
@@ -613,9 +610,14 @@ def _check_secrets(
             if scope == SCOPE_DOC or is_cmt:
                 continue
 
-            # 1b. DB / broker connection string with embedded password
+            # 1b. DB / broker connection string, or web address, with embedded password
             if not found_conn:
                 cm = CONN_STRING_RE.search(txt)
+                # Tests of URL parsers are full of the web form, and so are examples: `https://user:token@example.com`.
+                web = None if cm or reduced else URL_LOGIN_RE.search(txt)
+                if web and (EXAMPLE_HOST_RE.search(web.group(3)) or not re.search(r"[^a-z_-]", web.group(2))):
+                    web = None
+                cm = cm or web
                 if cm and not PLACEHOLDER_RE.search(cm.group(0)):
                     pwd = cm.group(2).strip()
                     host = cm.group(3).split(":", 1)[0].strip().lower()
@@ -626,20 +628,20 @@ def _check_secrets(
                         and pwd.lower() not in DUMMY_PASSWORDS
                     ):
                         ctx.add_finding(
-                            severity=sev("BLOCKER"),
+                            severity="HIGH" if web else sev("BLOCKER"),
                             pass_name="Security (Secrets)",
                             rule_id="SEC-CONN-STRING",
                             category="SECURITY",
                             cwe="CWE-798",
                             owasp="A07:2021",
                             scanner="builtin",
-                            confidence=conf(96),
-                            verification_status=status("PROVEN"),
+                            confidence=84 if web else conf(96),
+                            verification_status="LIKELY" if web else status("PROVEN"),
                             repo=repo,
                             filename=fname,
                             line=ln,
                             pr_id=pr_id,
-                            title=f"Hardcoded database/broker password in connection URI (`{host}`){tail}",
+                            title=f"Hardcoded {'password in a URL' if web else 'database/broker password in connection URI'} (`{host}`){tail}",
                             why="Embedding credentials inside connection URIs exposes live infrastructure access in source control and crash logs.",
                             action="Move the DSN/password to environment variables or a secret manager and rotate the exposed database password.",
                             exploit_scenario="An attacker with repository read access extracts the embedded credentials and connects directly to the datastore.",
@@ -734,10 +736,10 @@ def _check_gha_supply_chain(ctx: ProbeContext, fentry: Dict[str, Any], hunks: Li
     fname = str(fentry.get("filename") or "")
     pr_id = str(fentry.get("pr_id") or "")
 
-    all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not _is_comment_line(str(a["text"]))]
+    all_added = [(int(a["line"]), str(a["text"]), h) for h in hunks for a in h.get("added", []) if not is_comment_line(str(a["text"]).strip(), fname)]
 
     # 2a. `pull_request_target` together with a checkout of the pull request's own code
-    visible = [(line, h) for h in hunks for line in new_side(h) if not _is_comment_line(line[1])]
+    visible = [(line, h) for h in hunks for line in new_side(h) if not is_comment_line(line[1].strip(), fname)]
     triggers = [(line, h) for line, h in visible if GHA_PRT_RE.match(line[1])]
     checkouts = [(line, h) for line, h in visible if GHA_PR_CHECKOUT_RE.search(line[1])]
     changed = next(((line[0], h) for line, h in checkouts + triggers if line[2]), None)
@@ -912,7 +914,7 @@ def _check_unverified_binary_download(ctx: ProbeContext, fentry: Dict[str, Any],
         (stmt.added_line(), _without_printed_text(stmt.flat.replace("\\ ", " ")), h)
         for h in hunks
         for stmt in statements(h, fname)
-        if stmt.added_line() and not _is_comment_line(stmt.flat)
+        if stmt.added_line() and not is_comment_line(stmt.flat.strip(), fname)
     ]
     if not all_added:
         return
@@ -1224,14 +1226,14 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
     language = language_of(fname)
 
     found_flags: Set[str] = set()
-    # Imports usually sit in a different hunk than the call, so import checks use every added line of the file.
-    file_added_text = "\n".join(str(a["text"]) for hh in hunks for a in hh.get("added", []))
+    # Imports usually sit in a different hunk than the call, and they may have been there before.
+    file_text = "\n".join(text for hh in hunks for _, text, _ in new_side(hh))
 
     for h in hunks:
         code_added: List[Tuple[int, str]] = [
             (int(a["line"]), str(a["text"]))
             for a in h.get("added", [])
-            if not _is_comment_line(str(a["text"]))
+            if not is_comment_line(str(a["text"]).strip(), fname)
         ]
         if not code_added:
             continue
@@ -1327,7 +1329,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
                     stmts,
                     hunk_context,
                     lambda stmt: (GO_MATH_ONLY_CALL_RE.search(stmt.flat) or GO_RAND_READ_CALL_RE.search(stmt.flat))
-                    if _go_uses_math_rand(stmt.flat, file_added_text)
+                    if _go_uses_math_rand(stmt.flat, file_text)
                     else None,
                 )
             if hit_ln:
@@ -1384,7 +1386,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 
         # 4a. OS Command Injection
         if "cmdi" not in found_flags:
-            ln = _command_injection_line(stmts, language, file_added_text)
+            ln = _command_injection_line(stmts, language, file_text)
             if ln:
                 ctx.add_finding(
                     severity="BLOCKER",
@@ -1587,7 +1589,7 @@ def _check_code_security_sinks(ctx: ProbeContext, fentry: Dict[str, Any], hunks:
 def _check_config_tls(ctx: ProbeContext, fentry: Dict[str, Any], hunks: List[Dict[str, Any]]) -> None:
     """`NODE_TLS_REJECT_UNAUTHORIZED: "0"` in Compose, Kubernetes, `.env` files and Dockerfiles."""
     for h in hunks:
-        code = Statement([line for line in new_side(h) if not _is_comment_line(line[1])])
+        code = Statement([line for line in new_side(h) if not is_comment_line(line[1].strip(), str(fentry.get("filename") or ""))])
         m = TLS_BYPASS_CONFIG_RE.search(code.text)
         ln = code.added_line(m.start(), m.end()) if m else 0
         if not ln:

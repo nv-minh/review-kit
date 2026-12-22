@@ -33,6 +33,8 @@ CONN_STRING_RE = re.compile(
     r"""\b(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|clickhouse|mongodb|rediss?|amqps?)(?:\+[a-z0-9_]{1,32})?://"""
     r"""([A-Za-z0-9._-]{0,128}):([^@\s'"`]{4,512})@([A-Za-z0-9._:-]+)"""
 )
+# `https://deploy:<password>@host`. A `/` ends the host, so `https://host:8443/@1.2` has no password.
+URL_LOGIN_RE = re.compile(r"""\b(?:https?|s?ftps?|smtps?|ldaps?)://([A-Za-z0-9._-]{0,128}):([^@/\s'"`]{4,512})@([A-Za-z0-9._:-]+)""")
 
 # --- Credentials assigned to a name -----------------------------------------------------------------------------------
 # The credential word may be the tail of a longer identifier (`STRIPE_API_KEY`, `stripeApiKey`) or a quoted key
@@ -43,14 +45,22 @@ _MACHINE_NAME = (
     r"webhook[_-]?secret|encryption[_-]?key|master[_-]?key)"
 )
 _HUMAN_NAME = r"\b[A-Za-z0-9_]{0,30}?(?:password|passwd|pwd|passphrase|secret|token)"
-_ASSIGN = r"""["']?\]?\s*(?::=|=|:)\s*"""
+# `password: string = "…"`, `apiKey string = "…"`; the last two are a fallback: `process.env.DB_PASSWORD || "…"`.
+_TYPE = r"(?:\??\s{0,4}:\s{0,4}[A-Za-z_][\w.\[\]]{0,30}(?=\s{0,4}=)|\s{1,4}string(?=\s{0,4}=))?"
+_ASSIGN = rf"""["']?[\])]?{_TYPE}\s*(?::=|=|:|\|\||\?\?|\bor\b)\s*"""
 _MACHINE_VALUE = r"[A-Za-z0-9+/=_-]{24,128}"
 # In a file of plain `name=value` or `name: value` lines the value needs no quotes and ends the line, or its word.
 _PLAIN_END = r"(?=\s|$)"
+_HUMAN_VALUE = r"""[^"'\s]{8,128}"""
+# `getenv("DB_PASSWORD", "…")`: the value counts when the variable is not set.
+_ENV_CALL = r"""\b\w{0,20}env\w{0,20}(?:\.\w{1,12})?\(\s{0,4}["']"""
+_ENV_DEFAULT = r"""["']\s{0,4},\s{0,4}"""
 _MACHINE_QUOTED_RE = re.compile(_MACHINE_NAME + _ASSIGN + rf"""["']({_MACHINE_VALUE})["']""", re.IGNORECASE)
+_MACHINE_DEFAULT_RE = re.compile(_ENV_CALL + _MACHINE_NAME + _ENV_DEFAULT + rf"""["']({_MACHINE_VALUE})["']""", re.IGNORECASE)
 _MACHINE_PLAIN_RE = re.compile(_MACHINE_NAME + _ASSIGN + rf"({_MACHINE_VALUE}){_PLAIN_END}", re.IGNORECASE)
 # Chosen by a person: shorter than machine keys, so they need more structure to count as secrets.
-_HUMAN_QUOTED_RE = re.compile(_HUMAN_NAME + _ASSIGN + r"""["']([^"'\s]{8,128})["']""", re.IGNORECASE)
+_HUMAN_QUOTED_RE = re.compile(_HUMAN_NAME + _ASSIGN + rf"""["']({_HUMAN_VALUE})["']""", re.IGNORECASE)
+_HUMAN_DEFAULT_RE = re.compile(_ENV_CALL + _HUMAN_NAME + _ENV_DEFAULT + rf"""["']({_HUMAN_VALUE})["']""", re.IGNORECASE)
 _HUMAN_PLAIN_RE = re.compile(_HUMAN_NAME + _ASSIGN + rf"""([^"'\s,;(){{}}\[\]][^"'\s(){{}}\[\]]{{7,127}}){_PLAIN_END}""", re.IGNORECASE)
 
 PLACEHOLDER_RE = re.compile(
@@ -69,6 +79,7 @@ _TEMPLATED_VALUE_RE = re.compile(
 _PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _WORD_RE = re.compile(r"[A-Za-z]{1,15}\d{0,3}|\d{1,4}")
+_CAMEL_NAME_RE = re.compile(r"[A-Za-z][a-z]{2,14}\d{0,2}(?:[A-Z][a-z]{2,14}\d{0,2}){2,}")
 
 _MAX_ASSIGN_LINE = 4000
 _PLAIN_VALUE_EXTS = (".env", ".properties", ".ini", ".cfg", ".conf", ".yml", ".yaml", ".sh", ".bash", ".zsh", ".envrc")
@@ -92,9 +103,11 @@ def shannon_entropy(s: str) -> float:
 
 
 def _is_label(value: str) -> bool:
-    """`X-CSRF-Token-Header1`, `user/password-Reset.v2`: a name made of three or more words, not a credential."""
-    words = re.split(r"[-_./:]+", value)
-    return len(words) >= 3 and all(_WORD_RE.fullmatch(w) for w in words)
+    """`X-CSRF-Token-Header1`, `AccessTokenProvider2Factory`: a name made of three or more words, or a path."""
+    words = re.split(r"[-_./:]+", value.strip("-_./:"))
+    if len(words) < 3 and not value.startswith(("/", "./", "../")):
+        return bool(_CAMEL_NAME_RE.fullmatch(value))
+    return all(_WORD_RE.fullmatch(w) or _CAMEL_NAME_RE.fullmatch(w) for w in words)
 
 
 def _is_machine_key(value: str) -> bool:
@@ -133,14 +146,15 @@ class AssignedCredential(NamedTuple):
 def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCredential]:
     """The first credential that `line` assigns to a name such as `api_key`. `plain`: also without quotes."""
     for machine, patterns, is_secret in (
-        (True, (_MACHINE_QUOTED_RE, _MACHINE_PLAIN_RE), _is_machine_key),
-        (False, (_HUMAN_QUOTED_RE, _HUMAN_PLAIN_RE), _is_password),
+        (True, (_MACHINE_QUOTED_RE, _MACHINE_DEFAULT_RE, _MACHINE_PLAIN_RE), _is_machine_key),
+        (False, (_HUMAN_QUOTED_RE, _HUMAN_DEFAULT_RE, _HUMAN_PLAIN_RE), _is_password),
     ):
-        for rx in patterns if plain else patterns[:1]:
+        for rx in patterns if plain else patterns[:-1]:
             for m in rx.finditer(line):
                 if is_secret(m.group(1)):
                     return AssignedCredential(m.group(1), machine)
     return None
+
 
 _BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
 # An unterminated block (cut off by a snippet window or a length limit) is masked to the end of the text.
@@ -172,5 +186,6 @@ def redact(text: str, mask: Callable[[str], str] = mask_token) -> str:
         return m.string[m.start() : m.start(group)] + mask(m.group(group)) + m.string[m.end(group) : m.end()]
 
     out = _BEARER_RE.sub(lambda m: mask_group(m, 1), out)
-    out = CONN_STRING_RE.sub(lambda m: mask_group(m, 2), out)
+    for rx in (CONN_STRING_RE, URL_LOGIN_RE):
+        out = rx.sub(lambda m: mask_group(m, 2), out)
     return "\n".join(_redact_assigned(line, mask) if len(line) <= _MAX_ASSIGN_LINE else line for line in out.split("\n"))
