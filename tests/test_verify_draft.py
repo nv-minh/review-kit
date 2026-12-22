@@ -230,15 +230,31 @@ class RedosGuardTests(unittest.TestCase):
             with self.subTest(pattern=pat):
                 self.assertIsNotNone(pl.check_regex_safety(pat))
 
+    def test_a_loop_that_matches_a_text_in_two_ways_is_rejected(self):
+        for pat in (
+            r"(\w|\w\w)+$", r"(.|\s)*x", r"(\d{1,3})+$", r"(\d{2,3})+$", r"(a|ab|b)+$", r"(?:\w+\.|this\.)+$", r"(a?b?)*$", r"((a|b)*c?)*$",
+            r"(?:\s*foo\s*)*$", r"(?i:(?:a|AA)+)$", r"(?s)(?:.|\n)*x", r"x(?=(a|aa)+$)", r"(?:ế|\w\w)+$", r"(?:x{5,9})+$", r"(?:[^x]|\n)+$", r"(?:(a)|\1|b)+$",
+        ):
+            with self.subTest(pattern=pat):
+                self.assertIsNotNone(pl.check_regex_safety(pat))
+
     def test_ordinary_patterns_stay_allowed(self):
-        for pat in (r"\w+\s?", r"(\w+,)+", r"[a-z]+(?:_[a-z]+)*", r"\bfmt\.Println\(", r"(?:foo|bar)\d+", r"^\s*import\s+\w+"):
+        for pat in (
+            r"\w+\s?", r"(\w+,)+", r"[a-z]+(?:_[a-z]+)*", r"\bfmt\.Println\(", r"(?:foo|bar)\d+", r"^\s*import\s+\w+",
+            r"(?:foo|for)+$", r"(?:[A-Z]|[A-Z][a-z]+)+$", r"(\d{3})+$", r"(?:\d{1,3}\.)+$", r"(?:\s|\n)*x", r"(?:.|\n)*x", r"(?:(?!foo).)*x",
+            r"""(?:"[^"]*"|'[^']*'|[^"'])*$""", r"(?:/[^/]+)+/?$", r"(?:\w+\s+)*x", r"(?:[a-z]\d|[a-z]_)+$", r"a?a?a?b", r"(?:ab|a){1,3}c", r"(a+)\1b", r"(?:é|\w)+$", r"(?:\w{40})+$", r"(?:(?:\d{1,3}\.){3}\d{1,3},)+$",
+            r"(?:(?>\w+)\s)+$", r"(?:\w++\s?)+$",  # Python 3.11
+        ):
             with self.subTest(pattern=pat):
                 self.assertIsNone(pl.check_regex_safety(pat))
 
     def test_guard_itself_is_fast_on_hostile_patterns(self):
-        start = time.process_time()
-        pl.check_regex_safety(r"(\w+\s?)+$" * 20)
-        self.assertLess(time.process_time() - start, 1.0)
+        words = "|".join(f"a{i}b" for i in range(110))
+        for pat in (r"(\w+\s?)+$" * 20, f"({words})+$", "(" * 100 + "a" + "{1,2})" * 60 + ")" * 40, "(" * 240 + "a" + ")" * 240 + "+", "(?:a?" * 80 + ")*" * 80):
+            with self.subTest(pattern=pat[:20]):
+                start = time.process_time()
+                pl.check_regex_safety(pat)
+                self.assertLess(time.process_time() - start, 0.5)
 
 
 if __name__ == "__main__":

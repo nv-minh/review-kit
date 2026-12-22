@@ -18,6 +18,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **`rk prepare --git-range` and `--staged` look up dependencies on OSV.dev**, as reviews of a pull request do. They send package names and versions. `--offline` or `--sca off` turns that off.
 - **Names have changed.** A draft preview is called `draft-review-<owner>-<repo>-<number>.json`, and the id of a review of several PRs ends with a short hash. When a run folder is used for the next round or for another diff, the older results move to `previous-round/`.
 - **Git caches of `rk triage --check-conflicts` have the owner in their path.** The old folders `cache/git/<repo>.git` in the state directory are not used any more; you can delete them.
+- **A custom rule can be refused** because its regex contains a loop that can match one text in several ways, for example `(\d{1,3})+` or `(.|\s)*`. Write `\d+` or `[\s\S]*` instead. The example profile had such an expression, too.
 - **Internal functions and patterns that nothing used are gone.** This matters only for a `probes.py` that imports them, for example `synthesize_review_board`, `resolve_home_path` or `extract_added_dependencies`.
 
 ### Added
@@ -124,6 +125,7 @@ A review now says what it did not check, and a pull request can no longer hide f
 - **Requirements from strangers.** Anyone could link a spec with a comment on a public PR. Comments count only from owners, members, collaborators, and the author of the PR or issue.
 - **Credentials in local files.** The audit ledger kept several token formats, and a finding next to a token showed it. The scanner, findings, snippets and ledger now share one list. Every value that a rule recognises as a credential is masked.
 - **Long lines.** One line of about 20,000 characters could keep `rk` busy for more than 25 seconds. It now takes a fraction of a second.
+- **Rules that never finish.** The check of regexes in a profile let expressions such as `(\w|\w\w)+$` pass, with which a pull request could stop its own review. It now examines the expression itself, not how it is written, and no longer refuses harmless ones such as `(?:\w+\s+)*`.
 - **Links out of a repository.** `rk init --scan-pack` followed symbolic links and copied text from other folders into the pack.
 - The HTML pages have a Content-Security-Policy.
 

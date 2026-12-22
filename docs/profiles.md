@@ -119,7 +119,8 @@ When extending `"default"`, you can augment lists without copying the entire def
 
 ## 4. Zero-Code Declarative Rules (`custom_rules[]`) — 4 Modes
 
-Add project conventions directly in JSON without writing any Python (all regexes are protected by a built-in ReDoS safety guard):
+Add project conventions directly in JSON without writing any Python.
+A rule whose regex contains a loop that can match one text in several ways, such as `(\w+)+` or `(\w|\w\w)+`, is refused, because it could keep Review Kit busy forever (ReDoS).
 
 - **`mode: "forbid"`** *(default)* — flag added lines matching `pattern` (supports `exclude_pattern`, `allow_capture_tokens`, `require_absence_in_file`).
 - **`mode: "require_in_file"`** — enforce positive house invariants: when an added line matches `trigger_pattern` (e.g., new mutating handler), verify `must_contain_pattern` exists in the changed hunks or file on disk (e.g., `authz.Check(`).

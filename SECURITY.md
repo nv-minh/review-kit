@@ -10,6 +10,8 @@ Review Kit is designed to operate safely on sensitive production codebases:
 4. **Local-Only Monthly Audit Ledger:** Monthly audit events (`$REVIEW_KIT_STATE_DIR/audit/events-YYYY-MM.jsonl`) are stored strictly on the local machine with zero network telemetry, never record raw source diffs or code snippets, and automatically scrub every credential format the secret scanner recognises (one shared list in `core/secret_patterns.py`), `Bearer ...` tokens, passwords in connection strings and private keys. Disable anytime via `REVIEW_KIT_AUDIT_LOG=0` or `--no-audit-log`.
 5. **Fail-Closed HTML & Regex Guards:**
    - All custom regex rules and `import_boundary` `re:` patterns pass a deterministic ReDoS guard (`check_regex_safety`).
+     It refuses every loop that can match one text in several ways, such as `(a+)+` or `(\w|\w\w)+`, because the time of such a loop can double with every few characters.
+     An expression that is only slow, for example `\w+\s*\w+\s*x`, passes.
    - The built-in probes are not covered by `check_regex_safety`.
    - Instead, the security pack never runs a heuristic regex on more than the first 4000 characters of a changed line (`core/regex_guard.py`).
    - Download-and-execute detection is written as linear steps, and `tests/test_regex_budget.py` asserts a one second budget on 20k-character hostile lines.
