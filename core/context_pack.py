@@ -433,10 +433,12 @@ def filter_project_conventions(
     return matched
 
 
-def _requirements_by_priority(requirements: Any) -> List[Dict[str, Any]]:
-    """Order requirements so independent spec sources outrank the PR description (`pr:` refs) under the cap."""
+def _choose_requirements(requirements: Any, most: int) -> List[Dict[str, Any]]:
+    """The requirements that `rk spec` ranks highest, in reading order. Without a rank, what the PR description says comes last."""
     reqs = [r for r in (requirements or []) if isinstance(r, dict)]
-    return sorted(reqs, key=lambda r: 1 if str(r.get("source_ref") or "").startswith("pr:") else 0)
+    reqs.sort(key=lambda r: str(r.get("source_ref") or "").startswith("pr:"))
+    best = sorted(range(len(reqs)), key=lambda n: reqs[n]["rank"] if isinstance(reqs[n].get("rank"), int) else 0)[:most]
+    return [reqs[n] for n in sorted(best)]
 
 
 def _patch_positions(lines: Sequence[str]) -> List[Tuple[int, int]]:
@@ -644,7 +646,7 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
 def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     """The spec without empty fields; `omitted` counts what is over the limit of each list."""
     rows = {name: list(spec_data.get(name) or [])[:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
-    rows["requirements"] = _requirements_by_priority(spec_data.get("requirements"))[: SPEC_DIGEST_LIMITS["requirements"]]
+    rows["requirements"] = _choose_requirements(spec_data.get("requirements"), SPEC_DIGEST_LIMITS["requirements"])
     return _prune_empty(
         {
             "spec_id": spec_data.get("spec_id"),

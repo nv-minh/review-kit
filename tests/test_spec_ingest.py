@@ -249,9 +249,8 @@ class PrBodyCapTests(unittest.TestCase):
     def test_pack_prefers_independent_requirements_over_pr_body(self):
         reqs = [{"id": f"AC-{i}", "source_ref": "pr:svc#7#L1"} for i in range(90)]
         reqs += [{"id": "REQ-01", "source_ref": "jira:PROJ-1#L3"}]
-        ordered = cp._requirements_by_priority(reqs)
-        self.assertEqual(ordered[0]["id"], "REQ-01")
-        self.assertIn("REQ-01", [r["id"] for r in ordered[:80]])
+        chosen = [r["id"] for r in cp._choose_requirements(reqs, 80)]
+        self.assertEqual((chosen[0], len(chosen)), ("REQ-01", 80))
 
 
 def statements(payload):
@@ -477,7 +476,66 @@ class NothingIsLostTests(unittest.TestCase):
         text = "## Requirements\n" + "".join(f"- Report number {n} is sent by email\n" for n in range(5))
         p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=None, rules=rules, discover_external=False)
         self.assertEqual(len(p["requirements"]), 3)
-        self.assertTrue(any("2 requirement(s)" in w and "max_total_spec_requirements=3" in w for w in p["warnings"]), p["warnings"])
+        self.assertEqual(p["warnings"], ["`Inline Spec #1`: only 3 of its 5 requirements are kept (max_total_spec_requirements=3)"])
+        self.assertEqual([(s["requirements_kept"], s["requirements_stated"]) for s in p["sources"]], [(3, 5)])
+
+    def test_nothing_is_said_about_a_document_that_is_kept_whole(self):
+        p = ingest("## Requirements\n- Every order has a receipt\n- Every refund has a receipt\n", "## Requirements\n- Every order has a receipt\n")
+        self.assertEqual([sorted(s) for s in p["sources"]], [["note", "ref", "status", "title", "type"]] * 2, "a sentence of another document is not left out")
+        self.assertEqual(p["warnings"], [])
+
+
+class WhichRequirementsAreKeptTests(unittest.TestCase):
+    """With more requirements than places, the ones that the change is about stay."""
+
+    PLAIN = [f"Screen {n} keeps the order of the list" for n in range(1, 31)]
+
+    def kept(self, *lines, most=4, patch="@@ -0,0 +1 @@\n+func LoadPreview(path string) { open(path, FullCsv) }"):
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": most}}
+        text = "## Specification\n" + "".join(f"- {line}\n" for line in lines)
+        change = {"prs": [], "logic_files": [{"filename": "svc/reader.go", "patch": patch}]}
+        p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=change, rules=rules, discover_external=False)
+        return [s.split("] ", 1)[1] for s in statements(p)]
+
+    def test_lines_that_share_a_word_with_the_change_come_first(self):
+        about = ["The preview shows the first lines of `preview.csv`", "Export uses `full.csv`"]
+        self.assertEqual(self.kept(*self.PLAIN, *about), [*self.PLAIN[:2], *about])
+
+    def test_a_word_that_most_lines_have_says_little(self):
+        common = [f"Preview {n} keeps the order of the list" for n in range(30)]
+        self.assertIn("Every file is a csv file", self.kept(*common, "Every file is a csv file"))
+
+    def test_lines_with_a_limit_stay(self):
+        for limit in (
+            "An upload has up to 2 GB", "The answer comes within 25 seconds", "At most 1,000 rows are shown", "Above 500 USD nobody is asked",
+            "ファイルは最大2GBまでとする", "処理は25秒以内に終わること", "Mỗi lần tải lên tối đa 500 dòng",
+        ):
+            with self.subTest(limit):
+                self.assertIn(limit, self.kept(*self.PLAIN, limit))
+        for date in ("この画面は2026年12月23日に更新された", "The office opens again at 10時30分 on that day"):
+            with self.subTest(date):
+                self.assertNotIn(date, self.kept(*self.PLAIN, date))
+
+    def test_japanese_names_are_compared_too(self):
+        patch = '@@ -0,0 +1 @@\n+label = "請求書番号"'
+        self.assertIn("請求書番号は十桁の数字である", self.kept(*self.PLAIN, "請求書番号は十桁の数字である", patch=patch))
+
+    def test_criteria_with_an_id_are_always_kept(self):
+        criteria = [f"AC-{n}: Every refund has a receipt with the number {n}" for n in range(1, 7)]
+        self.assertEqual(self.kept(*self.PLAIN, *criteria), criteria)
+
+    def test_the_number_of_a_requirement_does_not_depend_on_the_change(self):
+        """The next round has another diff. `REQ-31` must still be the same sentence."""
+        lines = [*self.PLAIN, "The preview shows `preview.csv`", "The invoice shows `invoice.csv`"]
+        text = "## Specification\n" + "".join(f"- {line}\n" for line in lines)
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": 3}}
+        ids = {}
+        for word in ("Preview", "Invoice"):
+            change = {"prs": [], "logic_files": [{"filename": "a.go", "patch": f"@@ -0,0 +1 @@\n+Load{word}()"}]}
+            p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=change, rules=rules, discover_external=False)
+            ids[word] = {r["id"]: r["statement"].split("] ", 1)[1] for r in p["requirements"]}
+        self.assertEqual((ids["Preview"]["REQ-31"], ids["Invoice"]["REQ-32"]), tuple(lines[-2:]))
+        self.assertEqual({k: v for k, v in ids["Preview"].items() if k in ids["Invoice"]}, {k: v for k, v in ids["Invoice"].items() if k in ids["Preview"]})
 
 
 class PrBodyIsNotTheSpecTests(unittest.TestCase):
