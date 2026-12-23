@@ -1105,6 +1105,7 @@ class LensResultTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
         self.assertEqual([f["severity"] for f in board["findings"]], ["MEDIUM"] + ["LOW"] * RULES["low_cap"])
         self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (8 - RULES["low_cap"], 8))
+        self.assertEqual(board["low_omitted"], [{"title": f"t{n}", "repo": "svc", "file": "src/billing/export.py", "line": 42} for n in range(RULES["low_cap"], 8)])
 
     def test_findings_get_their_own_ids(self):
         pair = [finding(id="A-01", rule_id="R1", title="a"), finding(id="A-01", rule_id="R2", title="b"), finding(id="", rule_id="R3", title="c")]

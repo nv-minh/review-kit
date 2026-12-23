@@ -283,6 +283,15 @@ class RulePrecisionTests(unittest.TestCase):
         proto_grpc.run_impact_probes(ctx)
         self.assertEqual([symbol[:2] for symbol in ctx.changed_symbols], [("rpc", "GetUser"), ("rpc", "FetchUser")])
 
+    def test_a_pin_of_an_unreleased_commit_is_named_whole(self) -> None:
+        """Whoever looks the commit up needs all of it."""
+        version = "v1.133.1-0.20260102030405-0123456789ab"
+        meta, diff = {"repo": "api", "number": 1, "id": "api#1", "title": "t"}, new_file_diff("go.mod", [f"require example.com/acme/protobuf {version}"])
+        profile = {**RULES, "stacks_config": {"proto_grpc": {"proto_module": "example.com/acme/protobuf"}}}
+        ctx = ProbeContext(slice_data=diff_slicer.slice_diff_texts([(meta, diff)], RULES), profile=profile, enable_local_repo_grep=False)
+        proto_grpc.run_impact_probes(ctx)
+        self.assertEqual([f["title"] for f in ctx.findings], [f"Unreleased protobuf pseudo-version pin (`{version}`)"])
+
     def test_every_foreign_host_in_a_lockfile_is_named_the_worst_first(self) -> None:
         urls = ["https://codeload.github.com/a/a/tar.gz/1", "https://evil.example.net/b.tgz", "https://evil.example.net/c.tgz", "http://203.0.113.9/d.tgz"]
         lines = [f'"resolved": "{url}"' for url in urls]

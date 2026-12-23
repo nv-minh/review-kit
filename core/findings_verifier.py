@@ -1510,6 +1510,7 @@ LIMIT_QUESTIONS = {
 
 
 FILES_PER_QUESTION = 3
+MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
 
 
@@ -1947,8 +1948,9 @@ def verify_and_assemble(
         findings.sort(key=_importance)
 
     low_cap = int(rules.get("low_cap", 5))
-    omitted = {f["id"] for f in [f for f in findings if f["severity"] == "LOW"][low_cap:]}
-    shown = [f for f in findings if f["id"] not in omitted]
+    omitted = [f for f in findings if f["severity"] == "LOW"][low_cap:]
+    omitted_ids = {f["id"] for f in omitted}
+    shown = [f for f in findings if f["id"] not in omitted_ids]
     counted = [f for f in findings if not f.get("disproved")]
 
     brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
@@ -2053,6 +2055,7 @@ def verify_and_assemble(
         "findings": shown,
         "suppressed_findings": firewall.suppressed,
         "low_omitted_count": len(omitted),
+        "low_omitted": [{k: f[k] for k in ("title", "repo", "file", "line")} for f in omitted[:MAX_OMITTED_FINDINGS]],
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
         "spec_sources": [*(spec_data or {}).get("sources", []), *unread],

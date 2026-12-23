@@ -1248,6 +1248,9 @@
   }
  ],
  "low_omitted_count": 3,
+ "low_omitted": [
+  {"title": "Chữ của nút Refund chưa theo kiểu viết của trang", "repo": "orders-web", "file": "src/components/RefundDialog.tsx", "line": 31}
+ ],
  "blast_radius": {
   "cross_repo_consumers": [
    {
