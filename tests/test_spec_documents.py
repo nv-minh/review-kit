@@ -489,6 +489,22 @@ class SpecFolderTests(DocumentTestCase):
         write_workbook(self.folder / "specs/other.xlsx", {"Items": [["PAY-70"], ["Item", "Required"], ["Order number", "yes"]]})
         self.assertEqual([title for title, _ in self.found(self.discover({}))], ["orders.xlsx"])
 
+    def test_a_key_in_several_pieces_is_found(self) -> None:
+        """Word cuts a word into pieces where somebody corrected it, and Excel where its look changes."""
+        (self.folder / "specs").mkdir()
+        run = "<w:r><w:rPr><w:b/></w:rPr><w:t>{}</w:t></w:r><w:proofErr w:type='spellEnd'/>"
+        for name, *pieces in (("one.docx", "PAY-", "7"), ("other.docx", "PAY-7", "0")):
+            with zipfile.ZipFile(self.folder / "specs" / name, "w") as z:
+                z.writestr("word/document.xml", f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>{"<w:p/>" * 500}<w:p>{"".join(map(run.format, pieces))}</w:p><w:p><w:r><w:t>8 rows</w:t></w:r></w:p></w:body></w:document>')
+        write_workbook(self.folder / "specs/two.xlsx", {"Items": [["<r><t>PAY</t></r><r><rPr><b/></rPr><t>-7</t></r>", "Rows"], ["Order", "9"]]})
+        self.assertEqual(self.found(self.discover({})), [("one.docx", None), ("two.xlsx", None)])
+
+    def test_a_folder_without_a_word_about_the_ticket_is_said(self) -> None:
+        files = {"specs/orders.md": "The bank sends a file.", "specs/pay/PAY-70.md": "other", "specs/flow.pdf": b"%PDF-1.7"}
+        (row,) = self.discover(files)["unavailable_sources"]
+        self.assertEqual((row["from"], row["reason"]), ("background", "nobody can see here whether they are about this change: flow.pdf; no ticket of this change is named in orders.md, pay/PAY-70.md"))
+        self.assertEqual([u["reason"].partition(":")[0] for u in self.discover({**files, "specs/PAY-7.md": "one"})["unavailable_sources"]], ["nobody can see here whether they are about this change"])
+
     def test_a_file_that_cannot_be_read_is_listed(self) -> None:
         contract = self.discover({"specs/PAY-7-flow.pdf": b"%PDF-1.7", "specs/PAY-70-flow.pdf": b"%PDF-1.7", "specs/orders/flow.pdf": b"%PDF-1.7", "specs/flow.png": b"\x89PNG\x00"})
         rows = [(Path(u["ref"]).name, u.get("from")) for u in contract["unavailable_sources"]]

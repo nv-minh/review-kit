@@ -2129,20 +2129,29 @@ def discover_external_sources(
             acc.add_unavailable("file", str(folder), "nobody looked in it: the change names no ticket", background=True)
             continue
         no_words: List[str] = []
+        others: List[str] = []
+        is_about_it = False
         for path in _files_below(folder):
             name = path.relative_to(folder).as_posix()
             text = _words_in_file(path)
             is_own = any(rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", k) for k in own_keys)
             if is_own or any(rk.mentions_key(f"{name}\n{text}", k) for k in acc.jira_keys):
+                is_about_it = True
                 with acc.reading("" if is_own else str(path), None if is_own else background):
                     parse_file(acc, path, name=name, src_type="slice_spec")
             elif not text and DOCUMENT_FILE_RE.search(name) and not rk.extract_jira_keys(name):
                 no_words.append(name)
-        if no_words:
-            acc.add_unavailable("file", str(folder), f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}", background=True)
+            elif text:
+                others.append(name)
+        reasons = [f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}"] if no_words else []
+        reasons += [f"no ticket of this change is named in {', '.join(rk.first_of(others, 10))}"] if others and not is_about_it else []
+        if reasons:
+            acc.add_unavailable("file", str(folder), "; ".join(reasons), background=True)
 
 
 FIRST_CHARS = 400  # A file that names a ticket here, or in its path, is about this ticket.
+# Between two pieces of one text in a Word file or a workbook: only tags, and none that ends the paragraph or the cell.
+_IN_ONE_TEXT_RE = re.compile(r"</(?:\w+:)?t>(?:<(?!/(?:\w+:)?(?:p|si|is|comment|text)>)[^>]*>)*<(?:\w+:)?t(?: [^>]*)?>")
 
 
 def _files_below(folder: Path) -> List[Path]:
@@ -2160,7 +2169,8 @@ def _words_in_file(path: Path) -> str:
         if not zipfile.is_zipfile(path):
             return read_file(path)
         with zipfile.ZipFile(path) as file:
-            return " ".join(re.sub(r"<[^>]*>", " ", file.read(name).decode("utf-8", errors="replace")) for name in file.namelist() if name.endswith(".xml"))
+            parts = [file.read(name).decode("utf-8", errors="replace") for name in file.namelist() if name.endswith(".xml")]
+        return " ".join(" ".join(re.sub(r"<[^>]*>", " ", _IN_ONE_TEXT_RE.sub("", part)) for part in parts).split())
     return ""
 
 
