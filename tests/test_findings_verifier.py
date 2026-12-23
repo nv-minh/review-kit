@@ -1242,6 +1242,16 @@ class VerdictTests(unittest.TestCase):
                 self.assertEqual((got["status"], got["highest_severity"]), (status, highest))
                 self.assertIn(text, got["headline"])
 
+    def test_the_headline_counts_only_what_is_there(self):
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        for lang, alone, with_a_critical in (("en", "Changes requested — 1 missing REQ(s)", "Changes requested — 1 CRITICAL, 1 missing REQ(s)"), ("vi", "Cần sửa — 1 REQ thiếu", "Cần sửa — 1 CRITICAL, 1 REQ thiếu")):
+            rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+            for found, headline in (([], alone), ([finding(severity="CRITICAL", evidence_tier="T4")], with_a_critical)):
+                biz = lens(*found, name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MISSING"}])
+                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=[biz])["verdict"]
+                self.assertEqual((got["status"], got["headline"]), ("NEEDS_CHANGES", headline))
+
     def test_nothing_found_is_not_a_clean_result_when_something_was_not_checked(self):
         for lang, text in (("en", "not everything was checked — 3 files"), ("vi", "chưa kiểm tra hết — 3 files")):
             got = self.verdict(lang=lang, unchecked=["3 files"])

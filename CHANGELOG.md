@@ -42,6 +42,7 @@ A review no longer loses the design of a pull request among older pages, and it 
 - The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end. Several pull requests share 8000 characters, and each has at least 1200.
 - The page names the Low findings over the limit. Before, it said only how many there are.
 - The title of an unreleased protobuf pin has the whole version, with the whole commit id.
+- The headline of a review does not say "0 CRITICAL" any more when a missing requirement is the reason for the verdict.
 - A business case or a field on the page had no title, and a requirement showed only its number, when `rk-biz` wrote short names such as `rule` and `expected`, or did not repeat the text of the spec.
 - The page listed each ticket and page of Atlassian twice, as a link and as the saved file.
 - `AC-1` of the ticket and `AC-01` of a page are two requirements. When `rk-biz` reported only one of them, the page did not show the other.

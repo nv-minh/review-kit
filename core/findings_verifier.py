@@ -1784,16 +1784,12 @@ def _decide_verdict(
             f"Chặn merge — {blocker} BLOCKER cần xử lý dứt điểm",
         )
     if critical or biz_blocked:
-        missing, drifted = biz_card.get("missing_reqs"), biz_card.get("drift_reqs")
-        return say(
-            "NEEDS_CHANGES",
-            f"Changes requested — {critical} CRITICAL"
-            + (f", {missing} missing REQ(s)" if missing else "")
-            + (f", {drifted} drifted REQ(s)" if drifted else ""),
-            f"Cần sửa — {critical} CRITICAL"
-            + (f", {missing} REQ thiếu" if missing else "")
-            + (f", {drifted} REQ lệch nghiệp vụ" if drifted else ""),
+        numbers = (critical, biz_card.get("missing_reqs"), biz_card.get("drift_reqs"))
+        en, vi = (
+            ", ".join(f"{number} {name}" for number, name in zip(numbers, names) if number)
+            for names in (("CRITICAL", "missing REQ(s)", "drifted REQ(s)"), ("CRITICAL", "REQ thiếu", "REQ lệch nghiệp vụ"))
         )
+        return say("NEEDS_CHANGES", f"Changes requested — {en}", f"Cần sửa — {vi}")
     if high >= 2:
         return say(
             "NEEDS_CHANGES",
