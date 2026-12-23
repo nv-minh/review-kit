@@ -106,8 +106,11 @@ A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds
 | `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
-| `names_not_in_diff[]` | A data file or a table that a document of the pull request names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref` |
-| `limits_in_prose[]` | A sentence of these documents with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`. Sizes, short times and large numbers come first, and at most 120 stay. |
+| `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
+| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. |
+| `from` in these two lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. |
+
+A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Without them, only its sentences count that share a word with the change. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
 
 `llm-pack.json` holds the first 80 requirements, the first 12 names and the first 8 sentences in `spec_digest`. A sentence that one of these requirements states is not repeated. `spec_digest.omitted` counts the others, and `spec_digest.sources[]` says how many requirements of each document are in the pack.
 

@@ -658,6 +658,11 @@ def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -
     return listed
 
 
+def _sentence(row: Dict[str, Any]) -> Dict[str, Any]:
+    """A sentence of a document, where it stands, and whether the pull request does not link that document."""
+    return {"text": row.get("text"), "src": row.get("source_ref"), "from": row.get("from")}
+
+
 def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     """The spec without empty fields; `omitted` counts what is over the limit of each list."""
     stated = {name: list(spec_data.get(name) or []) for name in SPEC_DIGEST_LIMITS}
@@ -728,9 +733,10 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
                 }
                 for u in rows["ui_states"]
             ],
-            "limits_in_prose": [{"text": n.get("text"), "src": n.get("source_ref")} for n in rows["limits_in_prose"]],
+            "limits_in_prose": [_sentence(n) for n in rows["limits_in_prose"]],
             "names_not_in_diff": [
-                {"name": n.get("name"), "kind": n.get("kind"), "text": n.get("text"), "src": n.get("source_ref")} for n in rows["names_not_in_diff"]
+                {"name": n.get("name"), "kind": n.get("kind"), **_sentence(n), "more": [_sentence(m) for m in n.get("more") or []]}
+                for n in rows["names_not_in_diff"]
             ],
             "omitted": {name: len(stated[name]) - len(kept) for name, kept in rows.items() if len(stated[name]) > len(kept)},
             "unavailable_count": len(spec_data.get("unavailable_sources", [])),

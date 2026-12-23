@@ -102,12 +102,19 @@ SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a y
 HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
 QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
 MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that its 80 requirements state
+MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is closest to the change
+SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
+CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
 OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
+DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
 DATA_FILE_RE = re.compile(
-    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,100}[A-Za-z0-9_-]\.(?:csv|tsv|jsonl?|ndjson|parquet|avro|orc|xlsx?|zip|gz|txt|xml)(?![A-Za-z0-9(])", re.IGNORECASE
+    rf"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{{0,100}}[A-Za-z0-9_-]\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])", re.IGNORECASE
 )
+PATH_RE = re.compile(r"(?<![^\s`|])[^\s`|/]*/[^\s`|]*[._{}:]\w[^\s`|]*")  # `s3://exports/{order_id}/preview.csv`, but not "and/or"
 _NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
+# `order_id`, `loadOrder` or `FindOpenOrder`, but no name of a product, such as GitHub or BigQuery.
+CODE_NAME_RE = re.compile(rf"{_SNAKE_NAME}|[a-z][a-z0-9]{{1,50}}[A-Z][A-Za-z0-9]{{0,100}}|(?:[A-Z][a-z0-9]{{1,50}}){{2,20}}[A-Z][A-Za-z0-9]{{0,100}}")
 # "the table below" names nothing, so a table needs backticks or an underscore; what stands right before テーブル is always a name.
 TABLE_RE = re.compile(
     rf"(?:\b[Tt]ables?|テーブル|\b[Bb]ảng)\s?[:：]?\s?(?:`({_NAME})`|({_SNAKE_NAME})(?![A-Za-z0-9_]))"
@@ -343,9 +350,14 @@ def _words(text: str) -> Set[str]:
     return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
 
 
+def _flat(name: str) -> str:
+    """What the names `order_id` and `OrderID` have in common."""
+    return re.sub(r"[_-]", "", name.lower())
+
+
 def _table_stem(name: str) -> str:
     """What the names `shop.order_items` and `OrderItem` have in common."""
-    flat = re.sub(r"[_-]", "", name.rpartition(".")[2].lower())
+    flat = _flat(name.rpartition(".")[2])
     return re.sub(r"(?:ies|es|s)$", "", flat) if len(flat) > 5 else flat
 
 
@@ -388,20 +400,23 @@ class _Change:
     """What the pull requests change, as far as a text can be compared with it."""
 
     def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
-        titles = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
+        about = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
         new_code: List[str] = []
         old_code: List[str] = []
         for changed in (slice_data or {}).get("logic_files") or []:
-            new_code.append(str(changed.get("filename") or ""))
-            for hunk in rk.get_file_hunks(changed):
-                new_code.append(str(hunk.get("context") or ""))  # the function that the lines are in
-                for raw in hunk.get("raw_lines", [])[1:]:
-                    (old_code if raw[:1] == "-" else new_code).append(raw[1:])
+            hunks = rk.get_file_hunks(changed)
+            where = [str(changed.get("filename") or ""), *(str(hunk.get("context") or "") for hunk in hunks)]  # the file and its functions
+            about += where
+            new_code += where
+            for raw in (line for hunk in hunks for line in hunk.get("raw_lines", [])[1:]):
+                (old_code if raw[:1] == "-" else new_code).append(raw[1:])
         text = "\n".join(new_code)
-        self.words = _words("\n".join([*titles, text, *old_code]))
+        self.subject = _words("\n".join(about))
+        self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
-        self._identifiers = " ".join({re.sub(r"[_-]", "", name.lower()) for name in IDENTIFIER_RE.findall(text)})
+        self._identifiers = " ".join({_flat(name) for name in IDENTIFIER_RE.findall(text)})
+        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text)}
 
     def __bool__(self) -> bool:
         return bool(self._identifiers)
@@ -410,11 +425,108 @@ class _Change:
         """Whether the new code names this data file or table."""
         return name.lower() in self._files if kind == "file" else _table_stem(name) in self._identifiers
 
+    def code_names_in(self, text: str) -> Set[str]:
+        """The names of columns, functions and the like that a text and the new code share."""
+        return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names
+
 
 def _in_turns(groups: Sequence[Tuple[float, Sequence[Dict[str, Any]]]]) -> List[Dict[str, Any]]:
     """Merge weighted lists. Every beginning of the result has from each list a part that fits its weight, until the list ends."""
     places = [((n + 1) / weight, g, row) for g, (weight, rows) in enumerate(groups) for n, row in enumerate(rows)]
     return [row for _, _, row in sorted(places, key=lambda place: place[:2])]
+
+
+class _Passage(NamedTuple):
+    """A heading, paragraph, list item, table row or code block of a document."""
+
+    text: str
+    source_ref: str
+    heading: str  # the one above it
+    document: str
+    is_own: bool  # of a document of the pull request itself
+
+    def sentence_at(self, at: int) -> str:
+        return (f"[{self.heading}] " if self.heading else "") + _sentence_at(self.text, at)
+
+    def row(self, sentence: str) -> Dict[str, Any]:
+        return {"text": sentence, "source_ref": self.source_ref, **({} if self.is_own else {"from": "background"})}
+
+
+class _Comparison:
+    """What the documents say that a change has to agree with: names of data that it does not have, and limits.
+
+    Whole documents are read, also what states no requirement, such as prose. A document around the pull request, such as an epic or a
+    page that a search found, may be about something else. It counts when it has some names of the new code, and else only
+    its sentences that have a word in common with the change.
+    """
+
+    def __init__(self, passages: Sequence[_Passage], change: _Change) -> None:
+        self._passages, self._change = passages, change
+        count = Counter(word for p in passages for word in self._telling_words(f"{p.heading} {p.text}") & change.words)
+        # A rare word says much more than one that is everywhere.
+        self._weight = {w: math.log(1 + len(passages) / n) * (SUBJECT_VALUE if w in change.subject else 1) for w, n in count.items()}
+        code_names: Dict[str, Set[str]] = {}
+        for p in passages:
+            if not p.is_own:
+                code_names.setdefault(p.document, set()).update(change.code_names_in(p.text))
+        self._designs = {document for document, names in code_names.items() if len(names) >= CODE_NAMES_OF_A_DESIGN}
+
+    @staticmethod
+    def _telling_words(text: str) -> Set[str]:
+        return _words(text) - rk.GENERAL_WORDS - DATA_FILE_TYPES
+
+    def _closeness(self, text: str) -> float:
+        """How much of a text is about the change. A long text is not closer because it has more words."""
+        words = self._telling_words(text)
+        return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1)
+
+    def _counts(self, passage: _Passage, sentence: str) -> bool:
+        return passage.is_own or passage.document in self._designs or self._closeness(sentence) > 0
+
+    def names_not_in_diff(self) -> List[Dict[str, Any]]:
+        """The data files, and then the tables, that the new code does not name. The closest to the change come first."""
+        mentions: Dict[Tuple[str, str], List[Tuple[Tuple[bool, float, bool], str, Dict[str, Any]]]] = {}
+        for p in self._passages if self._change else ():
+            for kind, name, at in _data_names(p.text):
+                sentence = p.sentence_at(at)
+                if self._change.has(kind, name) or not self._counts(p, sentence):
+                    continue
+                said = PATH_RE.sub(" ", sentence)  # a path says where a file is, not what it is for
+                rank = (not p.is_own, -self._closeness(DATA_FILE_RE.sub(" ", said)), name not in said)
+                mentions.setdefault((kind, name.lower()), []).append((rank, name, p.row(sentence)))
+        rows = []
+        for (kind, _), found in mentions.items():
+            found.sort(key=lambda mention: mention[0])
+            (is_background, distance, _), name, _ = found[0]
+            sentences: Dict[str, Dict[str, Any]] = {}
+            for _, _, row in found:
+                sentences.setdefault(row["text"], row)
+            best, *more = sentences.values()
+            named = {"name": name, "kind": kind, **best, **({"more": more[:MORE_SENTENCES]} if more else {})}
+            rows.append(((kind != "file", distance - self._closeness(name)), not is_background, named))
+        return _share_places(rows)
+
+    def limits(self) -> List[Dict[str, Any]]:
+        """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change."""
+        found: Dict[str, Tuple[bool, _Passage]] = {}
+        for p in self._passages:
+            for at, kind in _quantities(p.text):
+                sentence = p.sentence_at(at)
+                # A table can state the length of every field, and that is not how much work there is.
+                if kind != "length" and self._counts(p, sentence):
+                    is_load, first = found.get(sentence, (False, p))
+                    found[sentence] = (is_load or kind == "load", p if p.is_own and not first.is_own else first)
+        loads, small = (
+            [(-self._closeness(sentence), p.is_own, p.row(sentence)) for sentence, (is_load, p) in found.items() if is_load == wanted]
+            for wanted in (True, False)
+        )
+        return [*_share_places(loads), *_share_places(small)][:MAX_LIMITS_IN_PROSE]
+
+
+def _share_places(rows: Iterable[Tuple[Any, bool, Dict[str, Any]]]) -> List[Dict[str, Any]]:
+    """Sort rows of `(rank, is_own, row)`. Three of four places go to the documents of the pull request itself, until they have no more."""
+    ranked = sorted(rows, key=lambda r: r[0])
+    return _in_turns([(OWN_SHARE, [row for _, is_own, row in ranked if is_own]), (1, [row for _, is_own, row in ranked if not is_own])])
 
 
 class _Document(NamedTuple):
@@ -430,7 +542,7 @@ class SpecAccumulator:
         self.spec_id = spec_id
         self.max_total_reqs = max_total_reqs
         self._change = _Change(slice_data)
-        self._names_not_in_diff: Dict[Tuple[str, str], Tuple[int, Dict[str, str]]] = {}
+        self._passages: List[_Passage] = []
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
         self.unavailable_sources: List[Dict[str, Any]] = []
@@ -454,7 +566,6 @@ class SpecAccumulator:
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._assigned = 0  # so many requirements belong to a document that was read to its end
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
-        self._limits_in_prose: Dict[str, Tuple[bool, int, str]] = {}  # by sentence: is it a load, words of the change in it, its place
         self._explicit_ids: Set[str] = set()
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
@@ -520,31 +631,9 @@ class SpecAccumulator:
         self._documents[key].requirements.extend(self.requirements[self._assigned:])
         self._assigned = len(self.requirements)
 
-    def note_names_and_limits(self, text: str, source_ref: str, heading: str = "") -> None:
-        """Remember the limits in a document of the pull request, and the data files and tables that its new code does not name.
-
-        This also reads what states no requirement, such as prose. Of all the sentences with a name, the closest to the change is kept.
-        """
-        if self._limit is not None:
-            return
-
-        def sentence_at(at: int) -> Tuple[int, str]:
-            sentence = (f"[{heading}] " if heading else "") + _sentence_at(text, at)
-            return len(_words(sentence) & self._change.words), sentence
-
-        for at, kind in _quantities(text):
-            if kind == "length":  # a table can state the length of every field, and that is not how much work there is
-                continue
-            shared, sentence = sentence_at(at)
-            is_load, _, place = self._limits_in_prose.get(sentence, (False, shared, source_ref))
-            self._limits_in_prose[sentence] = (is_load or kind == "load", shared, place)
-        for kind, name, at in _data_names(text) if self._change else ():
-            if self._change.has(kind, name):
-                continue
-            shared, sentence = sentence_at(at)
-            key = (kind, name.lower())
-            if key not in self._names_not_in_diff or self._names_not_in_diff[key][0] < shared:
-                self._names_not_in_diff[key] = (shared, {"name": name, "kind": kind, "text": sentence, "source_ref": source_ref})
+    def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
+        """Remember a part of a document for its names and limits, also when it states no requirement."""
+        self._passages.append(_Passage(text, source_ref, heading, self._url, self._limit is None))
 
     def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
@@ -643,7 +732,7 @@ class SpecAccumulator:
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
         if re.fullmatch(_NAME, db_table):
-            self.note_names_and_limits(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
+            self.add_passage(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
         self.field_mappings.append(
             {
                 "id": mid,
@@ -785,7 +874,7 @@ class SpecAccumulator:
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
         cuts = self._report_cuts(requirements)
-        limits = sorted(self._limits_in_prose.items(), key=lambda n: (not n[1][0], -n[1][1]))[:MAX_LIMITS_IN_PROSE]
+        compared = _Comparison(self._passages, self._change)
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -808,8 +897,8 @@ class SpecAccumulator:
             "field_mappings": self.field_mappings,
             "ui_states": self.ui_states,
             "business_rules": self.business_rules,
-            "limits_in_prose": [{"text": text, "source_ref": ref} for text, (_, _, ref) in limits],
-            "names_not_in_diff": [n for _, n in sorted(self._names_not_in_diff.values(), key=lambda n: (n[1]["kind"] != "file", -n[0]))],
+            "limits_in_prose": compared.limits(),
+            "names_not_in_diff": compared.names_not_in_diff(),
             "discovery_lineage": self.discovery_lineage,
             "figma_targets": self.figma_targets,
             "jira_context": self.jira_context,
@@ -1143,7 +1232,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_col = max(max_col, c_num)
 
             for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
-                acc.note_names_and_limits(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
+                acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
 
             # Expand merged cells so every row inherits the merged header/category. A merge may span whole rows
             # or columns (`A1:XFD1`), so it is filled in only as far as the sheet has cells.
@@ -1225,7 +1314,7 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
     before = acc.stated
     reader = list(csv.reader(io.StringIO(text)))
     for number, row in enumerate(reader, 1):
-        acc.note_names_and_limits(_row_text(row), f"csv:{path.name}!R{number}")
+        acc.add_passage(_row_text(row), f"csv:{path.name}!R{number}")
     header_idx = max(0, _find_header_row(reader))
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
@@ -1448,7 +1537,7 @@ def parse_markdown_text(
 
     if src_type != "pr_body":
         for number, above, words in _blocks(text):
-            acc.note_names_and_limits(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
+            acc.add_passage(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
 
     before = acc.stated
     lines, scenarios = _spec_lines(text)

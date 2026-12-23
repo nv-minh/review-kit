@@ -235,6 +235,19 @@ class TooMuchToReadTests(TicketTestCase):
         self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
         self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
 
+    def test_a_design_that_only_a_search_found_is_compared_too(self) -> None:
+        """The ticket links no page. The design names the ticket, so the search for its key finds it."""
+        self.twg.add_issue("PAY-7", "Preview", limit_spec(500))
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(456), "title": "Export design", "snippet": "Preview, see PAY-7"}]
+        self.twg.add_page("456", "Export design", "## Files\n\nThe preview tab reads `preview.csv`.\n\nThe preview file has at most 1,000 rows.\n")
+        self.review(title="PAY-7 Preview", twg=True)
+        self.assertEqual([(p["page_id"], p["relevance_score"]) for p in self.artifact("investigation.json")["confluence_pages"]], [("456", 55)])
+        digest = self.artifact("llm-pack.json")["spec_digest"]
+        self.assertEqual(digest["names_not_in_diff"], [
+            {"name": "preview.csv", "kind": "file", "text": "[Files] The preview tab reads `preview.csv`.", "src": "confluence:456#L5", "from": "background"},
+        ])
+        self.assertEqual(digest["limits_in_prose"], [{"text": "[Files] The preview file has at most 1,000 rows.", "src": "confluence:456#L7", "from": "background"}])
+
     def test_a_design_in_prose_is_a_spec_too(self) -> None:
         """It states no requirement, but the business lens has to compare the files that the change reads with it."""
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")

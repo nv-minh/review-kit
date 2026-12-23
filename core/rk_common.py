@@ -1194,7 +1194,7 @@ def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
 
 # Words that say that something is wrong, but not what: two findings can share them and be different problems.
-_GENERAL_WORDS = frozenset(
+GENERAL_WORDS = frozenset(
     (
         "a an and any are as at be been being by can could do does for from has have id if in into is it its may might no not of on or should so that the "
         "this to was when where which will with without "
@@ -1216,7 +1216,7 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     names_a, names_b = ({(quoted or name).lower() for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
     if names_a and names_b and not names_a & names_b:
         return False
-    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - _GENERAL_WORDS for t in titles)
+    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - GENERAL_WORDS for t in titles)
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
