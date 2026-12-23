@@ -552,8 +552,11 @@ class _Document:
 class SpecAccumulator:
     """Builds a deduplicated, sequentially numbered `review-kit.spec.v1`."""
 
-    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None, site: str = "") -> None:
+    def __init__(
+        self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None, site: str = "", rules: Optional[Dict[str, Any]] = None
+    ) -> None:
         self.spec_id = spec_id
+        self.rules = rules or {}
         self.max_total_reqs = max_total_reqs
         self.site = site  # the numbers of pages and tickets are only unique within one Atlassian site
         self._owners = {str(pr.get("owner") or "") for pr in (slice_data or {}).get("prs") or []}
@@ -591,10 +594,12 @@ class SpecAccumulator:
         self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
 
+    def add_tickets(self, *keys: str) -> None:
+        """Tickets that the change or one of its documents names."""
+        self.jira_keys += [key for key in dict.fromkeys(keys) if key and key not in self.jira_keys]
+
     def add_jira_keys(self, *texts: Optional[str]) -> None:
-        for k in rk.extract_jira_keys(*texts):
-            if k not in self.jira_keys:
-                self.jira_keys.append(k)
+        self.add_tickets(*rk.extract_jira_keys(*texts, profile=self.rules))
 
     def _next_id(self, prefix: str, pool: Optional[Set[str]] = None) -> str:
         target_pool = pool if pool is not None else self._req_ids
@@ -1796,8 +1801,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
 
     # 1. Existing spec contract JSON
     if isinstance(data, dict) and rk._schema_matches(data.get("schema"), "spec"):
-        for k in data.get("jira_keys", []):
-            acc.add_jira_keys(k)
+        acc.add_tickets(*map(str, data.get("jira_keys") or []))
         for req in data.get("requirements", []):
             acc.add_requirement(
                 title=req.get("title", ""),
@@ -1973,7 +1977,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     key = str(issue.get("key", "")).strip()
     if not key:
         return False
-    acc.add_jira_keys(key)
+    acc.add_tickets(key)
     text, missing = ticket_to_markdown(issue)
     summary = text.partition("\n")[0][len(f"# {key}: "):]
     acc.note_missing(*missing)
@@ -2195,8 +2199,7 @@ def ingest_investigation_data(
     primary = int(limits.get("max_reqs_per_primary_doc", 45))
     background = int(limits.get("max_reqs_per_background_doc", 15))
     signals = inv_data.get("pr_signals") or {}
-    for k in signals.get("jira_keys", []):
-        acc.add_jira_keys(k)
+    acc.add_tickets(*map(str, signals.get("jira_keys") or []))
 
     acc.jira_context = dict(inv_data.get("jira_context") or {})
     acc.github_issues = list(inv_data.get("github_issues") or [])
@@ -2404,14 +2407,12 @@ def ingest_specs(
         max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
         slice_data=slice_data,
         site=site_host(resolved_site),
+        rules=rules,
     )
-    for k in jira_keys:
-        acc.add_jira_keys(k)
-
     prs = (slice_data or {}).get("prs") or []
-    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
-    for pr in prs:
-        acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
+    ticket_keys = [*rk.given_ticket_keys(jira_keys, rules), *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
+    acc.add_tickets(*ticket_keys)
+    acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
     for p in doc_paths:
         if p.is_file():

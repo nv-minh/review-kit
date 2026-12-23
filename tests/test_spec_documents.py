@@ -404,12 +404,12 @@ class IsThereASpecTests(DocumentTestCase):
 class SpecFolderTests(DocumentTestCase):
     """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
 
-    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", **ssot: Any) -> Dict[str, Any]:
+    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", said: Optional[Dict[str, Any]] = None, pattern: str = "", **ssot: Any) -> Dict[str, Any]:
         for name, content in files.items():
             (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
             self.file(name, content)
-        rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}}
-        change = {"prs": [{"id": "shop#5", "title": title, "body": body}]}
+        rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}, "signals": {"ticket_key_pattern": pattern}}
+        change = {"prs": [{"id": "shop#5", "title": title, "body": body, **(said or {})}]}
         return si.ingest_specs(spec_id="t", doc_paths=[], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
 
     def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
@@ -423,6 +423,15 @@ class SpecFolderTests(DocumentTestCase):
         self.assertEqual(self.found(contract), [("PAY-7.md", None), ("pay/PAY-7/notes.txt", None), ("pay/PAY-7/rows.csv", None), ("pay/title.md", None)])
         self.assertEqual(contract["documents"][1]["src"], "slice:pay/PAY-7/notes.txt#")
         self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_the_ticket_may_be_named_anywhere_in_the_change(self) -> None:
+        for where, said in (("a comment", {"comments": [{"body": "for PAY-7"}]}), ("a remark in the code", {"review_comments": [{"body": "see PAY-7"}]}), ("a commit", {"commit_messages": ["PAY-7 limit"]}), ("the branch", {"head": "PAY-7-limit"})):
+            with self.subTest(where):
+                self.assertEqual(self.found(self.discover({"specs/PAY-7.md": "one"}, title="Preview", said=said)), [("PAY-7.md", None)])
+
+    def test_the_profile_says_what_a_ticket_is(self) -> None:
+        contract = self.discover({"specs/pay_7.md": "# pay_7\n\none"}, title="pay_7 Preview", pattern=r"\b(pay_\d+)\b")
+        self.assertEqual((self.found(contract), contract["jira_keys"]), ([("pay_7.md", None)], ["pay_7"]))
 
     def test_a_file_that_names_the_ticket_further_down_is_background(self) -> None:
         self.assertEqual(self.found(self.discover({"specs/orders.md": "# Orders\n\n" + "The bank sends a file.\n" * 40 + "\nSee PAY-7.\n"})), [("orders.md", "background")])

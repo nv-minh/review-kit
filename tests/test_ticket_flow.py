@@ -108,6 +108,12 @@ class JiraTicketTests(TicketTestCase):
         self.assertEqual(list(self.unread()), [ticket_url("GPT-4")])
         self.assertEqual([i["key"] for i in self.contract()["jira_context"]["primary_issues"]], ["PAY-7"])
 
+    def test_commits_for_the_ticket_are_not_foreign_when_the_title_names_a_screen(self) -> None:
+        for title, foreign in (("SCR-012 Orders", 0), ("PAY-3 Orders", 5)):
+            with self.subTest(title):
+                self.review(title=title, body="For PAY-7", said={"commits": [f"PAY-7 part {n}" for n in range(5)]})
+                self.assertEqual(self.artifact("slice.json")["prs"][0]["foreign_commit_count"], foreign)
+
     def test_partial_results_of_the_real_command_are_kept(self) -> None:
         for code, expected in ((0, {"data": [1]}), (3, {"data": [1]}), (1, None)):
             with self.subTest(exit_code=code):

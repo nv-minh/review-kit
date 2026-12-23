@@ -21,7 +21,7 @@ import tempfile
 import unicodedata
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
@@ -84,7 +84,11 @@ PR_URL_RE = re.compile(
     r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)"
 )
 PR_SHORT_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)$")
-JIRA_KEY_RE = re.compile(r"\b([A-Z]{2,10}-\d+)\b")
+TEMPLATE_TICKET_PATTERN = r"\b([A-Z]{2,10}-\d+)\b"  # a profile that has this one says nothing about the keys of its project
+JIRA_KEY_RE = re.compile(
+    # The key of a project may have digits: `P2P-34` is a ticket. In `FE2-3-1`, a screen, more numbers follow.
+    r"\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b"
+)
 DEFAULT_SCREEN_ID_RE = re.compile(
     # A separator is mandatory between digit groups: `\d+(?:[-_]?\d+)*` is exponential on a long digit run.
     r"\b(SCR[-_]?\d+(?:[-_]\d+)*|SC[-_]?\d+(?:[-_]\d+)*|UI[-_]?\d+(?:[-_]\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
@@ -190,29 +194,38 @@ def pr_url(owner: str, repo: str, number: int) -> str:
     return f"https://github.com/{owner}/{repo}/pull/{number}"
 
 
-NON_TICKET_PREFIXES = {
+COMMON_NAMES = {"API", "AWS", "CASE", "CSS", "GCP", "GRPC", "HTML", "IAM", "ID", "JSON", "K8S", "SKU", "SQL", "TEST", "XML", "YAML"}  # some projects have such a key
+NON_TICKET_PREFIXES = COMMON_NAMES | {
     "AC", "REQ", "BIZ", "NFR", "FR", "UI", "UTF", "ISO", "SHA", "MD", "HTTP",
-    "HTTPS", "TLS", "SSL", "ERR", "RULE", "STOP", "STEP", "STAGE", "TEST",
-    "CASE", "RFC", "CVE", "CWE", "PR", "ID", "SQL", "API", "GRPC", "CSS",
-    "HTML", "JSON", "YAML", "XML", "GCP", "AWS", "IAM", "K8S", "SKU",
+    "HTTPS", "TLS", "SSL", "ERR", "RULE", "STOP", "STEP", "STAGE", "RFC", "CVE", "CWE", "PR",
 }
+# Where a ticket stands in a title, `fix(web): [PAY-7] …`, and in the last part of a branch.
+_LEADING_KEY_RE = re.compile(r"(?:\w{1,30}(?:\([^()\n]{0,80}\))?!?:)?[^\w\n]{0,10}" + JIRA_KEY_RE.pattern)
+
+
+def _ticket_pattern(profile: Optional[Dict[str, Any]]) -> str:
+    """The form of a ticket key that a project has set for itself."""
+    pattern = str(((profile or {}).get("signals") or {}).get("ticket_key_pattern") or "")
+    return "" if pattern == TEMPLATE_TICKET_PATTERN else pattern
+
+
+def _is_a_name(key: str, names: Set[str], profile: Optional[Dict[str, Any]]) -> bool:
+    """Whether the first part of `API-12` is one of these names. When the pattern of the project has it, it is a ticket."""
+    prefix = key.split("-", 1)[0].upper()
+    return prefix in names and prefix not in _ticket_pattern(profile).upper()
 
 
 def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
-    pat = str(((profile or {}).get("signals") or {}).get("ticket_key_pattern") or "")
-    rx = _compile_regex(pat) if pat else JIRA_KEY_RE
-    seen: List[str] = []
-    for text in texts:
-        if not text:
-            continue
-        for match in rx.findall(text):
-            val = match if isinstance(match, str) else match[0]
-            prefix = val.split("-", 1)[0].upper() if "-" in val else ""
-            if prefix in NON_TICKET_PREFIXES:
-                continue
-            if val and val not in seen:
-                seen.append(val)
-    return seen
+    pattern = _ticket_pattern(profile)
+    rx = _compile_regex(pattern) if pattern else JIRA_KEY_RE
+    found = (match if isinstance(match, str) else match[0] for text in texts if text for match in rx.findall(text))
+    return list(dict.fromkeys(key for key in found if key and not _is_a_name(key, NON_TICKET_PREFIXES, profile)))
+
+
+def may_be_no_ticket(key: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether what looks like a ticket may as well be a screen, `SCR-12`, or another name, `API-12`."""
+    screens = [] if key.split("-", 1)[0] in _ticket_pattern(profile) else extract_screen_ids(key, profile=profile)
+    return key.upper() in screens or _is_a_name(key, COMMON_NAMES, profile)
 
 
 def pr_texts(pr: Dict[str, Any]) -> List[Tuple[str, str]]:
@@ -224,10 +237,25 @@ def pr_texts(pr: Dict[str, Any]) -> List[Tuple[str, str]]:
 
 
 def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The tickets that a pull request is for: those in its title or branch. Without one there, its description says it, then a comment, then a commit."""
+    """The tickets that a pull request is for: those in its title or branch. Without one there, its description says it, then a comment, then a commit.
+
+    What may be no ticket comes last: with `SCR-12` in the title, the ticket may well be in the description.
+    """
     texts = pr_texts(pr)
-    found = (extract_jira_keys(*(text for where, text in texts if where in place), profile=profile) for place in (("title", "head"), ("body",), ("comment",), ("commit",)))
-    return next(filter(None, found), [])
+    leading = map(_LEADING_KEY_RE.match, (str(pr.get("title") or ""), str(pr.get("head") or "").rpartition("/")[2]))
+    doubtful = [match[1] for match in leading if match and _is_a_name(match[1], COMMON_NAMES, profile)]
+    for place in (("title", "head"), ("body",), ("comment",), ("commit",)):
+        keys = extract_jira_keys(*(text for where, text in texts if where in place), profile=profile)
+        sure = [key for key in keys if not may_be_no_ticket(key, profile)]
+        doubtful = doubtful or [key for key in keys if key not in sure]
+        if sure:
+            return list(dict.fromkeys([*sure, *doubtful]))
+    return list(dict.fromkeys(doubtful))
+
+
+def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The tickets that a person names on the command line: a key, a link or a text with some. What has another form is taken as it is."""
+    return list(dict.fromkeys(key for text in given for key in extract_jira_keys(text, profile=profile) or [text.strip()] if key))
 
 
 def mentions_key(text: str, key: str) -> bool:

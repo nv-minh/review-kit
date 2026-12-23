@@ -6,6 +6,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
+from core import rk_common as rk  # noqa: E402
 from packs.trackers import github_issues as gh  # noqa: E402
 
 
@@ -15,6 +16,45 @@ def pr(body="", title="", owner="acme", repo="api", number=5):
 
 def keys(slice_data):
     return [r["key"] for r in gh.extract_github_issue_refs(slice_data)]
+
+
+class TicketKeys(unittest.TestCase):
+    """Which words of a pull request are its tickets. One that is not recognised is never read, and nobody hears of it."""
+
+    def own(self, title="", pattern="", **texts):
+        profile = {"signals": {"ticket_key_pattern": pattern}} if pattern else None
+        return rk.own_ticket_keys({"title": title, "comments": [{"body": texts.pop("comment", "")}], **texts}, profile)
+
+    def test_every_form_that_jira_allows_is_a_key(self):
+        template = r"\b([A-Z]{2,10}-\d+)\b"  # a profile that has it says nothing about its own keys
+        for key in ("PAY-7", "P2P-34", "B2B-7", "A11Y-3", "WEB3-12"):
+            for pattern in ("", template):
+                with self.subTest(key, pattern=pattern):
+                    self.assertEqual(self.own(f"{key} Add a limit", pattern), [key])
+                    self.assertEqual(self.own(head=f"feature/{key}-2nd-limit", pattern=pattern), [key])
+
+    def test_a_number_behind_a_name_is_no_key(self):
+        for title in ("FE2-3-1 Checkout", "FE2-3-1_2 Checkout", "Release Q4-2026", "UTF-8 names", "SHA-256 of a file", "Follow RFC-9110", "Rows of the AC-1 and REQ-2"):
+            with self.subTest(title):
+                self.assertEqual(self.own(title), [])
+
+    def test_a_ticket_comes_before_what_may_be_a_screen(self):
+        self.assertEqual(self.own("SCR-012 Show the last order", body="Ticket: PAY-7"), ["PAY-7", "SCR-012"])
+        self.assertEqual(self.own("SCR-012 Show the last order", comment="for PAY-7"), ["PAY-7", "SCR-012"])
+        self.assertEqual(self.own("PAY-7 Show the last order", body="On SCR-012"), ["PAY-7"])
+        self.assertEqual(self.own("SCR-12 Show the last order", body="as SCR-11"), ["SCR-12"], "some projects have tickets with such a key")
+
+    def test_a_common_name_is_a_ticket_only_where_a_ticket_stands(self):
+        for title, head in (("API-12 Add a limit", ""), ("[API-12] Add a limit", ""), ("feat(web): API-12 Add a limit", ""), ("Add a limit", "feature/API-12-limit"), ("Add a limit", "API-12")):
+            with self.subTest(title, head=head):
+                self.assertEqual(self.own(title, head=head), ["API-12"])
+                self.assertEqual(self.own(title, head=head, body="For PAY-7"), ["PAY-7", "API-12"])
+        self.assertEqual(self.own("Add a limit to API-12", body="API-12 is slow"), [])
+
+    def test_the_profile_decides_what_a_ticket_is(self):
+        self.assertEqual(self.own("Add a limit (API-12)", r"\b((?:API|SCR)-\d+)\b", body="PAY-7"), ["API-12"])
+        self.assertEqual(self.own("SCR-012 Show the last order", r"\b((?:API|SCR)-\d+)\b", body="API-12"), ["SCR-012"])
+        self.assertEqual(self.own("PAY-7 with UTF-800", r"\b([A-Z]+-\d+)\b"), ["PAY-7"])
 
 
 class GithubIssueExtraction(unittest.TestCase):

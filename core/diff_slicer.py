@@ -485,7 +485,7 @@ def fetch_pr_with_files(
     pr_meta.update(commit_messages=commit_msgs, linked_issues=rows["linked issues"], not_read={what: why for what, why in errors.items() if why})
     pr_meta["jira_keys"] = rk.extract_jira_keys(*(text for _, text in rk.pr_texts(pr_meta)), profile=rules)
 
-    primary_keys = set(rk.extract_jira_keys(pr_meta.get("title"), pr_meta.get("head"), profile=rules))
+    primary_keys = {key for key in rk.extract_jira_keys(pr_meta.get("title"), pr_meta.get("head"), profile=rules) if not rk.may_be_no_ticket(key, rules)}
     foreign_commits = 0
     foreign_keys: List[str] = []
     for msg in commit_msgs:
