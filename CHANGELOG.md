@@ -21,9 +21,9 @@ A review no longer loses the design of a pull request among older pages, and it 
 - **`rk-biz` compares each file, table and API that the change reads or writes with the spec.** Another source than the spec names is a finding, and costs 10 points of the business score.
 - **`rk-audit` compares the largest input of each entry point with the time limit.** When no document and no line of code states one of the two numbers, the overview has a question for the author. The lens does not guess.
 - **`rk spec` lists the data files and tables that the design names and the diff does not,** each with up to three sentences. It reads plain text, tables, spreadsheets, and the part of a page that was cut.
-- **Pages that only a search found count too,** because a ticket often does not link its design. Their sentences carry a mark. They count when the page has at least three names of the new code, or when the sentence shares a word with the change.
+- **Pages that only a search found count too,** because a ticket often does not link its design. Their sentences carry a mark. They count when the page has at least three names of the new code, or when the sentence has a word of the title, or of the path or the function that the change is in.
 - **The overview asks the author about a file that only the design names,** such as `preview.csv` for a pull request about the preview, when nothing else in the review mentions it. Two documents can name two files for one step, and a lens can then see no difference.
-- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long the work on the ticket takes is no limit.
+- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long people work on the ticket comes last.
 - The page says "15 of 45 requirements kept" next to a document that was cut. The lenses see the same about their own, shorter list.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
 - The profiles guide describes `discovery_limits`, and how to state a time limit once for all reviews.
@@ -37,8 +37,8 @@ A review no longer loses the design of a pull request among older pages, and it 
 
 ### Fixed
 
-- **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when their titles say almost the same about the same names in the code. In doubt both stay, and findings about security are never merged this way. The page names what was merged.
-- The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end.
+- **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
+- The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end. Several pull requests share 8000 characters, and each has at least 1200.
 - The page names the Low findings over the limit. Before, it said only how many there are.
 - The title of an unreleased protobuf pin has the whole version, with the whole commit id.
 - A business case or a field on the page had no title, and a requirement showed only its number, when `rk-biz` wrote short names such as `rule` and `expected`, or did not repeat the text of the spec.

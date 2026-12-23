@@ -107,10 +107,10 @@ A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
 | `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
-| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. How long the work takes, such as "ETA: 10h", is no limit. |
+| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
 | `from` in these two lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. |
 
-A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Without them, only its sentences count that share a word with the change. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
+A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all" or `service`, is not enough. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
 
 `llm-pack.json` holds the first 80 requirements, the first 12 names and the first 8 sentences in `spec_digest`. A sentence that one of these requirements states is not repeated. `spec_digest.omitted` counts the others, and `spec_digest.sources[]` says how many requirements of each document are in the pack.
 
@@ -119,6 +119,14 @@ A document in the background counts when it has at least three names of the new 
 A finding of a `custom_rules[]` rule or of a file in `custom_probes[]` has `custom_rule: true`, unless it seems to be about security or business. The `category` of a rule in `custom_rules[]` decides that, unless the rule has a `cwe` or `owasp`. A probe can set `custom_rule` itself. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
 Such a finding stays in `findings[]`, last in the list, with the note. It does not count in `scorecards`, in `verdict`, and by severity and category in `summary`; `summary.disproved_count` says how many there are. `--fail-on` still sees it.
 This is not possible for a `BLOCKER`, a finding about security or business, or a rule with a protected prefix.
+
+## One card for several findings
+
+Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds what the others said: `id`, `rule_id`, `scanner`, `origin`, `source`, `pass_name`, `severity`, `category`, `evidence_tier`, `title`, `why`, `action`, `line` and `confidence`. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+
+Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
+
+`low_omitted_count` counts the `LOW` findings over the limit, and `low_omitted[]` names up to 20 of them: `title`, `repo`, `file`, `line`.
 
 ## What an AI says about the change, and where it comes from
 
