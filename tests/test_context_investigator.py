@@ -243,7 +243,7 @@ class TicketTests(InvestigationTestCase):
         around = ["PAY-6", "PAY-20", "PAY-8", "PAY-9", "PAY-10", "PAY-2", "PAY-3", "MAIL-4"]
         for key in ("PAY-1", "PAY-30", *around):
             self.twg.add_issue(key, f"About {key}", "text")
-        for limit, linked in ((10, around), (3, around[:1])):
+        for limit, linked in ((11, around), (3, around[:1])):
             inv = self.investigate(primary_jira_keys=["PAY-7"], jira_keys=["PAY-7", "PAY-6"], limits={"max_jira_issues": limit})
             context = inv["jira_context"]
             self.assertEqual([(i["key"], i["issue_type"], i["status"], i["parent_key"]) for i in context["primary_issues"]], [("PAY-7", "Story", "Open", "PAY-1")])
@@ -251,7 +251,42 @@ class TicketTests(InvestigationTestCase):
             self.assertEqual([i["key"] for i in context["linked_issues"]], linked)
             self.assertEqual(unread(inv), {})
             left_out = {"Mail" if key == "PAY-10" else f"https://{SITE}/browse/{key}": "over the limit max_jira_issues=3" for key in around[1:7]}
-            self.assertEqual(unread_around(inv), {} if limit == 10 else left_out, "a word that only looks like a ticket is not listed")
+            left_out["MAIL-4, GPT-5"] = "only mentioned, and not read: over the limit max_jira_issues=3"
+            self.assertEqual(unread_around(inv), {} if limit == 11 else left_out, "nobody misses what Jira does not know")
+
+    def test_a_ticket_of_another_project_that_a_text_only_mentions_is_not_lost(self) -> None:
+        self.twg.add_issue("SHOP-1", "Orders", "Like MAIL-4, with GPT-5, on SCR-044")
+        for key in ("PAY-7", "MAIL-4"):
+            self.twg.add_issue(key, f"About {key}", "text")
+        named = {"primary_jira_keys": ["SHOP-1"], "jira_keys": ["SHOP-1", "PAY-7", "SCR-012", "XY-9"]}
+
+        def review(**more: Any) -> Tuple[List[str], Dict[str, str]]:
+            inv = self.investigate(**named, **more)
+            self.assertEqual(unread(inv), {})
+            return [t["key"] for t in inv["jira_context"]["linked_issues"]], {ref: why.replace("only mentioned, and not read: ", "") for ref, why in unread_around(inv).items()}
+
+        self.assertEqual(review(), (["PAY-7", "MAIL-4"], {"XY-9": "XY-9 does not exist"}), "the pull request names it, and it is no screen")
+        for old in (self.tmp / "specs").glob("*.json"):
+            old.unlink()
+        self.assertEqual(review(limits={"max_jira_issues": 1}), ([], {"PAY-7, XY-9, MAIL-4, GPT-5": "over the limit max_jira_issues=1"}))
+        answer = self.twg.run
+        self.twg.run = lambda args: (None, "HTTP 500") if "PAY-7" in args else answer(args)  # type: ignore[method-assign]
+        self.assertEqual(review(), ([], {"PAY-7, XY-9, MAIL-4, GPT-5": "HTTP 500"}))
+
+    def test_without_twg_the_agent_gets_the_tickets_that_are_only_mentioned(self) -> None:
+        def asked() -> Tuple[List[str], Dict[str, str]]:
+            inv = self.investigate(twg=False, primary_jira_keys=["SHOP-1"], jira_keys=["SHOP-1", "PAY-7", "SCR-012", "XY-9"])
+            names = [h["arguments"]["issueIdOrKey"] for h in inv["mcp_handoff_queries"] if h["tool"].endswith("getJiraIssue")]
+            return names, {ref: why for ref, why in unread_around(inv).items() if not ref.startswith("pages")}
+
+        mentioned = "only mentioned, and not read: `twg` is not installed"
+        self.assertEqual(asked(), (["SHOP-1", "PAY-7", "XY-9"], {"PAY-7, XY-9": mentioned}))
+        for key, text in (("SHOP-1", "Like MAIL-4"), ("PAY-7", "Rules")):
+            self.write(f"specs/twg-jira-{key}.json", json.dumps({"key": key, "fields": {"summary": "s", "description": text, "comment": {"comments": [], "total": 0}}}))
+        self.write("specs/twg-jira-XY-9.json", json.dumps({"error": True, "message": "Issue does not exist or you do not have permission to see it."}))
+        names, missed = asked()
+        self.assertEqual((names, missed["MAIL-4"], sorted(missed)), (["MAIL-4"], mentioned, ["MAIL-4", "XY-9"]), "Jira does not know XY-9, so nobody asks again")
+        self.assertIn("Issue does not exist", missed["XY-9"])
 
     def test_a_ticket_around_that_cannot_be_read_is_listed(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", "Same rules as PAY-3", parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
@@ -263,7 +298,7 @@ class TicketTests(InvestigationTestCase):
         self.write("specs/twg-jira-PAY-7.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "As PAY-3, by GPT-5", "issuelinks": [{"outwardIssue": {"key": "PAY-8"}}]}}))
         asked = self.investigate(twg=False, jira_keys=["PAY-7"])["mcp_handoff_queries"]
         tools = [(h["tool"].rpartition("__")[2], h["arguments"].get("issueIdOrKey")) for h in asked]
-        self.assertEqual(tools[:-1], [("listJiraIssueComments", "PAY-7"), *((tool, key) for key in ("PAY-8", "PAY-3") for tool in ("getJiraIssue", "listJiraIssueComments"))])
+        self.assertEqual(tools[:-1], [("listJiraIssueComments", "PAY-7"), *((tool, key) for key in ("PAY-8", "PAY-3", "GPT-5") for tool in ("getJiraIssue", "listJiraIssueComments"))])
         self.assertEqual(asked[-1]["arguments"]["cql"], 'space = "PAY" AND type = page AND (title ~ "PAY-7" OR text ~ "PAY-7")')
 
     def test_a_request_names_the_tool_of_an_older_server_too(self) -> None:

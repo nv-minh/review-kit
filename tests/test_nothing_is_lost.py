@@ -50,7 +50,7 @@ class NothingIsLostTests(PipelineTestCase):
         # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
         self.named_by = {
             **dict.fromkeys(("906", "908"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
-            **dict.fromkeys(("PAY-1", "PAY-8", "PAY-9", "PAY-20", "901", "902", "903"), ("PAY-7",)),
+            **dict.fromkeys(("PAY-1", "PAY-8", "PAY-9", "PAY-20", "WEB-3", "901", "902", "903"), ("PAY-7",)),
             **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), ("900",)), "files.acme.io/orders": ("orders.xlsx",),
         }
         self.design_items: Dict[str, Dict[str, Any]] = {}
@@ -89,7 +89,7 @@ class NothingIsLostTests(PipelineTestCase):
         word = self.word
         description = block(
             "doc",
-            text("panel"), text("blockquote"), block("heading", f"Flow of the {word('PAY-7')}"),
+            text("panel"), text("blockquote"), block("heading", f"Flow of the {word('PAY-7')}"), block("paragraph", "The colours are those of WEB-3"),
             block("bulletList", block("listItem", block("paragraph", self.say("PAY-7")), block("bulletList", text("listItem")))),
             block("taskList", block("taskItem", self.say("PAY-7"))), block("decisionList", block("decisionItem", self.say("PAY-7"))),
             block("expand", block("paragraph", self.say("PAY-7")), title=f"Details {word('PAY-7')}"), block("codeBlock", f'{{"state": "{word("PAY-7")}"}}'),
@@ -103,7 +103,7 @@ class NothingIsLostTests(PipelineTestCase):
             issuelinks=[{"outwardIssue": {"key": key, "fields": {"summary": word("PAY-7")}}} for key in ("PAY-8", "PAY-9")],
             subtasks=[{"key": "PAY-20", "fields": {"summary": word("PAY-7")}}], attachment=[{"filename": f"{word('PAY-7')}.xlsx", "content": f"https://{SITE}/secure/attachment/1/x.xlsx"}],
         )
-        for key in ("PAY-1", "PAY-8", "PAY-9", "PAY-30"):
+        for key in ("PAY-1", "PAY-8", "PAY-9", "PAY-30", "MAIL-4", "WEB-3"):
             add(key, "\n\n".join([self.say(key), page_url(913) if key == "PAY-1" else "", "## Acceptance Criteria", *(f"- {self.rule(key)}" for _ in range(2))]))
 
     def add_pages(self) -> None:
@@ -202,7 +202,7 @@ class NothingIsLostTests(PipelineTestCase):
         pr = "pull/5"
         for issue in ("70", "71"):
             self.github.add_issue("acme/shop", int(issue), f"Orders {self.word(issue)}", f"{self.say(issue)}\n\n- {self.say(issue)}", comments=[comment("pm", "OWNER", self.say(issue)) for _ in range(3)])
-        body = [self.say(pr), "Closes #70", "The screen is SCR-012", page_url(900), page_url(905), *(design_url(node) for node in (2, 3, 4)), "https://docs.google.com/spreadsheets/d/AbCdEfGhIjKlMnOp/edit"]
+        body = [self.say(pr), "Closes #70", "The screen is SCR-012, and the mail is that of MAIL-4", page_url(900), page_url(905), *(design_url(node) for node in (2, 3, 4)), "https://docs.google.com/spreadsheets/d/AbCdEfGhIjKlMnOp/edit"]
         return self.github.add_pr(
             "acme/shop", 5, [{"filename": "svc/order_view.py", "patch": ORDER_PATCH}], title="PAY-7 Orders", body="\n\n".join(body), linked=[("acme/shop", 71)],
             comments=[comment("dev", "MEMBER", f"Comment {n}") for n in range(3)], reviews=[comment("dev", "MEMBER", f"See {page_url(907)}")], commits=["Read it again, see PAY-30"],

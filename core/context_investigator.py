@@ -864,7 +864,6 @@ class _Investigation:
         sure = [*(k for k in in_the_change if k.rpartition("-")[0] in projects), *self.tickets_around, *(k for k in in_the_ticket if k.rpartition("-")[0] in projects)]
         reason = "Hydrate the tickets around it"
         self._read_ticket_batch(sure, "linked_issues", reason)
-        # `GPT-5` looks like a ticket too. So nobody misses what Jira does not know.
         self._read_ticket_batch([*in_the_change, *in_the_ticket], "linked_issues", reason, is_sure=False)
 
     def _find_ticket_by_search(self) -> None:
@@ -894,6 +893,8 @@ class _Investigation:
             for key in pending[room:]:
                 self._miss_ticket(key, f"over the limit max_jira_issues={self.max_jira}", bucket)
             self.tickets_tried.update(pending[room:])
+        else:
+            self._miss_mentioned(dict.fromkeys(pending[room:], f"over the limit max_jira_issues={self.max_jira}"))
         pending = pending[:room]
         if not pending:
             return []
@@ -916,12 +917,24 @@ class _Investigation:
         is_gap = bucket == "primary_issues" and (key in tickets or not (tickets or is_unknown(why) or why == NOT_RETURNED))
         self.log_lookup("jira", self._ticket_url(key), "unavailable", why, title=self.tickets_around.get(key, ""), background=not is_gap)
 
+    def _miss_mentioned(self, missed: Dict[str, str]) -> None:
+        """Tickets that a text only mentions, each with the reason why nobody read it. `SCR-12` and `GPT-5` look like tickets too: the kit looks for screens in other
+        ways, and what Jira does not know is only missed when the pull request itself names it."""
+        rows: Dict[str, List[str]] = {}
+        for key, why in missed.items():
+            is_word = key not in self.signals["jira_keys"] and (is_unknown(why) or why == NOT_RETURNED)
+            if not (is_word or rk.may_be_no_ticket(key, self.rules)):
+                rows.setdefault(why, []).append(key)
+        for why, names in rows.items():
+            self.log_lookup("jira", _some(names), "unavailable", f"only mentioned, and not read: {why}", background=True)
+
     def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], str]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
         copies = {k: self._saved_tickets(k) for k in keys}
         to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k][0])]
         issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], {k: copies[k][1] or self.no_twg for k in keys})
         fetched = {str(i.get("key") or "").strip(): i for i in issues}
+        mentioned: Dict[str, str] = {}
         for key in keys if len(issues) < len(keys) else ():  # a moved ticket comes back under its new key
             if key in fetched:
                 continue
@@ -930,13 +943,15 @@ class _Investigation:
                 if self.refresh:
                     self.log_lookup("jira", self._ticket_url(key), "stale", why.get(key, NOT_RETURNED))
                 continue
-            if not is_sure:
-                continue
-            self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket)
-            if not self.has_twg:
+            if is_sure:
+                self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket)
+            else:
+                mentioned[key] = why.get(key, NOT_RETURNED)
+            if not self.has_twg and (is_sure or not (is_unknown(why[key]) or rk.may_be_no_ticket(key, self.rules))):
                 older = ("getJiraIssue", {"issueIdOrKey": key, "fields": ["*all", "comment"]})
                 self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, reason, f"twg-jira-{key}.json", older)
                 self._ask_for_comments(key)
+        self._miss_mentioned(mentioned)
         for issue in issues:  # what the agent saved gets the form that `twg` returns
             self.save(f"twg-jira-{str(issue.get('key') or '').strip()}.json", {"data": [issue]})
         return issues, next(iter(why.values()), "")
