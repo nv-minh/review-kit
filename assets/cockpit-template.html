@@ -147,6 +147,13 @@ li { overflow-wrap: anywhere; }
 .more { margin-top: 28px; border-top: 1px solid var(--line); }
 .more details { border-bottom: 1px solid var(--line); padding: 9px 0; }
 .section { max-width: 100ch; padding: 10px 0 8px 14px; display: grid; gap: 14px; font-size: 13.5px; }
+.claim { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 33ch); gap: 0 26px; margin-bottom: 5px; }
+.claim > :only-child { grid-column: 1 / -1; }
+.claim .sev { font-weight: 600; }
+.claim__change { margin-right: 7px; }
+.source { white-space: nowrap; }
+.source .text-btn { white-space: normal; overflow-wrap: anywhere; }
+h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
 .section img { display: block; max-width: min(100%, 720px); margin-top: 8px; border: 1px solid var(--line); border-radius: 6px; }
 
 .send { width: min(520px, 100vw); height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0 0 0 auto; padding: 22px 26px; border: 0; background: var(--page); color: inherit; overflow: auto; }
@@ -174,7 +181,7 @@ li { overflow-wrap: anywhere; }
   .leader { display: none; }
   .diff { padding-bottom: 12vh; }
   .home { grid-row: 1 / -1; padding: 24px; }
-  .home__grid { grid-template-columns: minmax(0, 1fr); }
+  .home__grid, .claim { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 720px) {
   .frame, .main { display: block; height: auto; }
@@ -290,12 +297,22 @@ li { overflow-wrap: anywhere; }
       "round.commits": "{0} commit mới, {1} → {2}",
       "side.sources": "Tài liệu đã đọc",
       "side.unread": "Không đọc được",
+      "to_check": "{0} mục cần kiểm tra",
+      "before": "Trước đây: {0}",
+      "source.old_line": "{0}, dòng {1} của file cũ",
+      "change.new": "mới",
+      "change.changed": "đổi",
+      "change.removed": "bỏ",
+      "doubt.not_found": "không tìm thấy nguồn",
+      "doubt.guess": "suy đoán",
+      "doubt.not_in_code": "chưa thấy trong code",
       "flow": "Luồng nghiệp vụ và quy tắc",
       "flow.epic": "Epic",
       "flow.screens": "Màn hình",
       "flow.actor": "Người dùng",
       "flow.steps": "Luồng",
       "flow.rules": "Quy tắc",
+      "flow.unconfirmed": "Quy tắc chưa có spec xác nhận",
       "flow.in": "Trong phạm vi",
       "flow.out": "Ngoài phạm vi",
       "figma": "Giao diện Figma",
@@ -308,13 +325,17 @@ li { overflow-wrap: anywhere; }
       "tech.layers": "Tầng có thay đổi",
       "tech.untouched": "Tầng không đổi",
       "impact": "Ảnh hưởng ngoài PR",
-      "impact.open": "{0} mục cần kiểm tra",
       "impact.consumers": "Nơi khác đang dùng",
       "impact.platform": "Repo khác cần xem",
       "impact.traces": "Lời gọi liên quan",
       "impact.stubs": "Stub và fixture",
       "impact.variants": "Biến thể dữ liệu",
       "impact.safe": "Đã kiểm là an toàn",
+      "impact.unproven": "Chưa chứng minh",
+      "impact.rollout": "Deploy và quay lại",
+      "impact.undo": "Hoàn tác: {0}",
+      "impact.outside": "Nằm ngoài diff nên chưa tra được",
+      "impact.one_way": "không hoàn tác được",
       "impact.map": "Quan hệ giữa các repo",
       "outcome.impacted": "bị ảnh hưởng",
       "outcome.unconfirmed": "chưa xác nhận được",
@@ -488,12 +509,22 @@ li { overflow-wrap: anywhere; }
       "round.commits": "{0} new commit(s), {1} → {2}",
       "side.sources": "Documents that were read",
       "side.unread": "Could not be read",
+      "to_check": "{0} to check",
+      "before": "Before: {0}",
+      "source.old_line": "{0}, line {1} of the old file",
+      "change.new": "new",
+      "change.changed": "changed",
+      "change.removed": "removed",
+      "doubt.not_found": "source not found",
+      "doubt.guess": "a guess",
+      "doubt.not_in_code": "not seen in the code",
       "flow": "Business flow and rules",
       "flow.epic": "Epic",
       "flow.screens": "Screens",
       "flow.actor": "Users",
       "flow.steps": "Flow",
       "flow.rules": "Rules",
+      "flow.unconfirmed": "Rules that no spec confirms",
       "flow.in": "In scope",
       "flow.out": "Out of scope",
       "figma": "Figma designs",
@@ -506,13 +537,17 @@ li { overflow-wrap: anywhere; }
       "tech.layers": "Layers with changes",
       "tech.untouched": "Layers without changes",
       "impact": "Impact outside the pull request",
-      "impact.open": "{0} to check",
       "impact.consumers": "Used elsewhere",
       "impact.platform": "Other repos to look at",
       "impact.traces": "Related calls",
       "impact.stubs": "Stubs and fixtures",
       "impact.variants": "Kinds of data",
       "impact.safe": "Checked and safe",
+      "impact.unproven": "Not proven",
+      "impact.rollout": "Deploying and going back",
+      "impact.undo": "To undo it: {0}",
+      "impact.outside": "Not in the diff, so nobody has looked it up",
+      "impact.one_way": "cannot be undone",
       "impact.map": "How the repos are connected",
       "outcome.impacted": "affected",
       "outcome.unconfirmed": "not confirmed",
@@ -632,25 +667,47 @@ li { overflow-wrap: anywhere; }
   ];
   const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
 
-  // Where a text names files of the pull requests, such as `refund.service.ts:42`; the line may be missing. Folders in the text must be those of the file.
+  // Where a text names files of the pull requests, such as `refund.service.ts:42`; the line may be missing. `rk verify` looks sources up in
+  // the same way, in `core/source_refs.py`. In the text a place goes from `from` to `to`: its `owner`, folders, the `name` of the file, its `lines`.
+  const BREAK = /[\s,;|"'“”‘’()[\]{}<>=&→·]/;  // what ends a name in a text, except in the name of a file: `app/(shop)/page.tsx`
   function placesIn(text) {
     const places = [];
     for (const file of files) {
-      const path = `/${file.repo}/${file.filename}`, name = base(path);
+      const path = file.filename, name = base(path);
       for (let at = name ? text.indexOf(name) : -1; at >= 0; at = text.indexOf(name, at + 1)) {
-        const end = at + name.length, after = /^(?![\w-]|\.\w)(?::(\d+))?/.exec(text.slice(end, end + 12));
+        const lines = at + name.length;
         let same = name.length;  // so much of the path stands in the text
-        while (same < path.length && path[path.length - same - 1] === text[end - same - 1]) same += 1;
-        const isName = same === path.length || (path[path.length - same - 1] === "/" && !/[\w./-]/.test(text.charAt(end - same - 1)));
-        if (after && isName) places.push({ file, line: +after[1] || 0, at });
+        while (same < path.length && path[path.length - same - 1] === text[lines - same - 1]) same += 1;
+        const isWhole = same === path.length;
+        if (!isWhole && path[path.length - same - 1] !== "/") continue;
+        const before = text.slice(0, lines - same).split(BREAK).pop(), after = /^(?![\w/-]|\.\w)(?:(?::|#)L?(-?\d+)(?:\s?[-–]\s?L?\d+)?(?!\w))?/.exec(text.slice(lines, lines + 24));
+        if (after && isBehind(before, isWhole, file)) {
+          places.push({ file, line: +after[1] || 0, isWhole, from: lines - same - before.length, owner: before.endsWith(":") ? before : "", name: at, lines, to: lines + after[0].length });
+        }
       }
     }
-    return places.sort((x, y) => x.at - y.at);
+    // `src/a.py` is that file, and not `web/src/a.py`
+    return places.filter((place) => place.isWhole || !places.some((other) => other.isWhole && other.to === place.to)).sort((x, y) => x.name - y.name);
   }
+  // Can this stand in front of the path? Nothing, the repository, the pull request, or an address that ends with the whole path.
+  function isBehind(before, isWhole, file) {
+    const address = /([^/]+)\/(?:blob|blame|raw|tree)\/./.exec(before), owner = address ? address[1] : before.slice(0, -1).split("/").pop();
+    return !before || (isWhole && ["/", "./", "a/", "b/"].includes(before)) || ([file.repo, file.pr_id].includes(owner) && (before.endsWith(":") || (isWhole && before.endsWith("/"))));
+  }
+  // `REQ-01`, `req 1` and `REQ1` are the same requirement
+  const plainId = (id) => String(id || "").toLowerCase().replace(/(\p{L})[-_ #]+(?=\d)/gu, "$1").replace(/(^|\D)0+(?=\d)/g, "$1");
+  const checkOf = new Map(checks.map((check) => [plainId(check.id), check]).reverse());
+  function checksIn(text) {
+    const words = text.matchAll(/\p{L}+(?:-\p{L}+)*[-_ #]{0,2}\d+(?:\.\d+)*(?![\p{L}\d_]|\.\d)|[\p{L}\d_][\p{L}\d_-]*(?:\.[\p{L}\d_]+)*/gu);
+    return [...words].map((word) => ({ check: checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
+  }
+  // Is this the line that a number means? `-22` is line 22 of the old file, and a deleted file has only old lines.
+  const isLine = (row, line, file) => (line < 0 || file.status === "removed" ? row.a === Math.abs(line) : row.b === line);
+  const hasLine = ({ file, line }) => parse(file.patch_preview).some((row) => isLine(row, line, file));
   // The code that a text is about: the first of its lines that a diff has, or else the first one
   function placeIn(text) {
     const places = placesIn(text).filter((place) => place.line).slice(0, 20);
-    return places.find(({ file, line }) => parse(file.patch_preview).some((row) => row.b === line)) || places[0];
+    return places.find(hasLine) || places[0];
   }
   // The engine also writes findings into its lists of what to check: "[HIGH · BIZ] title (file:line)"
   const isFinding = (text) => findings.some((f) => text.startsWith(`[${f.severity} · `) && text.includes(f.title));
@@ -766,14 +823,14 @@ li { overflow-wrap: anywhere; }
   function stage(file, target, sev, snippet) {
     if (!file && !target) return h("section", { className: "stage" }, h("p", { className: "stage__empty muted" }, t("no_code")));
     const place = file || target, path = String(place.filename || place.file || ""), numberOf = (line) => (place.status === "removed" ? line.a : line.b);
-    const has = (lines) => !!target && lines.some((line) => numberOf(line) === target.line), stored = file ? parse(file.patch_preview) : [], part = target && snippet ? parse(snippet) : [];
-    const excerpt = part.length > 0 && !has(stored) && (!stored.length || has(part)), lines = excerpt ? part : stored, isLost = !!target && target.line > 0 && lines.length > 0 && !excerpt && !has(stored);
+    const has = (lines) => !!target && lines.some((line) => isLine(line, target.line, place)), stored = file ? parse(file.patch_preview) : [], part = target && snippet ? parse(snippet) : [];
+    const excerpt = part.length > 0 && !has(stored) && (!stored.length || has(part)), lines = excerpt ? part : stored, isLost = !!target && !!target.line && lines.length > 0 && !excerpt && !has(stored);
     const pr = prs.find((p) => p.id === place.pr_id) || prs.find((p) => p.repo === place.repo) || {};
     const oneSided = !excerpt && ["added", "removed"].includes(place.status), syntax = syntaxOf(path);
     const others = findings.filter((f) => f.file === path && samePr(f, place));
     const row = ({ gap, sign, a, b, text }) => {
       if (gap) return h("div", { className: "ln ln--gap" }, h("span", {}, gap));
-      const number = numberOf({ a, b }), hit = !!target && number !== "" && number === target.line;
+      const number = numberOf({ a, b }), hit = !!target && isLine({ a, b }, target.line, place);
       const here = number === "" ? [] : others.filter((f) => f.line === number), next = here.find((f) => f.id !== state.id) || here[0];
       const dot = next && button("dot", "", () => go("finding", next.id), { sev: next.severity, title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
       return h("div", { className: "ln" + (hit ? " ln--hit" : oneSided || !sign ? "" : sign === "+" ? " ln--add" : " ln--del"), sev: hit && sev },
@@ -784,7 +841,7 @@ li { overflow-wrap: anywhere; }
       h("div", { className: "stage__head" },
         h("span", { className: "stage__path", title: path }, h("bdi", {}, h("span", { className: "muted" }, path.slice(0, path.length - base(path).length)), h("b", {}, base(path)))),
         TEXT[language][`file.${place.status}`] && h("span", { className: "muted" }, word("file", place.status)),
-        (excerpt || isLost) && h("span", { className: "muted" }, excerpt ? t("excerpt") : t("no_line", target.line)),
+        (excerpt || isLost) && h("span", { className: "muted" }, excerpt ? t("excerpt") : t("no_line", Math.abs(target.line))),
         h("span", { className: "muted" }, link(prs.length > 1 || !safeUrl(pr.url) ? pr.id || place.repo || "" : t("on_github"), pr.url && `${pr.url}/files`))),
       h("div", { className: "diff" + (oneSided ? ` diff--${place.status}` : ""), on: { scroll: leader } }, lines.length ? lines.map(row) : h("p", { className: "muted" }, t("no_diff"), " ", safeUrl(pr.url) && link(t("on_github"), `${pr.url}/files`))));
   }
@@ -920,11 +977,47 @@ li { overflow-wrap: anywhere; }
 
   /* ---- The overview: what the pull request does and what to check, then all that the board knows, in closed sections */
   const outcome = (status) => word("outcome", String(status || "").toLowerCase());
-  // A place such as `order.service.ts:89` opens the code; anything else is only text
-  function reference(text) {
-    const place = placeIn(String(text || ""));
-    return place ? button("text-btn", text, () => go("file", place.file.key, place.line)) : text ? h("span", { className: "muted" }, rich(text)) : null;
+  // Where something comes from. A place in the diff opens the code and a requirement opens its check; anything else is only text.
+  // The folder of a file, and its name the second time, are only in the title. When several files can be meant, each one has a link.
+  function reference(source, tip) {
+    const text = String(source || "").normalize("NFKC").replace(/`/g, ""), places = placesIn(text), kids = [];
+    const opens = ({ file, line }, label) => button("text-btn", label, () => go("file", file.key, line), { title: line < 0 ? t("source.old_line", file.filename, -line) : file.filename });
+    let at = 0, last = null;
+    for (const first of [...places, ...checksIn(text)].sort((x, y) => x.from - y.from)) {
+      const { from, to, check } = first;
+      if (from < at) continue;  // the same words again
+      const all = places.filter((place) => place.to === to), shown = all.filter(hasLine), fits = shown.length ? shown : all, [one] = fits;
+      const label = check ? text.slice(from, to) : one.line && one.file === last ? text.slice(one.lines, to) : one.owner + text.slice(one.name, to);
+      const nameOf = ({ file }) => (fits.filter((other) => other.file.pr_id === file.pr_id).length > 1 ? file.filename : file.pr_id);
+      const links = check ? button("text-btn", label, () => go("check", check.key), { title: check.title })
+        : fits.length === 1 ? opens(one, label)
+        : [label, fits.length < 5 && [" (", fits.map((place, i) => [i > 0 && ", ", opens(place, nameOf(place))]), ")"]];
+      const end = to + /^[,;.)]?/.exec(text.slice(to))[0].length;
+      kids.push(text.slice(at, from), h("span", { className: "source" }, links, text.slice(to, end)));
+      [at, last] = [end, check ? last : fits.length === 1 ? one.file : null];
+    }
+    return text ? h("span", { className: "muted", title: [text, !kids.length && tip].filter(Boolean).join("\n") }, kids, text.slice(at)) : null;
   }
+  // What an AI says, a row each: the text and what is not certain about it, and at the right what the pull request does there and where that stands.
+  // `read` gives the text of a row and the lines below it. What all rows have in common stands once, in the title; `said` is what the title says already.
+  function claims(title, rows, read, tag, said) {
+    const common = (name) => (rows.length > 1 && rows.every((row) => row[name] === rows[0][name]) ? rows[0][name] : "");
+    const change = common("change"), doubt = common("doubt");
+    const changeOf = (value) => value && value !== "same" && h("span", { className: "claim__change" }, word("change", value));
+    const doubtOf = (value) => value && value !== said && [" ", h("span", { className: "sev", sev: "MEDIUM" }, word("doubt", value))];
+    return block([title, changeOf(change), doubtOf(doubt)], bullets(rows.map((row) => {
+      const [text, ...more] = read(row), from = present([!change && changeOf(row.change), reference(row.source_ref, row.tip)]);
+      return h("div", { className: "claim" },
+        h("div", {}, say(text), row.one_way && [" ", h("span", { className: "sev", sev: "MEDIUM" }, t("impact.one_way"))], !doubt && doubtOf(row.doubt), more.map((line) => line && h("p", { className: "muted" }, say(line)))),
+        from && h("div", { className: "claim__from" }, from));
+    }), tag));
+  }
+  const stepOf = (step) => (typeof step === "string" ? [step] : [
+    [step.actor || step.step, step.action || step.detail].filter(Boolean).join(": ") + (step.response ? ` → ${step.response}` : ""),
+    step.before && t("before", step.before),
+  ]);
+  const counted = (title, rows) => [title, rows.length > 0 && h("span", { className: "muted" }, ` ${t("to_check", rows.length)}`)];
+  const isDoubtful = (row) => !!row.doubt;
   function copyButton(className, label, text, props) {
     // A page in a frame, as in Lavish, may not write to the clipboard. The old command does it there, from a field that nobody sees.
     const byCommand = () => {
@@ -944,11 +1037,12 @@ li { overflow-wrap: anywhere; }
   }
 
   function flowSection() {
-    const biz = brief.biz_summary || {}, epic = brief.epic || {};
-    return section(t("flow"),
-      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), biz.user_actor]]),
-      block(t("flow.steps"), bullets(list(biz.user_flow), "ol")),
-      block(t("flow.rules"), bullets(list(biz.key_business_rules).map((rule) => (typeof rule === "string" ? rule : rule.rule + (rule.source_ref ? ` (${rule.source_ref})` : ""))))),
+    const biz = brief.biz_summary || {}, epic = brief.epic || {}, steps = list(biz.user_flow), rules = list(biz.key_business_rules), ruleOf = (rule) => [rule.rule || rule];
+    return section(counted(t("flow"), [...steps, ...rules].filter(isDoubtful)),
+      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
+      claims(t("flow.steps"), steps, stepOf, "ol"),
+      claims(t("flow.rules"), rules.filter((rule) => !isDoubtful(rule)), ruleOf),
+      claims(t("flow.unconfirmed"), rules.filter(isDoubtful), ruleOf, "ul", "no_spec"),
       block(t("flow.in"), bullets(list(biz.in_scope))),
       block(t("flow.out"), bullets(list(biz.out_of_scope))));
   }
@@ -960,25 +1054,30 @@ li { overflow-wrap: anywhere; }
   }
   function techSection() {
     const tech = brief.tech_summary || {}, intent = tech.author_intent_vs_diff || {}, layers = list(data.architecture_flow), idle = layers.filter((layer) => !layer.touched);
-    return section(t("tech"),
+    return section(counted(t("tech"), list(tech.data_flow).filter(isDoubtful)),
       para(tech.what_changed),
       intent.status !== "DRIFT_DETECTED" && facts([[t("intent.claimed"), intent.pr_claimed], [t("intent.actual"), intent.diff_actual]]),
       block(t("tech.risks"), bullets(list(intent.risk_callouts))),
-      block(t("tech.flow"), bullets(list(tech.data_flow).map((step) => [step.step, step.detail].filter(Boolean).join(": ")), "ol")),
+      claims(t("tech.flow"), list(tech.data_flow), stepOf, "ol"),
       block(t("tech.surfaces"), bullets(list(tech.key_surfaces).map((surface) => [surface.kind, surface.detail].filter(Boolean).join(": ")))),
       block(t("tech.layers"), bullets(layers.filter((layer) => layer.touched).map((layer) => `${layer.label}: ${layer.sub}`))),
       block(t("tech.untouched"), idle.length > 0 && h("p", {}, idle.map((layer, i) => [i > 0 && ", ", h("span", { title: layer.sub }, layer.label)]))));
   }
   function impactSection() {
     const impact = data.blast_radius || {}, code = (text) => (text ? `\`${text}\`` : "");
-    const open = [...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...list(data.variant_matrix)].filter((check) => !/^(pass|checked_additive)$/i.test(check.status || check.parity_status)).length;
-    return section([t("impact"), open > 0 && h("span", { className: "muted" }, ` ${t("impact.open", open)}`)],
+    // `rk-impact` also reads code that is not in the diff. `rk verify` cannot look that up.
+    const tipped = (rows) => list(rows).map((row) => ({ ...row, tip: !row.doubt && t("impact.outside") }));
+    const variants = tipped(data.variant_matrix), known = list(impact.safety_facts), rollout = tipped(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
+    const isOpen = (check) => isDoubtful(check) || !/^(pass|checked_additive)$/i.test(check.status || check.parity_status);
+    return section(counted(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
       block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
       block(t("impact.consumers"), bullets(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${list(use.sample_hits).join(", ")}`))),
       block(t("impact.traces"), bullets(list(impact.codebase_memory_traces).map((trace) => `${code(trace.symbol)} (${trace.direction || "callers"}): ${list(trace.paths).join(", ")}`))),
       block(t("impact.stubs"), bullets(list(impact.sql_stub_pairs).map((pair) => `${pair.sql_or_repo_file}: ${outcome(pair.parity_status)}. ${list(pair.stubs).join(", ")}`))),
-      block(t("impact.variants"), bullets(list(data.variant_matrix).map((row) => `${row.variant}${row.scope ? ` (${row.scope})` : ""}: ${outcome(row.status)}. ${row.check || ""}`))),
-      block(t("impact.safe"), bullets(list(impact.safety_facts).map((fact) => [fact.fact, fact.proof && code(fact.proof)].filter(Boolean).join(" ")))),
+      claims(t("impact.variants"), [...variants.filter(isOpen), ...variants.filter((row) => !isOpen(row))], (row) => [`${row.variant}${row.scope ? ` (${row.scope})` : ""}: ${outcome(row.status)}. ${row.check || ""}`]),
+      claims(t("impact.rollout"), rollout, (step) => [step.step, step.why, step.undo && t("impact.undo", step.undo)], "ol"),
+      claims(t("impact.unproven"), known.filter(isDoubtful), factOf, "ul", "guess"),
+      claims(t("impact.safe"), known.filter((fact) => !isDoubtful(fact)), factOf),
       block(t("impact.map"), bullets(list((impact.workspace_topology || {}).edges).map((edge) => `${edge.from} → ${edge.to} (${edge.kind || edge.mechanism})`))));
   }
   function scoreSection() {
@@ -1000,7 +1099,7 @@ li { overflow-wrap: anywhere; }
   }
   function keySection() {
     const keys = section(t("keys"), facts([["j k", t("keys.move")], [Object.values(KEY_OF).join(" "), t("keys.decide")], ["e", t("keys.edit")], ["/", t("keys.search")], ["1 2 3", t("keys.lists")], ["r", t("mark_read")], ["o", t("overview")], ["s", t("send")], ["t", t("theme")], ["?", t("keys")], ["Esc", t("keys.leave")]]));
-    Object.assign(keys, { open: state.help, className: "keys" });
+    keys.className = "keys";
     return keys;
   }
 
@@ -1124,7 +1223,7 @@ li { overflow-wrap: anywhere; }
   function renderRows() {
     const groups = LISTS[state.list].groups().filter((group) => group.rows.length);
     rows = groups.flatMap((group) => group.rows);
-    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, group.name), h("span", {}, group.count || group.rows.length)), ...group.rows.map((row) => drawRow(state.list, row))]) : [h("p", { className: "muted" }, t(state.query ? "no_match" : "no_rows"))]));
+    ui.rows.replaceChildren(...(groups.length ? groups.flatMap((group) => [h("div", { className: "group", sev: group.sev }, h("span", {}, rich(group.name)), h("span", {}, group.count || group.rows.length)), ...group.rows.map((row) => drawRow(state.list, row))]) : [h("p", { className: "muted" }, t(state.query ? "no_match" : "no_rows"))]));
   }
   function renderList() {
     const lists = Object.keys(LISTS).filter((list) => list !== "check" || checks.length);
@@ -1138,8 +1237,10 @@ li { overflow-wrap: anywhere; }
     draw([renderList]);
   }
   const openItem = (kind) => (state.kind === kind ? LISTS[kind].items.find((item) => item.key === state.id) : undefined);
+  // The overview is drawn once: its sections stay open while the reader looks at the code. Then the reader comes back to the same place and link.
+  let overview = null, scrolled = 0, scrolledWindow = 0, used = null;  // on a narrow page the window scrolls
   const VIEWS = {
-    home: () => [home()],
+    home: () => [overview = overview || home()],
     finding: (f) => [stage(fileOf(f), f, f.severity, f.snippet), findingNote(f)],
     check(check) {
       const place = placeIn(Object.values(check.facts).join("\n")), f = findings.find((some) => isAbout(some, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
@@ -1148,20 +1249,30 @@ li { overflow-wrap: anywhere; }
     file: (file) => [stage(file, state.line && { line: state.line }, "ink-2"), fileNote(file)],
   };
   function renderMain() {
-    ui.main.replaceChildren(...VIEWS[state.kind](state.kind === "home" ? null : openItem(state.kind)));
-    const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff");
+    const isHome = state.kind === "home", wasHome = ui.main.contains(overview);
+    if (wasHome) [scrolled, scrolledWindow] = [overview.scrollTop, window.scrollY];
+    if (!isHome || !wasHome) ui.main.replaceChildren(...VIEWS[state.kind](isHome ? null : openItem(state.kind)));
+    const hit = ui.main.querySelector(".ln--hit"), code = ui.main.querySelector(".diff"), keys = ui.main.querySelector(".keys");
     if (hit) code.scrollTop = hit.offsetTop - code.clientHeight * 0.3;
-    if (state.help) ui.main.querySelector(".keys").scrollIntoView({ block: "nearest" });
+    if (isHome) {
+      overview.scrollTop = scrolled;
+      if (!wasHome) window.scrollTo(0, scrolledWindow);
+      if (state.help) {
+        keys.open = true;
+        keys.scrollIntoView({ block: "nearest" });
+      }
+    } else if (wasHome && ui.main.getBoundingClientRect().top < 0) ui.main.scrollIntoView();
     leader();
   }
 
   // Drawing removes the control that has the focus. Then the focus goes to the title of what has opened, or back to the same control.
   function draw(parts, hasMoved) {
     const old = document.activeElement;
+    if (overview && overview.contains(old)) used = old;
     parts.forEach((part) => part());
     if (!old || document.contains(old)) return;
     const same = [...document.querySelectorAll("[data-k]")].find((control) => control.getAttribute("data-k") === old.getAttribute("data-k"));
-    ((!hasMoved && same) || ui.main.querySelector("h2")).focus({ preventScroll: true });
+    ((!hasMoved && same) || (document.contains(used) && used) || ui.main.querySelector("h2")).focus({ preventScroll: true });
   }
   function go(kind, id = "", line = 0) {
     const before = `${state.kind}/${state.id}`;

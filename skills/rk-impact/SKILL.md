@@ -21,8 +21,33 @@ Analyze cross-layer and cross-repo blast radius whenever `llm-pack.routing.activ
 - **Security / Infra / Delivery (`L2`):** authz middleware bypass, new env vars/secrets missing from deployment manifests/Helm/Terraform, CI workflow permissions.
 - **Data-Variant & Parity Traps:** soft-delete filters, pagination stability, in-memory stub / mock parity, cross-entity scope leakage.
 
+Follow each change to where a search for its name stops: the JSON key that a client reads, the column in raw SQL, the name in a string, the flag in a config.
+
 ## Output (`$RUN/lens-impact.json` — `review-kit.lens.v1`)
 
-Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (exact `repo`, `file`, `line` in diff, `severity`, `category: "IMPACT"|"SECURITY"|"CORRECTNESS"`, `evidence_tier`, `confidence`, `draft_comment`), plus optional `codebase_memory_traces[]` and `safety_facts[]`.
+Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (exact `repo`, `file`, `line` in diff, `severity`, `category: "IMPACT"|"SECURITY"|"CORRECTNESS"`, `evidence_tier`, `confidence`, `draft_comment`), and optional `codebase_memory_traces[]`.
 
 Every finding needs `id` (for example `I-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+
+The file also has these three lists, max 6 rows each. The page shows them next to the findings. A `source_ref` is `path:line`; a removed line has its old number with a minus, `path:-12`; outside the diff the path begins with the repo: `shop-web/src/api/me.ts:4`.
+
+- `safety_facts`: the reasons why nothing else breaks. Each `fact` is a sentence that has to be true for that: "No other repo reads `users.lang`." Search for the opposite. When you find it, write a finding and leave the fact out. When you find nothing, the `proof` is `path:line`, or the command and what it printed. When you could not check it, write `"tier": "T1"` and `"proof": ""`; the page lists it as not proven.
+- `variant_matrix`: the kinds of existing data and callers that the change treats differently: old rows, NULL, another currency or tenant, deleted rows, a client of the last version; the riskiest first. `status` is `pass` (`check` says why), `impacted` (`check` says what breaks) or `verify` (`check` says how to find out).
+- `rollout`: what happens in production when this pull request is released as it is, in order: each migration, each service, and each other repo that has to change at that moment. `undo` says how to go back after the step. `one_way` is `true` when going back loses data. A better order is advice, and belongs in the `action` of a finding. `[]` when the pull request has no migration, contract, setting or job.
+
+```json
+{
+  "safety_facts": [
+    {"fact": "No other repo reads `users.lang`.", "tier": "T4", "proof": "git grep -n -F lang in shop-web and shop-jobs: 0 hits"},
+    {"fact": "The mobile app ignores fields that it does not know.", "tier": "T1", "proof": ""}
+  ],
+  "variant_matrix": [
+    {"variant": "Users from before 2024 (`lang` is NULL)", "scope": "users", "status": "impacted", "check": "The migration writes NULL into a NOT NULL column.", "source_ref": "db/migrations/0051_locale.sql:2"},
+    {"variant": "App of the last version", "scope": "GET /me", "status": "pass", "check": "The answer still has `lang`.", "source_ref": "src/me/me.controller.ts:18"}
+  ],
+  "rollout": [
+    {"step": "Migration 0051 copies `users.lang` to `users.locale` and drops `users.lang`", "why": "The new code reads `users.locale`.", "undo": "The old values are gone; only a backup has them.", "one_way": true, "source_ref": "db/migrations/0051_locale.sql:4"},
+    {"step": "shop-api is deployed", "why": "The old version fails from the migration until now.", "undo": "The last version needs `users.lang` back first.", "one_way": false, "source_ref": "src/user/user.entity.ts:12"}
+  ]
+}
+```

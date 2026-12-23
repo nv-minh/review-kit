@@ -148,9 +148,11 @@ rk profile validate --profile acme
 3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
    - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
+   - It also looks up the source of every step and rule of `rk-brief`. A source that does not exist is a warning; a row without one is marked as a guess. `rk-impact` also names places outside the diff: `rk verify` cannot look those up, and the page says so.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
    - `rk render` produces a single-file interactive HTML Cockpit (or Triage Radar). The page loads nothing from the network; a Content-Security-Policy enforces that.
    - The Cockpit opens with an overview: what the PR does, what to check yourself, what to ask the author. Then it shows one finding at a time: the code at its line, why it matters, and the decision. A decision opens the next finding.
+   - The business flow, the rules, the technical change and the impact show where each line comes from. A click opens the code, also code that is gone, or the requirement. Only a line that needs a check carries a mark.
    - Decisions stay in the browser when you reload the file. Inside Lavish a page cannot save anything, and the panel says so. *Send review* lists what goes out, and hands it to the agent (Lavish) or downloads it as a JSON file.
    - `rk action` converts reviewer decisions into local handoffs, idempotent Tricorder rule metrics (`metrics.json`), dismissal memory (`dismissed.jsonl`), and **strictly Pending/Draft GitHub reviews**.
 
@@ -180,7 +182,7 @@ Of tests it holds only the names, up to 20 per file; of the spec up to 80 requir
 | **BE Service PR** *(170 files)* | 5,011 KB (`~1.32M` tok) | 173 KB (`45.6k` tok) | **-96.5% tokens** |
 | **Spec Requirement Noise** | 155 spurious hits | 0 spurious hits | **-100% noise** |
 | **Cross-Repo Probe Runtime** | Sequential per-symbol greps | Batched `git -C` grep | **-89% latency** |
-| **Cockpit DOM Nodes** *(`tests/board-full.json`, reproducible)* | 1,937 nodes, 6,680 px high *(3.5.0)* | 387 nodes, one screen | **-80% DOM** |
+| **Cockpit DOM Nodes** *(`tests/board-full.json`, reproducible)* | 1,951 nodes, 6,680 px high *(3.5.0)* | 530 nodes, one screen | **-73% DOM** |
 | **Golden Regression Suites** | Core (16 cases) + Example (5 cases) | `TP=72, FP=0, FN=0` | **100% Precision · 100% Recall** |
 
 ---
@@ -236,13 +238,13 @@ Project-specific rules can be declared in **pure JSON** (`custom_rules[]`) with 
 | `rk-orchestrator` | End-to-end PR & peer-PR review coordinator (Stage 0 → Adaptive Lenses → Judge → Cockpit) |
 | `rk-triage` | Multi-repo open PR scanner, stack dependency DAG, conflict detector & Triage Radar |
 | `rk-spec` | 4-hop GitHub Issues / Jira / Confluence / Figma discovery & `review-kit.spec.v1` compiler |
-| `rk-brief` | Zero-context Ticket Onboarding Brief (Biz + Tech + Author Intent vs. Diff + Figma + Reading Tour) |
+| `rk-brief` | Zero-context Ticket Onboarding Brief (Biz + Tech + Author Intent vs. Diff + Figma + Reading Tour), with the source of every step and rule |
 | `rk-map` | Standalone Guided Reading Tour & Human Must-Check generator |
 | `rk-biz` | Strictly isolated Business Accuracy verifier (Bidirectional RTM, Truth Table, Field Mapping) |
 | `rk-audit` | Deep correctness, concurrency, data integrity & edge-case auditor |
 | `rk-sec` | Security-surface-gated AppSec auditor: Trust Boundaries/STRIDE, sibling authz drift, IDOR/BOLA, mass assignment, TOCTOU & AI/LLM security |
 | `rk-quality` | Language-gated code quality, cohesion, error semantics & test craftsmanship lens |
-| `rk-impact` | Cross-repo blast-radius, contract/schema ripple & caller tracer |
+| `rk-impact` | Cross-repo blast-radius, contract/schema ripple & caller tracer, kinds of existing data, release order & undo |
 | `rk-judge` | Adversarial clean-context Verifier-Judge & Security Exploitability Firewall (`KEEP` / `DROP` / `DOWNGRADE`) |
 | `rk-cockpit` | Interactive Cockpit renderer, executive digest & safe `rk action` processor |
 

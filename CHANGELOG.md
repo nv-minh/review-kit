@@ -5,6 +5,16 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
+### Added
+
+- **The business flow, the rules, the technical change and the impact show where each line comes from.** `rk-brief` and `rk-impact` name a source for every step and rule: a requirement, a line of the diff, or a pull request. A click on it opens the code, also code that was removed, or the requirement.
+- `rk verify` looks these sources up. It prints a warning for one that does not exist, so that the agent can correct it. It cannot tell whether a source says the same as the line: that is for you to read. A place outside the diff, which `rk-impact` can name, is not looked up; the page says so when you point at it.
+- Only a line that needs a check carries a mark: a guess without a source, a change that the diff does not show, or a rule that only the code has. The title of the section counts them. `ticket-brief.md` has the same marks.
+- A step says who does what, what they get, whether that is new, changed, removed or the same, and how it was before.
+- `rk-impact` reports the kinds of existing data that the change treats differently, such as old rows with `NULL`, and what happens at the release: the order, how to undo each step, and what cannot be undone.
+
+The prompts of `rk-brief` and `rk-impact` use ideas from [pstack](https://github.com/cursor/plugins/tree/main/pstack) (Lauren Tan), [skills](https://github.com/mattpocock/skills) (Matt Pocock), [ECC](https://github.com/affaan-m/ECC) (Affaan Mustafa), [agent-skills](https://github.com/addyosmani/agent-skills) (Addy Osmani) and [superpowers](https://github.com/obra/superpowers) (Jesse Vincent), all under the MIT licence.
+
 ### Changed
 
 - **The Review Cockpit is one frame instead of five tabs.** The findings are on the left, the code at the line of the open finding is in the middle, and why it matters stands on the right, above the decision. A decision opens the next finding. The same list also shows the requirements and the files.
@@ -13,6 +23,9 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 - The Markdown copy lists every finding. Before, it stopped after 30 without saying so.
 - `#finding/<id>` at the end of the address of the HTML file opens that finding.
 - The Cockpit lists the results of an AI lens or the judge that did not fit the diff. Before, only `rk verify` printed them.
+- "Checked as safe" lists only what has a proof. The rest stands under "Not proven".
+- Without `rk-brief`, the overview leaves out what it cannot know. Before, it repeated the list of layers as the data flow, and the number of files as the scope.
+- The overview keeps its open sections and its place while you look at a finding, a requirement or a file.
 - The page fits windows down to 720 px without scrolling as a whole. Below that, its parts stand under each other.
 - The three figures of the README and of `docs/architecture.md` are drawn again: what Review Kit is made of, who does what in each stage, and what the AI gets to read. The old ones still showed version 3.2, 7 stack packs and 12 skills.
 

@@ -15,7 +15,7 @@ for full backward compatibility.
 | `review-kit.spec.v1` | `mint-spec-contract.v1` | `rk spec` | Normalized requirements (`REQ-*`), business rules, field mappings, UI states |
 | `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
-| `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, tour patches |
+| `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, kinds of data, safety facts, rollout, tour patches |
 | `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest`) |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
 | `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings) |
@@ -61,3 +61,38 @@ The other fields of a finding are optional.
 - `severity` is `BLOCKER`, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`; `category` is `BIZ`, `CORRECTNESS`, `SECURITY`, `IMPACT`, `QUALITY` or `TEST`.
 - `evidence_tier` goes from `T1` (only claimed) to `T5` (a test or command that ran shows it). `T3` means that the code in the diff shows it, and `T4` that a rule found it.
 - `confidence` is a number from 0 to 100, and `comment_kind` is `blocking`, `question`, `suggestion` or `nit`.
+
+## What an AI says about the change, and where it comes from
+
+`rk-brief` writes steps and rules into `ticket-brief.json`. `rk-impact` writes facts, kinds of data and the steps of the release into `lens-impact.json`.
+Each skill has an example. A plain text instead of a row still works: it becomes the `action`, `rule`, `step` or `fact`. Only `variant_matrix` has to be a list of objects.
+
+| Row | Place | Fields |
+|---|---|---|
+| A step of the flow | `biz_summary.user_flow[]` | `actor`, `action`, `response`, `change`, `before`, `source_ref` |
+| A rule | `biz_summary.key_business_rules[]` | `rule`, `source_ref` |
+| A step of the data | `tech_summary.data_flow[]` | `step`, `detail`, `change`, `before`, `source_ref` |
+| A kind of data | `variant_matrix[]` | `variant`, `scope`, `status`, `check`, `source_ref` |
+| A step of the release | `rollout[]` | `step`, `why`, `undo`, `one_way`, `source_ref` |
+| A reason why nothing else breaks | `safety_facts[]` | `fact`, `tier`, `proof` |
+
+- `change` is `new`, `changed`, `removed` or `same`, compared with the code before. `rk verify` prints a warning for another word. `before` says how it was.
+- `status` is `pass`, `impacted` or `verify`. `one_way` is `true` when the step cannot be undone without losing data. Every text but a plain no counts as `true`.
+
+A `source_ref` is one of these, or several with a comma between them:
+
+- the id of something in the spec: `AC2`
+- a line that the diff shows: `src/cart/cart.service.ts:42`. `src/cart/cart.service.ts:-42` is line 42 of the old file, for code that is gone. In a review of several pull requests, the id of the pull request comes first: `shop-api#31:src/cart/cart.service.ts:42`.
+- the id of a pull request, for what only its description says: `shop-api#31`
+- in `lens-impact.json` also a place outside the diff: `shop-web/src/api/me.ts:4`. `rk verify` does not look that up.
+
+`rk verify` looks the sources up and writes `doubt` on each row of `review.json` that a person has to check:
+
+| `doubt` | Meaning |
+|---|---|
+| `not_found` | It names a source that does not exist. `rk verify` prints a warning that says why, so that the agent can correct it. In `lens-impact.json` that can only be an id that the spec does not have. |
+| `guess` | It names no source. A safety fact is a guess without a `proof`, or with tier `T1` or `T2`. |
+| `not_in_code` | The step is `new`, `changed` or `removed`, and names no line of the diff. |
+| `no_spec` | Only the code or the author says this rule; no spec confirms it. |
+
+A row without `doubt` names a source that exists. Whether the source says the same is for the reviewer to read.
