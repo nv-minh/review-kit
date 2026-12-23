@@ -362,7 +362,7 @@ def run_prepare_pipeline(
         "languages": pack["languages"],
         "project_conventions_count": len(pack.get("project_conventions") or []),
         "llm_pack_bytes": len(pack_text),
-        "llm_pack_est_tokens": round(len(pack_text) / 3.8),
+        "llm_pack_est_tokens": rk.estimated_tokens(pack_text),
         "static_findings_count": len(pack.get("static_findings") or []),
         "security_surface": pack.get("security_surface") or {},
         "delta_active": bool(slice_data.get("delta_context")),

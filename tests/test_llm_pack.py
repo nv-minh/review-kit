@@ -156,6 +156,11 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(saved["prs"][0]["body"], ["Why.", "", "How."])
         self.assertEqual({**saved, "prs": 0, "prod_diffs": 0}, {**pack, "prs": 0, "prod_diffs": 0}, "nothing else is different")
 
+    def test_a_sign_of_japanese_counts_as_a_token(self) -> None:
+        for text, tokens in (("word " * 76, 100), ("注文は二十件まで" * 10, 80), ("注文 " * 38, 86)):
+            with self.subTest(text=text[:5]):
+                self.assertEqual(rk.estimated_tokens(text), tokens)
+
 
 class DescriptionTests(unittest.TestCase):
     """The description of a pull request often ends with what is not done yet."""

@@ -1031,7 +1031,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         max_total_diff_lines=args.max_total_lines,
     )
     out_text = pack_text(pack)
-    est_tok = round(len(out_text) / 3.8)
+    est_tok = rk.estimated_tokens(out_text)
     if args.out:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
