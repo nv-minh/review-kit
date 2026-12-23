@@ -1252,6 +1252,11 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     return errors
 
 
+def plain_req_id(value: Any) -> str:
+    """`REQ-01` and `req-1` are the same requirement, unless a spec has both."""
+    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
+
+
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff", "limits_in_prose")
 

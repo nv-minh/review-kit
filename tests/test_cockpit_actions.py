@@ -449,6 +449,13 @@ class SourceTests(CockpitTestCase):
         self.assertEqual(asked["hit"], "log(mail)")
         self.assertIn("Ai gửi mail?", asked["note"])
 
+    def test_ids_that_differ_only_by_a_zero_are_two_requirements(self) -> None:
+        coverage = [{"req_id": req_id, "requirement": text, "status": "MATCH"} for req_id, text in (("AC-1", "100 rows"), ("AC-01", "30 days"), ("AC-02", "A receipt"))]
+        steps = [{"action": ref, "source_ref": ref} for ref in ("AC-1", "AC-01", "AC 2")]
+        opened = self.play(*([("click", step["source_ref"])] for step in steps), board={**self.said(flow=steps), "spec_coverage": coverage})
+        for result, text in zip(opened, ("100 rows", "30 days", "A receipt")):
+            self.assertIn(text, result["note"])
+
     def test_the_overview_waits_while_a_source_is_open(self) -> None:
         back = self.play([("open", "Luồng nghiệp vụ"), ("scroll", 420), ("click", "mail.py:-21"), ("key", "j"), ("key", "o")], board=self.said(flow=[self.STEP]))[0]
         self.assertEqual((back["open"], back["top"], back["focus"]), (["Luồng nghiệp vụ và quy tắc"], 420, "BUTTON mail.py:-21"))

@@ -667,6 +667,10 @@ class PrBodyIsNotTheSpecTests(unittest.TestCase):
         p = self.ingest_with_body(self.CRITERIA.replace("AC-2: Every refund has a receipt", "AC-2: Refunds work"))
         self.assertEqual([(r["id"], r["source_ref"].split("#")[0]) for r in p["requirements"]][:2], [("AC-1", "inline:1"), ("AC-2", "inline:1")])
 
+    def test_the_kit_does_not_use_a_number_that_a_document_has(self):
+        p = ingest("## Requirements\n- REQ-1: The ticket shows 100 rows\n", "## Requirements\n- The page keeps a file for a month\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["REQ-1", "REQ-02"])
+
     def test_the_ticket_keeps_its_own_ids(self):
         p = self.ingest_with_body("- AC-1: Payments above 900 USD are rejected\n")
         by_id = {r["id"]: r["statement"] for r in p["requirements"]}

@@ -716,12 +716,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const address = /([^/]+)\/(?:blob|blame|raw|tree)\/./.exec(before), owner = address ? address[1] : before.slice(0, -1).split("/").pop();
     return !before || (isWhole && ["/", "./", "a/", "b/"].includes(before)) || ([file.repo, file.pr_id].includes(owner) && (before.endsWith(":") || (isWhole && before.endsWith("/"))));
   }
-  // `REQ-01`, `req 1` and `REQ1` are the same requirement
+  // `REQ-01`, `req 1` and `REQ1` are the same requirement, unless there is a `REQ-1` too: then the exact one is meant
   const plainId = (id) => String(id || "").toLowerCase().replace(/(\p{L})[-_ #]+(?=\d)/gu, "$1").replace(/(^|\D)0+(?=\d)/g, "$1");
-  const checkOf = new Map(checks.map((check) => [plainId(check.id), check]).reverse());
+  const exactId = (id) => String(id || "").toLowerCase();
+  const checkOf = new Map([plainId, exactId].flatMap((form) => checks.map((check) => [form(check.id), check]).reverse()));
   function checksIn(text) {
     const words = text.matchAll(/\p{L}+(?:-\p{L}+)*[-_ #]{0,2}\d+(?:\.\d+)*(?![\p{L}\d_]|\.\d)|[\p{L}\d_][\p{L}\d_-]*(?:\.[\p{L}\d_]+)*/gu);
-    return [...words].map((word) => ({ check: checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
+    return [...words].map((word) => ({ check: checkOf.get(exactId(word[0])) || checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
   }
   // Is this the line that a number means? `-22` is line 22 of the old file, and a deleted file has only old lines.
   const isLine = (row, line, file) => (line < 0 || file.status === "removed" ? row.a === Math.abs(line) : row.b === line);

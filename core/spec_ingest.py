@@ -421,6 +421,7 @@ class SpecAccumulator:
         self.mcp_handoff_queries: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
         self._req_ids: Set[str] = set()
+        self._plain_explicit_ids: Set[str] = set()
         self._rule_ids: Set[str] = set()
         self._req_sigs: Set[str] = set()
         self._rule_sigs: Set[str] = set()
@@ -446,7 +447,7 @@ class SpecAccumulator:
         while True:
             self._counters[prefix] = self._counters.get(prefix, 0) + 1
             cand = f"{prefix}-{self._counters[prefix]:02d}"
-            if cand not in target_pool:
+            if cand not in target_pool and rk.plain_req_id(cand) not in self._plain_explicit_ids:
                 target_pool.add(cand)
                 return cand
 
@@ -581,6 +582,7 @@ class SpecAccumulator:
             rid = self._next_id(prefix)
         if explicit_id:
             self._explicit_ids.add(rid)
+            self._plain_explicit_ids.add(rk.plain_req_id(rid))
 
         self.requirements.append(
             {

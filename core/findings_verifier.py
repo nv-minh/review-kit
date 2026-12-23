@@ -1481,11 +1481,6 @@ def _give_unique_ids(findings: Sequence[Dict[str, Any]]) -> Dict[Tuple[str, str]
     return cards
 
 
-def _plain_req_id(value: Any) -> str:
-    """`REQ-01` and `req-1` are the same requirement."""
-    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
-
-
 def _is_proven(fact: Dict[str, Any]) -> bool:
     """T1 and T2 are what somebody says about the code. From T3 on, there is a line or a command that shows it."""
     return bool(str(fact.get("proof") or "").strip()) and str(fact.get("tier")) not in ("T1", "T2")
@@ -1624,17 +1619,27 @@ class _LensResults:
     def add_spec(self, spec_data: Dict[str, Any], is_en: bool) -> None:
         """Show the requirements in the words of the spec, and what `rk-biz` did not report on, marked as not verified."""
         requirements = spec_data.get("requirements", [])
-        said = {
-            _plain_req_id(req["id"]): {
-                "requirement": f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"],
-                "source_ref": req.get("source_ref", ""),
-            }
-            for req in requirements
-        }
+        same_id: Dict[str, List[Dict[str, Any]]] = defaultdict(list)  # mostly one: a ticket can have `REQ-1` and a page `REQ-01`
+        for req in requirements:
+            same_id[rk.plain_req_id(req["id"])].append(req)
+
+        def words_of(req: Dict[str, Any]) -> Dict[str, str]:
+            text = f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"]
+            return {"requirement": text, "source_ref": req.get("source_ref", "")}
+
         for row in self.spec_coverage:
-            row.update({name: text for name, text in said.get(_plain_req_id(row.get("req_id")), {}).items() if not row.get(name)})
-        reported = " ".join(_plain_req_id(row.get("req_id")) for row in self.spec_coverage)
-        open_ones = [r for r in requirements if not re.search(rf"(?<![\w-]){re.escape(_plain_req_id(r['id']))}(?![\w-]|\.\d)", reported)]
+            req_id = str(row.get("req_id") or "").lower()
+            alike = same_id.get(rk.plain_req_id(req_id), [])
+            meant = alike if len(alike) == 1 else [r for r in alike if r["id"].lower() == req_id]
+            row.update({name: text for req in meant for name, text in words_of(req).items() if not row.get(name)})
+        reported = " ".join(str(row.get("req_id") or "").lower() for row in self.spec_coverage)
+
+        def is_reported(req: Dict[str, Any]) -> bool:
+            is_only_one = len(same_id[rk.plain_req_id(req["id"])]) == 1
+            req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(reported)) if is_only_one else (req["id"].lower(), reported)
+            return bool(re.search(rf"(?<![\w-]){re.escape(req_id)}(?![\w-]|\.\d)", text))
+
+        open_ones = [r for r in requirements if not is_reported(r)]
         if self.spec_coverage:
             hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
         else:
@@ -1646,7 +1651,7 @@ class _LensResults:
                     {
                         "req_id": req["id"],
                         "category": req.get("category", "functional"),
-                        **said[_plain_req_id(req["id"])],
+                        **words_of(req),
                         "status": "UNVERIFIABLE",
                         "code_evidence": hint,
                         "test_evidence": "—",

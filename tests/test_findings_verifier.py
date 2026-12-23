@@ -935,6 +935,19 @@ class LensResultTests(unittest.TestCase):
             ("Refunds — A refund is at most the total", "jira:PAY-7#L3"), ("Receipts", "PAY-7"), (None, None),
         ])
 
+    def test_ids_that_differ_only_by_a_zero_keep_their_own_words(self):
+        """A ticket numbers its list `REQ-1`, and the kit numbers the lines of a page `REQ-01`."""
+        spec = {"sources": [{"type": "jira", "status": "parsed"}], "requirements": [
+            {"id": "REQ-1", "title": "100 rows", "statement": "100 rows", "source_ref": "jira:PAY-7#L3"},
+            {"id": "REQ-01", "title": "30 days", "statement": "30 days", "source_ref": "confluence:900#L5"},
+            {"id": "REQ-02", "title": "A receipt", "statement": "A receipt", "source_ref": "confluence:900#L6"},
+        ]}
+        rows = [{"req_id": "REQ-1", "status": "MATCH"}, {"req_id": "req-2", "status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r["req_id"], r["requirement"], r["status"]) for r in board["spec_coverage"]], [
+            ("REQ-1", "100 rows", "MATCH"), ("req-2", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
+        ])
+
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
         proven = {"fact": "one caller", "tier": "T4", "proof": "git grep Export"}
         facts = {"safety_facts": [proven, "no stub"], "codebase_memory_traces": "Export"}
