@@ -729,6 +729,14 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
             with self.subTest(b, **more):
                 self.assertEqual(len(self.board({"id": "A-01", "title": a}, {"id": "B-01", "title": b, **more})["findings"]), 2)
 
+    def test_what_a_tool_reports_keeps_its_own_card(self):
+        tool = finding(id="P-1", rule_id="QLT-KEY", title=self.AUDIT)
+        self.assertEqual(len(self.board({"id": "I-01", "title": self.IMPACT}, quality_data={"findings": [tool]})["findings"]), 2)
+
+    def test_only_the_kit_says_what_was_merged(self):
+        only, = self.board({"id": "A-01", "merged_from": "A-02"})["findings"]
+        self.assertNotIn("merged_from", only)
+
     def test_it_counts_for_the_business_and_for_the_code(self):
         for audit, biz in (("HIGH", "MEDIUM"), ("MEDIUM", "HIGH")):
             board = self.board({"id": "A-01", "title": self.AUDIT, "severity": audit}, {"id": "B-01", "title": self.BIZ, "severity": biz})
@@ -994,7 +1002,7 @@ class AnotherFileQuestionTests(unittest.TestCase):
     """Two documents can name two files for one step. `rk-biz` chose one and wrote `MATCH`: then the author has to say which one is right."""
 
     NAME = {"name": "export.csv", "kind": "file", "text": "| `export.csv` | export tab |", "source_ref": "confluence:9#L4", "from": "background"}
-    ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "MATCH", "spec_expected": "The export reads the converted file.", "note": "Another page has a file for the export."}
+    ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "MATCH", "spec_expected": "The export reads the converted file.", "note": "Another page names `export.csv` for the export."}
 
     def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, **output):
         """The questions about a pull request with the title "feat: export limit"."""
@@ -1024,15 +1032,18 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(self.asked(row={"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}), [], "the row is open")
         about_it = finding(id="B-01", category="BIZ", title="The export reads the large file", why="The design says `export.csv`.")
         self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[about_it])], "a finding is about it")
+        about_another = {**about_it, "why": "Nobody deletes `old_export.csv`."}
+        self.assertIn("export.csv", [q["topic"] for q in self.asked(found=[about_another])])
         brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Source", "question_vi": "Sao không đọc `export.csv`?"}]}
         self.assertEqual([q["topic"] for q in self.asked(brief=brief)], ["Source"])
 
     def test_nobody_is_asked_about_what_has_nothing_to_do_with_the_change(self):
         self.assertEqual(self.asked({"name": "audit.csv"}), [], "the title says nothing about an audit")
         self.assertEqual(self.asked({"name": "all.csv"}, {"name": "file.csv"}), [], "words that every change has")
-        self.assertEqual(self.asked({"name": "exports", "kind": "table"}), [])
+        self.assertEqual(self.asked({"name": "export_rows", "kind": "table"}), [])
         self.assertEqual(self.asked(row={"source": "orders"}), [], "the change reads and writes no file")
         self.assertEqual(len(self.asked(row={"source": "bucket"}, diff=DIFF.replace("too big", "too big for all.csv"))), 1, "its code names one")
+        self.assertEqual(self.asked(row={"source": "bucket"}, diff=DIFF.replace("out = []", "out = open('all.csv')")), [], "only old code names one")
         self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
 
 
