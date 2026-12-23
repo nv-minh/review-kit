@@ -706,10 +706,7 @@ class SpecAccumulator:
         empty = self.stated == before
         self.add_source(src_type, title, ref, "parsed_empty" if empty else "parsed", note + (", 0 requirements/rules extracted" if empty else ""))
         if empty and src_type != "pr_body" and self._limit is None:  # what is only around the change need not state any
-            self.warnings.append(
-                f"source `{title}` ({src_type}) parsed_empty: 0 requirements extracted - "
-                "check the document format or ingest it explicitly"
-            )
+            self.warnings.append(f"`{title}` ({src_type}): no requirement was recognised in it (parsed_empty), so none of its lines has a row in the RTM. The lenses read its text.")
 
     def add_requirement(
         self,
@@ -941,11 +938,13 @@ class SpecAccumulator:
             parts = cut_into_parts(lines, doc.text.headers)
             distance = [-compared.closeness("\n".join(words[p["first"]: p["first"] + p["count"]])) for p in parts]
             ranked = sorted(zip(distance, parts), key=lambda row: row[0])
+            mark: Dict[str, Any] = {}
             if doc.is_own:
                 own.append((1, [part for _, part in ranked]))
             else:
-                around += [((not compared.is_design(str(doc.source.get("url") or "")), far), part) for far, part in ranked]
-            mark = {} if doc.is_own else {"from": "background"}
+                is_design = compared.is_design(str(doc.source.get("url") or ""))
+                around += [((not is_design, far), part) for far, part in ranked]
+                mark = {"from": "background", **({"names_the_code": True} if is_design else {})}
             texts.append({"source": n, "title": doc.source["title"], "src": doc.text.src, **mark, "text": [f"{place} {line}" for place, line in lines], "parts": parts})
         others = [part for _, part in sorted(around, key=lambda row: row[0])]
         for rank, part in enumerate(_in_turns([(OWN_SHARE, _in_turns(own)), (1, others)]), 1):

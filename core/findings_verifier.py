@@ -86,8 +86,7 @@ def detect_review_tier(
     if prod_loc >= deep_min or len(repos) >= 2 or pr_count >= 2 or has_high_risk_trigger:
         return "deep"
 
-    has_spec = any((spec_data or {}).get(name) for name in rk.SPEC_LISTS)
-    if prod_loc < quick_max and not has_spec and not p_findings:
+    if prod_loc < quick_max and not rk.has_spec(spec_data) and not p_findings:
         return "quick"
     return "standard"
 

@@ -255,7 +255,8 @@ class TooMuchToReadTests(TicketTestCase):
     def test_a_design_in_prose_is_a_spec_too(self) -> None:
         """It states no requirement, but the business lens has to compare the files that the change reads with it."""
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
-        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer told us 2 days ago.", False)):
+        prose = "The screen shows the orders of the day, and the newest one stands on top. " * 5
+        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer told us 2 days ago.", False), (prose, True)):
             with self.subTest(text):
                 self.twg.add_page("900", "Preview design", text)
                 self.review(title="PAY-7 Preview", twg=True, ci_mode=True)
@@ -277,7 +278,7 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_page("900", "Preview design", listed("Layout", 57))
         self.review(title="PAY-7 Preview", twg=True)
         self.assertEqual(self.places(), {name: {"confluence:900": 57} for name in ("contract", "pack")})
-        self.assertEqual(self.warnings(), ["source `Jira PAY-7: Preview` (jira) parsed_empty: 0 requirements extracted - check the document format or ingest it explicitly"])
+        self.assertEqual(self.warnings(), ["`Jira PAY-7: Preview` (jira): no requirement was recognised in it (parsed_empty), so none of its lines has a row in the RTM. The lenses read its text."])
 
     def test_of_an_epic_the_lines_that_are_about_the_change_stay(self) -> None:
         self.twg.add_issue("PAY-1", "Epic", listed("Epic", 40, "A pay link expires after its amount changes"))

@@ -1285,6 +1285,20 @@ def plain_req_id(value: Any) -> str:
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
+PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
+
+
+def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
+    """Whether some document says what the change must do. What its author writes in the pull request is a claim, and not a spec.
+
+    A document that states no requirement which `rk spec` recognises is one too when it has some text, and is about this change.
+    """
+    spec = spec_data or {}
+    return (
+        any(not str(row.get("source_ref") or "").startswith("pr:") for name in SPEC_LISTS for row in spec.get(name) or [])
+        or any(s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or [])
+        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if d.get("names_the_code") or not d.get("from"))
+    )
 
 # What a lens can report besides findings, and what the lists contain.
 LENS_LISTS = {

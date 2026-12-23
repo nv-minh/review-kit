@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
 import unittest
@@ -10,7 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pipeline_support import new_file
 
-from core import context_pack, diff_slicer, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_pack, diff_slicer, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 RULES = rk.load_rules(profile="default")
 
@@ -24,10 +25,13 @@ def finding(file: str, line: int, severity: str = "HIGH", rule: str = "R", **kw:
     return {"id": f"{rule}-{line}", "rule_id": rule, "severity": severity, "repo": "shop", "file": file, "line": line, "title": "t", "why": "w", **kw}
 
 
-def build(diffs: Sequence[str], findings: Sequence[Dict[str, Any]] = (), spec: Optional[Dict[str, Any]] = None, **kw: Any) -> Dict[str, Any]:
-    meta = {"owner": "acme", "repo": "shop", "number": 5, "id": "shop#5", "sha": "a" * 40, "title": "Change", "body": "", "author": "dev"}
-    sliced = diff_slicer.slice_diff_texts([(meta, "".join(diffs))], RULES)
-    return context_pack.build_llm_pack(slice_data=sliced, rules=RULES, probe_data={"findings": list(findings)}, spec_data=spec, **kw)
+def build(
+    diffs: Sequence[str], findings: Sequence[Dict[str, Any]] = (), spec: Optional[Dict[str, Any]] = None, *,
+    rules: Dict[str, Any] = RULES, meta: Optional[Dict[str, Any]] = None, sliced: Optional[Dict[str, Any]] = None, **kw: Any,
+) -> Dict[str, Any]:
+    change = {"owner": "acme", "repo": "shop", "number": 5, "id": "shop#5", "sha": "a" * 40, "title": "Change", "body": "", "author": "dev", **(meta or {})}
+    data = {**diff_slicer.slice_diff_texts([(change, "".join(diffs))], rules), **(sliced or {})}
+    return context_pack.build_llm_pack(slice_data=data, rules=rules, probe_data={"findings": list(findings)}, spec_data=spec, **kw)
 
 
 def patch_of(pack: Dict[str, Any], file: str) -> str:
@@ -48,6 +52,78 @@ def shown(patch: str) -> List[Tuple[int, str]]:
         elif line.startswith(" "):
             number += 1
     return out
+
+
+class DocumentTests(unittest.TestCase):
+    """The lenses read the documents, and not only what a pattern recognised in them."""
+
+    FILLER = "".join(f"The bank sends report {n} in the night.\n\n" for n in range(200))
+
+    def digest(self, *texts: str, room: int = 0, **found: Any) -> Dict[str, Any]:
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_document_chars": room}} if room else RULES
+        change = {"prs": [{"id": "shop#5", "title": "Preview rows"}], "logic_files": [{"filename": "preview/query.go", "patch": "@@ -1 +1,2 @@ func QueryPreviewRows()\n package preview\n+const x = 1"}]}
+        spec = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=change, rules=rules, discover_external=False, investigation_data=found or None)
+        digest: Dict[str, Any] = build([new_file("svc/a.py", "x = 1")], spec=spec, rules=rules)["spec_digest"]
+        return digest
+
+    def test_the_whole_text_is_there_with_the_place_of_each_line(self) -> None:
+        digest = self.digest("A bank sends the file.\n\n- AC-1: one mail\n\n![flow.png]()")
+        self.assertEqual(digest["documents"], [
+            {"title": "Inline Spec #1", "type": "inline_text", "src": "inline:1#", "text": ["L1 A bank sends the file.", "L3 - AC-1: one mail", "L5 ![flow.png]()"], "missing": ["1 picture"]},
+        ])
+        self.assertNotIn("omitted", digest)
+
+    def test_what_is_closest_to_the_change_stays_and_the_gaps_are_counted(self) -> None:
+        text = f"# Reports\n\n{self.FILLER}## Preview\n\nThe preview rows come from `converted.csv`.\n\n{self.FILLER}"
+        digest = self.digest(text, room=4000)
+        (document,) = digest["documents"]
+        lines = document["text"]
+        self.assertLessEqual(sum(map(len, lines)), 4000)
+        at = lines.index("L405 The preview rows come from `converted.csv`.")
+        self.assertEqual(lines[at - 1], "L403 ## Preview")
+        gaps = [int(n) for line in lines for n in re.findall(r"^\.\.\. \(\+(\d+) lines?\)$", line)]
+        everything = len([line for line in text.split("\n") if line])
+        self.assertEqual((document["lines_left_out"], len(lines) - len(gaps) + sum(gaps)), (sum(gaps), everything))
+        self.assertEqual(digest["omitted"], {"documents": 1})
+        numbers = [int(re.findall(r"^L(\d+) ", line)[0]) for line in lines if line.startswith("L")]
+        self.assertEqual(numbers, sorted(numbers), "in reading order")
+
+    def test_a_document_without_a_place_is_still_named(self) -> None:
+        digest = self.digest("The preview rows are sent.", self.FILLER, "A mail follows.", room=60)
+        self.assertEqual([(d["title"], len(d.get("text", [])), d.get("lines_left_out")) for d in digest["documents"]], [("Inline Spec #1", 1, None), ("Inline Spec #2", 0, 200), ("Inline Spec #3", 1, None)])
+        self.assertEqual(digest["omitted"], {"documents": 1})
+
+    def test_every_document_that_nobody_read_is_named_with_the_reason(self) -> None:
+        pages = [{"page_id": str(n), "url": f"https://acme.atlassian.net/wiki/spaces/PAY/pages/{n}/x", "title": f"Page {n}", "relevance_score": score} for n, score in ((901, 100), (902, 55), (903, 25))]
+        digest = self.digest("See https://www.notion.so/acme/Orders-1f", confluence_pages=pages, unavailable_sources=[{"type": "confluence", "ref": "https://acme.atlassian.net/wiki/pages/901", "reason": "HTTP 403"}])
+        rows = [(row["documents"], row.get("from")) for row in digest["unavailable_sources"]]
+        self.assertEqual(rows, [(["https://www.notion.so/acme/Orders-1f"], None), (["confluence:901 Page 901"], None), (["confluence:902 Page 902", "confluence:903 Page 903"], "background")])
+        self.assertEqual((digest["unavailable_count"], digest["unavailable_sources"][1]["reason"]), (4, "HTTP 403"))
+
+    def test_a_long_list_of_unread_documents_ends_with_a_count(self) -> None:
+        digest = self.digest(" ".join(f"https://acme.atlassian.net/browse/PAY-{n}" for n in range(1, 101)))
+        shown = [name for row in digest["unavailable_sources"] for name in row["documents"]]
+        self.assertEqual((len(shown) + digest["omitted"]["unavailable_sources"], digest["unavailable_count"]), (100, 100))
+        self.assertGreaterEqual(len(shown), 40)
+
+
+class LayoutTests(unittest.TestCase):
+    """Tools that show a file to a model cut a long line, and show a long file in pages of whole lines."""
+
+    def test_no_line_of_the_file_is_long(self) -> None:
+        texts = ["A sentence about the rows. " * 300, "\n".join(f"- AC-{n}: Step {n} keeps the order of the list" for n in range(300))]
+        spec = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=None, rules=RULES, discover_external=False)
+        pack = build([new_file("svc/a.py", numbered(300))], [finding("svc/a.py", n) for n in range(40)], spec=spec, meta={"body": "Why. " * 700 + "\n\nAnd how."})
+        text = context_pack.pack_text(pack)
+        self.assertLess(max(map(len, text.split("\n"))), 1500)
+        self.assertLess(len(text), 1.1 * len(json.dumps(pack, ensure_ascii=False, separators=(",", ":"))), "the line ends cost little")
+
+    def test_a_text_of_several_lines_is_a_list_of_lines(self) -> None:
+        pack = build([new_file("svc/a.py", "x = 1\ny = 2")], meta={"body": "Why.\n\nHow."})
+        saved = json.loads(context_pack.pack_text(pack))
+        self.assertEqual(saved["prod_diffs"][0]["patch"], ["@@ -0,0 +1,2 @@", "+x = 1", "+y = 2"])
+        self.assertEqual(saved["prs"][0]["body"], ["Why.", "", "How."])
+        self.assertEqual({**saved, "prs": 0, "prod_diffs": 0}, {**pack, "prs": 0, "prod_diffs": 0}, "nothing else is different")
 
 
 class DescriptionTests(unittest.TestCase):
@@ -163,6 +239,45 @@ class ListBudgetTests(unittest.TestCase):
         self.assertEqual(digest["omitted"], {"requirements": 20, "business_rules": 40, "field_mappings": 40, "ui_states": 60})
         self.assertNotIn("omitted", build([new_file("svc/a.py", "x = 1")], spec=spec(40))["spec_digest"])
         self.assertNotIn("static_findings_omitted", build([new_file("svc/a.py", "x = 1")]))
+
+    def test_the_newest_comments_are_whole_and_the_others_are_counted(self) -> None:
+        comments = [{"author": f"dev{n}", "body": f"Comment {n}. " + "The bank wants it so. " * 60} for n in range(20)]
+        (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": comments, "comments_left_out": 3})["prs"]
+        shown = [c["author"] for c in pr["comments"]]
+        self.assertEqual(shown, [f"dev{n}" for n in range(20 - len(shown), 20)], "in the order of the thread")
+        self.assertTrue(4 <= len(shown) < 20, shown)
+        self.assertEqual((pr["comments"][-1]["body"], pr["comments_left_out"]), (comments[-1]["body"].strip(), 23 - len(shown)))
+        (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": comments[:2]})["prs"]
+        self.assertEqual((len(pr["comments"]), pr.get("comments_left_out")), (2, None))
+
+    def test_a_comment_that_is_too_long_says_how_much_is_missing(self) -> None:
+        (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": [{"author": "dev", "body": "The bank wants it so. " * 2000}]})["prs"]
+        self.assertRegex(pr["comments"][0]["body"], r"\n\[\d+ more characters in slice\.json\]$")
+
+    def test_every_other_list_that_is_cut_has_a_count(self) -> None:
+        conventions = [{"id": f"C-{n}", "title": f"Rule {n}", "good_pattern": "g " * 400} for n in range(30)]
+        edges = [{"from": "shop", "to": f"svc{n}", "kind": "http", "mechanism": "m " * 200} for n in range(60)]
+        delta = {"prev_review_id": "r1", "delta_files": [f"f{n}.py" for n in range(100)], "prior_open_findings": [finding("svc/a.py", n) for n in range(60)]}
+        pack = build(
+            [new_file("svc/a.py", "x = 1")], [finding("svc/a.py", 1, why="w " * 1000)],
+            rules={**RULES, "coding_conventions": conventions, "topology": {"edges": edges}}, sliced={"delta_context": delta},
+        )
+        for holder, key, total in ((pack, "project_conventions", 30), (pack, "workspace_topology", 60), (pack["delta_context"], "delta_files", 100), (pack["delta_context"], "prior_open_findings", 60)):
+            with self.subTest(key):
+                self.assertEqual(len(holder[key]) + holder[f"{key}_omitted"], total)
+        for name, text in (("why", pack["static_findings"][0]["why"]), ("convention", pack["project_conventions"][0]["good_pattern"]), ("mechanism", pack["workspace_topology"][0]["mechanism"])):
+            with self.subTest(name):
+                self.assertTrue(text.endswith("…"), text[-20:])
+        whole = build([new_file("svc/a.py", "x = 1")], [finding("svc/a.py", 1)])
+        self.assertEqual([key for key in whole if key.endswith("_omitted")], [])
+
+    def test_the_names_of_the_tests_are_only_cut_when_there_are_many_files(self) -> None:
+        """A test that the index does not name looks like a missing one."""
+        tests = "\n".join(f"def test_step_{n}():\n    pass  # @AC-{n}" for n in range(60))
+        for files, shown_tests, omitted in ((1, 60, None), (40, 20, 40)):
+            index = build([new_file(f"tests/test_{n}.py", tests) for n in range(files)])["test_index"]
+            with self.subTest(files):
+                self.assertEqual({(len(t["tests"]), t.get("tests_omitted"), len(t["ac_tags"]), t.get("ac_tags_omitted")) for t in index}, {(shown_tests, omitted, shown_tests, omitted)})
 
     def test_the_digest_keeps_the_requirements_with_the_best_rank_in_reading_order(self) -> None:
         rows = [{"id": f"REQ-{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": "x", "rank": 101 - n} for n in range(1, 101)]

@@ -121,7 +121,8 @@
     "min_relevance_score": 45,
     "max_reqs_per_primary_doc": 45,
     "max_reqs_per_background_doc": 15,
-    "max_total_spec_requirements": 120
+    "max_total_spec_requirements": 120,
+    "max_document_chars": 80000
   },
   "severity_levels": [
     {

@@ -251,6 +251,31 @@ class UnreadDocumentTests(DocumentTestCase):
         self.assertEqual(self.unread(change=change), [("document", "https://www.notion.so/acme/Orders-1f"), ("github", "https://github.com/acme/docs/blob/main/orders.md")])
 
 
+class IsThereASpecTests(DocumentTestCase):
+    """`has_spec` decides whether the business lens runs."""
+
+    PROSE = "The screen shows the orders of the day, and the newest one stands on top. " * 5
+
+    def test_a_text_about_the_change_is_a_spec_without_a_recognised_requirement(self) -> None:
+        patch = "@@ -1 +1,4 @@ func QueryPreviewRows()\n package preview\n+func loadPreview() {}\n+var rowSource = sampleRows\n+type SampleReader struct{}"
+        change = {**CHANGE, "logic_files": [{"filename": "preview/query.go", "patch": patch}]}
+        about_the_code = f"{self.PROSE}It is the work of `loadPreview`, `rowSource` and `SampleReader`."
+        for name, text, relevance, expected in (
+            ("a ticket in prose", self.PROSE, 100, True), ("only a title", "The screen is fast.", 100, False),
+            ("a page that a search found", self.PROSE, 55, False), ("one that names the new code", about_the_code, 55, True),
+        ):
+            with self.subTest(name):
+                contract = self.compile(pages=[text], relevance=relevance, change=change)
+                self.assertEqual([contract[key] for key in rk.SPEC_LISTS], [[]] * len(rk.SPEC_LISTS))
+                self.assertEqual(rk.has_spec(contract), expected)
+                self.assertEqual(contract["documents"][0].get("names_the_code"), True if text is about_the_code else None)
+
+    def test_what_the_author_writes_in_the_pull_request_is_no_spec(self) -> None:
+        change = {"prs": [{"id": "shop#5", "title": "Preview", "body": f"## Requirements\n\n- [ ] The preview must have 100 rows\n\n{self.PROSE}"}]}
+        contract = self.compile(change=change)
+        self.assertEqual((len(contract["requirements"]), rk.has_spec(contract)), (1, False))
+
+
 class SpecFolderTests(DocumentTestCase):
     """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
 
