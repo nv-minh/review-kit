@@ -199,6 +199,13 @@ class TooMuchToReadTests(TicketTestCase):
         self.assertEqual({title: stated for title, (_, stated) in cut.items()}, {"Jira PAY-1: Epic": 40, "Jira PAY-8: Billing": 40, "Jira PAY-9: Mail": 40, **old_pages})
         self.assertEqual(sum(kept for kept, _ in cut.values()), 120 - 60 - 23)
 
+    def test_the_lenses_get_the_files_that_only_the_design_names(self) -> None:
+        self.twg.add_page("300", "Epic of last year", "The report reads `report.csv`")
+        self.review(title="PAY-7 Preview", twg=True)
+        names = self.artifact("llm-pack.json")["spec_digest"]["names_not_in_diff"]
+        self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
+        self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
+
     def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
         self.twg.add_page("900", "Preview design", listed("Layout", 57))

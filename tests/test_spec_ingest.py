@@ -538,6 +538,95 @@ class WhichRequirementsAreKeptTests(unittest.TestCase):
         self.assertEqual({k: v for k, v in ids["Preview"].items() if k in ids["Invoice"]}, {k: v for k, v in ids["Invoice"].items() if k in ids["Preview"]})
 
 
+class NamesNotInDiffTests(unittest.TestCase):
+    """The data files and tables that the design names and the change does not."""
+
+    PATCH = '@@ -1,2 +1,2 @@\n func LoadPreview(id string) {\n-\treturn open(id, "draft.csv")\n+\treturn open(id, "Full.csv")'
+
+    def listed(self, *texts, patch=PATCH, filename="svc/preview_reader.go", body="", rules=RULES):
+        change = {"prs": [{"id": "shop#5", "title": "t", "body": body}], "logic_files": [{"filename": filename, "patch": patch}]}
+        p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=change, rules=rules, discover_external=False)
+        return p["names_not_in_diff"]
+
+    def names(self, *texts, **change):
+        return [n["name"] for n in self.listed(*texts, **change)]
+
+    def test_a_file_that_only_the_design_names_comes_with_its_sentence(self):
+        design = "# Upload\n\nEvery upload has two files.\n\n## Preview\n\nThe screen is fast. It shows the first 100 rows of `preview.csv`,\nand `full.csv` is only for the export. Nothing else is read.\n"
+        self.assertEqual(self.listed(design), [{
+            "name": "preview.csv", "kind": "file", "source_ref": "inline:1#L7",
+            "text": "[Preview] It shows the first 100 rows of `preview.csv`, and `full.csv` is only for the export.",
+        }])
+
+    def test_only_the_new_side_of_the_change_counts(self):
+        self.assertEqual(self.names("The job reads draft.csv and full.csv"), ["draft.csv"], "the change removes `draft.csv`")
+        self.assertEqual(self.names("The job reads draft.csv", filename="testdata/draft.csv"), [])
+
+    def test_a_name_inside_a_longer_word_is_another_name(self):
+        for code, expected in (('open(id + "_port.csv")', []), ('open("report.csv")', ["port.csv"]), ('open(dir + "/port.csv.gz")', ["port.csv"])):
+            with self.subTest(code):
+                self.assertEqual(self.names("The preview reads port.csv", patch=f"@@ -0,0 +1 @@\n+{code}"), expected)
+
+    def test_names_are_found_between_words_of_other_languages(self):
+        self.assertEqual(self.names("プレビューはpreview.csvを読む。"), ["preview.csv"])
+        self.assertEqual(self.names("Màn hình đọc preview.csv, không đọc full.csv."), ["preview.csv"])
+        self.assertEqual(self.names("The name is preview\\_v2.csv"), ["preview_v2.csv"])
+
+    def test_a_linked_document_is_not_a_data_file(self):
+        self.assertEqual(self.names("See [mapping.xlsx](https://acme.example/files/mapping.xlsx) and https://acme.example/list.csv"), [])
+
+    def test_names_in_the_part_that_was_cut_are_found(self):
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": 1}}
+        design = "## Specification\n- The preview loads at once\n- Nightly jobs write archive.csv\n"
+        self.assertEqual(self.names(design, rules=rules), ["archive.csv"])
+
+    def test_tables(self):
+        for text, expected in (
+            ("The total is in the `orders` table", ["orders"]),
+            ("Rows go to table order_items", ["order_items"]),
+            ("ordersテーブルに保存する", ["orders"]),
+            ("Lưu vào bảng `orders`", ["orders"]),
+            ("```sql\nSELECT id\nFROM shop.orders o\nJOIN refunds r ON r.order_id = o.id\n```", ["shop.orders", "refunds"]),
+            ("```sql\nUPDATE orders SET paid = 1\n```", ["orders"]),
+            ("The table below shows the fields. See the table of contents.", []),
+            ("Các cột trong bảng dưới đây", []),
+            ("DATA FROM the last month", []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.names(text), expected)
+
+    def test_a_table_may_have_another_spelling_in_the_code(self):
+        for table, code in (("order_items", "class OrderItem(Base)"), ("orders", "repo.findOrder(id)"), ("categories", "type Category struct"), ("shop.orders", "from orders")):
+            with self.subTest(table):
+                self.assertEqual(self.names(f"Rows go to the `{table}` table", patch=f"@@ -0,0 +1 @@\n+{code}"), [])
+
+    def test_the_tables_of_a_field_mapping_count(self):
+        design = "## Mapping\n| Screen item | Table | Column |\n|---|---|---|\n| Total | invoices | total |\n| Name | - | - |\n"
+        self.assertEqual(self.names(design), ["invoices"])
+
+    def test_the_sentence_that_is_closest_to_the_change_is_shown_and_comes_first(self):
+        design = "Files: raw.csv, preview.csv.\n\nThe nightly job deletes raw.csv.\n\nTo load a preview, the service opens preview.csv.\n"
+        self.assertEqual([(n["name"], n["text"]) for n in self.listed(design)], [
+            ("preview.csv", "To load a preview, the service opens preview.csv."), ("raw.csv", "Files: raw.csv, preview.csv."),
+        ])
+
+    def test_a_very_long_sentence_is_cut_on_both_sides(self):
+        text = self.listed("word " * 200 + "reads preview.csv " + "word " * 200)[0]["text"]
+        self.assertRegex(text, r"^….{150,170}reads preview\.csv.{140,160}…$")
+
+    def test_the_description_of_the_pull_request_is_not_the_design(self):
+        self.assertEqual(self.names("The preview is fast", body="Reads preview.csv"), [])
+
+    def test_without_a_change_there_is_nothing_to_compare(self):
+        self.assertEqual(ingest("The preview reads preview.csv")["names_not_in_diff"], [])
+
+    def test_a_huge_document_is_read_quickly(self):
+        began = time.time()
+        text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
+        self.assertEqual(len(self.listed(text)), 20000)
+        self.assertLess(time.time() - began, 5)
+
+
 class PrBodyIsNotTheSpecTests(unittest.TestCase):
     """The PR author often pastes or renumbers the criteria. The ticket stays the source of truth."""
 

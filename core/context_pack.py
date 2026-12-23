@@ -49,7 +49,7 @@ MIN_EXCERPT_LINES = 9
 SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
 # A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
 MAX_MINOR_FINDINGS_PER_RULE = 5
-SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40}
+SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12}
 
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
 
@@ -710,6 +710,9 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
                     "node": u.get("figma_node"),
                 }
                 for u in rows["ui_states"]
+            ],
+            "names_not_in_diff": [
+                {"name": n.get("name"), "kind": n.get("kind"), "text": n.get("text"), "src": n.get("source_ref")} for n in rows["names_not_in_diff"]
             ],
             "omitted": {name: len(spec_data.get(name) or []) - len(kept) for name, kept in rows.items() if len(spec_data.get(name) or []) > len(kept)},
             "unavailable_count": len(spec_data.get("unavailable_sources", [])),

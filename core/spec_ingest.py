@@ -32,7 +32,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -90,6 +90,23 @@ QUANTITY_RE = re.compile(
 )
 QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
 OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
+# Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
+DATA_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,100}[A-Za-z0-9_-]\.(?:csv|tsv|jsonl?|ndjson|parquet|avro|orc|xlsx?|zip|gz|txt|xml)(?![A-Za-z0-9(])", re.IGNORECASE
+)
+_NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
+# "the table below" names nothing, so a table needs backticks or an underscore; what stands right before テーブル is always a name.
+TABLE_RE = re.compile(
+    rf"(?:\b[Tt]ables?|テーブル|\b[Bb]ảng)\s?[:：]?\s?(?:`({_NAME})`|({_SNAKE_NAME})(?![A-Za-z0-9_]))"
+    rf"|(?:`({_NAME})`|(?<![A-Za-z0-9_])({_SNAKE_NAME}))\s?(?:の\s?)?(?:[Tt]ables?\b|テーブル)"
+    rf"|(?<![A-Za-z0-9_.])({_NAME})\s?テーブル"
+)
+SQL_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER)\s")
+SQL_TABLE_RE = re.compile(
+    rf"\b(?:FROM|JOIN|INTO|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+[`\"\[]?({_NAME})|\bUPDATE\s+[`\"\[]?({_NAME})[`\"\]]?\s+SET\b"
+)
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+SENTENCE_END_RE = re.compile(r"[.!?][)\"'`]*\s+(?=[^\Wa-z0-9_])|[。！？]")  # not after "e.g."
 METADATA_TABLE_HEADERS = {
     "version", "date", "author", "owner", "status", "link", "links", "url",
     "figma", "jira", "ticket", "pr", "repo", "repository", "reviewer",
@@ -313,17 +330,58 @@ def _words(text: str) -> Set[str]:
     return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
 
 
-def _words_of_change(slice_data: Optional[Dict[str, Any]]) -> Set[str]:
-    """The words in the titles, the file names and the changed lines of the pull requests."""
-    words: Set[str] = set()
-    for pr in (slice_data or {}).get("prs") or []:
-        words |= _words(str(pr.get("title") or ""))
-    for changed in (slice_data or {}).get("logic_files") or []:
-        words |= _words(str(changed.get("filename") or ""))
-        for hunk in rk.get_file_hunks(changed):
-            for line in [*hunk.get("added", []), *hunk.get("removed", [])]:
-                words |= _words(str(line.get("text") or ""))
-    return words
+def _table_stem(name: str) -> str:
+    """What the names `shop.order_items` and `OrderItem` have in common."""
+    flat = re.sub(r"[_-]", "", name.rpartition(".")[2].lower())
+    return re.sub(r"(?:ies|es|s)$", "", flat) if len(flat) > 5 else flat
+
+
+def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
+    """The data files and the database tables that a text names: the kind, the name and its place. Linked documents are not data."""
+    linked = {name.lower() for url in URL_RE.findall(text) for name in DATA_FILE_RE.findall(url)}
+    for m in DATA_FILE_RE.finditer(text):
+        name = m.group().lstrip("._-")
+        if name.lower() not in linked:
+            yield "file", name, m.start()
+    for m in [*TABLE_RE.finditer(text), *(SQL_TABLE_RE.finditer(text) if SQL_RE.search(text) else ())]:
+        yield "table", next(filter(None, m.groups())), m.start()
+
+
+def _sentence_at(text: str, at: int) -> str:
+    """The sentence around a place in a text, or the part that is nearest when it is very long."""
+    before, after = text[max(0, at - 160):at], text[at:at + 160]
+    starts = [m.end() for m in SENTENCE_END_RE.finditer(before)]
+    end = SENTENCE_END_RE.search(after)
+    left = before[starts[-1]:] if starts else ("…" if at > 160 else "") + before
+    right = after[:end.end()] if end else after + ("…" if at + 160 < len(text) else "")
+    return left.lstrip() + right.rstrip()
+
+
+class _Change:
+    """What the pull requests change, as far as a text can be compared with it."""
+
+    def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
+        titles = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
+        new_code: List[str] = []
+        old_code: List[str] = []
+        for changed in (slice_data or {}).get("logic_files") or []:
+            new_code.append(str(changed.get("filename") or ""))
+            for hunk in rk.get_file_hunks(changed):
+                new_code.append(str(hunk.get("context") or ""))  # the function that the lines are in
+                for raw in hunk.get("raw_lines", [])[1:]:
+                    (old_code if raw[:1] == "-" else new_code).append(raw[1:])
+        text = "\n".join(new_code)
+        self.words = _words("\n".join([*titles, text, *old_code]))
+        # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
+        self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
+        self._identifiers = " ".join({re.sub(r"[_-]", "", name.lower()) for name in IDENTIFIER_RE.findall(text)})
+
+    def __bool__(self) -> bool:
+        return bool(self._identifiers)
+
+    def has(self, kind: str, name: str) -> bool:
+        """Whether the new code names this data file or table."""
+        return name.lower() in self._files if kind == "file" else _table_stem(name) in self._identifiers
 
 
 def _in_turns(groups: Sequence[Tuple[float, Sequence[Dict[str, Any]]]]) -> List[Dict[str, Any]]:
@@ -341,10 +399,11 @@ class _Document(NamedTuple):
 class SpecAccumulator:
     """Builds a deduplicated, sequentially numbered `review-kit.spec.v1`."""
 
-    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, change_words: Iterable[str] = ()) -> None:
+    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None) -> None:
         self.spec_id = spec_id
         self.max_total_reqs = max_total_reqs
-        self.change_words = set(change_words)
+        self._change = _Change(slice_data)
+        self._names_not_in_diff: Dict[Tuple[str, str], Tuple[int, Dict[str, str]]] = {}
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
         self.unavailable_sources: List[Dict[str, Any]] = []
@@ -429,6 +488,24 @@ class SpecAccumulator:
             self._documents[key] = _Document(source, [], self._limit)
         self._documents[key].requirements.extend(self.requirements[self._assigned:])
         self._assigned = len(self.requirements)
+
+    def note_data_names(self, text: str, source_ref: str, heading: str = "") -> None:
+        """Remember each data file and table that a document of the pull request names and its new code does not.
+
+        This also reads what states no requirement, such as prose. Of all the sentences with a name, the closest to the change is kept.
+        """
+        if self._limit is not None or not self._change:
+            return
+        for kind, name, at in _data_names(text):
+            if self._change.has(kind, name):
+                continue
+            sentence = _sentence_at(text, at)
+            shared = len(_words(f"{heading} {sentence}") & self._change.words)
+            key = (kind, name.lower())
+            if key not in self._names_not_in_diff or self._names_not_in_diff[key][0] < shared:
+                self._names_not_in_diff[key] = (
+                    shared, {"name": name, "kind": kind, "text": f"[{heading}] {sentence}" if heading else sentence, "source_ref": source_ref}
+                )
 
     def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
@@ -525,6 +602,8 @@ class SpecAccumulator:
         mid = self._next_id("MAP")
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
+        if re.fullmatch(_NAME, db_table):
+            self.note_data_names(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
         self.field_mappings.append(
             {
                 "id": mid,
@@ -609,7 +688,7 @@ class SpecAccumulator:
         Three of four places go to the documents of the pull request: its ticket, the pages that the ticket links, given files.
         They take turns. The other documents share the rest by their limits, and the description of the pull request comes last.
         """
-        in_change = {r["id"]: _words(r["statement"]) & self.change_words for r in self.requirements}
+        in_change = {r["id"]: _words(r["statement"]) & self._change.words for r in self.requirements}
         frequency = Counter(word for words in in_change.values() for word in words)
 
         def value(r: Dict[str, Any]) -> Tuple[bool, float]:
@@ -684,6 +763,7 @@ class SpecAccumulator:
             "field_mappings": self.field_mappings,
             "ui_states": self.ui_states,
             "business_rules": self.business_rules,
+            "names_not_in_diff": [n for _, n in sorted(self._names_not_in_diff.values(), key=lambda n: (n[1]["kind"] != "file", -n[0]))],
             "discovery_lineage": self.discovery_lineage,
             "figma_targets": self.figma_targets,
             "jira_context": self.jira_context,
@@ -1190,6 +1270,24 @@ def _spec_lines(text: str) -> Tuple[List[str], Dict[int, Tuple[str, str]]]:
     return lines, scenarios
 
 
+def _blocks(text: str) -> Iterator[Tuple[int, str, str]]:
+    """The headings, paragraphs, list items, table rows and code blocks of a text: the first line, the heading above it and the words."""
+    lines = [*map(str.strip, text.splitlines()), ""]
+    heading, first = "", 0
+    block: List[str] = []
+    for i, line in enumerate(lines):
+        title, fence = _heading_at(lines, i), FENCE_RE.match(line)
+        if block and (not line or title or fence or NEW_BLOCK_RE.match(line)):
+            yield first, heading, " ".join(block)
+            block = []
+        if title:
+            yield i + 1, "", title[1]
+            heading = title[1]
+        elif line and not fence:
+            first = first if block else i + 1
+            block.append(line)
+
+
 def _table_cells(line: str) -> List[str]:
     """The cells of a Markdown table row; `\\|` is a pipe inside a cell."""
     return [c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line))]
@@ -1291,6 +1389,10 @@ def parse_markdown_text(
     if harvest_jira_keys:
         acc.add_jira_keys(text)
     _note_links(acc, text)
+
+    if src_type != "pr_body":
+        for number, above, words in _blocks(text):
+            acc.note_data_names(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
 
     before = acc.stated
     lines, scenarios = _spec_lines(text)
@@ -2029,7 +2131,7 @@ def ingest_specs(
     acc = SpecAccumulator(
         spec_id=spec_id,
         max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
-        change_words=_words_of_change(slice_data),
+        slice_data=slice_data,
     )
     ws = workspace_root or fm_home
     resolved_site = (
