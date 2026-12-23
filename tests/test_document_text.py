@@ -58,7 +58,13 @@ class AtlassianFormatTests(unittest.TestCase):
             (block("decisionList", block("decisionItem", "Use UTC", state="DECIDED")), "- Use UTC"),
             (block("layoutSection", block("layoutColumn", par("left")), block("layoutColumn", par("right"))), "left\n\nright"),
             (block("bodiedExtension", par("inside"), extensionKey="excerpt"), "inside"),
-            (block("someNewBlock", par("text of a new block")), "text of a new block"),
+            (block("someNewBlock", par("text of a new block"), localId="1"), "text of a new block"),
+            (block("bodiedExtension", par("words in it"), extensionKey="excerpt", text="excerpt"), "words in it"),
+            ({"type": "heading", "content": [words("Without a level")]}, "## Without a level"),
+            (block("codeBlock", "SELECT 2"), "```\nSELECT 2\n```"),
+            (block("inlineCard", data={"name": "Design"}), "Design"),
+            (block("bulletList", block("listItem", par("a")), block("listItem", par(" ")), block("listItem", par("b"))), "- a\n- b"),
+            (par(words("  ", "strong")), ""), (par(block("date")), ""),
         ):
             with self.subTest(expected):
                 self.assertEqual(dt.adf_to_markdown({"type": "doc", "content": [node]}).strip(), expected)
@@ -69,6 +75,8 @@ class AtlassianFormatTests(unittest.TestCase):
             (block("mediaSingle", block("media", type="file", id="1", alt="flow.png"), block("caption", "How a refund goes")), "![flow.png]()\n\nHow a refund goes"),
             (block("mediaGroup", block("media", type="file", id="1"), block("media", type="external", url="https://acme.io/a.png")), "![file]()\n\n![file](https://acme.io/a.png)"),
             (block("extension", extensionKey="drawio", parameters=macro), "![drawio: refund flow, 0]()"),
+            (block("extension", extensionKey="chart", parameters={"macroParams": {"a": {"value": None}, "b": None, "data": "x" * 201, "name": "rows"}}), "![chart: rows]()"),
+            (block("media", type="external", url="https://acme.io/a,b;c.png"), "![file](https://acme.io/a,b;c.png)"),
             (block("syncBlock", resourceId="1"), "![syncBlock]()"),
             (block("extension", extensionKey="toc", parameters={}), ""),
             (block("rule", localId="1"), ""),
@@ -102,6 +110,8 @@ class AtlassianFormatTests(unittest.TestCase):
         items = block("bulletList", block("listItem", par("csv")), block("listItem", par("tsv")))
         table = block("table", row("tableHeader", [par("Format")], [par("Rows")]), row("tableCell", [items], [par("a|b"), block("panel", par("max 100"))]))
         self.assertEqual(dt.adf_to_markdown(table), "| Format | Rows |\n|---|---|\n| - csv - tsv | a\\|b max 100 |")
+        merged = block("table", block("tableRow", block("tableHeader", par("State"), colspan=2), {"type": "tableHeader", "content": [par("Rows")]}), row("tableCell", [par("a")], [par("b")], [par("1")]))
+        self.assertEqual(dt.adf_to_markdown(merged).splitlines()[0], "| State | State | Rows |")
 
     def test_a_list_keeps_its_numbers_and_the_lists_inside(self) -> None:
         inner = block("bulletList", block("listItem", par("two")))
@@ -119,11 +129,12 @@ class AtlassianFormatTests(unittest.TestCase):
 
 class TicketTests(unittest.TestCase):
     ISSUE: Dict[str, Any] = {
-        "key": "PAY-7", "names": {"customfield_1": "Acceptance criteria", "customfield_2": "Rank", "customfield_3": "Team", "customfield_5": "Design"},
+        "key": "PAY-7", "names": {"customfield_1": "Acceptance criteria", "customfield_2": "Rank", "customfield_3": "Team", "customfield_5": "Design", "customfield_8": "Sprint", "customfield_9": "Version"},
         "fields": {
             "summary": "Preview", "description": block("doc", par("One mail.")), "environment": "Only in Japan\nand on phones",
             "customfield_1": block("doc", block("bulletList", block("listItem", par("Every order has a receipt")))),
             "customfield_2": "0|i0001f:", "customfield_3": {"value": "Backend", "child": {"value": "Orders"}}, "customfield_4": 3.0, "customfield_5": PAGE, "customfield_6": None,
+            "customfield_8": "Sprint 12", "customfield_9": "1.10", "customfield_10": {"displayName": "Cy", "name": "cy"}, "workratio": 40,
             "labels": ["export", "mail"], "components": [{"name": "Preview", "self": "https://acme.atlassian.net/rest/1"}], "priority": {"name": "High", "iconUrl": "https://acme.io/a"},
             "status": {"name": "Open"}, "assignee": {"displayName": "Bo"}, "created": "2026-01-01T09:00:00.000+0900", "customfield_7": "2026-01-01T09:00:00.000+0900",
             "subtasks": [{"key": "PAY-20", "fields": {"summary": "The mail", "status": {"name": "Done"}}}],
@@ -143,7 +154,7 @@ class TicketTests(unittest.TestCase):
             "# PAY-7: Preview", "", "One mail.", "",
             "## Environment", "", "Only in Japan\nand on phones", "",
             "## Acceptance criteria", "", "- Every order has a receipt", "",
-            "## Fields", "", "- Team: Backend, Orders", f"- Design: {PAGE}", "- Labels: export, mail", "- Components: Preview", "- Priority: High", "- Status: Open", "",
+            "## Fields", "", "- Team: Backend, Orders", f"- Design: {PAGE}", "- Version: 1.10", "- Labels: export, mail", "- Components: Preview", "- Priority: High", "- Status: Open", "",
             "## Tickets around it", "", "- parent PAY-1: Orders", "- sub-task PAY-20: The mail (Done)", "- blocks PAY-8: The bank", "- is blocked by PAY-9", "",
             "## Attachments", "", "- flow.pdf", "- rows.xlsx", "",
             "## Jira Comments", "", "- [Ann] Not the old file",
@@ -165,6 +176,8 @@ class TicketTests(unittest.TestCase):
             ({"fields": {"customfield_1": "<p>One</p><p>mail</p>", "names": {}}}, "## customfield_1"),
             ({"fields": {"comment": {"comments": [{"author": None, "body": "Not the old file"}]}}}, "- [comment] Not the old file"),
             ({"remoteLinks": [{"object": {"url": PAGE, "title": "The design"}}]}, f"- [The design]({PAGE})"),
+            ({"remote_links": [{"title": "no address"}, {"url": PAGE, "title": "The design"}]}, f"- [The design]({PAGE})"),
+            ({"attachments": [{"name": "flow.pdf"}]}, "- flow.pdf"), ({"fields": {"attachments": [{"title": "flow.pdf"}]}}, "- flow.pdf"), ({"fields": {"attachment": [{"id": "1"}]}}, "- a file"),
             ({"fields": {"issueLinks": ["PAY-8"], "subTasks": [{"key": "PAY-20", "summary": "The mail"}]}}, "- sub-task PAY-20: The mail"),
         ):
             with self.subTest(line):
@@ -232,6 +245,18 @@ class PageFormatTests(unittest.TestCase):
             ('<ac:structured-macro ac:name="toc"/><p>what a table of contents repeats</p>', "what a table of contents repeats"),
             ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
             ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
+            ("<p>Ask R&D", "Ask R&D"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
+            ("<ol start='3'><li>three</li><li> </li><li>four</li></ol>", "3. three\n4. four"),
+            ("<p>Until <time>2 Jan</time></p>", "Until 2 Jan"),
+            ("<p><a href='#rows'>above</a>, <a>below</a></p>", "above, below"),
+            ("<code><p>a</p><p>b</p></code>", "a\n\nb"),
+            ("<svg><text>Order <tspan>saved</tspan></text></svg>", "Order saved"),
+            ('<p>Yes</p><div xmlns="http://www.w3.org/1999/xhtml"></div>', "Yes"),
+            ('<p><ac:emoticon ac:name="tick" ac:emoji-shortname=":check:" ac:emoji-fallback="✓"/> <ac:emoticon ac:name="cross" ac:emoji-shortname=":x:"/> <ac:emoticon ac:name="warning"/></p>', "✓ :x: :warning:"),
+            ('<p><ac:link><ri:user ri:account-id="1"/></ac:link> and <ac:link><ri:user ri:account-id="2"/><ac:link-body>Ann</ac:link-body></ac:link></p>', "@user and Ann"),
+            ('<p><ac:link ac:anchor="rows"><ac:link-body>the rows</ac:link-body></ac:link></p>', "the rows"),
+            ("<p>See " + macro("jira", "", jqlQuery="project = PAY") + "</p>", "See ![jira: project = PAY]()"),
+            (macro("info", ""), "![info]()"), (macro("info", rich("")), ""),
         ):
             with self.subTest(expected):
                 self.assertEqual(dt.html_to_markdown(markup), expected)
@@ -440,6 +465,14 @@ class FileTests(unittest.TestCase):
             "# Refunds\n\n## Files\n\nAt most 100\nrows\ta day\n\n- one\n\n| File | Rows |\n|---|---|\n| a\\|b | 100 |\n\nIn a box\n\n![refund flow]()\n\n## Comments\n\n- [Ann] Ask the bank\n\n## Notes\n\n- Since May\n- Until June",
         )
 
+    def test_a_list_and_a_picture_in_a_word_file(self) -> None:
+        def item(text: str, look: str) -> str:
+            return f"<w:p><w:pPr><w:numPr>{look}</w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        items = item("one", '<w:ilvl w:val="0"/>') + item("two", '<w:ilvl w:val="1"/>') + item("three", "<w:ilvl/>")
+        picture = '<w:p><w:r><w:drawing><wp:docPr id="1" name="Picture 1"/></w:drawing></w:r></w:p>'
+        self.assertEqual(dt.read_file(self.word_file(items + picture)), "- one\n   - two\n- three\n\n![Picture 1]()")
+
     def test_nothing_in_a_word_file_takes_words_away(self) -> None:
         """Word puts controls, marks of a change and the like around each part of a text, also around the rows of a table."""
         said = "<w:r><w:t>inside</w:t></w:r>"
@@ -489,13 +522,14 @@ class FileTests(unittest.TestCase):
             f'<w:hyperlink xmlns:r="{office}" w:anchor="files"><w:r><w:t>, files</w:t></w:r></w:hyperlink></w:p>'
             '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://acme.io/old" \\o "tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>old</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p>'
         )
+        body += f'<w:p><w:hyperlink xmlns:r="{office}" r:id="gone"><w:r><w:t>gone</w:t></w:r></w:hyperlink></w:p>'
         body += """<w:p><w:fldSimple w:instr=' HYPERLINK "https://acme.io/new" '><w:r><w:t>new</w:t></w:r></w:fldSimple></w:p>"""
         note = f'<w:footnote><w:p><w:hyperlink xmlns:r="{office}" r:id="rId4"><w:r><w:t>rules</w:t></w:r></w:hyperlink></w:p></w:footnote>'
         path = self.word_file(body, footnotes=note)
         with zipfile.ZipFile(path, "a") as z:
             for name, address in (("document", PAGE), ("footnotes", "https://acme.io/rules")):
                 z.writestr(f"word/_rels/{name}.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="{office}/hyperlink" Target="{address}"/></Relationships>')
-        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).\n\n[new](https://acme.io/new)\n\n## Notes\n\n- [rules](https://acme.io/rules)")
+        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).\n\ngone\n\n[new](https://acme.io/new)\n\n## Notes\n\n- [rules](https://acme.io/rules)")
 
     def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
         text = "# 払い戻し\n\n上限は100件です。\n"
@@ -504,12 +538,16 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(dt.read_file(self.file("spec.md", text.encode(encoding))), text)
         self.assertEqual(dt.read_file(self.file("cut.md", (text * 9).encode()[:-5])), (text * 9)[:-3] + "\ufffd", "one broken letter does not make the others unreadable")
         self.assertEqual(dt.read_file(self.file("mail.txt", b"\x1b$B>e8B\x1b(B 100 \x1b$B-!7o\x1b(B")), "上限 100 \ufffd件", "① is no letter of that encoding")
+        self.assertEqual(dt.read_file(self.file("spec.md", "naïve café".encode())), "naïve café", "these bytes are Japanese for a Windows, too")
         for text, encoding in (("naïve café", "latin-1"), ("振込,ﾌﾘｺﾐ", "cp932"), ("ﾌﾘｺﾐ,100", "cp932"), ("項目,必須", "euc_jp"), ("上限は500ドル、30日以内です。", "euc_jp"), ("在庫は", "euc_jp"), ("データ", "euc_jp"), ("項目,必須", "cp932")):
             with self.subTest(text, encoding=encoding):
                 self.assertEqual(dt.read_file(self.file("spec.txt", text.encode(encoding))), text)
 
-    def test_a_text_that_begins_like_a_picture_is_a_text(self) -> None:
-        self.assertEqual(dt.read_file(self.file("spec.md", b"BM25 ranks the rows")), "BM25 ranks the rows")
+    def test_what_a_file_is_does_not_depend_on_its_name(self) -> None:
+        for name, content in (("spec.md", "BM25 ranks the rows"), ("spec.docx", "Only words"), ("zip.md", "A Word file has a part word/document.xml")):
+            self.assertEqual(dt.read_file(self.file(name, content.encode())), content)
+        word = self.word_file("<w:p><w:r><w:t>One rule</w:t></w:r></w:p>")
+        self.assertEqual(dt.read_file(word.rename(self.folder / "spec")), "One rule")
 
     def test_an_html_file_is_no_source_code(self) -> None:
         self.assertEqual(dt.read_file(self.file("spec.html", b"<html><head><title>Refunds</title></head><body><h1>Refunds</h1><p>100 rows</p></body></html>")), "# Refunds\n\n100 rows")
@@ -543,6 +581,8 @@ class FileTests(unittest.TestCase):
         mail.add_attachment("払い戻し".encode("cp932"), maintype="text", subtype="plain", filename="notes.txt")
         mail.add_attachment(other)
         self.assertEqual(dt.read_file(self.file("c.eml", mail.as_bytes())).partition("+0000\n\n")[2], "上限は100件です。\n\n![注文.xlsx]()\n\n## notes.txt\n\n払い戻し\n\nSubject: Old\n\nAt most 50.")
+        parts = "".join(f"--x\nContent-Type: {kind}\nContent-Transfer-Encoding: base64\n\n{said}\n" for kind, said in (("text/plain", "T25l"), ("text/plain", ""), ("image/png", "iVBORw0KGgoAAAAN")))
+        self.assertEqual(dt.read_file(self.file("d.eml", f"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=x\n\n{parts}--x--\n".encode())), "One\n\n![image/png]()")
 
     def test_a_picture_that_is_written_into_a_text_takes_no_room(self) -> None:
         """Google Docs exports a document like this. Such a picture is longer than all the words."""
@@ -657,6 +697,25 @@ class LineTests(unittest.TestCase):
 
     def test_markdown_signs_of_a_converter_are_undone_outside_of_code(self) -> None:
         self.assertEqual(self.lines("file\\_name \\| a\n```\nre\\_name\n```"), ["L1 file_name | a", "L2 ```", "L3 re\\_name", "L4 ```"])
+        self.assertEqual(self.lines("~~~\n```\na\\_b\n~~~\nc\\_d\n````\n```\ne\\_f\n````\ng\\_h")[2:], ["L3 a\\_b", "L4 ~~~", "L5 c_d", "L6 ````", "L7 ```", "L8 e\\_f", "L9 ````", "L10 g_h"])
+
+    def parts(self, *lines: str, headers: Any = (), sheet: str = "") -> List[Any]:
+        places = [(f"{sheet}{n}", line) for n, line in enumerate(lines, 1)]
+        return [(part["first"], part["count"], part.get("above", [])) for part in dt.cut_into_parts(places, headers)]
+
+    def test_a_long_section_is_cut_and_each_part_has_what_stands_above_it(self) -> None:
+        most = dt.PART_CHARS
+        row, words = "| a | b |" + "x" * (most // 4), "w" * (most // 2)
+        self.assertEqual(self.parts("# A", "short", "# B", "short"), [(0, 4, [])], "short sections stay together")
+        self.assertEqual(self.parts("# A", "w" * (most // 4), "# B", "short"), [(0, 2, []), (2, 2, [])], "a section that is long enough is a part")
+        self.assertEqual(self.parts("# A", words, words, "the end"), [(0, 3, []), (3, 1, [0])])
+        self.assertEqual(self.parts("w" * (most - 1), "a", "b"), [(0, 2, []), (2, 1, [])])
+        self.assertEqual(self.parts("# A", "| h | i |", *[row] * 5, "words", "| k | l |", words, words, "x"), [(0, 6, []), (6, 5, [0, 1]), (11, 1, [0])])
+
+    def test_each_sheet_of_a_workbook_is_a_part_with_its_header(self) -> None:
+        lines = [("A!R1", "| Rows |"), ("A!R2", "| 1 |"), ("B!R1", "note"), ("B!R2", "| Mail |"), ("B!R3", "|" + "x" * dt.PART_CHARS), ("B!R4", "| 2 |")]
+        parts = dt.cut_into_parts(lines, {"A!R1", "B!R2"})
+        self.assertEqual([(part["first"], part["count"], part.get("above")) for part in parts], [(0, 2, None), (2, 3, None), (5, 1, [3])])
 
 
 class AnswerTests(unittest.TestCase):
@@ -703,6 +762,9 @@ class AnswerTests(unittest.TestCase):
         summary = {"id": "9", "title": "Rules", "summary": {"excerpt": "Te..."}, "comments": [{"body": "Good"}]}
         in_a_file = {"id": "9", "title": "Rules", "body": {"outputFile": "/nowhere/page.md"}}
         self.assertEqual((dt.pages_in({"data": summary}), dt.pages_in(in_a_file)), ([], []))
+        self.assertEqual(dt.page_to_markdown({"body": {**in_a_file["body"], "value": "Text"}}), "Text")
+        (page,) = dt.pages_in({"id": "9", "body": {"outputFile": __file__}})
+        self.assertIn("class AnswerTests", dt.page_to_markdown(page))
         self.assertEqual(len(dt.pages_in({"id": "9", "markdown": ""})), 1, "a page may be empty")
 
     def test_the_comments_of_a_page_belong_to_its_text(self) -> None:
@@ -710,6 +772,8 @@ class AnswerTests(unittest.TestCase):
         for comments in (said, {"results": said}):
             self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": comments}), "Text\n\n## Comments\n\n- [Kim] 100 rows are enough\n- [Lee] Agreed")
         self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": 2}), "Text")
+        thread = [{"author": "Kim", "body": "Is it 100?", "inlineOriginalSelection": "100\n rows", "resolutionStatus": "Resolved", "replies": [{"author": "Lee", "body": "500"}]}, {"body": "Yes", "parentId": "1", "resolutionStatus": "open"}]
+        self.assertEqual(dt.page_to_markdown({"markdown": "", "comments": thread}).splitlines()[4:], ['- [Kim, about "100 rows", resolved] Is it 100?', "- [Lee, in reply] 500", "- [comment, in reply] Yes"])
 
     def test_what_an_answer_says_about_the_rest_of_a_page_is_named(self) -> None:
         for page, missing in (

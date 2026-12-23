@@ -695,8 +695,6 @@ class _TreeBuilder(HTMLParser):
                 break
             if self.open[n].name in _ENDS[tag]:
                 del self.open[n:]
-                if tag != "tr" or not any(t.name in ("tr", "td", "th") for t in self.open[n - 1 : n]):
-                    break
         node = self._add(tag, attrs)
         if tag not in _NO_END and len(self.open) < DEEPEST:
             self.open.append(node)
@@ -821,7 +819,7 @@ def _render(tag: _Tag) -> str:
             parameters = json.loads(attrs.get("data-parameters", ""))
         return _extension(attrs.get("data-extension-key") or "macro", parameters, list(map(_blocks_in, frames)))
     if name == "ac:emoticon":
-        return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or ""
+        return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or f":{attrs.get('ac:name', name)}:"
     if name.startswith("ri:"):
         return next((attrs[key] for key in ("ri:content-title", "ri:filename", "ri:value") if attrs.get(key)), "@user" if name == "ri:user" else "")
 
