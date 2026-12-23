@@ -362,6 +362,7 @@ def _business_card(
             "partial_reqs": partial,
             "unverified_reqs": unverified,
             "scope_creep_count": scope_creep,
+            "failed_checks": checks_failed,
         }
 
     if not (sources or spec_coverage or business_truth_table or field_mapping_checks or biz_findings):
@@ -387,13 +388,15 @@ def _business_card(
     severities = {f["severity"] for f in biz_findings}
     best = "D" if missing or "BLOCKER" in severities else "C" if drift or "CRITICAL" in severities else "A"
     grade = _letter_grade(score, max_grade=best)
-    left_open = drift or missing or partial or scope_creep or unverified or biz_findings
+    left_open = drift or missing or partial or scope_creep or unverified or checks_failed or biz_findings
     return card(
         "FAIL" if grade in ("D", "F") else "WARN" if left_open else "PASS",
-        f"Grade {grade} ({score}/100) · {matched}/{total} REQ khớp"
+        f"Grade {grade} ({score}/100)"
+        + (f" · {matched}/{total} REQ khớp" if total else "")
         + (f" · {drift} DRIFT" if drift else "")
         + (f" · {missing} MISSING" if missing else "")
         + (f" · {scope_creep} scope creep" if scope_creep else "")
+        + (f" · {checks_failed} mục khác với spec" if checks_failed else "")
         + (f" · {unverified} REQ chưa đối chiếu được" if unverified else ""),
         grade,
         score,
@@ -1554,7 +1557,10 @@ def _row_for_board(table: str, row: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class _LensResults:
-    """What the lenses and `rk-brief` report besides findings. `cards` tells which card shows a finding of a lens."""
+    """What the lenses and `rk-brief` report besides findings.
+
+    `cards` tells which card shows a finding of a lens, and `disproved` why the judge dropped one.
+    """
 
     def __init__(
         self,
@@ -1562,6 +1568,7 @@ class _LensResults:
         lens_outputs: Sequence[Dict[str, Any]],
         brief_data: Optional[Dict[str, Any]],
         cards: Dict[Tuple[str, str], str],
+        disproved: Dict[Tuple[str, str], str],
         sources: Sources,
     ) -> None:
         self.spec_coverage: List[Dict[str, Any]] = []
@@ -1587,8 +1594,14 @@ class _LensResults:
             dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
             for table in ("spec_coverage", "business_truth_table", "field_mapping_checks", "data_sources", "input_limits"):
                 for row in output.get(table) or []:
-                    ids = [cards.get((name, fid), fid) for fid in rk.as_str_list(row.get("finding_ids")) if fid not in dropped]
-                    getattr(self, table).append({**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))})
+                    named = rk.as_str_list(row.get("finding_ids"))
+                    ids = [cards.get((name, fid), fid) for fid in named if fid not in dropped]
+                    shown = {**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))}
+                    # The judge cannot drop what `rk-biz` finds, so the rows of that lens stay as they are.
+                    reasons = [disproved.get((name, fid), "") for fid in named] if table == "input_limits" else []
+                    if reasons and all(reasons) and str(row.get("status")).upper() not in ("MATCH", "UNVERIFIABLE"):
+                        shown.update(status="DISPROVED", reason=" ".join(dict.fromkeys(reasons)))
+                    getattr(self, table).append(shown)
             for lens, (field, gap) in REQUIRED_ANSWERS.items():
                 if lens in _lens_names(name) and output.get(field) is None:
                     self.warnings.append(f"Lens {name}: `{field}` is missing, so {gap}. Write `[]` when there are none.")
@@ -1732,7 +1745,7 @@ def _decide_verdict(
             f"Nothing found, but not everything was checked — {unchecked[0]}",
             f"Không thấy lỗi, nhưng chưa kiểm tra hết — {unchecked[0]}",
         )
-    open_points = sum(biz_card.get(f"{kind}_reqs", 0) for kind in ("drift", "partial", "unverified")) + biz_card.get("scope_creep_count", 0)
+    open_points = sum(biz_card.get(name, 0) for name in ("drift_reqs", "partial_reqs", "unverified_reqs", "scope_creep_count", "failed_checks"))
     if biz_card.get("score") is not None and open_points:
         return say(
             "APPROVE_WITH_NOTES",
@@ -1893,7 +1906,7 @@ def verify_and_assemble(
     brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
     is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
     known_sources = Sources(slice_data, spec_data, firewall.changes)
-    results = _LensResults(probe_data, lens_outputs, brief_data, cards, known_sources)
+    results = _LensResults(probe_data, lens_outputs, brief_data, cards, firewall.disproved, known_sources)
     if spec_data:
         results.add_spec(spec_data, is_en)
     scorecards = compute_scorecards(

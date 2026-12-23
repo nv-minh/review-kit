@@ -223,6 +223,16 @@ class ListTests(CockpitTestCase):
         self.assertIn("It reads every row.", limit["note"])
         self.assertEqual((source["hit"], limit["code"].startswith("svc/b.py")), ("k = 1", True))
 
+    def test_a_limit_that_the_judge_disproved_says_why(self) -> None:
+        limits = [{"entry_point": "GET /export", "status": "DISPROVED", "reason": "The gateway refuses uploads above 5 MB."}, {"entry_point": "GET /all", "status": "DRIFT"}]
+        drift, disproved = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "input_limits": limits})
+        self.assertEqual(drift["rows"], ["GET /all", "GET /export"])
+        self.assertIn("Input lớn nhất so với giới hạn thời gian1/2 khớp", drift["list"])
+        for text in ("Đã bị bác", "Lý doThe gateway refuses uploads above 5 MB."):
+            self.assertIn(text, disproved["note"])
+        self.assertNotIn("Nên hỏi author", disproved["note"])
+        self.assertIn("Nên hỏi author", drift["note"])
+
     def test_a_case_does_not_say_its_title_twice(self) -> None:
         cases = [{"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "status": "DRIFT"}, {"rule_name": "Receipt", "status": "MATCH"}]
         (result,) = self.play([("key", "2")], board={**self.board, "business_truth_table": cases})

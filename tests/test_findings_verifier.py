@@ -903,6 +903,21 @@ class RequiredAnswerTests(unittest.TestCase):
         self.assertEqual(limit["draft_en"], "What is the time limit? `GET /export`: It reads every row. Largest input: 2 GB. `GET /preview`: It reads one page. Largest input: 100 rows.")
         self.assertEqual(largest["draft_en"], "How large can the input get? `job mails`: Time limit: 15 min.")
 
+    def test_a_limit_whose_finding_the_judge_dropped_is_not_open(self):
+        def row(*finding_ids, status="DRIFT", table="input_limits", **verdict):
+            found = [finding(id="A-01"), finding(id="A-02", title="Reads the file twice", rule_id="AUDIT-TWICE", line=44)]
+            output = lens(*found, name="audit", **{table: [{"entry_point": "GET /export", "status": status, "finding_ids": list(finding_ids)}]})
+            (shown,) = self.board(output, judge_data=judge({"finding_id": "A-01", **verdict}))[table]
+            return shown["status"], shown["finding_ids"], shown.get("reason")
+
+        reason = "The gateway refuses uploads above 5 MB."
+        self.assertEqual(row("A-01", decision="DROP", challenge_note=reason), ("DISPROVED", [], reason))
+        self.assertEqual(row("A-01", decision="KEEP", challenge_note=reason), ("DRIFT", ["A-01"], None))
+        self.assertEqual(row("A-01", confidence=10), ("DRIFT", [], None), "nobody has said why this is no problem")
+        self.assertEqual(row("A-01", status="UNVERIFIABLE", decision="DROP", challenge_note=reason), ("UNVERIFIABLE", [], None), "the number is still missing")
+        self.assertEqual(row("A-01", "A-02", decision="DROP", challenge_note=reason), ("DRIFT", ["A-02"], None), "the other finding stands")
+        self.assertEqual(row("A-01", table="data_sources", decision="DROP", challenge_note=reason), ("DRIFT", [], None), "what differs from the spec stays")
+
     def test_the_questions_of_the_brief_stay(self):
         brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
         board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
@@ -1099,6 +1114,17 @@ class VerdictTests(unittest.TestCase):
             got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=RULES, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])["verdict"]
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES", status)
             self.assertIn("1 điểm", got["headline"])
+
+    def test_a_difference_from_the_spec_is_open_also_without_a_finding(self):
+        s, p = make_slice()
+        for table in ("data_sources", "business_truth_table", "field_mapping_checks"):
+            for coverage in ([{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}], []):
+                board = verify(s, p, lens_outputs=[lens(name="rk-biz", spec_coverage=coverage, **{table: [{"status": "DRIFT"}, {"status": "MATCH"}]})])
+                card = board["scorecards"]["business_accuracy"]
+                self.assertEqual((board["verdict"]["status"], card["status"], card["score"]), ("APPROVE_WITH_NOTES", "WARN", 90), (table, coverage))
+                self.assertIn("1 điểm", board["verdict"]["headline"])
+                self.assertIn("1 mục khác với spec", card["summary"])
+                self.assertEqual("REQ khớp" in card["summary"], bool(coverage), card["summary"])
 
     def test_a_large_change_needs_more_than_the_static_checks(self):
         self.assertEqual(self.verdict(loc=300, lenses=False)["status"], "APPROVE_WITH_NOTES")

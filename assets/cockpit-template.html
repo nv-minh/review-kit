@@ -226,6 +226,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "status.UNTESTED": "Chưa có test",
       "status.SCOPE_CREEP": "Ngoài spec",
       "status.UNVERIFIABLE": "Chưa kiểm được",
+      "status.DISPROVED": "Đã bị bác",
       "status.MATCH": "Khớp",
       "fact.source": "Nguồn",
       "fact.rule": "Quy tắc",
@@ -237,6 +238,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "fact.code": "Code",
       "fact.test": "Test",
       "fact.evidence": "Bằng chứng",
+      "fact.reason": "Lý do",
       "fact.note": "Ghi chú",
       "related": "Finding liên quan",
       "unclaimed": "Chưa có finding nào cho mục này. Nên hỏi author.",
@@ -445,6 +447,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "status.UNTESTED": "No test",
       "status.SCOPE_CREEP": "Not in the spec",
       "status.UNVERIFIABLE": "Not checked",
+      "status.DISPROVED": "Disproved",
       "status.MATCH": "Matches",
       "fact.source": "Source",
       "fact.rule": "Rule",
@@ -456,6 +459,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "fact.code": "Code",
       "fact.test": "Test",
       "fact.evidence": "Evidence",
+      "fact.reason": "Reason",
       "fact.note": "Note",
       "related": "Findings for this",
       "unclaimed": "No finding covers this. Ask the author.",
@@ -670,7 +674,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const fileOf = (f) => files.find((file) => file.filename === f.file && samePr(file, f));
   const findingsIn = (file) => findings.filter((f) => fileOf(f) === file);
 
-  const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "MATCH"];
+  const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "DISPROVED", "MATCH"];
+  const isSettled = (check) => ["DISPROVED", "MATCH"].includes(check.status);
   const STATUS_COLOUR = { MISSING: "CRITICAL", GAP: "CRITICAL", DRIFT: "CRITICAL", PARTIAL: "MEDIUM", UNTESTED: "MEDIUM", SCOPE_CREEP: "MEDIUM" };
   const rank = ({ status }) => STATUSES.indexOf(status) + 1 || STATUSES.length - 0.5;
   const checksOf = (kind, records, read) => (records || []).map((record, i) => {
@@ -685,7 +690,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     }),
     ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, evidence: r.evidence, note: r.note } })),
     ...checksOf("data", data.data_sources, (r) => ({ title: r.source, meta: r.access, facts: { spec: r.spec_expected, source: r.source_ref, code: r.code_evidence, note: r.note } })),
-    ...checksOf("limit", data.input_limits, (r) => ({ title: r.entry_point, meta: r.largest_input, facts: { largest: r.largest_input, limit: r.time_limit, code: [r.work, r.code_evidence].filter(Boolean).join(" "), note: r.note } })),
+    ...checksOf("limit", data.input_limits, (r) => ({ title: r.entry_point, meta: r.largest_input, facts: { largest: r.largest_input, limit: r.time_limit, code: [r.work, r.code_evidence].filter(Boolean).join(" "), reason: r.reason, note: r.note } })),
   ];
   const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
 
@@ -872,7 +877,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   /* ---- Lists: groups of rows. `sev` colours the mark on the right; without it the mark is a decision of the reviewer. */
   const matches = (...texts) => state.query.split(/\s+/).every((part) => texts.join(" ").toLowerCase().includes(part));
   const findingRow = (f) => ({ key: f.key, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) });
-  const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: check.status === "MATCH" });
+  const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: isSettled(check) });
   function fileRow(file) {
     const inside = findingsIn(file), done = state.read.has(file.key), twins = files.some((other) => other.filename !== file.filename && base(other.filename) === base(file.filename));
     const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: colourOf(inside[0]) } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
@@ -890,7 +895,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       items: checks,
       groups: () => ["req", "case", "field", "data", "limit"].map((kind) => {
         const all = checks.filter((check) => check.kind === kind);
-        return { name: t(`check.${kind}`), count: t("matched", all.filter((check) => check.status === "MATCH").length, all.length), rows: all.filter((check) => matches(check.id, check.title, word("status", check.status), ...Object.values(check.facts))).map(checkRow) };
+        return { name: t(`check.${kind}`), count: t("matched", all.filter(isSettled).length, all.length), rows: all.filter((check) => matches(check.id, check.title, word("status", check.status), ...Object.values(check.facts))).map(checkRow) };
       }),
     },
     file: {
@@ -970,7 +975,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     return note(sev, [h("span", { className: "sev", sev }, word("status", check.status)), h("span", {}, check.id)], check.title, [
       facts(Object.entries(check.facts).map(([name, value]) => [t(`fact.${name}`), value])),
       block(t("related"), linkedFindings(some)),
-      isRead && !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
+      isRead && !some.length && !isSettled(check) && h("p", { className: "muted" }, t("unclaimed")),
     ]);
   }
   // A question in plain text has only a topic
@@ -1130,7 +1135,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   function side() {
     const intent = (brief.tech_summary || {}).author_intent_vs_diff || {}, summary = data.summary || {}, delta = data.delta_summary, toRead = files.filter((file) => file.stop !== generated).length;
     const headline = String(verdict.headline || ""), isSaid = ["DO_NOT_MERGE", "NEEDS_CHANGES"].includes(verdict.status);  // "Do not merge — 1 BLOCKER": the first half is the verdict
-    const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter((check) => check.status === "MATCH").length;
+    const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter(isSettled).length;
     const sources = new Map();
     for (const source of [...list(brief.context_lineage), ...list(data.spec_sources)]) {
       const key = source.url || source.ref || source.title;
