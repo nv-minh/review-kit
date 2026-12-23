@@ -139,14 +139,16 @@ rk profile validate --profile acme
 
 1. **Stage 0 — Zero-Token Deterministic Engine (`0` LLM tokens):**
    - `rk slice` strips `L8` generated noise, classifies every file into semantic risk layers (`L0`–`L8`), builds a prioritized Guided Reading Tour, and extracts PR/issue/Figma signals.
-   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma, compiling normalized requirements into `review-kit.spec.v1`.
+   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma, compiling normalized requirements into `review-kit.spec.v1`. When there are too many, the ticket of the PR and the pages it links go first, and each document says how much of it was kept.
+   - `rk spec` also lists the data files and tables that the design names and the diff does not.
    - `rk probe` + `rk quality` run auto-activated Stack Packs, declarative JSON rules, and cross-repo caller checks (`git -C ... grep`).
    - `rk pack` compiles everything into one single-source, token-budgeted `llm-pack.json` with adaptive routing tier (`quick` / `standard` / `deep`).
 2. **Stage 1–2 — Adaptive Clean-Context Specialist Lenses:**
    - Every lens reads **only** `llm-pack.json` + language-matched SSOT docs.
    - `rk-biz` runs in a strictly isolated clean context (never sees author-intent bias or code-quality noise) to produce a Bidirectional RTM & Business Truth Table.
+   - Two questions are always answered: does the change read and write the data that the spec names (`rk-biz`), and does the largest input finish before the time limit (`rk-audit`)? When a number is stated nowhere, the review page has the question for the author.
 3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
-   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`).
+   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`). A finding of your own `custom_rules` that it disproves stays on the page with the reason, and no longer counts in the scores and the verdict.
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
    - It also looks up the source of every step and rule of `rk-brief`. A source that does not exist is a warning; a row without one is marked as a guess. `rk-impact` also names places outside the diff: `rk verify` cannot look those up, and the page says so.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
@@ -170,7 +172,7 @@ rk profile validate --profile acme
 > *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
 `llm-pack.json` holds up to 140 diff lines of a production file and 1,800 in total, starting with the files that have a serious finding.
-Of tests it holds only the names, up to 20 per file; of the spec up to 80 requirements, 60 business rules, 60 field mappings and 40 UI states.
+Of tests it holds only the names, up to 20 per file; of the spec up to 80 requirements, 60 business rules, 60 field mappings, 40 UI states, 12 names of data that the diff does not have, and 8 sentences with a limit.
 `rk pack --max-prod-lines` and `--max-total-lines` change the first two limits.
 
 > The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
