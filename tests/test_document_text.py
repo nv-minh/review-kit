@@ -272,6 +272,8 @@ class PageFormatTests(unittest.TestCase):
             ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
             ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
             ("<p>Ask R&D", "Ask R&D"), ("<del><pre>old</pre></del>", "```\n~~old~~\n```"), ("<pre>a<br>b</pre>", "```\na\nb\n```"),
+            ("<![CDATA[a < b]]> and c", "a < b and c"), ("<pre>.old {text-decoration: line-through}</pre><p class='old'>kept</p>", "```\n.old {text-decoration: line-through}\n```\n\nkept"),
+            ("<table> <tr> <td>a</td> <td>b</td> <img alt='flow' src='https://acme.io/f'> </tr> </table>", "| a | b | ![flow](https://acme.io/f) |\n|---|---|---|"),
             ("<table><tr><td>a<table><tr><td>b</td></tr></table></td><td>c</td></tr></table>", "| a \\| b \\| \\|---\\| | c |\n|---|---|"),
             ("<table><caption>Rows of <a href='https://acme.io/a'>a day</a></caption><tr><td>a</td></tr></table>", "Rows of [a day](https://acme.io/a)\n\n| a |\n|---|"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
             ("<ol start='3'><li>three</li><li> </li><li>four</li></ol>", "3. three\n4. four"),
