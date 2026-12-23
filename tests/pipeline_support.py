@@ -168,7 +168,11 @@ class FakeGitHub:
                 out.append(f if left >= 0 else {**f, "patch": "", "additions": 0, "deletions": 0, "changes": 0})
         return out[(page - 1) * size : page * size] if page else out
 
-    def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
+    def _comments(self, thread: List[Dict[str, str]], path: str, paginate: bool) -> List[Dict[str, str]]:
+        """The oldest ones first, and a single page of them unless the caller asks for all pages."""
+        return thread if paginate else thread[: int(path.rpartition("per_page=")[2] or 30)]
+
+    def api(self, path: str, *_args: Any, paginate: bool = False, **_kwargs: Any) -> Any:
         self.calls.append(path)
         endpoint = path.split("?", 1)[0]
         error = self.errors.get(path) or self.errors.get(endpoint)
@@ -184,10 +188,10 @@ class FakeGitHub:
             return self._file_list(pr["files"], path) if sub == "files" else {"": pr["meta"]}.get(sub, [])
         if (slug, number) in self.prs:  # GitHub answers for a pull request on the issues endpoint too
             pr = self.prs[(slug, number)]
-            return pr["comments"] if sub == "comments" else {**pr["meta"], "pull_request": True}
+            return self._comments(pr["comments"], path, paginate) if sub == "comments" else {**pr["meta"], "pull_request": True}
         if (slug, number) not in self.issues:
             raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: Not Found (HTTP 404)")
-        return self.issue_comments[(slug, number)] if sub == "comments" else dict(self.issues[(slug, number)])
+        return self._comments(self.issue_comments[(slug, number)], path, paginate) if sub == "comments" else dict(self.issues[(slug, number)])
 
     def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
         diff = self.prs[(f"{owner}/{repo}", number)]["full_diff"]

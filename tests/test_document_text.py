@@ -355,5 +355,58 @@ class LineTests(unittest.TestCase):
         self.assertEqual(self.lines("file\\_name \\| a\n```\nre\\_name\n```"), ["L1 file_name | a", "L2 ```", "L3 re\\_name", "L4 ```"])
 
 
+class AnswerTests(unittest.TestCase):
+    """`twg`, the MCP servers and the REST API wrap the same ticket and the same page in different ways."""
+
+    TICKET = {"key": "PAY-7", "fields": {"summary": "Limit", "issuelinks": [{"outwardIssue": {"key": "PAY-8", "fields": {"summary": "Mail"}}}]}}
+
+    def test_a_ticket_is_found_whatever_is_around_it(self) -> None:
+        unknown = {"key": "GPT-4", "error": {"message": "Issue does not exist"}}
+        for answer in (self.TICKET, [self.TICKET], {"data": [self.TICKET, unknown]}, {"issues": {"nodes": [self.TICKET]}}, {"issue": self.TICKET, "url": "x"}):
+            self.assertEqual([t["key"] for t in dt.tickets_in(answer)], ["PAY-7"], answer)
+        for other in ({"error": "no access"}, None, {"properties": {"key": {"type": "string"}, "summary": {"type": "string"}}}, {"key": "primary", "summary": "The first one"}):
+            self.assertEqual(dt.tickets_in(other), [], other)
+
+    def test_the_tickets_around_a_ticket_are_found_in_each_form(self) -> None:
+        kind, about = {"inward": "is blocked by", "outward": "blocks"}, {"key": "PAY-8", "fields": {"summary": "Mail", "status": {"name": "Open"}}}
+        for issue, expected in (
+            ({"fields": {"issuelinks": [{"type": kind, "outwardIssue": about}]}}, ("blocks", "PAY-8", "Mail", "Open")),
+            ({"fields": {"issuelinks": [{"type": kind, "inwardIssue": about}]}}, ("is blocked by", "PAY-8", "Mail", "Open")),
+            ({"issueLinks": [{"type": "blocks", "issue": {"key": "PAY-8", "summary": "Mail"}}]}, ("blocks", "PAY-8", "Mail", "")),
+            ({"issueLinks": [{"type": "blocks", "key": "PAY-8", "summary": "Mail"}]}, ("blocks", "PAY-8", "Mail", "")),
+            ({"issueLinks": ["PAY-8"]}, ("linked", "PAY-8", "", "")),
+            ({"fields": {"subtasks": [about]}}, ("sub-task", "PAY-8", "Mail", "Open")),
+            ({"parent": {"key": "PAY-8"}}, ("parent", "PAY-8", "", "")),
+        ):
+            self.assertEqual([tuple(t) for t in dt.related_tickets(issue)], [expected], issue)
+
+    def test_comments_that_were_asked_for_on_their_own_belong_to_the_ticket(self) -> None:
+        said = [{"author": {"displayName": "Kim"}, "body": "The limit is 500"}]
+        for comments, missing in ((said, []), ({"comments": said, "total": 3}, [(2, "comment")])):
+            (ticket,) = dt.tickets_in({"issue": self.TICKET, "comments": comments})
+            text, left_out = dt.ticket_to_markdown(ticket)
+            self.assertIn("- [Kim] The limit is 500", text)
+            self.assertEqual(left_out, missing)
+
+    def test_a_page_is_found_whatever_is_around_it(self) -> None:
+        whole = {"id": "9", "title": "Rules", "body": {"value": "Text"}}
+        for answer in (whole, {"data": whole}, {"content": [whole]}, {"metadata": {"id": "9", "title": "Rules"}, "body": {"format": "markdown", "value": "Text"}}):
+            (page,) = dt.pages_in(answer)
+            self.assertEqual((page["id"], page["title"], dt.page_to_markdown(page)), ("9", "Rules", "Text"), answer)
+        self.assertEqual([p["id"] for p in dt.pages_in({"results": [whole, {**whole, "id": "10"}]})], ["9", "10"])
+
+    def test_an_answer_without_the_text_is_no_page(self) -> None:
+        summary = {"id": "9", "title": "Rules", "summary": {"excerpt": "Te..."}, "comments": [{"body": "Good"}]}
+        in_a_file = {"id": "9", "title": "Rules", "body": {"outputFile": "/nowhere/page.md"}}
+        self.assertEqual((dt.pages_in({"data": summary}), dt.pages_in(in_a_file)), ([], []))
+        self.assertEqual(len(dt.pages_in({"id": "9", "markdown": ""})), 1, "a page may be empty")
+
+    def test_the_comments_of_a_page_belong_to_its_text(self) -> None:
+        said = [{"author": {"displayName": "Kim"}, "body": {"storage": {"value": "<p>100 rows are enough</p>"}}}, {"author": "Lee", "body": "Agreed"}]
+        for comments in (said, {"results": said}):
+            self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": comments}), "Text\n\n## Comments\n\n- [Kim] 100 rows are enough\n- [Lee] Agreed")
+        self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": 2}), "Text")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -126,12 +126,28 @@ class WholeTextTests(DocumentTestCase):
             "screen": "Checkout", "source": "figma://abc/1:2", "status": "ok",
             "items": [{"label": "Order number", "type": "input", "required": True, "node": "1:3"}],
             "states": [{"name": "error", "note": "Figma frame `Error`", "node": "1:4"}],
-            "comments": [{"author": "Ann", "message": "Show the code\nof the bank", "node": "1:3"}],
+            "comments": [{"author": "Ann", "message": "Show the code\nof the bank", "node": "1:3"}], "missing": ["the comments of the file"],
         }))
         self.assertEqual([(d["src"], d["text"]) for d in contract["documents"]], [
             ("figma:Checkout:", ["1:3 [input, required] Order number", "1:4 [state error] Figma frame `Error`", "1:3 [comment by Ann] Show the code of the bank"]),
         ])
         self.assertIn("figma:Checkout:1:3", {u["source_ref"] for u in contract["ui_states"]})
+        self.assertEqual(contract["sources"][0]["missing"], ["the comments of the file"])
+
+    def test_a_ticket_and_its_comments_in_two_answers_are_one_document(self) -> None:
+        ticket = {"data": {"key": "PAY-7", "fields": {"summary": "Limit", "description": "One"}}}
+        contract = self.compile(self.file("ticket.json", {"issue": ticket, "comments": {"comments": [{"author": "Ann", "body": "Two"}], "total": 3}}))
+        self.assertEqual([d["text"] for d in contract["documents"]], [["L1 # PAY-7: Limit", "L3 One", "L5 ## Jira Comments", "L7 - [Ann] Two"]])
+        self.assertEqual(contract["sources"][0]["missing"], ["2 comments"])
+
+    def test_each_page_of_an_export_is_a_document(self) -> None:
+        pages = [{"id": str(n), "title": title, "body": {"storage": {"value": f"<p>About {title}</p>"}}} for n, title in ((9, "Rules"), (10, "Files"))]
+        contract = self.compile(self.file("pages.json", {"results": pages}))
+        self.assertEqual([(d["title"], d["text"][-1]) for d in contract["documents"]], [("Rules (9)", "L3 About Rules"), ("Files (10)", "L3 About Files")])
+
+    def test_other_rows_with_a_body_stay_one_text(self) -> None:
+        text = " ".join(self.text_of(self.file("mails.json", {"messages": [{"id": 1, "body": "One mail"}, {"id": 2, "body": "Two mails"}]})))
+        self.assertTrue("One mail" in text and "Two mails" in text, text)
 
     def test_a_contract_that_is_given_keeps_its_documents(self) -> None:
         first = self.compile(pages=[self.PAGE])
@@ -159,7 +175,6 @@ class WorkbookTests(DocumentTestCase):
         ])
         self.assertEqual(contract["sources"][0]["missing"], ["2 pictures"])
         self.assertEqual([m["source_ref"] for m in contract["field_mappings"]], ["xlsx:orders.xlsx:Items!R4", "xlsx:orders.xlsx:Items!R5"])
-
 
     def test_the_address_behind_a_cell_is_there(self) -> None:
         page = f"{WIKI}/spaces/PAY/pages/901/Orders?a=1&b=2"

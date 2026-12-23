@@ -65,7 +65,13 @@ def read_pages(inv: Dict[str, Any]) -> List[str]:
 
 
 def unread(inv: Dict[str, Any]) -> Dict[str, str]:
-    return {u["ref"]: u["reason"] for u in inv["unavailable_sources"]}
+    """What the change itself links or is about, and nobody read: a gap in its spec."""
+    return {u["ref"]: u["reason"] for u in inv["unavailable_sources"] if "from" not in u}
+
+
+def unread_around(inv: Dict[str, Any]) -> Dict[str, str]:
+    """What was found and not read, but is no gap: only a search or another document leads there."""
+    return {u.get("title") or u["ref"]: u["reason"] for u in inv["unavailable_sources"] if u.get("from") == "background"}
 
 
 class FindPagesTests(InvestigationTestCase):
@@ -76,10 +82,12 @@ class FindPagesTests(InvestigationTestCase):
         self.add_page(12, "SCR-012 mapping", found_by="ancestor = 200")
         self.add_page(13, "CreatePayment API", found_by="ancestor = 300")
         self.add_page(14, "Holiday calendar", found_by="ancestor = 300")
+        self.twg.add_issue("PAY-7", "Limit", "text")
         inv = self.investigate(atlassian={"folders": self.FOLDERS}, screen_ids=["SCR-012"], rpc_ops=["CreatePayment"], jira_keys=["PAY-7"])
         self.assertEqual(sorted(q.split(" AND ")[0] for q in self.searches() if q.startswith("ancestor")), ["ancestor = 100", "ancestor = 200", "ancestor = 300"])
         self.assertEqual({p["page_id"]: p["folder_kind"] for p in inv["confluence_pages"]}, {"11": "fe_prds", "12": "mapping_docs", "13": "api_docs", "14": "api_docs"})
         self.assertEqual(sorted(read_pages(inv)), ["11", "12", "13"], "an unrelated page is not worth reading")
+        self.assertEqual((unread(inv), unread_around(inv)), ({}, {"Holiday calendar": "a search found it, but its title and the lines shown there name nothing of this change"}))
 
     def test_without_folders_the_whole_space_is_searched(self) -> None:
         self.add_page(11, "SCR-012 checkout", found_by='title ~ "SCR-012"')
@@ -94,6 +102,22 @@ class FindPagesTests(InvestigationTestCase):
         self.twg.calls.clear()
         self.investigate(ui_labels_ja=["支払い上限"], limits={"max_search_queries": 0})
         self.assertEqual([q for q in self.searches() if "title ~" in q], [])
+
+    def test_every_screen_and_ticket_is_searched_as_far_as_the_limit_allows(self) -> None:
+        for n in (1, 2, 3):
+            self.add_page(10 + n, f"SCR-01{n} checkout", found_by=f'title ~ "SCR-01{n}"')
+        self.add_page(17, "PAY-8 rules")
+        self.twg.found['"PAY-8"'] = [{"source": "confluence", "url": page_url(17), "title": "PAY-8 rules"}]
+        given = {"jira_keys": ["PAY-7", "PAY-8"], "screen_ids": ["SCR-011", "SCR-012", "SCR-013"]}
+        inv = self.investigate(**given)
+        self.assertEqual((sorted(read_pages(inv)), unread_around(inv)), (["11", "12", "13", "17"], {}))
+        inv = self.investigate(**given, limits={"max_search_queries": 3})
+        self.assertEqual(sorted(read_pages(inv)), ["11", "17"], "the tickets first, then the screens in their order")
+        self.assertEqual(unread_around(inv), {"pages about SCR-012, SCR-013": "not searched for everywhere: over the limit max_search_queries=3"})
+
+    def test_a_search_that_failed_is_a_gap(self) -> None:
+        self.twg.error = "twg exited 1: not logged in"
+        self.assertEqual(unread(self.investigate(screen_ids=["SCR-012"], rpc_ops=["CreatePayment"])), {"pages about SCR-012, CreatePayment": "the search failed: twg exited 1: not logged in"})
 
     def test_text_from_a_pull_request_cannot_change_a_query(self) -> None:
         self.investigate(screen_ids=['X" OR space = "HR'], rpc_ops=["Op) OR (1=1"], jira_keys=['PAY-7" --app all'])
@@ -125,10 +149,34 @@ class FindPagesTests(InvestigationTestCase):
         inv = self.investigate(atlassian={"service_erds": erds}, services=["billing", "unknown"])
         self.assertEqual(sorted(read_pages(inv)), ["21", "22"])
 
+    def test_what_a_search_finds_and_nobody_can_read_is_listed(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "text")
+        board = f"https://{SITE}/wiki/spaces/PAY/whiteboard/77"
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": board, "title": "PAY-7 flow"}, {"source": "confluence", "url": page_url(16), "title": "PAY-7 limits"}]
+        self.add_page(16, "PAY-7 limits")
+        inv = self.investigate(jira_keys=["PAY-7"])
+        (missed,) = inv["unavailable_sources"]
+        self.assertEqual((missed["ref"], missed["title"], missed["from"]), (board, "PAY-7 flow", "background"))
+
     def test_without_twg_the_agent_gets_the_searches(self) -> None:
-        inv = self.investigate(twg=False, atlassian={"folders": self.FOLDERS}, screen_ids=["SCR-012"], ui_labels_ja=["支払い上限"])
-        asked = [h["arguments"]["cql"] for h in inv["mcp_handoff_queries"] if h["tool"].endswith("searchConfluenceUsingCql")]
-        self.assertEqual([q.split(" AND ")[0] for q in asked], ["ancestor = 100", "ancestor = 200", 'space = "PAY"'])
+        def investigate() -> Dict[str, Any]:
+            return self.investigate(twg=False, atlassian={"folders": self.FOLDERS}, screen_ids=["SCR-012"], ui_labels_ja=["支払い上限"])
+
+        inv = investigate()
+        asked = {h["arguments"]["cql"].split(" AND ")[0]: Path(h["save_as"]).name for h in inv["mcp_handoff_queries"]}
+        self.assertEqual(list(asked), ["ancestor = 100", "ancestor = 200", 'space = "PAY"'])
+        self.assertEqual(unread(inv), {"pages about SCR-012, 支払い上限": "nobody searched for them: `twg` is not installed"})
+
+        found = [{"content": {"id": "11", "title": "SCR-012 checkout"}}, {"content": {"id": "14", "title": "Holiday calendar"}}]
+        for query, name in asked.items():
+            self.write(f"specs/{name}", json.dumps({"results": found if query == "ancestor = 100" else []}))
+        inv = investigate()
+        self.assertEqual([h["arguments"].get("contentId") for h in inv["mcp_handoff_queries"]], ["11"], "what the agent saved is used, and the page that fits is asked for")
+        self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Holiday calendar", "SCR-012 checkout"]))
+
+        self.write("specs/twg-confluence-11.json", json.dumps({"id": "11", "title": "SCR-012 checkout", "body": "text"}))
+        inv = investigate()
+        self.assertEqual((read_pages(inv), inv["mcp_handoff_queries"], list(unread_around(inv))), (["11"], [], ["Holiday calendar"]))
 
 
 class TicketTests(InvestigationTestCase):
@@ -138,16 +186,37 @@ class TicketTests(InvestigationTestCase):
         inv = self.investigate(screen_ids=["SCR-012"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["primary_issues"]], ["PAY-9"])
 
-    def test_the_epic_and_linked_tickets_are_read_within_the_limit(self) -> None:
-        links = [{"outwardIssue": {"key": "PAY-8"}}, {"inwardIssue": {"key": "PAY-9"}}, {"outwardIssue": {"key": "PAY-10"}}]
-        self.twg.add_issue("PAY-7", "Limit", "text", parent={"key": "PAY-1"}, issuelinks=links, issuetype={"name": "Story"}, status={"name": "Open"})
-        for key in ("PAY-1", "PAY-8", "PAY-9", "PAY-10"):
+    def test_the_tickets_around_a_ticket_are_read_within_the_limit(self) -> None:
+        links = [{"outwardIssue": {"key": "PAY-8"}}, {"inwardIssue": {"key": "PAY-9"}}, {"outwardIssue": {"key": "PAY-10", "fields": {"summary": "Mail"}}}]
+        text = f"Same rules as PAY-3 and MAIL-4, hashed by GPT-5. Old: https://{SITE}/browse/PAY-2 and {page_url(41)}"
+        self.twg.add_issue("PAY-7", "Limit", text, parent={"key": "PAY-1"}, subtasks=[{"key": "PAY-20"}], issuelinks=links, issuetype={"name": "Story"}, status={"name": "Open"})
+        self.add_page(41, "Rules", f"All of it: https://{SITE}/browse/PAY-30")
+        around = ["PAY-6", "PAY-20", "PAY-8", "PAY-9", "PAY-10", "PAY-2", "PAY-3", "MAIL-4"]
+        for key in ("PAY-1", "PAY-30", *around):
             self.twg.add_issue(key, f"About {key}", "text")
-        for limit, linked in ((9, ["PAY-8", "PAY-9"]), (3, ["PAY-8"])):
-            context = self.investigate(jira_keys=["PAY-7"], limits={"max_jira_issues": limit})["jira_context"]
+        for limit, linked in ((10, around), (3, around[:1])):
+            inv = self.investigate(primary_jira_keys=["PAY-7"], jira_keys=["PAY-7", "PAY-6"], limits={"max_jira_issues": limit})
+            context = inv["jira_context"]
             self.assertEqual([(i["key"], i["issue_type"], i["status"], i["parent_key"]) for i in context["primary_issues"]], [("PAY-7", "Story", "Open", "PAY-1")])
             self.assertEqual([i["key"] for i in context["parent_epics"]], ["PAY-1"])
             self.assertEqual([i["key"] for i in context["linked_issues"]], linked)
+            self.assertEqual(unread(inv), {})
+            left_out = {"Mail" if key == "PAY-10" else f"https://{SITE}/browse/{key}": "over the limit max_jira_issues=3" for key in around[1:7]}
+            self.assertEqual(unread_around(inv), {} if limit == 10 else left_out, "a word that only looks like a ticket is not listed")
+
+    def test_a_ticket_around_that_cannot_be_read_is_listed(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "Same rules as PAY-3", parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        inv = self.investigate(jira_keys=["PAY-7"])
+        self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, [f"https://{SITE}/browse/PAY-{n}" for n in (1, 3, 8)]))
+        self.assertEqual(sum("PAY-8" in call for call in self.twg.calls), 1, "it is not asked for twice")
+
+    def test_without_twg_the_agent_gets_the_tickets_too(self) -> None:
+        self.write("specs/twg-jira-PAY-7.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "As PAY-3, by GPT-5", "issuelinks": [{"outwardIssue": {"key": "PAY-8"}}]}}))
+        asked = self.investigate(twg=False, jira_keys=["PAY-7"])["mcp_handoff_queries"]
+        tickets = [h for h in asked if h["tool"].endswith("getJiraIssue")]
+        self.assertEqual([h["arguments"]["issueIdOrKey"] for h in tickets], ["PAY-8", "PAY-3"])
+        self.assertIn("listJiraIssueComments", tickets[0]["reason"], "the MCP gives the comments on their own")
+        self.assertEqual([h["arguments"]["cql"] for h in asked if h not in tickets], ['space = "PAY" AND type = page AND (title ~ "PAY-7" OR text ~ "PAY-7")'])
 
     def test_links_anywhere_in_a_ticket_are_followed(self) -> None:
         for page_id in (31, 32, 33, 34):
@@ -157,21 +226,70 @@ class TicketTests(InvestigationTestCase):
         document = {"type": "doc", "content": [{"type": "paragraph", "content": [link, {"type": "text", "text": "see SCR-044"}]}, card]}
         self.twg.add_issue("PAY-7", "Limit", document, comment={"comments": [{"body": f"also {page_url(33)}"}]})
         self.twg.issues["PAY-7"]["remoteLinks"] = [{"object": {"url": page_url(34)}}]
+        self.add_page(35, "Page 35")
+        self.twg.issues["PAY-7"].update(names={"customfield_1": "Design"})
+        self.twg.issues["PAY-7"]["fields"]["customfield_1"] = page_url(35)
         inv = self.investigate(jira_keys=["PAY-7"])
-        self.assertEqual(sorted(read_pages(inv)), ["31", "32", "33", "34"])
+        self.assertEqual(sorted(read_pages(inv)), ["31", "32", "33", "34", "35"])
         self.assertEqual(inv["pr_signals"]["screen_ids"], ["SCR-044"])
 
 
 class ReadPagesTests(InvestigationTestCase):
+    def test_a_page_is_read_under_any_of_its_addresses(self) -> None:
+        self.add_page(983043, "Tiny")
+        self.add_page(42, "Old address")
+        links = [f"https://{SITE}/wiki/x/AwAP", f"https://{SITE}/wiki/pages/viewpage.action?pageId=42", f"https://{SITE}/wiki/spaces/PAY/pages/edit-v2/42?draftId=42"]
+        self.assertEqual(read_pages(self.investigate(explicit_urls=links)), ["983043", "42"])
+
     def test_pages_below_and_behind_a_linked_page_are_read(self) -> None:
         self.add_page(41, "Checkout", f"[SCR-012 rules]({page_url(43)}) and [lunch menu]({page_url(44)}) and https://drive.google.com/file/d/2")
         self.add_page(42, "Checkout details")
         self.add_page(43, "SCR-012 rules")
         self.add_page(44, "Lunch menu")
-        self.twg.children["41"] = [{"type": "page", "id": "42", "title": "Checkout details"}, {"type": "folder", "id": "45", "title": "Old"}]
-        inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"])
-        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "43"])
-        self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
+        self.twg.children["41"] = [{"type": "page", "id": "42", "title": "Checkout details"}, {"type": "folder", "id": "45", "title": "Old"}, {"type": "whiteboard", "id": "46", "title": "Flow"}]
+        for most, pages, missed in ((9, ["41", "42", "43", "44"], []), (3, ["41", "42", "43"], ["lunch menu"])):
+            inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], limits={"max_confluence_pages": most})
+            self.assertEqual(sorted(read_pages(inv)), pages, "what names nothing of the change has the last place")
+            self.assertEqual((unread(inv), list(unread_around(inv))), ({}, ["Flow", *missed]))
+            self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
+
+    def test_a_list_of_the_pages_below_that_failed_is_said(self) -> None:
+        self.add_page(41, "Checkout")
+        answer = self.twg.run
+        self.twg.run = lambda args: (None, "HTTP 500") if "tree" in args else answer(args)  # type: ignore[method-assign]
+        self.assertEqual(unread_around(self.investigate(explicit_urls=[page_url(41)])), {f"pages below {page_url(41)}": "the search failed: HTTP 500"})
+
+    def test_an_answer_without_the_text_does_not_count_as_read(self) -> None:
+        self.write("specs/twg-confluence-41.json", json.dumps({"data": {"id": "41", "title": "Checkout", "summary": {"excerpt": "The li..."}}}))
+        inv = self.investigate(twg=False, explicit_urls=[page_url(41)])
+        self.assertEqual((read_pages(inv), unread(inv)), ([], {page_url(41): "the answer has no text of it"}))
+        self.assertEqual([(h["arguments"]["contentId"], h["arguments"]["detail"]) for h in inv["mcp_handoff_queries"]], [("41", "full")])
+
+    def test_a_page_about_the_screen_comes_next_wherever_it_was_linked(self) -> None:
+        self.add_page(41, "Index", " ".join(page_url(n) for n in range(51, 60)))
+        for n in range(51, 60):
+            self.add_page(n, f"Part {n}", f"[SCR-012 rules]({page_url(61)})" if n == 51 else "text")
+        self.add_page(61, "SCR-012 rules")
+        inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], limits={"max_confluence_pages": 6})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "51", "52", "53", "54", "61"])
+
+    def test_links_are_followed_until_nothing_is_left(self) -> None:
+        for n in range(41, 46):
+            self.add_page(n, f"Part {n}", page_url(n + 1))
+        inv = self.investigate(explicit_urls=[page_url(41)])
+        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "43", "44", "45"])
+        (reason,) = unread_around(inv).values()
+        self.assertIn("page 46 not found", reason)
+
+    def test_a_page_that_the_own_page_links_comes_before_one_that_another_page_links(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", page_url(41), issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        self.twg.add_issue("PAY-8", "Mail", page_url(42))
+        self.add_page(41, "Rules", page_url(43))
+        self.add_page(42, "Mails", page_url(44))
+        for n in (43, 44):
+            self.add_page(n, "Details")
+        inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": 3})
+        self.assertEqual((sorted(read_pages(inv)), len(unread_around(inv))), (["41", "42", "43"], 1))
 
     def test_the_text_of_a_page_may_be_in_a_file_of_its_own(self) -> None:
         text = self.write("twg-output/page.md", f"Design: {design_url('1-2')}")
@@ -189,6 +307,7 @@ class ReadPagesTests(InvestigationTestCase):
         inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], limits={"max_confluence_pages": 2})
         self.assertEqual(read_pages(inv), ["41", "42"])
         self.assertEqual(unread(inv), {}, "a page that only a search found is no gap in the spec")
+        self.assertEqual(unread_around(inv), {"Notes about SCR-012 and more": "over the limit max_confluence_pages=2"})
 
     def test_the_pages_of_the_ticket_are_read_before_the_pages_of_other_tickets(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", page_url(49), parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
@@ -200,6 +319,7 @@ class ReadPagesTests(InvestigationTestCase):
             inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": most})
             self.assertEqual(read_pages(inv), expected)
             self.assertEqual(unread(inv), {}, "only a page that the ticket itself links is a gap in the spec")
+            self.assertEqual(len(unread_around(inv)), 3 - most)
 
     def test_pages_that_count_alike_are_read_in_the_order_of_their_links(self) -> None:
         for page_id in (41, 42, 43):
@@ -249,7 +369,16 @@ class DesignTests(InvestigationTestCase):
     def test_a_design_over_the_limit_is_reported(self) -> None:
         inv = self.investigate(limits={"max_figma_nodes": 1}, explicit_urls=[design_url("1-2"), design_url("3-4"), design_url("3-4") + "&t=x"])
         self.assertEqual([t["normalized_node_id"] for t in inv["figma_targets"]], ["1:2"])
-        self.assertEqual(inv["unavailable_sources"], [{"type": "figma", "ref": design_url("3-4"), "reason": "over the limit max_figma_nodes=1"}])
+        self.assertEqual(inv["unavailable_sources"], [{"type": "figma", "ref": design_url("3-4"), "reason": "over the limit max_figma_nodes=1", "title": "Shop"}])
+
+    def test_a_design_that_only_another_document_links_is_listed_over_the_limit_too(self) -> None:
+        self.add_page(41, "Checkout", design_url("3-4"))
+        inv = self.investigate(limits={"max_figma_nodes": 1}, explicit_urls=[design_url("1-2"), page_url(41)], figma={})
+        self.assertEqual(unread(inv), {design_url("3-4"): "over the limit max_figma_nodes=1"}, "a page of the change links it")
+        self.twg.add_issue("PAY-7", "Limit", design_url("1-2"), issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        self.twg.add_issue("PAY-8", "Mail", design_url("5-6"))
+        inv = self.investigate(limits={"max_figma_nodes": 1}, jira_keys=["PAY-7"])
+        self.assertEqual((unread(inv), [u["ref"] for u in inv["unavailable_sources"]]), ({}, [design_url("5-6")]))
 
     def test_a_node_number_next_to_a_known_file_name_is_a_link(self) -> None:
         self.add_page(41, "SCR-012 checkout", "ShopApp — node 14660-367710, and no node here: ShopApp")
@@ -289,6 +418,35 @@ class DesignTests(InvestigationTestCase):
         self.assertTrue(Path(first["screenshot_path"]).is_file())
         self.assertEqual([t["status"] for t in inv["figma_targets"]], ["parsed", "parsed"])
         self.assertEqual(asked.count("files/KEY/comments"), 1, "the comments of a file are read once")
+
+    def read_with_a_token(self, url: str, root: Dict[str, Any], comments: Any) -> Dict[str, Any]:
+        """What is saved of a design. `comments` are the comments of its file, or why Figma does not give them."""
+
+        def fetch(endpoint: str, token: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+            if endpoint.endswith("/comments"):
+                return (None, comments) if isinstance(comments, str) else ({"comments": comments}, None)
+            return {"nodes": {"1:2": {"document": root}}} if "/nodes" in endpoint else {"document": root}, None
+
+        inv = self.investigate(options={"figma_token": "t", "figma_fetcher": fetch, "image_downloader": lambda *_: False}, explicit_urls=[url])
+        saved: Dict[str, Any] = json.loads(Path(inv["figma_targets"][0]["items_json_path"]).read_text(encoding="utf-8"))
+        return saved
+
+    def test_all_words_of_a_design_are_kept(self) -> None:
+        deep: Dict[str, Any] = {"id": "4:1", "type": "TEXT", "characters": "Deep label"}
+        for _ in range(40):
+            deep = {"type": "FRAME", "name": "box", "children": [deep]}
+        labels = [{"id": f"2:{n}", "type": "TEXT", "characters": f"Label {n}"} for n in range(300)]
+        states = [{"id": f"5:{n}", "type": "FRAME", "name": f"Error {n}"} for n in range(60)]
+        note = {"id": "3:1", "type": "STICKY", "characters": "Ask the bank"}
+        root = {"id": "1:2", "type": "FRAME", "children": [*labels, *states, note, {"type": "TEXT", "characters": "w " * 400}, deep]}
+        design = self.read_with_a_token(design_url("1-2"), root, [{"message": "y" * 900}])
+        said = [i["label"] for i in design["items"]]
+        self.assertEqual((len(said), said[300:]), (303, ["Ask the bank", ("w " * 400).strip(), "Deep label"]))
+        self.assertEqual((len(design["states"]), design["comments"][0]["message"], design["missing"]), (60, "y" * 900, []))
+
+    def test_what_was_not_read_of_a_design_is_said(self) -> None:
+        design = self.read_with_a_token(design_url(), {"type": "DOCUMENT"}, "Figma REST HTTP 403")
+        self.assertEqual(design["missing"], ["what is deeper than three levels in the file (link a frame of it)", "the comments (Figma REST HTTP 403)"])
 
     def test_what_happens_to_a_design_that_cannot_be_read(self) -> None:
         options = {"figma_token": "t", "figma_fetcher": lambda endpoint, token: (None, "Figma REST HTTP 403")}

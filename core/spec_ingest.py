@@ -45,7 +45,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
-    Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, read_file, sheet_line, split_line, ticket_to_markdown, unescape,
+    Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
+    tickets_in, unescape,
 )
 from core.secret_patterns import redact
 
@@ -290,6 +291,11 @@ NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `
 
 def _words(text: str) -> Set[str]:
     return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
+
+
+def _counted(count: int, what: str, more: str = "") -> str:
+    """`2 pictures`; nothing when there are none."""
+    return f"{count} {what}{'s' if count > 1 else ''}{more}" if count else ""
 
 
 def _flat(name: str) -> str:
@@ -691,12 +697,11 @@ class SpecAccumulator:
                 text.lines.append((place, words))
             else:
                 left_out.add(place)
-        self.note_missing(len(left_out), "more line")
+        self.note_missing(_counted(len(left_out), "more line"))
 
-    def note_missing(self, count: int, what: str) -> None:
+    def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
-        if count:
-            self._text.missing.append(f"{count} {what}{'s' if count > 1 else ''}")
+        self._text.missing += filter(None, what)
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
         """Remember a part of a document for its names and limits, also when it states no requirement."""
@@ -1401,7 +1406,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                             source_ref=f"xlsx:{name}:{sname}!R{r_num}",
                         )
 
-        acc.note_missing(sum(part.startswith("xl/media/") for part in zf.namelist()), "picture")
+        acc.note_missing(_counted(sum(part.startswith("xl/media/") for part in zf.namelist()), "picture"))
         acc.add_parsed_source("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
@@ -1631,11 +1636,9 @@ def parse_markdown_text(
         return
     if harvest_jira_keys:
         acc.add_jira_keys(text)
-    if src_type == "pr_body":
-        acc.note_links(text)
-    else:
+    if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
-        acc.note_missing(count_pictures(text), "picture")
+        acc.note_missing(_counted(count_pictures(text), "picture"))
         for number, above, words in _blocks(text):
             acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
@@ -1864,6 +1867,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str = "") -> None:
                 expected_outcome=msg,
                 source_ref=f"figma:{screen}:{c_node}",
             )
+        acc.note_missing(*(str(what) for what in data.get("missing") or []))
         for address in (str(data.get(name) or "") for name in ("figma_url", "source")):
             if read_link(address).kind == "figma":
                 acc.mark_read(read_link(address).key)  # the file and the node: another node of the file is another design
@@ -1922,8 +1926,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     acc.add_jira_keys(key)
     text, missing = ticket_to_markdown(issue)
     summary = text.partition("\n")[0][len(f"# {key}: "):]
-    for count, what in missing:
-        acc.note_missing(count, what)
+    acc.note_missing(*(_counted(count, what) for count, what in missing))
     parse_markdown_text(
         acc,
         text,
@@ -1956,26 +1959,13 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
 
 
 def _ingest_json_data(acc: SpecAccumulator, data: Any, *, name: str, ref: str) -> bool:
-    """Route decoded JSON from twg CLI, Atlassian MCP, Figma MCP, or REST exports."""
-    # Unwrap twg envelope `{"data": ...}`
-    if isinstance(data, dict) and "data" in data and not data.get("schema"):
-        inner = data["data"]
-        if isinstance(inner, list):
-            handled = False
-            for item in inner:
-                if isinstance(item, dict) and _ingest_json_data(acc, item, name=name, ref=ref):
-                    handled = True
-            return handled
-        if isinstance(inner, dict):
-            return _ingest_json_data(acc, inner, name=name, ref=ref)
-
-    if isinstance(data, dict) and ("key" in data and (isinstance(data.get("fields"), dict) or "summary" in data)):
-        return _ingest_jira_obj(acc, data, ref)
-
-    if isinstance(data, dict) and ("pageId" in data or "id" in data) and ("body" in data or "markdown" in data):
-        return _ingest_confluence_obj(acc, data, name)
-
-    return False
+    """Read the Jira tickets or the Confluence pages in an answer of `twg`, of an MCP or of the REST API. False when it is something else."""
+    tickets, pages = tickets_in(data), pages_in(data)
+    if tickets:
+        return all([_ingest_jira_obj(acc, ticket, ref) for ticket in tickets])
+    if not all(page.get("title") and (page.get("pageId") or page.get("id")) for page in pages):
+        return False
+    return bool(pages) and all([_ingest_confluence_obj(acc, page, name) for page in pages])
 
 
 def fetch_atlassian_via_cli(
@@ -2188,6 +2178,7 @@ def ingest_investigation_data(
             if c_lines:
                 parts.extend(["", "## Issue Comments", *c_lines])
             acc.mark_read(read_link(gurl).key or f"github_issue:{gkey.lower()}")
+            acc.note_missing(_counted(int(gi.get("comments_left_out") or 0), "comment", " by people without access to the repository"))
             with acc.reading(gurl, limit):
                 parse_markdown_text(
                     acc,
@@ -2383,6 +2374,12 @@ def ingest_specs(
     if discover_external:
         discover_external_sources(acc, rules=rules, ticket_keys=ticket_keys, workspace_root=ws)
 
+    for pr in prs:
+        for said in (pr.get("body"), *(c.get("body") for c in pr.get("comments") or [])):
+            acc.note_links(rk.strip_html_comments(str(said or "")))
+        if pr.get("comments_error"):
+            acc.add_unavailable("github-pr", f"{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')} comments", str(pr["comments_error"]))
+
     if investigation_data is not None:
         ingest_investigation_data(acc, investigation_data, rules=rules)
     elif investigate:
@@ -2399,8 +2396,6 @@ def ingest_specs(
             )
             ingest_investigation_data(acc, inv_payload, rules=rules)
     elif fetch_atlassian and resolved_site:
-        for pr in prs:
-            acc.note_links(str(pr.get("body") or ""))
         fetch_atlassian_via_cli(
             acc,
             site=acc.site,

@@ -25,6 +25,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk, secret_patterns
+from core.doc_links import find_links, read_link
 from packs.trackers import github_issues as gh_tracker
 
 
@@ -54,7 +55,6 @@ LOCKFILE_SEC_LINE_RE = re.compile(
     r"""|^\s*['"]?/?[^\s'"@/]+[@/]\d\S*:)"""
 )
 MAX_LOCKFILE_LINES = 50_000
-URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
 PROTO_RPC_RE = re.compile(r"\brpc\s+([A-Z][A-Za-z0-9_]+)\s*\(")
 GQL_OP_DEF_RE = re.compile(r"\b(?:query|mutation)\s+([A-Za-z][A-Za-z0-9_]{3,})\b")
 GQL_SCHEMA_FIELD_RE = re.compile(r"^\s*([a-z][A-Za-z0-9_]{4,})\s*(?:\([^)]*\))?\s*:\s*[A-Z\[]")
@@ -448,14 +448,8 @@ def fetch_pr_with_files(
         except rk.ReviewKitError:
             return []
 
-    def _get_comments() -> Any:
-        try:
-            return rk.gh_api_json(
-                f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",
-                rk.COMMENTS_JQ,
-            )
-        except rk.ReviewKitError:
-            return []
+    def _get_comments() -> Tuple[Any, str]:
+        return gh_tracker.fetch_comments(owner, repo, number)
 
     def _get_files(size: int = 100, page: int = 0) -> Any:
         return rk.gh_api_json(
@@ -477,7 +471,7 @@ def fetch_pr_with_files(
         f_files = pool.submit(_get_files)
         pr_meta = f_meta.result()
         commits = f_commits.result()
-        raw_comments = f_comments.result()
+        raw_comments, comments_error = f_comments.result()
         files = f_files.result()
 
     if not isinstance(pr_meta, dict):
@@ -509,11 +503,10 @@ def fetch_pr_with_files(
     )
     pr_meta["foreign_jira_keys"] = foreign_keys
 
-    comments = [
-        {"author": c["author"], "body": c["body"][:1200]}
-        for c in rk.trusted_comments(raw_comments, str(pr_meta.get("author") or ""))[:15]
-    ]
-    pr_meta["comments"] = comments
+    comments, others = rk.trusted_comments(raw_comments, str(pr_meta.get("author") or ""))
+    pr_meta.update(comments=comments, comments_left_out=others)
+    if comments_error:
+        pr_meta["comments_error"] = comments_error
     for c in comments:
         for k in rk.extract_jira_keys(c["body"]):
             if k not in pr_meta["jira_keys"]:
@@ -606,23 +599,7 @@ def extract_pr_signals(
         for txt in texts:
             for sid in rk.extract_screen_ids(txt, profile=rules):
                 _append_unique(screen_ids, sid, 12)
-            for u in URL_RE.findall(txt):
-                clean_u = u.rstrip(".,;)>]")
-                low = clean_u.lower()
-                if any(
-                    dom in low
-                    for dom in (
-                        "atlassian.net/wiki",
-                        "atlassian.net/browse",
-                        "figma.com/",
-                        "docs.google.com/",
-                        "drive.google.com/",
-                        "github.com/",
-                    )
-                ):
-                    if "github.com/" in low and "/issues/" not in low:
-                        continue
-                    _append_unique(explicit_urls, clean_u, 40)
+            explicit_urls.extend(u for u in find_links(txt) if u not in explicit_urls and read_link(u, [str(pr.get("owner") or "")]).kind)
 
     for rec in classified_files:
         fname = str(rec.get("filename") or "")

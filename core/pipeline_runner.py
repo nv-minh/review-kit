@@ -262,33 +262,25 @@ def run_prepare_pipeline(
         for query in inv_data.get("mcp_handoff_queries") or []:
             pending_mcp_handoffs[f"{query.get('capability')}_mcp_calls"] += 1
 
-    # 3. Spec compilation (whenever investigation found docs or explicit --doc supplied)
+    # 3. Spec compilation
     t2 = time.monotonic()
-    spec_data: Optional[Dict[str, Any]] = None
-    found = inv_data or {}
-    has_spec_inputs = bool(
-        docs
-        or any((found.get("jira_context") or {}).values())
-        or any(found.get(k) for k in ("github_issues", "confluence_pages", "figma_targets", "google_drive_links"))
-        or found.get("unavailable_sources")
-        or (rules.get("ssot") or {}).get("local_spec_dirs")
+    keys = [key for p in slice_data.get("prs", []) for key in rk.extract_jira_keys(p.get("title"), p.get("head"), profile=rules)]
+    contract = si.ingest_specs(
+        spec_id=keys[0] if keys else str(slice_data.get("review_id") or "spec-contract"),
+        doc_paths=list(docs),
+        slice_data=slice_data,
+        rules=rules,
+        discover_external=True,
+        investigation_data=inv_data,
+        cache_dir=specs_dir,
+        workspace_root=ws,
     )
-    if has_spec_inputs:
-        keys: List[str] = []
-        for p in slice_data.get("prs", []):
-            keys.extend(rk.extract_jira_keys(p.get("title"), p.get("head"), profile=rules))
-        spec_id = keys[0] if keys else str(slice_data.get("review_id") or "spec-contract")
-        spec_data = si.ingest_specs(
-            spec_id=spec_id,
-            doc_paths=list(docs),
-            slice_data=slice_data,
-            rules=rules,
-            discover_external=True,
-            investigation_data=inv_data,
-            cache_dir=specs_dir,
-            workspace_root=ws,
-        )
-        spec_path = out_dir / "spec-contract.json"
+    spec_path = out_dir / "spec-contract.json"
+    found_a_document = contract["unavailable_sources"] or any(s["type"] != "pr_body" for s in contract["sources"])
+    spec_data: Optional[Dict[str, Any]] = contract if found_a_document else None  # without one there is nothing to compare the change with
+    if spec_data is None:
+        spec_path.unlink(missing_ok=True)
+    else:
         spec_path.write_text(json.dumps(spec_data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         artifacts["spec"] = str(spec_path)
     timings_ms["spec"] = int((time.monotonic() - t2) * 1000)

@@ -55,15 +55,10 @@ def is_valid_issue_target(owner: str, repo: str) -> bool:
     return bool(GH_OWNER_RE.fullmatch(owner) and GH_REPO_RE.fullmatch(repo))
 
 
-MAX_ISSUE_COMMENTS = 15
 MAX_TEXT_SCAN = 200_000  # characters of any one PR title/body/comment that are scanned for references
 
 
-def extract_github_issue_refs(
-    slice_data: Dict[str, Any],
-    *,
-    max_issues: int = 25,
-) -> List[Dict[str, Any]]:
+def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
 
     `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
@@ -113,7 +108,7 @@ def extract_github_issue_refs(
             ("pr_body", str(p.get("body") or "")),
             ("pr_head", str(p.get("head") or "")),
         ]
-        for c in (p.get("comments") or [])[:10]:
+        for c in p.get("comments") or []:
             texts.append(("pr_comment", str(c.get("body") or "")))
 
         for src_label, txt in texts:
@@ -141,7 +136,7 @@ def extract_github_issue_refs(
 
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
-    for e in ordered[:max_issues]:
+    for e in ordered:
         out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] != MENTIONED})
     return out
 
@@ -149,6 +144,14 @@ def extract_github_issue_refs(
 def _reason(error: Any) -> str:
     """What the command said, without the `command failed (exit 1): gh api ...` line in front of it."""
     return " ".join(str(error or "failed to fetch GitHub issue").split("\n", 1)[-1].split())[:160]
+
+
+def fetch_comments(owner: str, repo: str, number: int) -> Tuple[List[Dict[str, Any]], str]:
+    """All comments of an issue or pull request, the oldest first, or why GitHub does not give them."""
+    try:
+        return rk.gh_api_json(f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100", rk.COMMENTS_JQ, paginate=True) or [], ""
+    except rk.ReviewKitError as exc:
+        return [], _reason(exc)
 
 
 def hydrate_github_issues(
@@ -178,17 +181,8 @@ def hydrate_github_issues(
                 # Skip PRs referenced via `#123` (we only hydrate Issues as specs)
                 return None, "referenced number is a pull request, not an issue"
             issue["body"] = rk.strip_html_comments(issue.get("body"))
-            try:
-                raw_c = rk.gh_api_json(
-                    f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",
-                    rk.COMMENTS_JQ,
-                    timeout=20,
-                )
-            except rk.ReviewKitError as exc:
-                raw_c = []
-                issue["comments_error"] = _reason(exc)
-            # GitHub returns the oldest comments first; decisions are usually in the latest ones.
-            issue["comments"] = rk.trusted_comments(raw_c, str(issue.get("user") or ""))[-MAX_ISSUE_COMMENTS:]
+            said, issue["comments_error"] = fetch_comments(owner, repo, number)
+            issue["comments"], issue["comments_left_out"] = rk.trusted_comments(said, str(issue.get("user") or ""))
             return issue, None
         except rk.ReviewKitError as exc:
             return None, _reason(exc)
@@ -241,6 +235,7 @@ def hydrate_github_issues(
                     "labels": list(data.get("labels") or []),
                     "body": str(data.get("body") or ""),
                     "comments": list(data.get("comments") or []),
+                    "comments_left_out": int(data.get("comments_left_out") or 0),
                     "is_spec": bool(ref.get("is_spec", True)),
                     "cache_path": str(cache_path) if cache_path else "",
                 }

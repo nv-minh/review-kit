@@ -13,8 +13,8 @@ def pr(body="", title="", owner="acme", repo="api", number=5):
     return {"prs": [{"owner": owner, "repo": repo, "number": number, "title": title, "body": body, "head": "feat/x", "comments": []}]}
 
 
-def keys(slice_data, **kw):
-    return [r["key"] for r in gh.extract_github_issue_refs(slice_data, **kw)]
+def keys(slice_data):
+    return [r["key"] for r in gh.extract_github_issue_refs(slice_data)]
 
 
 class GithubIssueExtraction(unittest.TestCase):
@@ -30,7 +30,7 @@ class GithubIssueExtraction(unittest.TestCase):
 
     def test_keyword_references_rank_before_bare_ones(self):
         body = "foo/bar#1 baz/qux#2 aaa/bbb#3 ccc/ddd#4 Closes eee/fff#9"
-        self.assertEqual(keys(pr(body), max_issues=1), ["eee/fff#9"])
+        self.assertEqual(keys(pr(body)), ["eee/fff#9", "foo/bar#1", "baz/qux#2", "aaa/bbb#3", "ccc/ddd#4"])
 
     def test_the_issue_that_a_pull_request_names_most_clearly_is_its_spec(self):
         def spec(*bodies):

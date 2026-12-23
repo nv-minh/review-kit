@@ -322,20 +322,23 @@ def strip_html_comments(text: Any) -> str:
         shown = pos = end + 3
 
 
-def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
-    """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`.
+def trusted_comments(raw: Any, thread_author: str) -> Tuple[List[Dict[str, str]], int]:
+    """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`, and count the others.
 
     Whatever a comment links to becomes the spec, and on a public repository anyone can comment.
-    So only people with access to the repository count, plus whoever wrote the PR or issue itself.
+    So only people with access to the repository count, plus whoever wrote the PR or issue itself. What a bot reports is not counted.
     """
     out: List[Dict[str, str]] = []
+    others = 0
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
         author, body = str(c.get("author") or ""), strip_html_comments(c.get("body")).strip()
         if body and (c.get("association") in TRUSTED_ASSOCIATIONS or (author and author == thread_author)):
             out.append({"author": author, "body": body})
-    return out
+        elif body and not author.endswith("[bot]"):
+            others += 1
+    return out, others
 
 
 def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -567,7 +570,7 @@ def detect_transports(
             "kind": "cli" if (twg_bin or acli_bin) else "mcp",
             "twg": twg_bin,
             "acli": acli_bin,
-            "mcp_hint": "mcp__atlassian__getConfluencePage / mcp__atlassian__getJiraIssue",
+            "mcp_hint": "mcp__atlassian__getConfluenceContent / mcp__atlassian__getJiraIssue",
         },
         "figma": {
             "active": figma_active,

@@ -23,6 +23,8 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import datetime as dt
+import hashlib
+import itertools
 import json
 import os
 import re
@@ -36,16 +38,10 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
-from core.doc_links import site_host
-from core.document_text import adf_to_markdown, page_to_markdown
+from core.doc_links import find_links, link_titles, read_link, site_host
+from core.document_text import page_to_markdown, pages_in, related_tickets, ticket_to_markdown, tickets_in
 from packs.trackers import github_issues as gh_tracker
 
-
-URL_RE = re.compile(r"https?://[^\s)\]>\"'`]+")
-CONFLUENCE_PAGE_ID_RE = re.compile(r"atlassian\.net/wiki/(?:spaces/[^/]+/)?pages/(\d+)")
-JIRA_BROWSE_RE = re.compile(r"atlassian\.net/browse/([A-Z]{2,10}-\d+)")
-
-MD_LINK_RE = re.compile(r"\[([^\]]{2,120})\]\((https?://[^)\s]+)\)")
 
 CQL_UNSAFE_RE = re.compile(r"[\"'\\*?~()\[\]{}|&^!<>]")
 
@@ -65,7 +61,8 @@ SIGNAL_NAMES = (
 )
 
 # How relevant a page is that a ticket links. What another ticket links is mostly about other work.
-LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 70}
+# A page that a search finds for the ticket or the screen of the change has 55 and more.
+LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 50}
 
 FIGMA_STATE_KEYWORDS = (
     ("empty", ("empty", "no data", "0件", "データがありません", "空")),
@@ -101,21 +98,6 @@ def filter_meaningful_terms(terms: Sequence[str], *, min_len: int = 3) -> List[s
         if t not in out:
             out.append(t)
     return out
-
-
-def _unescape_md_url(url: str) -> str:
-    """Undo Confluence/twg Markdown escapes inside URLs (e.g. `App\\_Screen` -> `App_Screen`)."""
-    s = str(url or "").strip().rstrip(".,;)>]\"'")
-    return s.replace("\\_", "_").replace("\\-", "-").replace("\\&", "&").replace("\\=", "=")
-
-
-def _extract_urls_from_text(text: str) -> List[str]:
-    seen: List[str] = []
-    for u in URL_RE.findall(text or ""):
-        clean = _unescape_md_url(u)
-        if clean and clean not in seen:
-            seen.append(clean)
-    return seen
 
 
 def _extract_shorthand_figma_urls(
@@ -287,8 +269,9 @@ def extract_figma_tree_to_items(
     figma_url: str = "",
     comments: Sequence[Dict[str, Any]] = (),
     screenshot_path: str = "",
+    missing: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Deterministically convert a Figma REST `/nodes` or `/files` JSON tree into `figma-items.json`."""
+    """Deterministically convert a Figma REST `/nodes` or `/files` JSON tree into `figma-items.json`. `missing` names what was not read."""
     items: List[Dict[str, Any]] = []
     states: List[Dict[str, Any]] = []
     seen_labels: Set[Tuple[str, str]] = set()
@@ -320,59 +303,42 @@ def extract_figma_tree_to_items(
             return "modal"
         return "text" if ntype == "TEXT" else ntype.lower()
 
-    def walk(node: Dict[str, Any], parent_name: str = "", depth: int = 0) -> None:
-        if depth > 18 or not isinstance(node, dict):
-            return
+    # A list instead of a function that calls itself: a design may have any depth. The next node to read is the last one.
+    waiting: List[Tuple[Dict[str, Any], str]] = [(root, "") for root in reversed(roots)]
+    while waiting:
+        node, parent_name = waiting.pop()
         if node.get("visible") is False:
-            return
+            continue
         nid = str(node.get("id") or "")
         name = str(node.get("name") or "").strip()
         ntype = str(node.get("type") or "").upper()
-        chars = str(node.get("characters") or "").strip()
+        children = [child for child in node.get("children") or [] if isinstance(child, dict)]
 
         # Detect UI state frames/variants (Empty, Error, Loading, Disabled, Selected, Modal)
         if ntype in ("FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE", "SECTION", "GROUP") and name:
-            low_name = name.lower()
-            for state_key, kws in FIGMA_STATE_KEYWORDS:
-                if any(kw in low_name for kw in kws):
-                    s_sig = (state_key, name)
-                    if s_sig not in seen_states and len(states) < 40:
-                        seen_states.add(s_sig)
-                        # Gather short child text preview for context
-                        child_texts: List[str] = []
-                        for ch in node.get("children") or []:
-                            if isinstance(ch, dict) and ch.get("characters"):
-                                t = str(ch["characters"]).strip()
-                                if t and t not in child_texts:
-                                    child_texts.append(t)
-                        note = f"Figma frame/variant `{name}`"
-                        if child_texts:
-                            note += f" — copy: {' / '.join(child_texts[:3])}"
-                        states.append({"name": state_key, "note": note, "node": nid or node_id})
-                    break
+            state_key = next((key for key, kws in FIGMA_STATE_KEYWORDS if any(kw in name.lower() for kw in kws)), "")
+            if state_key and (state_key, name) not in seen_states:
+                seen_states.add((state_key, name))
+                # A short preview; the texts themselves are in `items`
+                child_texts = list(dict.fromkeys(filter(None, (str(ch.get("characters") or "").strip() for ch in children))))
+                note = f"Figma frame/variant `{name}`" + (f" — copy: {' / '.join(child_texts[:3])}" if child_texts else "")
+                states.append({"name": state_key, "note": note, "node": nid or node_id})
 
-        if ntype == "TEXT" and chars:
-            clean = re.sub(r"\s+", " ", chars).strip()
-            if len(clean) >= 1 and len(items) < 120:
-                is_req = ("*" in clean) or ("必須" in clean) or ("required" in f"{parent_name} {name}".lower())
-                sig = (clean, nid)
-                if sig not in seen_labels:
-                    seen_labels.add(sig)
-                    items.append(
-                        {
-                            "label": clean[:160],
-                            "type": _infer_element_type(name, parent_name, ntype),
-                            "required": True if is_req else None,
-                            "node": nid or node_id,
-                        }
-                    )
+        # A text, but also a sticky note, a shape or a table cell of a FigJam board
+        clean = " ".join(str(node.get("characters") or "").split())
+        if clean and (clean, nid) not in seen_labels:
+            seen_labels.add((clean, nid))
+            is_req = ("*" in clean) or ("必須" in clean) or ("required" in f"{parent_name} {name}".lower())
+            items.append(
+                {
+                    "label": clean,
+                    "type": _infer_element_type(name, parent_name, ntype),
+                    "required": True if is_req else None,
+                    "node": nid or node_id,
+                }
+            )
 
-        for child in node.get("children") or []:
-            if isinstance(child, dict):
-                walk(child, parent_name=name or parent_name, depth=depth + 1)
-
-    for root in roots:
-        walk(root)
+        waiting.extend((child, name or parent_name) for child in reversed(children))
 
     parsed_comments: List[Dict[str, str]] = []
     for c in comments or []:
@@ -386,7 +352,7 @@ def extract_figma_tree_to_items(
         author = str((c.get("user") or {}).get("handle") or (c.get("user") or {}).get("name") or "")
         c_node = str((c.get("client_meta") or {}).get("node_id") or node_id)
         # Keep comments exclusively in `comments[]` (spec-ingest turns them into business_rules once; avoids 3x duplication)
-        parsed_comments.append({"author": author, "message": msg[:400], "node": c_node})
+        parsed_comments.append({"author": author, "message": msg, "node": c_node})
 
     out: Dict[str, Any] = {
         "screen": screen or file_key,
@@ -396,6 +362,7 @@ def extract_figma_tree_to_items(
         "items": items,
         "states": states,
         "comments": parsed_comments,
+        "missing": list(missing),
     }
     if screenshot_path:
         out["screenshot"] = screenshot_path
@@ -504,19 +471,21 @@ def _score_confluence_candidate(
 
 class _Search(NamedTuple):
     kind: str  # "cql": Confluence only; "rovo": Confluence, Jira and Google Drive
+    term: str  # what is searched for
     query: str
     folder_kind: str
     label: str
 
 
 TwgAnswer = Tuple[Optional[Any], Optional[str]]
+AT_ONCE = 4  # so many programs run beside each other
 
 
 def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
     """The results of `fn` for each item, in the order of the items."""
     if len(items) < 2:
         return [fn(item) for item in items]
-    with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(items))) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(items))) as pool:
         return list(pool.map(fn, items))
 
 
@@ -561,19 +530,26 @@ class _Investigation:
         self.github_issues: List[Dict[str, Any]] = []
         self.tickets: Dict[str, List[Dict[str, Any]]] = {"primary_issues": [], "parent_epics": [], "linked_issues": []}
         self.tickets_read: Set[str] = set()
+        self.tickets_tried: Set[str] = set()
+        self.tickets_around: Dict[str, str] = {}  # the ones that the change or its ticket names, with their titles
         self.pages: Dict[str, Dict[str, Any]] = {}
+        self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it
         self.designs: Dict[Tuple[str, str], Dict[str, Any]] = {}
-        self.designs_left_out: Set[Tuple[str, str]] = set()
         self.drive_links: Dict[str, Dict[str, Any]] = {}
+        self.searches_failed: Dict[str, str] = {}  # what nobody could search for, and why
 
     def limit(self, name: str, default: int) -> int:
         return int(self.rules.get("discovery_limits", {}).get(name, default))
 
     # --- what was looked up -------------------------------------------------
 
-    def log_lookup(self, source: str, target: str, status: str, note: str, hop: int = 1) -> None:
-        """`unavailable`: could not be read. `stale`: could not be read again, so the saved copy is used."""
-        self.discovery_log.append({"hop": hop, "source": source, "target": target, "status": status, "note": note})
+    def log_lookup(self, source: str, target: str, status: str, note: str, hop: int = 1, *, title: str = "", background: bool = False) -> None:
+        """`unavailable`: could not be read; `background` when the change itself does not link it.
+
+        `stale`: could not be read again, so the saved copy is used.
+        """
+        more = {"title": title, "from": "background" if background else ""}
+        self.discovery_log.append({"hop": hop, "source": source, "target": target, "status": status, "note": note, **{k: v for k, v in more.items() if v}})
 
     def log_query(self, hop: int, tool: str, query: str, hits: int, selected: List[str], note: str) -> None:
         self.discovery_log.append(
@@ -600,8 +576,10 @@ class _Investigation:
 
     # --- what was found -----------------------------------------------------
 
-    def add_screens(self, screen_ids: Sequence[str]) -> None:
-        self.signals["screen_ids"].extend(s for s in screen_ids if s not in self.signals["screen_ids"])
+    def add_screens(self, screen_ids: Sequence[str], relevance: int) -> None:
+        """What another ticket is about only helps when the change and its own ticket name no screen."""
+        if relevance >= 100 or not self.signals["screen_ids"]:
+            self.signals["screen_ids"].extend(s for s in screen_ids if s not in self.signals["screen_ids"])
 
     def register_page(
         self,
@@ -669,45 +647,49 @@ class _Investigation:
         title_hint: str = "",
         screen_context: str = "",
     ) -> None:
-        """Add what a link leads to: a Confluence page, a design or a Google Drive file. Other links are ignored.
+        """Add what a link leads to: a Confluence page, a ticket, a design or a Google Drive file. `rk spec` lists the links to everything else.
 
         `relevance` is the score of a page linked in hop 1: 100 when the pull request, its ticket or its issue has the link.
         In hop 3 it is the score of the page that has the link. A design that a document with 100 links is a part of the spec.
         """
-        clean = _unescape_md_url(url)
-        low = clean.lower()
-        host = (urllib.parse.urlsplit(clean).hostname or "").lower()
-        if host.endswith(".atlassian.net"):
+        link = read_link(url)
+        in_a_page = hop > 1  # a page of a wiki links much that is not about the change
+        if link.host.endswith(".atlassian.net"):
             if not self.site:
-                self.site = host  # no site in the profile: the first one linked is the project's
-            elif host != self.site and self.site.endswith(".atlassian.net"):
+                self.site = link.host  # no site in the profile: the first one linked is the project's
+            elif link.host != self.site and self.site.endswith(".atlassian.net"):
                 # Page ids and ticket keys are only unique within one site.
-                kind = "confluence" if "/wiki" in low else "jira"
-                self.log_lookup(kind, clean, "unavailable", f"it is on {host}, and this review reads {self.site}")
+                if link.kind:
+                    reason = f"it is on {link.host}, and this review reads {self.site}"
+                    self.log_lookup(link.kind, url, "unavailable", reason, title=title_hint, background=in_a_page or relevance < 100)
                 return
-        page = CONFLUENCE_PAGE_ID_RE.search(clean)
-        if page:
+        on_our_site = link.host == self.site or link.host.endswith(".atlassian.net")
+        if link.is_page and on_our_site:
+            self.linked_by[link.name] = max(relevance, self.linked_by.get(link.name, 0))
             # Links inside Confluence pages (hop 3) are scored by their text, so that the main screen documents win.
             self.register_page(
-                page.group(1),
+                link.name,
                 title=title_hint,
-                url=clean,
+                url=url,
                 hop=hop,
                 how_found=f"Embedded link in {found_in}",
-                score_override=relevance if hop == 1 else None,
+                score_override=None if in_a_page else relevance,
             )
-        elif "figma.com/" in low:
+        elif link.kind == "jira" and on_our_site and relevance >= 100 and not in_a_page:
+            self.tickets_around.setdefault(link.name, title_hint)
+        elif link.kind == "figma":
             context = f"{screen_context}\n{title_hint}\n{found_in}"
-            self._register_design(clean, found_in=found_in, hop=hop, screen_context=context, is_spec=relevance >= 100)
-        elif "docs.google.com/" in low or "drive.google.com/" in low:
+            self._register_design(url, found_in=found_in, hop=hop, screen_context=context, relevance=relevance)
+        elif link.kind in ("google_sheets", "google_drive"):
             self.register_drive_file(
-                clean,
-                title="Google Sheets / Drive spec",
+                url,
+                title=title_hint or "Google Sheets / Drive spec",
                 found_in=found_in,
                 note="Export workbook as .xlsx or .csv locally and pass via `--doc` if detailed sheet rows are needed.",
+                is_spec=relevance >= 100,
             )
 
-    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, is_spec: bool) -> None:
+    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, relevance: int) -> None:
         parsed = rk.parse_figma_url(url)
         if not parsed:
             return
@@ -715,20 +697,16 @@ class _Investigation:
             self.figma_files.setdefault(parsed["file_name"].replace(" ", "_"), parsed["file_key"])
         key = (parsed["file_key"], parsed["normalized_node_id"])
         if key in self.designs:
-            self.designs[key]["is_spec"] |= is_spec
-        if key in self.designs or key in self.designs_left_out:
-            return
-        if len(self.designs) >= self.max_figma:
-            if is_spec and hop == 1:
-                self.designs_left_out.add(key)
-                self.log_lookup("figma", parsed["url"], "unavailable", f"over the limit max_figma_nodes={self.max_figma}", hop=hop)
+            relevance = max(relevance, self.designs[key]["relevance"])
+            self.designs[key].update(relevance=relevance, is_spec=relevance >= 100)
             return
         screens = rk.extract_screen_ids(screen_context) or self.signals["screen_ids"]
         self.designs[key] = {
             **parsed,
             "screen_hint": screens[0] if screens else (parsed["file_name"] or parsed["file_key"]),
             "found_in": found_in,
-            "is_spec": is_spec,
+            "relevance": relevance,
+            "is_spec": relevance >= 100,
             "hop": hop,
             "status": "pending_mcp" if self.transports["figma"]["kind"] == "mcp" else "unavailable",
             "mcp_calls": [],  # planned in hop 4, when the number of designs is known
@@ -737,11 +715,21 @@ class _Investigation:
             "reason": "",
         }
 
-    def register_drive_file(self, url: str, *, title: str, found_in: str, note: str) -> bool:
+    def best_designs(self) -> List[Dict[str, Any]]:
+        """The designs to read: those of the change first. The ones over the limit are listed."""
+        ranked = sorted(self.designs.values(), key=lambda d: -d["relevance"])
+        for design in ranked[self.max_figma:]:
+            reason = f"over the limit max_figma_nodes={self.max_figma}"
+            self.log_lookup("figma", design["url"], "unavailable", reason, hop=design["hop"], title=design["file_name"], background=not design["is_spec"])
+        return ranked[: self.max_figma]
+
+    def register_drive_file(self, url: str, *, title: str, found_in: str, note: str, is_spec: bool) -> bool:
         """False when the file is already known."""
-        if url in self.drive_links:
+        key = read_link(url).key or url
+        if key in self.drive_links:
+            self.drive_links[key]["is_spec"] |= is_spec
             return False
-        self.drive_links[url] = {"url": url, "title": title, "found_in": found_in, "note": note}
+        self.drive_links[key] = {"url": url, "title": title, "found_in": found_in, "note": note, "is_spec": is_spec}
         return True
 
     # --- hop 1: links and tickets of the pull request -----------------------
@@ -762,50 +750,74 @@ class _Investigation:
             if line.startswith("## "):
                 active_key = next((k for k in self.signals["jira_keys"] if rk.mentions_key(line, k)), None)
             elif active_key:
-                for url in _extract_urls_from_text(line):
-                    self.register_url(url, found_in=f"external-sources.md ({active_key})", hop=1)
+                relevance = LINK_RELEVANCE["primary_issues" if active_key in self.own_tickets else "linked_issues"]
+                for url in find_links(line):
+                    self.register_url(url, found_in=f"external-sources.md ({active_key})", hop=1, relevance=relevance, title_hint=link_titles(line).get(url, ""))
+
+    @property
+    def own_tickets(self) -> List[str]:
+        """The tickets in the title or the branch of the pull request. When there are none, all that it names."""
+        return self.signals["primary_jira_keys"] or self.signals["jira_keys"]
 
     def read_github_issues(
         self, fetcher: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]]
     ) -> None:
+        """The issues that the pull request names, then the ones that its own issues name."""
         config = (self.rules.get("trackers") or {}).get("github_issues") or {"enabled": True}
         refs = self.signals["github_issues"]
         if not config.get("enabled", True) or not refs:
             return
-        no_network = self.offline and fetcher is None
-        if no_network:
+        if self.offline and fetcher is None:
             # A bare `#45` in a commit subject is usually a pull request, and offline nobody can tell.
             refs = [r for r in refs if r.get("closing", True)]
+            fetcher = lambda *_ref: (None, self.offline_note)  # noqa: E731
         most = self.limit("max_github_issues", 8)
-        self.github_issues, log = gh_tracker.hydrate_github_issues(
-            refs[:most],
-            cache_dir=self.cache_dir if self.use_cache else None,
-            gh_fetcher=(lambda *_ref: (None, self.offline_note)) if no_network else fetcher,
-            refresh=self.refresh,
-        )
+        self._read_issue_batch(refs, most, most, fetcher)
+        known = {ref["key"].lower() for ref in refs}
+        named = gh_tracker.extract_github_issue_refs({"prs": [issue for issue in self.github_issues if issue["is_spec"]]})
+        around = [{**ref, "is_spec": False} for ref in named if ref["key"].lower() not in known]
+        self._read_issue_batch(around, max(0, most - len(refs)), most, fetcher)
+
+    def _read_issue_batch(self, refs: Sequence[Dict[str, Any]], room: int, most: int, fetcher: Any) -> None:
+        issues, log = gh_tracker.hydrate_github_issues(refs[:room], cache_dir=self.cache_dir if self.use_cache else None, gh_fetcher=fetcher, refresh=self.refresh)
+        self.github_issues += issues
         self.discovery_log.extend(log)
-        for ref in refs[most:]:
+        for ref in refs[room:]:
             if ref.get("closing"):
-                self.log_lookup("github-issue", ref["key"], "unavailable", f"over the limit max_github_issues={most}")
-        for issue in self.github_issues:
+                self.log_lookup("github-issue", ref["key"], "unavailable", f"over the limit max_github_issues={most}", background=not ref.get("is_spec"))
+        # `#12` may be an issue, a pull request, or no number of either. So these are one entry, however many there are.
+        mentioned = [ref["key"] for ref in refs[room:] if not ref.get("closing")]
+        if mentioned:
+            names = ", ".join(mentioned[:20]) + (f" and {len(mentioned) - 20} more" if len(mentioned) > 20 else "")
+            self.log_lookup("github-issue", names, "unavailable", f"only mentioned, and over the limit max_github_issues={most}", background=True)
+        for issue in issues:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
-            for url in _extract_urls_from_text(combined):
-                relevance = LINK_RELEVANCE["primary_issues" if issue["is_spec"] else "linked_issues"]
-                self.register_url(url, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
-            self.add_screens(rk.extract_screen_ids(combined, profile=self.rules))
+            relevance = LINK_RELEVANCE["primary_issues" if issue["is_spec"] else "linked_issues"]
+            self._follow_links(combined, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
+            self.add_screens(rk.extract_screen_ids(combined, profile=self.rules), relevance)
+
+    def _follow_links(self, text: str, **found: Any) -> None:
+        titles = link_titles(text)
+        for url in find_links(text):
+            self.register_url(url, title_hint=titles.get(url, ""), **found)
 
     def read_tickets(self) -> None:
-        """The Jira tickets of the pull request, their epic, and up to two linked tickets."""
+        """The Jira tickets of the pull request and their parents, then the tickets around them: those that the pull request or its ticket names or links, and its sub-tasks."""
         if not self.signals["jira_keys"] and self.has_twg:
             self._find_ticket_by_search()
-        primary = self._read_ticket_batch(
-            self.signals["primary_jira_keys"] or self.signals["jira_keys"], "primary_issues", "Hydrate primary Jira ticket(s) from PR"
-        )
-        epics = [t["parent_key"] for t in primary if t["parent_key"]]
-        self._read_ticket_batch(epics[:1], "parent_epics", "Hydrate parent Epic for overarching biz & Figma links")
-        linked = dict.fromkeys(k for t in primary for k in t["linked_keys"] if k not in self.tickets_read)
-        self._read_ticket_batch(list(linked)[:2], "linked_issues", "Hydrate linked sibling BE/FE ticket(s)")
+        own = self.own_tickets
+        projects = {key.rpartition("-")[0] for key in own}
+        primary = self._read_ticket_batch(own, "primary_issues", "Hydrate primary Jira ticket(s) from PR")
+        self._read_ticket_batch([t["parent_key"] for t in primary], "parent_epics", "Hydrate parent Epic for overarching biz & Figma links")
+
+        in_the_change = [key for key in self.signals["jira_keys"] if key not in own]
+        in_the_ticket = [key for t in primary for key in t["named_keys"]]
+        sure = [*(k for k in in_the_change if k.rpartition("-")[0] in projects), *self.tickets_around, *(k for k in in_the_ticket if k.rpartition("-")[0] in projects)]
+        reason = "Hydrate the tickets around it"
+        self._read_ticket_batch(sure, "linked_issues", reason)
+        # `GPT-5` looks like a ticket too. So nobody misses what Jira does not know.
+        self._read_ticket_batch([*in_the_change, *in_the_ticket], "linked_issues", reason, is_sure=False)
 
     def _find_ticket_by_search(self) -> None:
         """The pull request names no ticket: search Jira for its screen or operation."""
@@ -815,24 +827,28 @@ class _Investigation:
             return
         data, error = self.run_twg(["rovo", "search", f'"{terms[0]}"', "--app", "jira", "--limit", "5", "-o", "json"])
         rows = _unwrap_twg_items(data)
-        found = list(dict.fromkeys(k for row in rows for k in rk.extract_jira_keys(str(row.get("url") or ""), str(row.get("title") or ""))))
+        links = [read_link(str(row.get("url") or "")) for row in rows]
+        found = list(dict.fromkeys(link.name for link in links if link.kind == "jira"))
         note = error or "PR omitted Jira key; inferred candidate ticket(s) from screen/op signals"
         self.log_query(1, "twg.rovo.jira_fallback", terms[0], len(found), found[:2], note)
         signals["jira_keys"].extend(found[:2])
+        self.tickets_around.update(dict.fromkeys(found[2:], ""))
 
     def _ticket_url(self, key: str) -> str:
         return f"https://{self.site}/browse/{key}"
 
-    def _read_ticket_batch(self, keys: Sequence[str], bucket: str, reason: str) -> List[Dict[str, Any]]:
-        pending = [k for k in keys if k and k not in self.tickets_read]
-        budget = max(0, self.max_jira - len(self.tickets_read))
-        if bucket == "primary_issues":
-            for key in pending[budget:]:
-                self.log_lookup("jira", self._ticket_url(key), "unavailable", f"over the limit max_jira_issues={self.max_jira}")
-        pending = pending[:budget]
+    def _read_ticket_batch(self, keys: Sequence[str], bucket: str, reason: str, *, is_sure: bool = True) -> List[Dict[str, Any]]:
+        pending = [k for k in dict.fromkeys(keys) if k and k not in self.tickets_tried]
+        room = max(0, self.max_jira - len(self.tickets_read))
+        if is_sure:
+            for key in pending[room:]:
+                self._miss_ticket(key, f"over the limit max_jira_issues={self.max_jira}", bucket)
+            self.tickets_tried.update(pending[room:])
+        pending = pending[:room]
         if not pending:
             return []
-        issues, error = self._fetch_tickets(pending, reason)
+        self.tickets_tried.update(pending)
+        issues, error = self._fetch_tickets(pending, bucket, reason, is_sure)
         loaded: List[Dict[str, Any]] = []
         for issue in issues:
             key = str(issue.get("key") or "").strip()
@@ -844,16 +860,19 @@ class _Investigation:
         self.log_query(1, tool, ", ".join(pending), len(loaded), [t["key"] for t in loaded], error or reason)
         return loaded
 
-    def _fetch_tickets(self, keys: List[str], reason: str) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    def _miss_ticket(self, key: str, why: str, bucket: str) -> None:
+        self.log_lookup("jira", self._ticket_url(key), "unavailable", why, title=self.tickets_around.get(key, ""), background=bucket != "primary_issues")
+
+    def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], Optional[str]]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
-        copies = {k: self.saved_copy(f"twg-jira-{k}.json") for k in keys}
-        to_fetch = [k for k in keys if self.has_twg and (self.refresh or copies[k] is None)]
+        copies = {k: tickets_in(self.saved_copy(f"twg-jira-{k}.json")) for k in keys}
+        to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k])]
         issues: List[Dict[str, Any]] = []
         error = None if self.has_twg else self.no_twg
         if to_fetch:
             data, error = self.run_twg(["jira", "workitem", "get", *to_fetch, "--site", self.site, "--full", "-o", "json"])
             # A batch has a row for every key; the ones that could not be read hold an error instead of fields.
-            issues = [i for i in _unwrap_twg_items(data) if i.get("fields") or i.get("summary")]
+            issues = tickets_in(data)
         fetched = {str(i.get("key") or "").strip(): i for i in issues}
         for key, issue in fetched.items():
             if key:
@@ -861,17 +880,20 @@ class _Investigation:
         for key in keys if len(issues) < len(keys) else ():  # a moved ticket comes back under its new key
             if key in fetched:
                 continue
-            if copies[key] is not None:
-                issues.extend(_unwrap_twg_items(copies[key]))
+            if copies[key]:
+                issues.extend(copies[key])
                 if self.refresh:
                     self.log_lookup("jira", self._ticket_url(key), "stale", error or "`twg` did not return it")
                 continue
-            self.log_lookup("jira", self._ticket_url(key), "unavailable", error or "`twg` did not return it")
+            if not is_sure:
+                continue
+            self._miss_ticket(key, error or "`twg` did not return it", bucket)
             if not self.has_twg:
-                self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key}, reason, save_as=self.save_as(f"twg-jira-{key}.json"))
+                ask = f"{reason}. When the answer has no comments, save it as `issue`, and the answer of `listJiraIssueComments` as `comments` next to it."
+                self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, ask, save_as=self.save_as(f"twg-jira-{key}.json"))
         return issues, error
 
-    def _ticket_record(self, key: str, issue: Dict[str, Any], link_relevance: int) -> Dict[str, Any]:
+    def _ticket_record(self, key: str, issue: Dict[str, Any], relevance: int) -> Dict[str, Any]:
         """What later steps need from a ticket. Follows the links and screens that its texts name."""
         fields = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
 
@@ -879,25 +901,15 @@ class _Investigation:
             return str((value.get("name") if isinstance(value, dict) else value) or "")
 
         summary = str(fields.get("summary") or "")
-        comments = issue.get("comments") or (fields.get("comment") or {}).get("comments") or []
-        remote_links = issue.get("remoteLinks") or issue.get("remote_links") or fields.get("remoteLinks") or []
-        remote_urls = [str((r.get("object") or {}).get("url") or r.get("url") or "").strip() for r in remote_links if isinstance(r, dict)]
-        text = "\n".join(
-            [
-                summary,
-                adf_to_markdown(fields.get("description")),
-                *(adf_to_markdown(c.get("body")) for c in comments if isinstance(c, dict)),
-                *(url for url in remote_urls if url),
-            ]
-        )
-        self.add_screens(rk.extract_screen_ids(text))
-        for url in _extract_urls_from_text(text):
-            self.register_url(url, found_in=f"jira:{key}", hop=1, relevance=link_relevance, screen_context=summary)
+        text, _ = ticket_to_markdown(issue)
+        self.add_screens(rk.extract_screen_ids(text), relevance)
+        around = related_tickets(issue)
+        if relevance >= 100:
+            for ticket in around:
+                if ticket.relation != "parent":
+                    self.tickets_around.setdefault(ticket.key, ticket.summary)
+        self._follow_links(text, found_in=f"jira:{key}", hop=1, relevance=relevance, screen_context=summary)
 
-        links = [lk for lk in fields.get("issuelinks") or issue.get("issuelinks") or [] if isinstance(lk, dict)]
-        targets = [lk.get(side) for lk in links for side in ("inwardIssue", "outwardIssue")]
-        linked = dict.fromkeys(str(t["key"]).strip() for t in targets if isinstance(t, dict) and t.get("key"))
-        parent = fields["parent"] if isinstance(fields.get("parent"), dict) else {}
         copy = self.cache_dir / f"twg-jira-{key}.json" if self.cache_dir else None
         return {
             "key": key,
@@ -905,8 +917,9 @@ class _Investigation:
             "issue_type": name_of(fields.get("issuetype") or fields.get("issueType")),
             "status": name_of(fields.get("status")),
             "url": str(issue.get("url") or self._ticket_url(key)),
-            "parent_key": str(parent.get("key") or "").strip(),
-            "linked_keys": [k for k in linked if k],
+            "parent_key": next((t.key for t in around if t.relation == "parent"), ""),
+            "linked_keys": list(dict.fromkeys(t.key for t in around if t.relation not in ("parent", "sub-task"))),
+            "named_keys": [k for k in rk.extract_jira_keys(text, profile=self.rules) if k != key],
             "cached_path": str(copy) if copy and copy.is_file() else "",
         }
 
@@ -928,48 +941,55 @@ class _Investigation:
                     )
 
     def search_pages(self) -> None:
-        """Search for the ticket, the first screen and the first operation; then for a label if too little was found."""
-        most = self.limit("max_search_queries", 6)
-        searches = self._planned_searches()[:most]
-        for search, (data, error) in zip(searches, _in_parallel(self._run_search, searches)):
+        """Search for the tickets, screens and operations of the change, as far as the limit allows; then for a label if too little was found."""
+        most = self.limit("max_search_queries", 12)
+        planned = self._planned_searches()
+        for search, (data, error) in zip(planned, _in_parallel(self._run_search, planned[:most])):
             self._take_search_results(search, data, error)
 
         hits = [p for p in self.pages.values() if p["relevance_score"] >= self.min_score]
         terms = filter_meaningful_terms(self.signals["ui_labels_ja"] + self.signals["routes"], min_len=3)
-        if self.space_key and len(hits) < 2 and len(searches) < most and terms:
+        if self.space_key and len(hits) < 2 and len(planned) < most and terms:
             query = self._cql(f'space = "{self.space_key}"', terms[0])
-            search = _Search("cql", query, "space_fallback", f"Confluence space fallback search for `{terms[0]}`")
+            search = _Search("cql", terms[0], query, "space_fallback", f"Confluence space fallback search for `{terms[0]}`")
             self._take_search_results(search, *self._run_search(search))
 
-    @staticmethod
-    def _cql(where: str, term: str) -> str:
-        return f'{where} AND type = page AND (title ~ "{term}" OR text ~ "{term}")'
+        # Nothing links a page that only a search finds, so nobody else would say that it is missing.
+        if self.searches_failed:
+            why = next(iter(self.searches_failed.values()))
+            self.log_lookup("search", f"pages about {', '.join(self.searches_failed)}", "unavailable", why, hop=2, background=self.offline)
+        if planned[most:]:
+            terms = list(dict.fromkeys(search.term for search in planned[most:]))
+            self.log_lookup("search", f"pages about {', '.join(terms)}", "unavailable", f"not searched for everywhere: over the limit max_search_queries={most}", hop=2, background=True)
+
+    def _cql(self, where: str, term: str) -> str:
+        return " AND ".join(filter(None, (where, "type = page", f'(title ~ "{term}" OR text ~ "{term}")')))
 
     def _planned_searches(self) -> List[_Search]:
-        searches: List[_Search] = []
+        """The tickets first, then the screens and the operations in turns."""
         folders = self.atlassian.get("folders") or self.registry.get("folders") or {}
         space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
-        ticket = sanitize_cql_term(self.signals["jira_keys"][0]) if self.signals["jira_keys"] else ""
-        if ticket:
-            searches.append(_Search("rovo", f'"{ticket}"', "rovo", f"Rovo search for ticket {ticket}"))
+        tickets = [sanitize_cql_term(key) for key in self.own_tickets]
+        searches = [_Search("rovo", key, f'"{key}"', "rovo", f"Rovo search for ticket {key}") for key in tickets if key]
 
         screens = filter_meaningful_terms(self.signals["screen_ids"], min_len=3)
         operations = filter_meaningful_terms(self.signals["rpc_ops"] + self.signals["graphql_ops"], min_len=5)
         screen_folders = [("fe_prds", "FE PRD"), ("mapping_docs", "Mapping Doc"), ("screen_testcases", "Screen Test Case")]
-        for terms, what, wanted in ((screens, "screen", screen_folders), (operations, "op", [("api_docs", "API Design Doc")])):
-            if not terms:
-                continue
-            for kind, label in wanted:
-                folder = str(folders.get(kind) or "").strip()
-                if folder:
-                    searches.append(_Search("cql", self._cql(f"ancestor = {folder}", terms[0]), kind, f"{label} folder search for {what} `{terms[0]}`"))
-            if space and not any(folders.get(kind) for kind, _ in wanted):
-                searches.append(_Search("cql", self._cql(space, terms[0]), "space", f"Confluence space search for {what} `{terms[0]}`"))
+        for turn in itertools.zip_longest(screens, operations):
+            for term, what, wanted in zip(turn, ("screen", "op"), (screen_folders, [("api_docs", "API Design Doc")])):
+                if not term:
+                    continue
+                for kind, label in wanted:
+                    folder = str(folders.get(kind) or "").strip()
+                    if folder:
+                        searches.append(_Search("cql", term, self._cql(f"ancestor = {folder}", term), kind, f"{label} folder search for {what} `{term}`"))
+                if space and not any(folders.get(kind) for kind, _ in wanted):
+                    searches.append(_Search("cql", term, self._cql(space, term), "space", f"Confluence space search for {what} `{term}`"))
         return searches
 
     def _run_search(self, search: _Search) -> TwgAnswer:
         if not self.has_twg:
-            return None, None
+            return self.saved_copy(self._answer_file(search)), None
         if search.kind == "rovo":
             apps = ["--app", "confluence", "--app", "jira", "--app", "google-drive"]
             return self.run_twg(["rovo", "search", search.query, *apps, "--limit", "8", "-o", "json"])
@@ -977,14 +997,23 @@ class _Investigation:
             ["confluence", "search", "query", "--cql", search.query, "--site", self.site, "--limit", "6", "--excerpt", "-o", "json"]
         )
 
+    @staticmethod
+    def _answer_file(search: _Search) -> str:
+        """Where the agent saves what its MCP answers to a search."""
+        return f"twg-search-{search.folder_kind}-{re.sub(r'[^A-Za-z0-9]+', '-', search.term)[:40]}-{hashlib.sha256(search.query.encode('utf-8')).hexdigest()[:8]}.json"
+
     def _take_search_results(self, search: _Search, data: Optional[Any], error: Optional[str]) -> None:
-        if not self.has_twg:
-            if search.kind == "cql":
-                self.hand_over(2, "searchConfluenceUsingCql", {"cql": search.query, "limit": 6}, search.label)
-                self.log_query(2, "mcp_handoff.cql", search.query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
+        if data is None and not self.has_twg:
+            space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
+            query = self._cql(space, search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
+            self.hand_over(2, "searchConfluence", {"cql": query, "limit": 6}, search.label, save_as=self.save_as(self._answer_file(search)))
+            self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
+            self.searches_failed[search.term] = f"nobody searched for them: {self.no_twg}"
             return
+        if data is None:
+            self.searches_failed[search.term] = f"the search failed: {error}"
         rows = _unwrap_twg_items(data)
-        take = self._take_rovo_row if search.kind == "rovo" else self._take_page_row
+        take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
         selected = [found for found in (take(row, search) for row in rows) if found]
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
@@ -1009,17 +1038,19 @@ class _Investigation:
         """Register the page, file or ticket of a Rovo search result and return its id; empty when it is not used."""
         source, url = str(row.get("source") or "").lower(), str(row.get("url") or "")
         title, snippet = str(row.get("title") or ""), str(row.get("snippet") or row.get("text") or "")
-        page = CONFLUENCE_PAGE_ID_RE.search(url) if source == "confluence" else None
-        if page:
-            self.register_page(page.group(1), title=title, url=url, folder_kind="rovo", how_found=search.label, excerpt=snippet)
-            return page.group(1)
+        link = read_link(url)
+        if source == "confluence" and link.is_page:
+            self.register_page(link.name, title=title, url=url, folder_kind="rovo", how_found=search.label, excerpt=snippet)
+            return link.name
+        if source == "confluence" and link.kind:
+            self._miss_board(url, title)
         if source == "google-drive" and url:
             found_in, note = f"Rovo search ({search.query})", snippet[:180] or "Discovered via Rovo Google Drive connector"
-            return (title[:40] or url) if self.register_drive_file(url, title=title or "Google Drive document", found_in=found_in, note=note) else ""
-        ticket = JIRA_BROWSE_RE.search(url) if source == "jira" else None
-        if ticket and ticket.group(1) not in self.tickets_read and len(self.tickets_read) < self.max_jira:
-            self._read_ticket_batch([ticket.group(1)], "linked_issues", f"Discovered via Rovo ({search.query})")
-            return ticket.group(1)
+            return (title[:40] or url) if self.register_drive_file(url, title=title or "Google Drive document", found_in=found_in, note=note, is_spec=False) else ""
+        if source == "jira" and link.kind == "jira" and link.name not in self.tickets_tried:
+            self.tickets_around.setdefault(link.name, title)
+            self._read_ticket_batch([link.name], "linked_issues", f"Discovered via Rovo ({search.query})")
+            return link.name if link.name in self.tickets_read else ""
         return ""
 
     # --- hop 3: read the best pages, and what they link to ------------------
@@ -1053,13 +1084,16 @@ class _Investigation:
             below = ((data.get("data") or {}).get("descendants") or []) if isinstance(data, dict) else []
             added: List[str] = []
             for child in below:
-                if not isinstance(child, dict) or child.get("type") not in ("page", "live_doc"):
+                child_id = str(child.get("id") or "").strip() if isinstance(child, dict) else ""
+                if not child_id.isdigit() or child_id == parent["page_id"]:
                     continue
-                child_id = str(child.get("id") or "").strip()
-                if child_id.isdigit() and child_id != parent["page_id"]:
+                title, kind = str(child.get("title") or ""), str(child.get("type") or "")
+                if kind in ("whiteboard", "database", "embed"):
+                    self._miss_board(f"https://{self.site}/wiki/spaces/{self.space_key or '~'}/{kind}/{child_id}", title)
+                elif kind in ("page", "live_doc"):
                     self.register_page(
                         child_id,
-                        title=str(child.get("title") or ""),
+                        title=title,
                         folder_kind=parent["folder_kind"],
                         hop=3,
                         how_found=f"Child page under `{parent['title']}` ({parent['page_id']})",
@@ -1068,25 +1102,41 @@ class _Investigation:
                     )
                     added.append(child_id)
             self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")
+            if data is None:
+                self.log_lookup("search", f"pages below {parent['url']}", "unavailable", f"the search failed: {error}", hop=3, background=True)
+
+    def _miss_board(self, url: str, title: str) -> None:
+        """A whiteboard or a database: only people can open it."""
+        self.log_lookup("confluence", url, "unavailable", "it has no text that can be fetched; export it, and pass that with `--doc`", hop=3, title=title, background=True)
 
     def read_pages(self, most: int) -> None:
-        """Read the best pages, then once more the best of the pages that they link to."""
+        """Read the best pages, then the best of those that they link to, until nothing is left or the limit is reached. The others are listed."""
         tried: Set[str] = set()
-        for _pass in range(2):
-            batch = [p for p in self._best_pages() if p["page_id"] not in tried][: max(0, most - len(tried))]
-            known = len(self.pages)
+        while len(tried) < most:
+            batch = self._next_pages(tried)[: min(AT_ONCE, most - len(tried))]  # each of them may link a better one
+            if not batch:
+                break
             for page, (data, error, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch)):
                 tried.add(page["page_id"])
-                if data is None:
-                    self._report_unread_page(page, error)
+                content = next(iter(pages_in(data)), None)
+                if content is None:
+                    self._report_unread_page(page, "the answer has no text of it" if data else error or "`twg` did not return it")
                 else:
-                    self._take_page(page, data, error, from_copy)
-            if len(self.pages) == known:
-                break
-        for page in self.pages.values():
-            linked_directly = page["hop"] == 1 and page["relevance_score"] == 100
-            if linked_directly and page["page_id"] not in tried:
-                self.log_lookup("confluence", page["url"], "unavailable", f"over the limit max_confluence_pages={most}", hop=3)
+                    self._take_page(page, content, error, from_copy)
+        for page in self.ranked_pages():
+            if page["page_id"] not in tried:
+                worth_it = page["relevance_score"] >= self.min_score or page["page_id"] in self.linked_by
+                self._miss_page(page, f"over the limit max_confluence_pages={most}" if worth_it else "a search found it, but its title and the lines shown there name nothing of this change")
+
+    def _next_pages(self, tried: Set[str]) -> List[Dict[str, Any]]:
+        """The pages that seem to be about the change. When there are none left: what the pages link that were read, those of the best page first."""
+        waiting = [p for p in self.ranked_pages() if p["page_id"] not in tried]
+        linked = [p for p in waiting if p["page_id"] in self.linked_by]
+        return [p for p in waiting if p["relevance_score"] >= self.min_score] or sorted(linked, key=lambda p: -self.linked_by[p["page_id"]])
+
+    def _miss_page(self, page: Dict[str, Any], why: str) -> None:
+        title = "" if page["title"] == f"Confluence {page['page_id']}" else page["title"]
+        self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=title, background=page["relevance_score"] < 100)
 
     def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Any], Optional[str], bool]:
         """Return the page, why it was not fetched, and whether it is a saved copy."""
@@ -1101,34 +1151,28 @@ class _Investigation:
             return copy, error, True
         return data, error, False
 
-    def _report_unread_page(self, page: Dict[str, Any], error: Optional[str]) -> None:
-        self.log_lookup("confluence", page["url"], "unavailable", error or "`twg` did not return it", hop=3)
+    def _report_unread_page(self, page: Dict[str, Any], why: str) -> None:
+        self._miss_page(page, why)
         if not self.has_twg:
             name = f"twg-confluence-{page['page_id']}.json"
-            arguments = {"pageId": page["page_id"], "contentFormat": "markdown"}
-            self.hand_over(3, "getConfluencePage", arguments, page["how_found"], save_as=self.save_as(name))
+            arguments = {"contentId": page["page_id"], "detail": "full", "content_format": "markdown"}
+            self.hand_over(3, "getConfluenceContent", arguments, page["how_found"], save_as=self.save_as(name))
 
-    def _take_page(self, page: Dict[str, Any], data: Any, error: Optional[str], from_copy: bool) -> None:
+    def _take_page(self, page: Dict[str, Any], content: Dict[str, Any], error: Optional[str], from_copy: bool) -> None:
         """Save the page and follow the links in its text."""
         page_id, name = page["page_id"], f"twg-confluence-{page['page_id']}.json"
         if from_copy and self.refresh:
             self.log_lookup("confluence", page["url"], "stale", error or "`twg` did not return it", hop=3)
-        body = data["data"] if isinstance(data, dict) and isinstance(data.get("data"), dict) else data
-        text = page_to_markdown(body) if isinstance(body, dict) else ""
-        if text:
-            body["markdown"] = text  # `twg` may keep the text in a file of its own; the saved copy holds all of it
-            if body.get("title"):
-                page["title"] = str(body["title"])
+        text = page_to_markdown(content)
+        page["title"] = str(content.get("title") or page["title"])
         if self.cache_dir:
-            if not from_copy or not (self.cache_dir / name).is_file():
-                self.save(name, data)
+            # `twg` may keep the text in a file of its own; the saved copy holds all of it.
+            self.save(name, {"data": {**content, "id": page_id, "title": page["title"], "markdown": text, "comments": None}})
             page["cached_path"] = str(self.cache_dir / name)
         page["fetched"] = True
 
-        labels = {_unescape_md_url(m.group(2)): m.group(1).replace("\\_", "_").strip() for m in MD_LINK_RE.finditer(text)}
         found = {"hop": 3, "relevance": page["relevance_score"], "screen_context": page["title"]}
-        for url in _extract_urls_from_text(text):
-            self.register_url(url, found_in=f"confluence:{page_id}", title_hint=labels.get(url, ""), **found)
+        self._follow_links(text, found_in=f"confluence:{page_id}", **found)
         for url in _extract_shorthand_figma_urls(text, self.figma_files):
             self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", **found)
 
@@ -1148,7 +1192,7 @@ class _DesignReader:
         self.inv, self.token, self.fetch, self.download = inv, token, fetch, download
         self.include_variables = include_variables
         self.full_plans_left = inv.limit("max_figma_design_context_nodes", 2)
-        self.comments: Dict[str, List[Dict[str, Any]]] = {}  # by file: designs of one file share them
+        self.comments: Dict[str, Tuple[List[Dict[str, Any]], str]] = {}  # by file, because its designs share them; and why there are none
         self.comments_planned: Set[str] = set()
         self.local: List[Tuple[Path, Dict[str, Any]]] = []
         if inv.cache_dir and inv.cache_dir.is_dir():
@@ -1224,16 +1268,19 @@ class _DesignReader:
         if data is None:
             return str(error)
         if file_key not in self.comments:
-            answer, _ = self.fetch(f"{file_path}/comments", self.token)
-            self.comments[file_key] = (answer or {}).get("comments", []) if isinstance(answer, dict) else []
+            answer, why = self.fetch(f"{file_path}/comments", self.token)
+            self.comments[file_key] = ((answer or {}).get("comments") or [], "" if answer is not None else f"the comments ({why})")
+        comments, no_comments = self.comments[file_key]
+        too_deep = "" if node else "what is deeper than three levels in the file (link a frame of it)"
         items = extract_figma_tree_to_items(
             data,
             file_key=file_key,
             node_id=node,
             screen=target["screen_hint"],
             figma_url=target["url"],
-            comments=self.comments[file_key],
+            comments=comments,
             screenshot_path=self._download_picture(file_key, node, cache_dir / f"fig-{safe_id}.png") if node and cache_dir else "",
+            missing=[what for what in (too_deep, no_comments) if what],
         )
         if cache_dir:
             cache_dir.mkdir(parents=True, exist_ok=True)
@@ -1295,7 +1342,9 @@ def _collect_signals(
         texts = (pr.get("title"), pr.get("head"), pr.get("body"))
         add("jira_keys", rk.extract_jira_keys(*texts, profile=rules))
         add("screen_ids", rk.extract_screen_ids(*texts, profile=rules))
-        add("explicit_urls", _extract_urls_from_text(str(pr.get("body") or "")))
+        add("explicit_urls", find_links(str(pr.get("body") or "")))
+    links = [read_link(url) for url in signals["explicit_urls"]]
+    add("jira_keys", [link.name for link in links if link.kind == "jira"])
     for key in (k for given in jira_keys for k in rk.extract_jira_keys(given)):
         for name in ("jira_keys", "primary_jira_keys"):
             if key not in signals[name]:
@@ -1357,7 +1406,7 @@ def investigate_context(
         download=image_downloader or _default_download_binary,
         include_variables=include_figma_vars,
     )
-    designs = list(inv.designs.values())
+    designs = inv.best_designs()
     for target in designs:
         reader.read(target)
 
@@ -1379,7 +1428,7 @@ def investigate_context(
         "google_drive_links": list(inv.drive_links.values()),
         "discovery_log": inv.discovery_log,
         "unavailable_sources": [
-            {"type": e["source"], "ref": e["target"], "reason": e["note"]}
+            {"type": e["source"], "ref": e["target"], "reason": e["note"], **{k: e[k] for k in ("title", "from") if k in e}}
             for e in inv.discovery_log
             if e.get("status") == "unavailable"
         ],

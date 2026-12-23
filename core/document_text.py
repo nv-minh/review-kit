@@ -15,7 +15,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Container, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
 
 LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
 PART_CHARS = 1200  # a section of a text that is longer is cut into parts
@@ -265,15 +265,29 @@ def rich_text(value: Any) -> str:
 
 
 def page_to_markdown(page: Dict[str, Any]) -> str:
-    """The text of a Confluence page, as `twg`, an MCP or the REST API returned it."""
-    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
+    """The text of a Confluence page or of one of its comments, as `twg`, an MCP or the REST API returned it, with the comments below it."""
+    body = _body(page)
     if isinstance(body, dict) and body.get("type") != "doc":
         if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
-            return rich_text(Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace"))
-        forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
-        values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
-        body = next(filter(None, values), body)
-    return rich_text(body)
+            body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
+        else:
+            forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
+            values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
+            body = next(filter(None, values), body)
+    spoken, _ = _spoken(page.get("comments"))
+    return "\n\n".join([rich_text(body), *(["## Comments", "\n".join(spoken)] if spoken else [])])
+
+
+def _body(page: Dict[str, Any]) -> Any:
+    return next((page[name] for name in ("markdown", "body", "text") if page.get(name) is not None), None)
+
+
+def _spoken(said: Any) -> Tuple[List[str], int]:
+    """The comments in an answer, each as an item of a list, and how many more there are."""
+    total = said.get("total") if isinstance(said, dict) else None
+    comments = _dicts((said.get("comments") or said.get("results")) if isinstance(said, dict) else said)
+    rows = [(_person(c.get("author")) or "comment", page_to_markdown(c).strip()) for c in comments]
+    return [f"- [{author}] {words}" for author, words in rows if words], max(0, total - len(comments)) if isinstance(total, int) else 0
 
 
 # ---------------------------------------------------------------------------
@@ -288,6 +302,7 @@ _NOT_ABOUT_THE_WORK = frozenset(
     "votes watches worklog worklogs workratio progress aggregateprogress timetracking timespent timeestimate timeoriginalestimate "
     "aggregatetimespent aggregatetimeestimate aggregatetimeoriginalestimate security rank sprint development thumbnail".split()
 )
+_TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
 _NO_WORDS_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+|\d+\|\S*|\{.*\}", re.DOTALL)  # a time, a rank, data of a plugin
 
 
@@ -306,19 +321,47 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[Tuple[int, str]
             blocks += [f"## {name}", words]
         elif words:
             lines.append(f"- {name}: {words}")
-    lists = [("Fields", lines), ("Tickets around it", _tickets_around(issue, fields)), ("Links", _remote_links(issue, fields))]
+    lists = [("Fields", lines), ("Tickets around it", _tickets_around(issue)), ("Links", _remote_links(issue, fields))]
 
     files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in _dicts(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
     lists.append(("Attachments", [f"- {name}" for name in files]))
-    said = fields["comment"] if isinstance(fields.get("comment"), dict) else {}
-    comments = _dicts(issue.get("comments") or said.get("comments") or fields.get("comments") or fields.get("comment"))
-    spoken = [(_person(c.get("author")) or "comment", rich_text(c.get("body") or c.get("text")).strip()) for c in comments]
-    lists.append(("Jira Comments", [f"- [{author}] {words}" for author, words in spoken if words]))
+    spoken, unheard = _spoken(issue.get("comments") or fields.get("comments") or fields.get("comment"))
+    lists.append(("Jira Comments", spoken))
     for title, rows in lists:
         blocks += [f"## {title}", "\n".join(rows)] if rows else []
-    total = said.get("total")
-    missing = [(len(files), "attachment"), (total - len(comments) if isinstance(total, int) else 0, "comment")]
-    return "\n\n".join(filter(None, blocks)), [(count, what) for count, what in missing if count > 0]
+    return "\n\n".join(filter(None, blocks)), [(count, what) for count, what in ((len(files), "attachment"), (unheard, "comment")) if count]
+
+
+def tickets_in(answer: Any) -> List[Dict[str, Any]]:
+    """The Jira tickets in an answer of `twg`, of an MCP or of the REST API, whatever is around them.
+
+    An MCP gives the comments of a ticket on their own. Saved as `comments` next to the ticket, they belong to it.
+    """
+    if isinstance(answer, list):
+        return [ticket for row in answer for ticket in tickets_in(row)]
+    if not isinstance(answer, dict):
+        return []
+    if _TICKET_KEY_RE.match(str(answer.get("key"))) and (isinstance(answer.get("fields"), dict) or answer.get("summary")):
+        return [answer]
+    found = [ticket for value in answer.values() for ticket in tickets_in(value)]
+    if len(found) == 1 and answer.get("comments"):
+        found = [{**found[0], "comments": answer["comments"]}]
+    return found
+
+
+def pages_in(answer: Any) -> List[Dict[str, Any]]:
+    """The Confluence pages in such an answer. One that has no text here, for example only a summary, is not among them."""
+    if isinstance(answer, list):
+        return [page for row in answer for page in pages_in(row)]
+    if not isinstance(answer, dict):
+        return []
+    body = _body({**answer, "text": None})
+    if body is None:
+        return [page for name, value in answer.items() if name != "comments" for page in pages_in(value)]
+    in_a_file = str(body.get("outputFile") or "") if isinstance(body, dict) else ""
+    if in_a_file and not Path(in_a_file).is_file():
+        return []
+    return [{**(answer["metadata"] if isinstance(answer.get("metadata"), dict) else {}), **answer}]
 
 
 def _dicts(value: Any) -> List[Dict[str, Any]]:
@@ -351,25 +394,37 @@ def _field_text(value: Any) -> str:
     return "" if not isinstance(value, str) or _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
 
 
-def _tickets_around(issue: Dict[str, Any], fields: Dict[str, Any]) -> List[str]:
-    def line(relation: str, ticket: Any) -> str:
-        ticket = ticket if isinstance(ticket, dict) else {"key": ticket}
-        about = ticket["fields"] if isinstance(ticket.get("fields"), dict) else ticket
-        state = _field_text(about.get("status"))
-        return f"- {relation} {ticket.get('key')}" + (f": {about['summary']}" if about.get("summary") else "") + (f" ({state})" if state else "")
+class RelatedTicket(NamedTuple):
+    relation: str  # "parent", "sub-task", or how Jira names the link, such as "blocks"
+    key: str
+    summary: str = ""
+    status: str = ""
+
+
+def related_tickets(issue: Dict[str, Any]) -> List[RelatedTicket]:
+    """The parent, the sub-tasks and the linked tickets of a ticket."""
+    fields: Dict[str, Any] = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
+
+    def ticket(relation: str, value: Any) -> RelatedTicket:
+        value = value if isinstance(value, dict) else {"key": value}
+        about = value["fields"] if isinstance(value.get("fields"), dict) else value
+        return RelatedTicket(relation, str(value.get("key") or "").strip(), str(about.get("summary") or ""), _field_text(about.get("status")))
 
     def rows(*keys: str) -> List[Any]:
         return next((value for key in keys for value in (fields.get(key), issue.get(key)) if isinstance(value, list)), [])
 
-    found = [line("parent", fields["parent"])] if isinstance(fields.get("parent"), dict) and fields["parent"].get("key") else []
-    found += [line("sub-task", child) for child in rows("subtasks", "subTasks") if child]
+    found = [ticket("parent", fields.get("parent")), *(ticket("sub-task", child) for child in rows("subtasks", "subTasks"))]
     for link in rows("issuelinks", "issueLinks"):
-        if not isinstance(link, dict):
-            found.append(line("linked", link))
-            continue
-        kind = link["type"] if isinstance(link.get("type"), dict) else {}
-        found += [line(str(kind.get(side) or "linked"), link[f"{side}Issue"]) for side in ("inward", "outward") if link.get(f"{side}Issue")]
-    return found
+        kind = link.get("type") if isinstance(link, dict) else None
+        ends = {side: value for side, value in link.items() if isinstance(value, dict) and value.get("key")} if isinstance(link, dict) else {}
+        for side, value in (ends or {"": link}).items():
+            relation = kind.get(side[: -len("Issue")]) if isinstance(kind, dict) else kind  # REST: {"inward": "is blocked by"} for `inwardIssue`
+            found.append(ticket(str(relation or "linked"), value))
+    return [t for t in found if t.key]
+
+
+def _tickets_around(issue: Dict[str, Any]) -> List[str]:
+    return [f"- {t.relation} {t.key}" + (f": {t.summary}" if t.summary else "") + (f" ({t.status})" if t.status else "") for t in related_tickets(issue)]
 
 
 def _remote_links(issue: Dict[str, Any], fields: Dict[str, Any]) -> List[str]:

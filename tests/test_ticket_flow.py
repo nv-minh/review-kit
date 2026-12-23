@@ -10,10 +10,10 @@ import os
 import unittest
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Sequence
 from unittest import mock
 
-from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, new_file, only_binaries
+from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
 
 from core import cli, context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
@@ -49,8 +49,10 @@ class TicketTestCase(PipelineTestCase):
     def limit(self, **discovery_limits: int) -> None:
         self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, discovery_limits=discovery_limits)
 
-    def review(self, *, title: str = "Limit payments", body: str = "", twg: bool = False, path: str = "svc/pay.py", **kw: Any) -> None:
-        url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": PAY_PATCH}], title=title, body=body)
+    def review(
+        self, *, title: str = "Limit payments", body: str = "", comments: Sequence[Dict[str, str]] = (), twg: bool = False, path: str = "svc/pay.py", **kw: Any
+    ) -> None:
+        url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": PAY_PATCH}], title=title, body=body, comments=comments)
         kw.setdefault("profile", "acme")
         with self.gh.installed(), self.twg.installed() if twg else contextlib.nullcontext():
             self.receipt, _ = self.prepare(prs=[url], **kw)
@@ -63,7 +65,14 @@ class TicketTestCase(PipelineTestCase):
         return " | ".join(r["statement"] for r in self.contract()["requirements"])
 
     def unread(self) -> Dict[str, str]:
-        return {u["ref"]: u["reason"] for u in self.contract()["unavailable_sources"]}
+        return {u["ref"]: u["reason"] for u in self.contract()["unavailable_sources"] if "from" not in u}
+
+    def unread_around(self) -> Dict[str, str]:
+        """What was not read either, but is no gap: the change itself does not link it."""
+        return {u["ref"]: u["reason"] for u in self.contract()["unavailable_sources"] if "from" in u}
+
+    def texts(self) -> Dict[str, str]:
+        return {d["title"]: "\n".join(d["text"]) for d in self.contract()["documents"]}
 
     def warnings(self) -> List[str]:
         return self.receipt.get("warnings") or []
@@ -113,9 +122,9 @@ class JiraTicketTests(TicketTestCase):
 
     def test_without_twg_the_ticket_is_a_pending_handoff(self) -> None:
         self.review(title="PAY-7 Limit payments")
-        self.assertEqual(self.pending(), 1)
+        self.assertEqual(self.pending(), 2, "the ticket, and the search for pages that name it")
         self.assertEqual(self.handoffs()[0]["save_as"], str(self.tmp / "run/specs/twg-jira-PAY-7.json"))
-        self.assertIn(ticket_url("PAY-7"), self.unread())
+        self.assertEqual(list(self.unread()), [ticket_url("PAY-7"), "pages about PAY-7"])
 
     def test_tickets_over_the_limit_are_reported(self) -> None:
         for n in range(1, 7):
@@ -139,8 +148,11 @@ class McpHandoffTests(TicketTestCase):
 
     def test_a_saved_ticket_is_used(self) -> None:
         self.review(title="PAY-7 Limit payments")
-        self.save_and_compile({"twg-jira-PAY-7.json": {"key": "PAY-7", "fields": {"summary": "Limit", "description": limit_spec(500)}}})
+        search = Path(self.handoffs()[1]["save_as"]).name
+        ticket = {"key": "PAY-7", "fields": {"summary": "Limit", "description": limit_spec(500)}}
+        self.save_and_compile({"twg-jira-PAY-7.json": {"issue": ticket, "comments": [{"author": "Kim", "body": "Not for refunds"}]}, search: {"results": []}})
         self.assertIn("above 500 USD", self.requirements())
+        self.assertIn("Not for refunds", " ".join(self.texts().values()))
         self.assertEqual((self.handoffs(), self.unread()), ([], {}))
 
     def test_a_saved_linked_page_is_used(self) -> None:
@@ -367,6 +379,29 @@ class GitHubIssueTests(TicketTestCase):
         self.review(body=" ".join(f"Fixes #{n}." for n in range(71, 77)))
         self.assertEqual(list(self.unread()), ["acme/shop#75", "acme/shop#76"])
 
+    def test_all_that_people_with_access_said_is_read(self) -> None:
+        said = [comment("lead", "MEMBER", f"Decision {n}.") for n in range(130)]
+        others = [comment("stranger", "NONE", "Pay me"), comment("ci[bot]", "NONE", "Coverage 80%")]
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500), comments=[*said, *others])
+        self.review(body="Fixes #70")
+        (text,) = [text for title, text in self.texts().items() if "#70" in title]
+        self.assertEqual([n for n in range(130) if f"Decision {n}." not in text], [])
+        self.assertNotIn("Pay me", text)
+        self.assertEqual(self.contract()["sources"][0]["missing"], ["1 comment by people without access to the repository"])
+
+    def test_issues_that_the_issue_names_are_read_too(self) -> None:
+        link = "https://github.com/acme/shop/issues/13"
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500) + f"\nPart of #12, replaces {link}. Our #1 wish.\n")
+        self.gh.add_issue("acme/shop", 12, "Payments", "Every payment has a receipt.")
+        self.gh.add_issue("acme/shop", 13, "Old limit", "The old limit was 100 USD.")
+        self.review(body="Fixes #70")
+        self.assertEqual([title.split(":")[0] for title in self.texts() if "Issue" in title], [f"GitHub Issue acme/shop#{n}" for n in (70, 13, 12)])
+        self.assertEqual((self.unread(), self.unread_around(), self.warnings()), ({}, {}, []))
+        self.limit(max_github_issues=1)
+        self.review(body="Fixes #70")
+        self.assertEqual(self.unread(), {"acme/shop#13": "over the limit max_github_issues=1"})
+        self.assertEqual(self.unread_around(), {"acme/shop#12, acme/shop#1": "only mentioned, and over the limit max_github_issues=1"})
+
     def test_a_link_to_another_pull_request_is_not_a_missing_spec(self) -> None:
         self.gh.add_pr("acme/shop", 4, [])
         self.review(body="Follow-up of #4. Fixes #4")
@@ -376,6 +411,41 @@ class GitHubIssueTests(TicketTestCase):
         self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
         self.review(body="Fixes #70\n\n## Requirements\n\n- The system must accept every payment amount.\n")
         self.assertNotIn("rk-biz", self.receipt["routing"]["active_lenses"])
+
+
+class PullRequestTextTests(TicketTestCase):
+    """The description and the comments of the pull request link documents, and people write rules there."""
+
+    def test_every_comment_is_kept_whole(self) -> None:
+        said = [comment("lead", "MEMBER", f"Rule {n}: " + "x" * 1500) for n in range(120)]
+        others = [comment("stranger", "NONE", "Pay me"), comment("ci[bot]", "NONE", "Coverage 80%")]
+        self.review(comments=[*said, *others])
+        (pr,) = self.artifact("slice.json")["prs"]
+        self.assertEqual(([c["body"] for c in pr["comments"]], pr["comments_left_out"]), ([c["body"] for c in said], 1))
+        (pr,) = self.artifact("llm-pack.json")["prs"]
+        self.assertEqual(len(pr["comments"]) + pr["comments_left_out"], 121)
+
+    def test_comments_that_could_not_be_read_are_named(self) -> None:
+        self.gh.errors["/repos/acme/shop/issues/5/comments"] = "API rate limit exceeded (HTTP 403)"
+        self.review()
+        self.assertIn("HTTP 403", self.unread().get("acme/shop#5 comments", ""))
+
+    def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
+        self.write_profile("plain")
+        link = "https://www.notion.so/acme/Orders-1"
+        for given in ({"body": f"Spec: {link}"}, {"comments": [comment("lead", "MEMBER", f"Spec: {link}")]}):
+            for profile in ("acme", "plain"):
+                with self.subTest(given=list(given), profile=profile):
+                    self.review(profile=profile, **given)  # type: ignore[arg-type]
+                    self.assertEqual(list(self.unread()), [link])
+        self.review(profile="plain", body="No link here.")
+        self.assertFalse((self.tmp / "run/spec-contract.json").is_file(), "nothing was found, so there is nothing to say")
+
+    def test_every_linked_page_is_read_or_named(self) -> None:
+        for n in range(900, 960):
+            self.twg.add_page(str(n), f"Page {n}", f"Rule {n}.")
+        self.review(body="\n".join(page_url(n) for n in range(900, 960)), twg=True)
+        self.assertEqual((len([t for t in self.texts() if t.startswith("Page")]), len(self.unread())), (15, 45))
 
 
 class SecondRunTests(TicketTestCase):
