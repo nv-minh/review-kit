@@ -14,14 +14,16 @@ A review no longer loses the design of a pull request among older pages, and it 
 - **`max_reqs_per_primary_doc` has less effect.** It no longer cuts the ticket of the pull request, the pages and designs that the ticket links, and the files of `--doc`.
 - **An issue that the pull request only mentions counts less.** Of several GitHub issues, the spec is the one that the pull request closes, or else the one that it links. Each of the others keeps at most 15 requirements (`max_reqs_per_background_doc`).
 - **A difference from the spec is an open point, also without a finding.** A business case or a field with the status `DRIFT` or `MISSING` only cost points before. Now such a review ends with `APPROVE_WITH_NOTES`, and not with `LOOKS_GOOD`.
-- **The spec counts for more pull requests.** A design that is only prose, but names a data file or a table that the diff does not have, starts `rk-biz`. A small pull request with such a design gets the `standard` tier.
+- **The spec counts for more pull requests.** A design that is only prose, but names a data file or a table that the diff does not have, starts `rk-biz`, also when only a search found it. A small pull request with such a design gets the `standard` tier.
 
 ### Added
 
 - **`rk-biz` compares each file, table and API that the change reads or writes with the spec.** Another source than the spec names is a finding, and costs 10 points of the business score.
 - **`rk-audit` compares the largest input of each entry point with the time limit.** When no document and no line of code states one of the two numbers, the overview has a question for the author. The lens does not guess.
-- **`rk spec` lists the data files and tables that the design names and the diff does not,** each with its sentence. It reads plain text, tables, spreadsheets, and the part of a page that was cut.
-- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit.
+- **`rk spec` lists the data files and tables that the design names and the diff does not,** each with up to three sentences. It reads plain text, tables, spreadsheets, and the part of a page that was cut.
+- **Pages that only a search found count too,** because a ticket often does not link its design. Their sentences carry a mark. They count when the page has at least three names of the new code, or when the sentence shares a word with the change.
+- **The overview asks the author about a file that only the design names,** such as `preview.csv` for a pull request about the preview, when nothing else in the review mentions it. Two documents can name two files for one step, and a lens can then see no difference.
+- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long the work on the ticket takes is no limit.
 - The page says "15 of 45 requirements kept" next to a document that was cut. The lenses see the same about their own, shorter list.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
 - The profiles guide describes `discovery_limits`, and how to state a time limit once for all reviews.
@@ -35,6 +37,10 @@ A review no longer loses the design of a pull request among older pages, and it 
 
 ### Fixed
 
+- **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when their titles say almost the same about the same names in the code. In doubt both stay, and findings about security are never merged this way. The page names what was merged.
+- The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end.
+- The page names the Low findings over the limit. Before, it said only how many there are.
+- The title of an unreleased protobuf pin has the whole version, with the whole commit id.
 - A business case or a field on the page had no title, and a requirement showed only its number, when `rk-biz` wrote short names such as `rule` and `expected`, or did not repeat the text of the spec.
 - The page listed each ticket and page of Atlassian twice, as a link and as the saved file.
 - `AC-1` of the ticket and `AC-01` of a page are two requirements. When `rk-biz` reported only one of them, the page did not show the other.
