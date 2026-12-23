@@ -5,28 +5,30 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
-A review no longer loses the design of a pull request among older pages, and it always answers two questions: is this the right data, and does the largest input finish in time.
+A review no longer loses the design of a pull request among older pages, and it answers two questions: does the change use the data that the spec names, and does the largest input finish in time.
 
 ### Before you upgrade
 
-- **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of a rule in `custom_rules` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it.
+- **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of a rule in `custom_rules` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count. A finding of `custom_probes` can stop counting only when the probe passes `custom_rule=True`.
 - **`rk verify` prints a new warning** for a lens file without the list `data_sources` (`rk-biz`) or `input_limits` (`rk-audit`). Copies of these two skills outside the kit need an update.
-- **`max_reqs_per_primary_doc` has less effect.** It no longer cuts the ticket of the pull request, the pages that the ticket links, and the files of `--doc`.
-- **The spec counts for more pull requests.** A design that is only prose, but names data files, tables or limits, starts `rk-biz`. A small pull request with such a design gets the `standard` tier.
+- **`max_reqs_per_primary_doc` has less effect.** It no longer cuts the ticket of the pull request, the pages and designs that the ticket links, and the files of `--doc`.
+- **An issue that the pull request only mentions counts less.** Of several GitHub issues, the spec is the one that the pull request closes, or else the one that it links. Each of the others keeps at most 15 requirements (`max_reqs_per_background_doc`).
+- **A difference from the spec is an open point, also without a finding.** A business case or a field with the status `DRIFT` or `MISSING` only cost points before. Now such a review ends with `APPROVE_WITH_NOTES`, and not with `LOOKS_GOOD`.
+- **The spec counts for more pull requests.** A design that is only prose, but names a data file or a table that the diff does not have, starts `rk-biz`. A small pull request with such a design gets the `standard` tier.
 
 ### Added
 
 - **`rk-biz` compares each file, table and API that the change reads or writes with the spec.** Another source than the spec names is a finding, and costs 10 points of the business score.
 - **`rk-audit` compares the largest input of each entry point with the time limit.** When no document and no line of code states one of the two numbers, the overview has a question for the author. The lens does not guess.
 - **`rk spec` lists the data files and tables that the design names and the diff does not,** each with its sentence. It reads plain text, tables, spreadsheets, and the part of a page that was cut.
-- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement.
-- The page says "15 of 45 requirements kept" next to a document that was cut. The lenses see it too.
+- Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit.
+- The page says "15 of 45 requirements kept" next to a document that was cut. The lenses see the same about their own, shorter list.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
 - The profiles guide describes `discovery_limits`, and how to state a time limit once for all reviews.
 
 ### Changed
 
-- **The ticket of the pull request and the pages that it links get three of four places** when the documents state more than 120 requirements. Before, the places went by the order of reading, so that a long page of an older ticket could push out the whole design. The same holds for the 80 requirements that the lenses get.
+- **The ticket of the pull request, and the pages and designs that it links, get three of four places** when the documents state more than 120 requirements. Before, the places went by the order of reading, so that a long page of an older ticket could push out the whole design. The same holds for the 80 requirements that the lenses get.
 - A page that only the epic or a linked ticket links ranks below the pages of the ticket itself.
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.
@@ -35,6 +37,7 @@ A review no longer loses the design of a pull request among older pages, and it 
 
 - A business case or a field on the page had no title, and a requirement showed only its number, when `rk-biz` wrote short names such as `rule` and `expected`, or did not repeat the text of the spec.
 - The page listed each ticket and page of Atlassian twice, as a link and as the saved file.
+- `AC-1` of the ticket and `AC-01` of a page are two requirements. When `rk-biz` reported only one of them, the page did not show the other.
 - `rk verify` refused the file of a lens that wrote `comment_kind: "issue"`. The skills now name the four words that it accepts.
 
 ## [3.6.0] - 2026-12-23

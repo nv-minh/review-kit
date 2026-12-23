@@ -151,6 +151,8 @@ A rule whose regex contains a loop that can match one text in several ways, such
 - `--fail-on` still stops on it, because text in a pull request could talk an AI into dropping a finding. To open the gate, correct the pattern, for example with `exclude_pattern`.
 
 A finding always counts when it is a `BLOCKER`, is about security or business, or has one of the `protected_rule_prefixes`.
+The `category` of a rule says what it is about: `SECURITY`, `BIZ`, `CORRECTNESS`, `IMPACT`, `QUALITY` or `TEST`.
+Without a `category`, a rule counts as one about security when it has a `cwe` or `owasp`, or when its texts use a word such as "permission" or "token".
 
 ## 5. Project Golden Patterns (`coding_conventions[]`)
 
@@ -231,6 +233,8 @@ For cross-file or multi-line structural invariants (like tenant authorization ch
 
 When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
+A finding of a probe always counts, also when `rk-judge` disproves it. When a check can be wrong, pass `custom_rule=True` to `ctx.add_finding`: its findings are then treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes).
+
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).
 
 ## 9. How Much of the Tickets and Documents Is Read (`discovery_limits`)
@@ -247,11 +251,11 @@ These are the defaults. A profile only needs the ones that it changes.
 | `max_figma_nodes` | 6 | Figma designs |
 | `max_figma_design_context_nodes` | 2 | Figma designs of which the agent also gets the layout |
 | `max_total_spec_requirements` | 120 | requirements in `spec-contract.json` |
-| `max_reqs_per_primary_doc` | 45 | requirements of a Figma design, or of a page with a relevance of 80 to 99 |
-| `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, or any other page |
+| `max_reqs_per_primary_doc` | 45 | requirements of a page with a relevance of 80 to 99, or of a design that no document of the pull request links |
+| `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, an issue that is only mentioned, or any other page |
 
 `min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read.
 
-The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages that the ticket or the description links, and the files of `--doc`.
+The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages and designs that the ticket or the description links, and the files of `--doc`.
 Together they get three of four places in `max_total_spec_requirements`, and more when the other documents need fewer.
 The [CLI Reference](cli-reference.md#tickets-and-documents) says which requirements stay when the places run out.
