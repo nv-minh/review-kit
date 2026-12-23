@@ -504,8 +504,8 @@ class FileTests(unittest.TestCase):
             return f"<w:p><w:pPr><w:numPr>{look}</w:numPr></w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
 
         items = item("one", '<w:ilvl w:val="0"/>') + item("two", '<w:ilvl w:val="1"/>') + item("three", "<w:ilvl/>")
-        picture = '<w:p><w:r><w:drawing><wp:docPr id="1" name="Picture 1"/></w:drawing></w:r></w:p>'
-        self.assertEqual(dt.read_file(self.word_file(items + picture)), "- one\n   - two\n- three\n\n![Picture 1]()")
+        pictures = "".join(f'<w:p><w:r><w:drawing><wp:docPr id="1" name="Picture 1" {about}/></w:drawing></w:r></w:p>' for about in ("", 'title="Refund flow"'))
+        self.assertEqual(dt.read_file(self.word_file(items + pictures)), "- one\n   - two\n- three\n\n![Picture 1]()\n\n![Refund flow]()")
 
     def test_a_word_file_that_was_saved_as_strict_is_read(self) -> None:
         body = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Refunds</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>One mail</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
@@ -514,15 +514,18 @@ class FileTests(unittest.TestCase):
     def test_nothing_in_a_word_file_takes_words_away(self) -> None:
         """Word puts controls, marks of a change and the like around each part of a text, also around the rows of a table."""
         said = "<w:r><w:t>inside</w:t></w:r>"
-        cell = f"<w:tc><w:p>{said}</w:p></w:tc>"
+        cell, other = f"<w:tc><w:p>{said}</w:p></w:tc>", "<w:tc><w:p><w:r><w:t>beside</w:t></w:r></w:p></w:tc>"
         for name in ("sdt/w:sdtContent", "customXml", "smartTag", "ins", "moveTo", "bdo", "dir", "hyperlink", "fldSimple", "noSuchTag"):
             start, end = f"<w:{name.replace('/', '><')}>", "".join(f"</{part}>" for part in reversed(f"w:{name}".split("/")))
             for place, body in {
-                "text": f"<w:p>{start}{said}{end}</w:p>", "paragraph": f"{start}<w:p>{said}</w:p>{end}", "table": f"{start}<w:tbl><w:tr>{cell}</w:tr></w:tbl>{end}", "row": f"<w:tbl>{start}<w:tr>{cell}</w:tr>{end}</w:tbl>",
-                "cell": f"<w:tbl><w:tr>{start}{cell}{end}</w:tr></w:tbl>", "in a cell": f"<w:tbl><w:tr><w:tc>{start}<w:p>{said}</w:p>{end}</w:tc></w:tr></w:tbl>",
+                "text": f"<w:p>{start}{said}{end}</w:p>", "paragraph": f"{start}<w:p>{said}</w:p>{end}", "table": f"{start}<w:tbl><w:tr>{cell}{other}</w:tr></w:tbl>{end}", "row": f"<w:tbl>{start}<w:tr>{cell}{other}</w:tr>{end}</w:tbl>",
+                "cell": f"<w:tbl><w:tr>{start}{cell}{end}{other}</w:tr></w:tbl>", "in a cell": f"<w:tbl><w:tr><w:tc>{start}<w:p>{said}</w:p>{end}</w:tc></w:tr></w:tbl>",
             }.items():
                 with self.subTest(name, place=place):
-                    self.assertEqual(dt.read_file(self.word_file(body)).count("inside"), 1)
+                    text = dt.read_file(self.word_file(body))
+                    self.assertEqual((text.count("inside"), "| inside | beside |" in text), (1, "beside" in body))
+        twice = "<mc:AlternateContent><mc:Choice>{0}</mc:Choice><mc:Fallback>{0}</mc:Fallback></mc:AlternateContent>".format(f"<w:p>{said}</w:p>")
+        self.assertEqual(dt.read_file(self.word_file(f"{twice}<w:del><w:p><w:r><w:t>Old</w:t></w:r></w:p></w:del>")), "inside", "the same for older programs, and what was deleted")
 
     def test_a_table_in_a_cell_of_a_word_file_stays_in_that_cell(self) -> None:
         def row(*cells: str) -> str:
@@ -533,12 +536,14 @@ class FileTests(unittest.TestCase):
 
         table = f"<w:tbl>{row(p('State'), p('Rows'))}{row(p('Open') + '<w:tbl>' + row(p('a'), p('b')) + '</w:tbl>', p('100'))}</w:tbl>"
         self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[2:], ["| Open \\| a \\| b \\| \\|---\\|---\\| | 100 |"])
+        merged = f"<w:tbl>{row(p('State'), '<w:tcPr><w:gridSpan w:val=' + chr(34) + '2' + chr(34) + '/></w:tcPr>' + p('Text'), p('Rows'))}{row(p('Open'), p('a'), p('b'), p('100'))}</w:tbl>"
+        self.assertEqual(dt.read_file(self.word_file(merged)).splitlines()[::2], ["| State | Text | Text | Rows |", "| Open | a | b | 100 |"], "the rows below keep their heading")
 
     def test_signs_in_a_word_file_that_are_no_letters_are_read(self) -> None:
         def sign(char: str, font: str = "Wingdings") -> str:
             return f'<w:tc><w:p><w:r><w:sym w:font="{font}" w:char="{char}"/></w:r></w:p></w:tc>'
 
-        table = f"<w:tbl><w:tr>{''.join(map(sign, ('F0FC', 'F0FB', 'F0FE', 'F0A8', 'F0E0', 'F0AB')))}{sign('2713', 'Arial')}</w:tr></w:tbl>"
+        table = f"<w:tbl><w:tr>{''.join(map(sign, ('F0FC', 'FB', 'F0FE', 'F0A8', 'F0E0', 'F0AB')))}{sign('2713', 'Arial')}</w:tr></w:tbl>"
         self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[0], "| ✓ | ✗ | ☑ | ☐ | → | ![Wingdings F0AB]() | ✓ |")
         self.assertEqual(dt.read_file(self.word_file("<w:p><w:r><w:t>A</w:t><w:noBreakHyphen/><w:t>01</w:t></w:r></w:p>")), "A-01")
 
@@ -552,6 +557,9 @@ class FileTests(unittest.TestCase):
         power = part("sSup", part("e", number("10")), part("sup", number("6")))
         half = part("f", part("num", number("1")), part("den", number("2")))
         self.assertEqual(dt.read_file(self.word_file(f"<w:p>{part('oMath', power)}<w:r><w:t xml:space='preserve'> rows, </w:t></w:r>{part('oMath', half)}</w:p>")), "10^6 rows, 1/2")
+        share = part("f", part("num", number("a+b")), part("den", number("c-1")))
+        formula = part("oMath", number("f"), part("d", part("e", number("x"))), number("="), share, part("d", part("e")), part("rad", part("deg"), part("e", number("x+1"))))
+        self.assertEqual(dt.read_file(self.word_file(f"<w:p>{formula}</w:p>")), "f(x)=(a+b)/(c-1)√(x+1)", "without the brackets it is another value")
 
     def test_a_word_file_keeps_the_addresses_of_its_links(self) -> None:
         office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -561,13 +569,14 @@ class FileTests(unittest.TestCase):
             '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://acme.io/old" \\o "tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>old</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p>'
         )
         body += f'<w:p><w:hyperlink xmlns:r="{office}" r:id="gone"><w:r><w:t>gone</w:t></w:r></w:hyperlink></w:p>'
+        body += '<w:p><w:r><w:t>see </w:t><w:fldChar w:fldCharType="begin"/><w:instrText> REF _Ref1 \\h </w:instrText><w:instrText/><w:fldChar w:fldCharType="separate"/><w:t>table 1</w:t><w:fldChar w:fldCharType="end"/></w:r></w:p>'
         body += """<w:p><w:fldSimple w:instr=' HYPERLINK "https://acme.io/new" '><w:r><w:t>new</w:t></w:r></w:fldSimple></w:p>"""
         note = f'<w:footnote><w:p><w:hyperlink xmlns:r="{office}" r:id="rId4"><w:r><w:t>rules</w:t></w:r></w:hyperlink></w:p></w:footnote>'
         path = self.word_file(body, footnotes=note)
         with zipfile.ZipFile(path, "a") as z:
             for name, address in (("document", PAGE), ("footnotes", "https://acme.io/rules")):
                 z.writestr(f"word/_rels/{name}.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="{office}/hyperlink" Target="{address}"/></Relationships>')
-        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).\n\ngone\n\n[new](https://acme.io/new)\n\n## Notes\n\n- [rules](https://acme.io/rules)")
+        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).\n\ngone\n\nsee table 1\n\n[new](https://acme.io/new)\n\n## Notes\n\n- [rules](https://acme.io/rules)")
 
     def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
         text = "# 払い戻し\n\n上限は100件です。\n"
@@ -582,7 +591,7 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(dt.read_file(self.file("spec.txt", text.encode(encoding))), text)
 
     def test_what_a_file_is_does_not_depend_on_its_name(self) -> None:
-        for name, content in (("spec.md", "BM25 ranks the rows"), ("spec.docx", "Only words"), ("zip.md", "A Word file has a part word/document.xml")):
+        for name, content in (("spec.md", "BM25 ranks the rows"), ("spec.docx", "Only words"), ("zip.md", "A Word file has a part word/document.xml"), ("mail.md", "# The head of a mail\nMIME-Version: 1.0\n\nOne rule")):
             self.assertEqual(dt.read_file(self.file(name, content.encode())), content)
         word = self.word_file("<w:p><w:r><w:t>One rule</w:t></w:r></w:p>")
         self.assertEqual(dt.read_file(word.rename(self.folder / "spec")), "One rule")
@@ -610,6 +619,7 @@ class FileTests(unittest.TestCase):
             with self.subTest(encoding, claimed=claimed):
                 head = f"Mime-Version: 1.0\r\nContent-Type: text/plain{'; charset=' + claimed if claimed else ''}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
                 self.assertEqual(dt.read_file(self.file("claims.eml", head.encode() + "上限は100件です。".encode(encoding))), "上限は100件です。")
+        self.assertEqual(dt.read_file(self.file("plain.eml", b"MIME-Version: 1.0\n\nKeep <orders> as they are")), "Keep <orders> as they are")
         mail.add_alternative("<p>上限は<b>100</b>件です。</p>", subtype="html")
         self.assertTrue(dt.read_file(self.file("b.eml", mail.as_bytes())).endswith("+0000\n\n上限は100件です。"), "the same text twice")
         other = EmailMessage()
@@ -682,12 +692,12 @@ class FileTests(unittest.TestCase):
 
     def test_a_text_that_another_tool_put_into_a_word_file_is_read(self) -> None:
         office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
-        path = self.word_file(f'<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:altChunk xmlns:r="{office}" r:id="a"/><w:altChunk xmlns:r="{office}" r:id="b"/>')
+        path = self.word_file(f'<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:altChunk xmlns:r="{office}" r:id="a"/><w:altChunk xmlns:r="{office}" r:id="b"/><w:altChunk xmlns:r="{office}" r:id="gone"/>')
         with zipfile.ZipFile(path, "a") as z:
             z.writestr("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="a" Target="page.mht"/><Relationship Id="b" Target="/word/old.rtf"/></Relationships>')
             z.writestr("word/page.mht", "MIME-Version: 1.0\nContent-Type: text/html\n\n<p>One rule</p>")
             z.writestr("word/old.rtf", "{\\rtf1 x}")
-        self.assertEqual(dt.read_file(path), "Before\n\nOne rule\n\n![old.rtf]()")
+        self.assertEqual(dt.read_file(path), "Before\n\nOne rule\n\n![old.rtf]()\n\n![word]()")
 
     def test_what_stands_above_and_below_each_page_is_read(self) -> None:
         said = '<w:p><w:r><w:t>{}</w:t></w:r></w:p>'
@@ -710,9 +720,10 @@ class FileTests(unittest.TestCase):
             with self.subTest(name=name, reason=reason), self.assertRaises(dt.Unreadable) as caught:
                 dt.read_file(self.file(name, content))
             self.assertIn(reason, str(caught.exception))
-        with self.assertRaises(dt.Unreadable) as caught:
-            dt.read_file(self.word_file("<w:altChunk/>"))
-        self.assertIn("no words", str(caught.exception), "some tools put the whole text into another part of the file")
+        for path, why in ((self.word_file("<w:altChunk/>"), "some tools put the whole text into another part of the file"), (with_other_words(self.word_file(""), ("w:body", "w:other")), "a file without a text")):
+            with self.subTest(why), self.assertRaises(dt.Unreadable) as caught:
+                dt.read_file(path)
+            self.assertIn("no words", str(caught.exception))
 
 
 class LineTests(unittest.TestCase):
