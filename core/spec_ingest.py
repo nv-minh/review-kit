@@ -2326,6 +2326,7 @@ def ingest_investigation_data(
         if parsed_ok and ip not in seen_cached:
             seen_cached.add(ip)
             with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
+                acc.note_missing(*ft.get("missing") or ())
                 parse_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
             acc.add_unavailable("figma", str(ft["url"]), str(ft.get("reason") or HOW_TO_READ["figma"]), title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))

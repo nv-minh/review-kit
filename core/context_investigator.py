@@ -604,7 +604,7 @@ class _Investigation:
             if score_override is not None
             else max(at_least, _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit))
         )
-        full_url = url or f"https://{self.site}/wiki/spaces/{self.space_key}/pages/{pid}"
+        full_url = url or f"https://{self.site}/wiki/" + (f"spaces/{self.space_key}/pages/{pid}" if self.space_key else f"pages/viewpage.action?pageId={pid}")
         if full_url.startswith("/"):
             full_url = f"https://{self.site}/wiki{full_url}"
         existing = self.pages.get(pid)
@@ -1223,6 +1223,7 @@ class _DesignReader:
         file_key, node = target["file_key"], target["normalized_node_id"]
         in_full = bool(node and self.full_plans_left > 0)
         self.full_plans_left -= in_full
+        target["outline_only"] = bool(node) and not in_full
         target["mcp_calls"] = build_figma_mcp_calls(
             target,
             include_design_context=in_full,
@@ -1247,6 +1248,9 @@ class _DesignReader:
         target["screenshot_path"] = str(data.get("screenshot") or "")
         if data.get("status") == "ok":
             target["status"] = "parsed"
+            if target["outline_only"] and "missing" not in data:
+                most = self.inv.limit("max_figma_design_context_nodes", 2)
+                target["missing"] = [f"the texts that are not the names of their layers: only an outline of it was asked for (over the limit max_figma_design_context_nodes={most})"]
             target["reason"] = f"Loaded pre-fetched Figma items ({len(data.get('items', []))} items, {len(data.get('states', []))} states)"
         else:
             target["status"] = "unavailable"

@@ -1,0 +1,270 @@
+#!/usr/bin/env python3
+"""Nothing that a document says gets lost on its way to the lenses without a word about it.
+
+One change, with every kind of document that the kit knows, goes through the real `rk prepare`. Every part of every document
+has a word that nothing else has. A new kind of document, or a new block of an editor, belongs in here too.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+import unittest
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List
+from unittest import mock
+
+from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, write_workbook
+
+from core import context_investigator, context_pack, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+
+SITE = "acme.atlassian.net"
+FIGMA = "AbCdEf1234567890AbCdEf"
+ORDER_PATCH = "@@ -0,0 +1,2 @@\n+def order_view(order):\n+    return order"
+LIMITS = json.loads((Path(rk.__file__).resolve().parent.parent / "profiles/default/profile.json").read_text(encoding="utf-8"))["discovery_limits"]
+
+
+def page_url(page_id: int) -> str:
+    return f"https://{SITE}/wiki/spaces/PAY/pages/{page_id}/x"
+
+
+def design_url(node: int) -> str:
+    return f"https://www.figma.com/design/{FIGMA}/Shop?node-id=1-{node}"
+
+
+def block(kind: str, *content: Any, **attrs: Any) -> Dict[str, Any]:
+    """A block of the document format of Atlassian. A string stands for a text."""
+    return {"type": kind, "attrs": attrs, "content": [{"type": "text", "text": part} if isinstance(part, str) else part for part in content]}
+
+
+class NothingIsLostTests(PipelineTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.github, self.twg = FakeGitHub(), FakeTwg()
+        self.words: Dict[str, str] = {}  # each word -> the document that has it, by the end of its address
+        # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
+        self.named_by = {
+            **dict.fromkeys(("906", "908"), "pages about"), **dict.fromkeys(("911", "912"), "pages below"), "913": "PAY-1", "PAY-20": "PAY-7",
+            **dict.fromkeys(("910", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), "900"), "files.acme.io/orders": "orders.xlsx",
+        }
+        self.design_items: Dict[str, Dict[str, Any]] = {}
+        self.stated: Dict[str, int] = {}  # how many requirements each document has
+        # Nobody can read these here. They have to be named all the same.
+        self.unreadable = {"PAY-20", "flow.pdf", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx", "d/AbCdEfGhIjKlMnOp/edit", "tool.acme.io/orders", "files.acme.io/orders"}
+        self.docs = [self.tmp / "docs" / name for name in ("api.json", "api.yaml", "flow.pdf", "orders.csv", "orders.docx", "orders.html", "orders.txt", "orders.xlsx")]
+        self.add_tickets()
+        self.add_pages()
+        self.add_designs()
+        self.add_files()
+        self.pr = self.add_change()
+
+    # --- the documents ------------------------------------------------------
+
+    def word(self, document: str) -> str:
+        """A word that only this part of this document has."""
+        letters = "".join(chr(ord("a") + int(digit)) for digit in f"{len(self.words):03}")
+        self.words[f"kanari{letters}"] = document
+        return f"kanari{letters}"
+
+    def say(self, document: str) -> str:
+        return f"When the buyer goes back, the {self.word(document)} screen shows the last order again."
+
+    def rule(self, document: str) -> str:
+        return f"The system must keep the {self.word(document)} order when the buyer goes back."
+
+    def add_tickets(self) -> None:
+        def add(key: str, description: Any, **fields: Any) -> None:
+            self.twg.add_issue(key, f"Orders {self.word(key)}", description, **fields)
+            self.twg.issues[key]["comments"] = [{"author": {"displayName": "Ann"}, "body": block("paragraph", self.say(key))} for _ in range(2)]
+
+        def text(kind: str, said: str = "") -> Dict[str, Any]:
+            return block(kind, block("paragraph", said or self.say("PAY-7")))
+
+        word = self.word
+        description = block(
+            "doc",
+            text("panel"), text("blockquote"), block("heading", f"Flow of the {word('PAY-7')}"),
+            block("bulletList", block("listItem", block("paragraph", self.say("PAY-7")), block("bulletList", text("listItem")))),
+            block("taskList", block("taskItem", self.say("PAY-7"))), block("decisionList", block("decisionItem", self.say("PAY-7"))),
+            block("expand", block("paragraph", self.say("PAY-7")), title=f"Details {word('PAY-7')}"), block("codeBlock", f'{{"state": "{word("PAY-7")}"}}'),
+            block("table", block("tableRow", text("tableHeader", "State"), text("tableHeader", "What happens")), block("tableRow", text("tableCell", word("PAY-7")), text("tableCell"))),
+            block("paragraph", "Who: ", block("mention", text=f"@{word('PAY-7')}"), block("status", text=word("PAY-7")), block("inlineCard", url=page_url(901))),
+            block("blockCard", url=page_url(902)), block("embedCard", url=page_url(903)), block("mediaSingle", block("media", alt=f"{word('PAY-7')}.png")),
+            block("heading", "Acceptance Criteria"), block("bulletList", *(text("listItem", self.rule("PAY-7")) for _ in range(3))),
+        )
+        add(
+            "PAY-7", description, parent={"key": "PAY-1"}, labels=[word("PAY-7")], customfield_10042=self.say("PAY-7"),
+            issuelinks=[{"outwardIssue": {"key": key, "fields": {"summary": word("PAY-7")}}} for key in ("PAY-8", "PAY-9")],
+            subtasks=[{"key": "PAY-20", "fields": {"summary": word("PAY-7")}}], attachment=[{"filename": f"{word('PAY-7')}.xlsx", "content": f"https://{SITE}/secure/attachment/1/x.xlsx"}],
+        )
+        for key in ("PAY-1", "PAY-8", "PAY-9", "PAY-30"):
+            add(key, "\n\n".join([self.say(key), page_url(913) if key == "PAY-1" else "", "## Acceptance Criteria", *(f"- {self.rule(key)}" for _ in range(2))]))
+
+    def add_pages(self) -> None:
+        def markdown(page: str) -> str:
+            say, word = self.say, self.word
+            return "\n\n".join([
+                say(page), f"## Flow of the {word(page)}", f"- {say(page)}", f"1. {say(page)}", f"> {say(page)}", f"```sql\nSELECT {word(page)} FROM orders\n```", f"```mermaid\nA --> {word(page)}\n```",
+                f"| State | What happens |\n|---|---|\n| Open {word(page)} | {say(page)} |", f"| Key | Value |\n|---|---|\n| Default page | {word(page)} |", f"![{word(page)}](attachments/flow.png)",
+                f"## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}\n\n{say(page)}", f"## Out of scope\n\n- {say(page)}", f"## Change history\n\n- {say(page)}",
+                f"<details><summary>More {word(page)}</summary>\n\n{say(page)}\n\n</details>", f"Short {word(page)}",
+                f"The file `orders.csv` has up to {page} MB.", f"The answer comes within {page} seconds. Its rows come from `order_rows` and `matchRow`.",
+            ])
+
+        def storage(page: str) -> str:
+            say, word = self.say, self.word
+            return "".join([
+                f"<p>{say(page)}</p><h2>Flow {word(page)}</h2><ul><li>{say(page)}</li></ul>", f'<ac:structured-macro ac:name="code"><ac:plain-text-body><![CDATA[SELECT {word(page)}]]></ac:plain-text-body></ac:structured-macro>',
+                f'<ac:structured-macro ac:name="expand"><ac:parameter ac:name="title">{word(page)}</ac:parameter><ac:rich-text-body><p>{say(page)}</p></ac:rich-text-body></ac:structured-macro>',
+                f"<table><tbody><tr><th>State</th><th>What happens</th></tr><tr><td>Open</td><td>{say(page)}</td></tr></tbody></table>",
+                f'<ac:link><ri:page ri:content-title="{word(page)}"/></ac:link><ac:image><ri:attachment ri:filename="{word(page)}.png"/></ac:image>',
+            ])
+
+        others = f"{page_url(910)} https://{SITE}/wiki/x/AbCdEf https://{SITE}/wiki/spaces/PAY/whiteboard/931 https://www.notion.so/Orders-932 https://acme.sharepoint.com/orders-933.docx"
+        self.twg.add_page("900", "Orders", f"{markdown('900')}\n\n{others}")
+        self.twg.add_page("905", "Storage", "")
+        self.twg.pages["905"] = {"id": "905", "title": "Storage", "body": {"storage": {"value": storage("905")}}}
+        self.twg.add_page("906", "Orders of PAY-7", markdown("906"))
+        for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913"):
+            self.twg.add_page(page, f"SCR-012 {self.word(page)}", f"{self.say(page)}\n\n## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
+        self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
+        self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
+
+    def add_designs(self) -> None:
+        for node in (2, 3, 4):
+            texts = [{"id": f"{node}:{n}", "type": "TEXT", "name": "t", "characters": f"Label {self.word(f'node-id=1-{node}')}"} for n in range(3)]
+            state = {"id": f"{node}:9", "type": "FRAME", "name": f"Empty {self.word(f'node-id=1-{node}')}", "children": []}
+            tree = {"nodes": {f"1:{node}": {"document": {"id": f"1:{node}", "type": "FRAME", "name": "Orders", "children": [*texts, state]}}}}
+            said = [{"message": f"{'Please note this. ' * 30}{self.word(f'node-id=1-{node}')}", "user": {"handle": "ux"}}]
+            items = context_investigator.extract_figma_tree_to_items(tree, file_key=FIGMA, node_id=f"1:{node}", screen="Orders", figma_url=design_url(node), comments=said)
+            items.pop("missing", None)  # as the agent saves them
+            self.design_items[f"figma-items-{FIGMA}_1_{node}.json"] = items
+
+    def add_files(self) -> None:
+        say, word = self.say, self.word
+        self.write("docs/api.json", json.dumps({"openapi": "3.0.0", "paths": {"/orders": {"get": {"description": say("api.json")}}}}))
+        self.write("docs/api.yaml", f"paths:\n  /orders:\n    get:\n      description: {word('api.yaml')}\n")
+        self.write("docs/flow.pdf", "%PDF-1.7")
+        self.write("docs/orders.csv", f"Item,Required,Remarks\nName,yes,{word('orders.csv')}\n")
+        self.write("docs/orders.html", f"<html><body><p>{say('orders.html')}</p></body></html>")
+        self.write("docs/orders.txt", f"{say('orders.txt')}\n")
+        self.write("specs/PAY-7-orders.md", f"# Orders\n\n{say('PAY-7-orders.md')}\n")
+        self.write("sources.md", "## PAY-7 Orders\n\n- [Old tool](https://tool.acme.io/orders)\n")
+        with zipfile.ZipFile(self.tmp / "docs/orders.docx", "w") as file:
+            words = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+            file.writestr("word/document.xml", f'<w:document xmlns:w="{words}"><w:body><w:p><w:r><w:t>{say("orders.docx")}</w:t></w:r></w:p></w:body></w:document>')
+        book = "orders.xlsx"
+        write_workbook(
+            self.tmp / "docs/orders.xlsx",
+            {"Items": [["Item", "Required", "Remarks"], ["Name", "yes", say(book)]], "Notes": [[say(book)]], "Rules": [["Key", "Value"], ["Default", word(book)]]},
+            comments={"Items": {"A2": say(book)}}, shapes={"Notes": {3: say(book)}}, allowed={"Items": {"B2:B9": f'"yes,{word(book)}"'}}, links={"Rules": {"A2": f"https://files.acme.io/orders?of={word(book)}"}},
+        )
+
+    def add_change(self) -> str:
+        pr = "pull/5"
+        for issue in ("70", "71"):
+            self.github.add_issue("acme/shop", int(issue), f"Orders {self.word(issue)}", f"{self.say(issue)}\n\n- {self.say(issue)}", comments=[comment("pm", "OWNER", self.say(issue)) for _ in range(3)])
+        body = [self.say(pr), "Closes #70", "The screen is SCR-012", page_url(900), page_url(905), *(design_url(node) for node in (2, 3, 4)), "https://docs.google.com/spreadsheets/d/AbCdEfGhIjKlMnOp/edit"]
+        return self.github.add_pr(
+            "acme/shop", 5, [{"filename": "svc/order_view.py", "patch": ORDER_PATCH}], title="PAY-7 Orders", body="\n\n".join(body), linked=[("acme/shop", 71)],
+            comments=[comment("dev", "MEMBER", f"Comment {n}") for n in range(3)], reviews=[comment("dev", "MEMBER", f"See {page_url(907)}")], commits=["Read it again, see PAY-30"],
+        )
+
+    # --- the review ---------------------------------------------------------
+
+    def review(self, run: str = "run", **discovery_limits: int) -> None:
+        self.write_profile(
+            "acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, ssot={"local_spec_dirs": ["specs"], "external_sources": "sources.md"}, discovery_limits=discovery_limits,
+        )
+        for name, items in self.design_items.items():
+            self.write(f"{run}/specs/{name}", json.dumps(items))
+        with self.github.installed(), self.twg.installed():
+            self.prepare(run, prs=[self.pr], profile="acme", docs=self.docs, workspace_root=self.tmp)
+
+    @staticmethod
+    def about(document: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The rows of a list of documents that are about this one."""
+        return [row for row in rows if re.search(rf"(?<![\w-]){re.escape(document)}(?![\w-])", str(row.get("url") or row["ref"])) and row["type"] != "search"]
+
+    def check(self, run: str = "run") -> Dict[str, int]:
+        """Whatever is not there has to be named or counted. Return how much that is."""
+        contract, pack = self.artifact("spec-contract.json", run), self.artifact("llm-pack.json", run)
+        digest = pack["spec_digest"]
+        omitted = digest.get("omitted") or {}
+        read, unread = contract["sources"], contract["unavailable_sources"]
+        (pr,) = pack["prs"]
+        text = {self.pr: str(pr["body"]), **{read[d["source"]]["ref"]: "\n".join(d["text"]) for d in contract["documents"]}}
+        board = findings_verifier.verify_and_assemble(
+            slice_data=self.artifact("slice.json", run), probe_data=self.artifact("probe.json", run), rules=rk.load_rules(profile="acme"), spec_data=contract, lens_outputs=[],
+        )
+
+        not_searched = [row["ref"] for row in unread if row["type"] == "search"]
+        for document in {*self.words.values(), *self.unreadable}:
+            places = [len(self.about(document, rows)) for rows in ([*read, *unread], board["spec_sources"])]
+            by = self.named_by.get(document, "")
+            nobody_knows = by and not self.about(by, read) and (not by.startswith("pages") or any(ref.startswith(by) for ref in not_searched))
+            if places != [0, 0] or not nobody_knows:
+                self.assertEqual(places, [1, 1], f"{document} has one place in the ledger and one on the page")
+        for word, document in self.words.items():
+            for row in self.about(document, read):
+                self.assertTrue(word in text[row["ref"]] or "more line" in str(row.get("missing")), f"{word} of {document} is not in the contract")
+
+        shown = digest["documents"]
+        self.assertEqual([d["title"] for d in shown], [d["title"] for d in contract["documents"]])
+        for whole, part in zip(contract["documents"], shown):
+            lines = [line for line in part.get("text") or [] if not line.startswith("... (+")]
+            self.assertEqual((len(lines) + part.get("lines_left_out", 0), set(lines) - set(whole["text"])), (len(whole["text"]), set()), part["title"])
+        self.assertEqual(omitted.get("documents", 0), sum("lines_left_out" in part for part in shown))
+
+        said = " ".join(str(r.get("stmt") or r["title"]) for r in digest.get("requirements") or [])
+        for name in context_pack.SPEC_DIGEST_LIMITS:
+            stated = [row for row in contract.get(name) or [] if name != "limits_in_prose" or re.sub(r"^\[.*?\] ", "", row["text"]) not in said]
+            self.assertEqual(len(digest.get(name) or []) + omitted.get(name, 0), len(stated), name)
+        named = sum(len(group["documents"]) for group in digest["unavailable_sources"]) + omitted.get("unavailable_sources", 0)
+        self.assertEqual((named, digest["unavailable_count"]), (len(unread), len(unread)))
+        self.assertEqual(len(pr["comments"]) + pr.get("comments_left_out", 0), 3)
+
+        kept = [sum(r.get("source") == n for r in contract["requirements"]) for n in range(len(read))]
+        for n, source in enumerate(read):
+            stated = source.get("requirements_stated") or kept[n]
+            self.assertEqual(stated, self.stated.setdefault(source["ref"].replace(f"/{run}/", "/"), stated), f"{source['title']} says how many requirements it has, also when they are not all here")
+        return {
+            "unread": len(unread), "missing": sum(len(source.get("missing") or ()) for source in read), "requirements": len(contract["requirements"]),
+            "lines": sum(part.get("lines_left_out", 0) for part in shown), "in lists": sum(omitted.values()), "comments": pr.get("comments_left_out", 0),
+        }
+
+    # --- the tests ----------------------------------------------------------
+
+    def test_every_part_of_every_document_reaches_the_lenses(self) -> None:
+        self.review()
+        self.check()
+        pack = (self.tmp / "run/llm-pack.json").read_text(encoding="utf-8")
+        self.assertEqual({word: document for word, document in self.words.items() if word not in pack}, {})
+        unread = [row for row in self.artifact("spec-contract.json")["unavailable_sources"] if not any(self.about(document, [row]) for document in self.unreadable)]
+        self.assertEqual([(row["type"], row["ref"].partition(" Confluence")[0]) for row in unread], [("search", "pages below")], "nothing else is unread")
+
+    def test_what_is_over_a_limit_of_the_profile_is_named(self) -> None:
+        self.review()
+        everything = self.check()
+        strict = {**dict.fromkeys(LIMITS, 1), "min_relevance_score": 100}
+        for name, limits in [*((name, {name: most}) for name, most in strict.items()), ("all", strict)]:
+            with self.subTest(name):
+                self.review(name, **limits)
+                self.assertNotEqual(self.check(name), everything, "nothing in these documents is over this limit")
+
+    def test_what_is_over_a_limit_of_the_kit_is_counted(self) -> None:
+        lists = mock.patch.dict(context_pack.SPEC_DIGEST_LIMITS, dict.fromkeys(context_pack.SPEC_DIGEST_LIMITS, 1))
+        with lists, mock.patch.object(context_pack, "MAX_UNREAD", 1), mock.patch.object(context_pack, "MAX_COMMENTS_CHARS", 1):
+            self.review()
+            left_out = self.check()
+        omitted = self.artifact("llm-pack.json")["spec_digest"]["omitted"]
+        self.assertEqual((set(context_pack.SPEC_DIGEST_LIMITS) - set(omitted), left_out["comments"]), (set(), 2), "nothing in these documents is over this limit")
+        with mock.patch.object(spec_ingest, "MOST_DOCUMENT_CHARS", 300):
+            self.review("short")
+            self.assertGreater(self.check("short")["missing"], left_out["missing"])
+
+
+if __name__ == "__main__":
+    unittest.main()

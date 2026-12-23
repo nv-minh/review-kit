@@ -77,6 +77,13 @@ def unread_around(inv: Dict[str, Any]) -> Dict[str, str]:
 class FindPagesTests(InvestigationTestCase):
     FOLDERS = {"fe_prds": "100", "mapping_docs": "200", "api_docs": "300"}
 
+    def test_a_page_that_comes_without_an_address_gets_one_that_opens(self) -> None:
+        self.add_page(41, "Checkout")
+        self.twg.children["41"] = [{"type": "page", "id": "42", "title": "Checkout details"}]
+        for space, path in (("PAY", "spaces/PAY/pages/42"), ("", "pages/viewpage.action?pageId=42")):
+            inv = self.investigate(atlassian={"space_key": space}, explicit_urls=[page_url(41)])
+            self.assertEqual([p["url"] for p in inv["confluence_pages"] if p["page_id"] == "42"], [f"https://{SITE}/wiki/{path}"])
+
     def test_a_screen_and_an_operation_are_searched_in_the_configured_folders(self) -> None:
         self.add_page(11, "SCR-012 checkout", found_by="ancestor = 100")
         self.add_page(12, "SCR-012 mapping", found_by="ancestor = 200")
@@ -373,6 +380,17 @@ class DesignTests(InvestigationTestCase):
         )
         self.assertEqual([t["mcp_calls"][0]["arguments"].get("nodeId") for t in inv["figma_targets"]], ["1:2", "3:4", None])
         self.assertEqual(len(inv["mcp_handoff_queries"]), 8)
+
+    def test_what_an_outline_of_a_design_does_not_have_is_said(self) -> None:
+        def missing(**more: Any) -> List[Any]:
+            for node in ("1:2", "3:4"):
+                self.write(f"specs/figma-items-{node[0]}.json", json.dumps({"status": "ok", "source": f"figma://{FIGMA_KEY}/{node}", "items": [{"label": "Pay"}], **more}))
+            inv = self.investigate(limits={"max_figma_design_context_nodes": 1}, explicit_urls=[design_url("1-2"), design_url("3-4")])
+            return [t.get("missing") for t in inv["figma_targets"]]
+
+        whole, (outline,) = missing()
+        self.assertEqual((whole, "max_figma_design_context_nodes=1" in outline), (None, True), outline)
+        self.assertEqual(missing(missing=[]), [None, None], "this one was read with a token, and says itself what it has not")
 
     def test_other_kinds_of_figma_files(self) -> None:
         self.mcp()
