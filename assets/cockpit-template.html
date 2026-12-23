@@ -245,6 +245,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "mark_read": "Đánh dấu đã đọc",
       "read": "Đã đọc",
       "exploit": "Cách bị khai thác",
+      "disproved": "Đã bị bác",
+      "disproved.why": "Vì sao không tính vào điểm và kết luận",
       "action": "Cách sửa",
       "sure": "Độ tin cậy {0}%",
       "proof": "Chi tiết kiểm chứng",
@@ -458,6 +460,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "mark_read": "Mark as read",
       "read": "Read",
       "exploit": "How it can be exploited",
+      "disproved": "Disproved",
+      "disproved.why": "Why it does not count in the score and the verdict",
       "action": "How to fix it",
       "sure": "{0}% confident",
       "proof": "How this was checked",
@@ -641,11 +645,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const KEY_OF = { comment: "c", question: "q", none: "x", dismiss: "d", followup: "u", fix: "f" };
   const peer = (data.review_perspective || brief.perspective || "self") === "peer";
   const nameOf = (severity) => severity[0] + severity.slice(1).toLowerCase();
+  const colourOf = (f) => (f.disproved ? "ink-2" : f.severity);
   const base = (path) => String(path || "").split("/").pop();
   const list = (items) => (Array.isArray(items) ? items : []);
 
-  // What the three lists hold. Every item has a `key`.
-  const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity).map((f) => ({ ...f, key: f.id })));
+  // What the three lists hold. Every item has a `key`. The findings are in the groups of their list: what `rk-judge` disproved comes last.
+  const GROUPS = [...SEVERITIES.map((severity) => ({ name: nameOf(severity), sev: severity, has: (f) => !f.disproved && f.severity === severity })), { name: t("disproved"), sev: "ink-2", has: (f) => f.disproved }];
+  const findings = GROUPS.flatMap((group) => SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity && group.has(f)).map((f) => ({ ...f, key: f.id }))));
   const generated = { title: t("generated") };
   const files = [
     ...(data.reading_tour || []).flatMap((stop) => (stop.files || []).map((file, i) => ({ ...file, stop, key: `${stop.id}/${i}` }))),
@@ -715,7 +721,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const isFinding = (text) => findings.some((f) => text.startsWith(`[${f.severity} · `) && text.includes(f.title));
 
   /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `note` is what the reviewer typed. */
-  const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
+  const suggested = (f) => (f.disproved || !["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
   const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, note: "" }]));
   const isDone = (f) => decisions.get(f.id).done;
   const state = { list: findings.length ? "finding" : "file", kind: "home", id: "", line: 0, help: false, query: "", overall: "draft_pending_review", read: new Set() };
@@ -834,7 +840,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       if (gap) return h("div", { className: "ln ln--gap" }, h("span", {}, gap));
       const number = numberOf({ a, b }), hit = !!target && isLine({ a, b }, target.line, place);
       const here = number === "" ? [] : others.filter((f) => f.line === number), next = here.find((f) => f.id !== state.id) || here[0];
-      const dot = next && button("dot", "", () => go("finding", next.id), { sev: next.severity, title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
+      const dot = next && button("dot", "", () => go("finding", next.id), { sev: colourOf(next), title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
       return h("div", { className: "ln" + (hit ? " ln--hit" : oneSided || !sign ? "" : sign === "+" ? " ln--add" : " ln--del"), sev: hit && sev },
         h("span", { className: "ln__no" }, a), h("span", { className: "ln__no" }, b), h("span", { className: "ln__dot" }, dot),
         h("span", { className: "ln__sign" }, !oneSided && sign), h("span", { className: "ln__text" }, paint(text, syntax)));
@@ -854,15 +860,15 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: check.status === "MATCH" });
   function fileRow(file) {
     const inside = findingsIn(file), done = state.read.has(file.key), twins = files.some((other) => other.filename !== file.filename && base(other.filename) === base(file.filename));
-    const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: inside[0].severity } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
+    const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: colourOf(inside[0]) } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
     return { key: file.key, title: file.filename.split("/").slice(twins ? -2 : -1).join("/"), tip: [file.filename, ...(file.suspect_reasons || [])].join("\n"), meta: [prs.filter((p) => file.stop === generated || p.repo === file.repo).length > 1 && file.pr_id, `+${file.additions || 0} −${file.deletions || 0}`].filter(Boolean).join("  "), ...mark };
   }
   const LISTS = {
     finding: {
       items: findings,
-      groups: () => SEVERITIES.map((severity) => ({
-        name: nameOf(severity), sev: severity,
-        rows: findings.filter((f) => f.severity === severity && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+      groups: () => GROUPS.map(({ name, sev, has }) => ({
+        name, sev,
+        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
       })),
     },
     check: {
@@ -897,7 +903,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   };
 
   /* ---- The right column: why it matters, and what to do with it */
-  const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: nameOf(f.severity), sev: f.severity }));
+  const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: f.disproved ? t("disproved") : nameOf(f.severity), sev: colourOf(f) }));
   const note = (sev, kind, title, body, footer) => h("aside", { className: "note" }, sev && h("i", { className: "leader", sev }),
     h("div", { className: "note__text" }, kind.length > 0 && h("div", { className: "note__kind" }, kind), h("h2", { tabIndex: -1 }, rich(title)), body),
     footer && h("div", { className: "decide" }, footer));
@@ -917,18 +923,19 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       if (isNew) draw([renderTop, renderList, drawChoices]);
     };
     drawChoices();
-    const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
-    return note(f.severity,
-      [h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
+    const checked = f.disproved || f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
+    return note(colourOf(f),
+      [f.disproved && h("b", {}, t("disproved")), h("span", { className: "sev", sev: colourOf(f) }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
         checks.filter((check) => check.kind === "req" && isAbout(f, check)).map((check) => button("text-btn", check.id, () => go("check", check.key), { title: check.title })),
         h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)],
       f.title,
       [
+        block(t("disproved.why"), f.disproved && para(f.challenge_note)),
         para(f.why),
         block(t("exploit"), para(f.exploit_scenario)),
         block(t("action"), para(f.action)),
         h("details", {}, h("summary", {}, checked), facts([
-          [t("proof.judge"), f.challenge_note],
+          [t("proof.judge"), !f.disproved && f.challenge_note],
           [t("proof.tier"), f.evidence_tier],
           [t("proof.rule"), f.rule_id],
           [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
@@ -1179,7 +1186,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       ...(delta ? [`- **Delta:** ${delta.resolved_count || 0} resolved · ${delta.still_open_count || 0} still open · ${delta.new_count || 0} new`] : []), "",
       `### Verified Findings (${findings.length})`,
       ...(findings.length ? ["| Sev | Cat | Location | Finding | Action |", "|---|---|---|---|---|"] : ["_No blocking or quality findings reported._"]),
-      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.draft_comment || f.action)} |`),
+      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
     ].join("\n") + "\n";
   }
   // Gives the decisions to the agent, or downloads them. Returns the name of the file.
@@ -1220,7 +1227,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       h("span", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)),
       h("h1", {}, brief.ticket_key && [link(brief.ticket_key, brief.ticket_url), " "], title),
       h("div", { className: "top__prs" }, prs.map((p) => link(p.id, p.url, [p.title, p.base && p.head && `${p.base} ← ${p.head}`].filter(Boolean).join("\n"))), author && h("span", {}, `@${author}`)),
-      h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: f.severity, title: `${nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
+      h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: colourOf(f), title: `${f.disproved ? t("disproved") : nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
       findings.length > 0 && h("span", { className: "muted" }, t("decided", findings.filter(isDone).length, findings.length)),
       button("btn btn--pen", t("send"), openSend, { "data-k": "send" }),
       button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }),
@@ -1247,7 +1254,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   let overview = null, scrolled = 0, scrolledWindow = 0, used = null;  // on a narrow page the window scrolls
   const VIEWS = {
     home: () => [overview = overview || home()],
-    finding: (f) => [stage(fileOf(f), f, f.severity, f.snippet), findingNote(f)],
+    finding: (f) => [stage(fileOf(f), f, colourOf(f), f.snippet), findingNote(f)],
     check(check) {
       const place = placeIn(Object.values(check.facts).join("\n")), f = findings.find((some) => isAbout(some, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
       return [place ? stage(place.file, place, sev) : f ? stage(fileOf(f), f, sev, f.snippet) : stage(), checkNote(check)];

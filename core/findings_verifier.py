@@ -1120,6 +1120,7 @@ class _Firewall:
         # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
         # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
+        f.pop("disproved", None)  # only the firewall says that, see `_judge`
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
             f["repo"] = rk.known_repo_label(f["repo"], self.files_by_repo)
@@ -1288,8 +1289,11 @@ class _Firewall:
 
         Findings of scanners and protected findings are locked: the judge can comment on them and ask for a human
         check, but can never drop them, change their severity or evidence, or raise their confidence.
+        A rule of the profile is only as good as its pattern: when the judge disproves such a finding, it stays on
+        the board and in the gate of the CI, and no longer counts in the score and the verdict.
         """
-        locked = f["origin"] == "tool" or _is_protected_finding(f, self.rules)
+        protected = _is_protected_finding(f, self.rules)
+        locked = f["origin"] == "tool" or protected
         verdict = verdict or {}
         confidence = rk.percent(verdict.get("confidence"))
         if confidence is not None:
@@ -1309,6 +1313,9 @@ class _Firewall:
                 note = str(verdict.get("challenge_note") or "Disproved by adversarial judge.")
                 return str(verdict.get("drop_reason") or "disproved_by_judge"), note
             f["verification_status"] = "NEEDS_HUMAN_CHECK"
+            if verdict.get("challenge_note") and f.get("custom_rule") and not protected:
+                f["disproved"] = True
+                return None
             reason = verdict.get("challenge_note") or "no reason given"
             f["challenge_note"] = f"Judge proposed DROP (not applied to tool-origin/protected findings): {reason}"
             return None
@@ -1408,6 +1415,8 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
         return rk.SEVERITY_RANK[x["severity"]], -rk.EVIDENCE_RANK[x["evidence_tier"]], -int(x["confidence"])
 
     winner, loser = (f, known) if rank(f) < rank(known) else (known, f)
+    if not (known.get("disproved") and f.get("disproved")):
+        winner.pop("disproved", None)
     winner["req_ids"] = list(dict.fromkeys([*known["req_ids"], *f["req_ids"]]))
     winner["merged_from"] = [
         *(winner.get("merged_from") or []),
@@ -1449,8 +1458,9 @@ def _load_previous_board(path: Optional[Path], delta_context: Optional[Dict[str,
 
 
 def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
-    """Sort key: the most important finding first."""
+    """Sort key: the most important finding first, and what the judge disproved last."""
     return (
+        bool(f.get("disproved")),
         rk.SEVERITY_RANK.get(f["severity"], 9),
         0 if f["category"] == "BIZ" else 1,
         -int(f.get("confidence", 0)),
@@ -1687,8 +1697,9 @@ def _link_reading_tour(
             for f in by_file.get((changed["repo"], changed["filename"]), [])
             if f["pr_id"] in ("", changed.get("pr_id"))
         ]
+        counted = [f for f in here if not f.get("disproved")]
         checks = rk.as_str_list(patch.get("focus_checks")) or list(stop.get("focus_checks", []))
-        for f in here[:3]:
+        for f in counted[:3]:
             note = f"[{f['severity']} · {f['category']}] {f['title']} ({f['file'].split('/')[-1]}:{f['line']})"
             if note not in checks:
                 checks.append(note)
@@ -1697,7 +1708,7 @@ def _link_reading_tour(
                 **stop,
                 "title": patch.get("title") or stop.get("title"),
                 "finding_ids": [f["id"] for f in here],
-                "highest_severity": rk.severity_max([f["severity"] for f in here]) if here else "CLEAN",
+                "highest_severity": rk.severity_max([f["severity"] for f in counted]) if counted else "CLEAN",
                 "focus_checks": checks or [stop.get("why_read", "Review logic correctness and edge cases.")],
             }
         )
@@ -1798,9 +1809,9 @@ def verify_and_assemble(
         findings.sort(key=_importance)
 
     low_cap = int(rules.get("low_cap", 5))
-    lows = [f for f in findings if f["severity"] == "LOW"]
-    shown = [f for f in findings if f["severity"] != "LOW"] + lows[:low_cap]  # LOW sorts last anyway
-    low_omitted = len(lows[low_cap:])
+    omitted = {f["id"] for f in [f for f in findings if f["severity"] == "LOW"][low_cap:]}
+    shown = [f for f in findings if f["id"] not in omitted]
+    counted = [f for f in findings if not f.get("disproved")]
 
     brand = dict(rules.get("brand") or {"name": "PR Review Kit", "short": "RK", "ui_lang": "vi"})
     is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
@@ -1809,27 +1820,30 @@ def verify_and_assemble(
     if spec_data:
         results.add_unverified_spec(spec_data, is_en)
     scorecards = compute_scorecards(
-        findings, spec_data, results.spec_coverage, results.business_truth_table, results.field_mapping_checks
+        counted, spec_data, results.spec_coverage, results.business_truth_table, results.field_mapping_checks
     )
     biz_card = scorecards["business_accuracy"]
     if biz_card["status"] == "NO_SPEC" and not biz_card["spec_sources_count"]:
         biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
 
     stats = slice_data.get("stats", {})
-    counts = {s: sum(1 for f in findings if f["severity"] == s) for s in rk.SEVERITY_ORDER}
+    counts = {s: sum(1 for f in counted if f["severity"] == s) for s in rk.SEVERITY_ORDER}
     status, headline = _decide_verdict(
         counts,
         biz_card,
         biz_blocked=biz_card.get("missing_reqs", 0) > 0
-        or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in findings),
+        or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in counted),
         prod_loc=int(stats.get("prod_loc", stats.get("real_loc", 0))),
         lenses_ran=bool(lens_outputs),
         unchecked=[str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
+    disproved = len(findings) - len(counted)
+    if disproved:
+        headline += f"; {disproved} disproved finding(s) not counted" if is_en else f"; {disproved} finding bị bác, không tính"
 
     must_check = list(results.must_check)
-    for f in [x for x in shown if x["severity"] in ("BLOCKER", "CRITICAL", "HIGH")][:3]:
+    for f in [x for x in counted if x["severity"] in ("BLOCKER", "CRITICAL", "HIGH")][:3]:
         item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
         if item not in must_check:
             must_check.append(item)
@@ -1847,7 +1861,7 @@ def verify_and_assemble(
     if perspective not in rk.REVIEW_PERSPECTIVES:
         perspective = "self"
     brief = build_baseline_ticket_brief(
-        slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=shown, perspective=perspective, rules=rules
+        slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
@@ -1875,7 +1889,7 @@ def verify_and_assemble(
         "ticket_brief": brief,
         "verdict": {
             "status": status,
-            "highest_severity": rk.severity_max([f["severity"] for f in findings]) if findings else "CLEAN",
+            "highest_severity": rk.severity_max([f["severity"] for f in counted]) if counted else "CLEAN",
             "headline": headline,
             "human_must_check": must_check[:5],
         },
@@ -1885,8 +1899,9 @@ def verify_and_assemble(
         "summary": {
             **stats,
             "severity_counts": counts,
-            "category_counts": {c: sum(1 for f in findings if f["category"] == c) for c in rk.FINDING_CATEGORIES},
-            "low_omitted_count": low_omitted,
+            "category_counts": {c: sum(1 for f in counted if f["category"] == c) for c in rk.FINDING_CATEGORIES},
+            "disproved_count": disproved,
+            "low_omitted_count": len(omitted),
             "suppressed_count": len(firewall.suppressed),
             "total_findings": len(findings),
         },
@@ -1897,7 +1912,7 @@ def verify_and_assemble(
         "diff_lines": slice_data.get("diff_lines", {}),
         "findings": shown,
         "suppressed_findings": firewall.suppressed,
-        "low_omitted_count": low_omitted,
+        "low_omitted_count": len(omitted),
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
         "spec_sources": [*(spec_data or {}).get("sources", []), *unread],

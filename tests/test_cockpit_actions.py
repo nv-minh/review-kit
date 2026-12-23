@@ -175,6 +175,20 @@ class CodeTests(CockpitTestCase):
         self.assertNotIn("Hay báo sai", first["note"])
         self.assertIn("Hay báo sai62% trong 13 lần quyết trước", noisy["note"])
 
+    def test_a_disproved_finding_comes_last_and_starts_with_the_reason(self) -> None:
+        worst, *others = self.board["findings"]
+        worst = {**worst, "severity": "CRITICAL", "challenge_note": "The caller checks it."}
+        counted, disproved = {**self.board, "findings": [worst, *others]}, {**self.board, "findings": [{**worst, "disproved": True}, *others]}
+        self.assertEqual([item["id"] for item in self.play([], board=counted)[0]["items"]], ["F-1"])  # the page suggests a comment
+        result, copied = self.play([("key", "k")], [("key", "s"), ("click", "Copy Markdown")], board=disproved)
+        self.assertEqual((result["items"], result["rows"]), ([], ["Second", "Third", "First"]))
+        self.assertIn("Đã bị bác1First", result["list"])
+        self.assertTrue(result["note"].startswith("Đã bị bácCritical"), result["note"])
+        reason, _, details = result["note"].partition("Chi tiết kiểm chứng")
+        self.assertIn("The caller checks it.", reason)
+        self.assertNotIn("The caller checks it.", details)
+        self.assertIn("| **CRITICAL** | `CORRECTNESS` | `app/svc/a.py:11` | First | Disproved: The caller checks it. |", copied["copied"])
+
 
 class ListTests(CockpitTestCase):
     def test_requirements_that_need_attention_come_first(self) -> None:

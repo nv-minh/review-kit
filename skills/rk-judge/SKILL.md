@@ -54,4 +54,5 @@ Read `$RUN/llm-pack.json` plus candidate findings from `probe.json`, `quality.js
 - Optional `new_evidence_tier` (legacy alias `adjusted_evidence_tier`) can only lower the tier.
 - Deterministic scanner findings (`origin: tool`) and protected findings (BLOCKER, SECURITY, BIZ, protected rule prefixes) are locked: `DROP` and severity changes are not applied.
   The finding is kept and flagged `NEEDS_HUMAN_CHECK` with your `challenge_note`, so write the concrete proof a human needs to decide.
+- A finding of a profile rule (`custom_rule: true`) that is not protected: `DROP` with a `challenge_note` keeps it on the board as disproved, with your note as the reason. It no longer counts in the score and the verdict, and `--fail-on` still counts it. `DROP` without a note leaves it as it was.
 - `origin` is assigned by `rk verify`; any `origin`, `external_file` or similar provenance flag in lens JSON is ignored.

@@ -224,6 +224,7 @@ class ProbeContext:
         owasp: str = "",
         scanner: str = "",
         exploit_scenario: str = "",
+        custom_rule: bool = False,
     ) -> None:
         if self.is_rule_disabled(rule_id):
             return
@@ -257,6 +258,8 @@ class ProbeContext:
             rec["scanner"] = scanner
         if exploit_scenario:
             rec["exploit_scenario"] = exploit_scenario
+        if custom_rule:
+            rec["custom_rule"] = True
         rec["category"] = category or rk.infer_finding_category(rec)
         if rec["category"] == "SECURITY":
             cwe_cat.enrich_security_finding(rec)
@@ -435,6 +438,7 @@ def _add_custom_finding(
         action=action,
         snippet=snippet,
         draft_comment=draft,
+        custom_rule=True,
     )
 
 

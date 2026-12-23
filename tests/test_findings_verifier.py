@@ -17,8 +17,10 @@ if str(KIT_ROOT) not in sys.path:
 
 from core import (  # noqa: E402
     diff_slicer as ds,
+    exporters,
     findings_verifier as fv,
     probe_runner as pr_mod,
+    profile_loader as pl,
     rk_common as rk,
 )
 
@@ -255,6 +257,94 @@ class JudgeVerdictTests(unittest.TestCase):
         ):
             got = by_id(self.judged(verdict, **fields), "A-01")
             self.assertEqual((got["severity"], got["verification_status"], got["confidence"]), ("BLOCKER", status, confidence), verdict)
+
+
+class DisprovedProfileRuleTests(unittest.TestCase):
+    """The judge can disprove a finding of a rule in `custom_rules`: it stays on the board, but no longer counts."""
+
+    RULE = {"id": "ACME-ERR", "title": "Raise a billing error", "severity": "CRITICAL", "pattern": "raise ValueError"}
+    REASON = "The caller turns every ValueError into a billing error."
+
+    def board(self, rule=None, lens_outputs=(), **verdict):
+        rules = pl._deep_merge(RULES, {"custom_rules": [{**self.RULE, **(rule or {})}]})
+        s, _ = make_slice()
+        quality = pr_mod.run_quality_probes(s, rules)
+        found = next(f for f in quality["findings"] if f["rule_id"] == "ACME-ERR")
+        return fv.verify_and_assemble(
+            slice_data=s,
+            probe_data=pr_mod.run_probes(s, rules, enable_local_repo_grep=False),
+            quality_data=quality,
+            rules=rules,
+            lens_outputs=lens_outputs,
+            judge_data=judge({"finding_id": found["id"], "lens": "quality.json", **verdict}),
+            bot_patterns_path=Path("/nonexistent/none.md"),
+        )
+
+    def the_card(self, board):
+        return next(f for f in board["findings"] if f["rule_id"] == "ACME-ERR")
+
+    def test_it_stays_with_the_reason_and_does_not_count(self):
+        counted = self.board(decision="KEEP")
+        self.assertEqual((counted["verdict"]["status"], counted["scorecards"]["code_quality"]["grade"]), ("NEEDS_CHANGES", "C"))
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        card = self.the_card(board)
+        self.assertEqual((card["disproved"], card["severity"], card["challenge_note"]), (True, "CRITICAL", self.REASON))
+        self.assertEqual(board["scorecards"]["code_quality"]["score"], 100)
+        self.assertEqual((board["verdict"]["status"], board["verdict"]["highest_severity"]), ("LOOKS_GOOD", "CLEAN"))
+        self.assertIn("1 finding bị bác", board["verdict"]["headline"])
+        self.assertEqual((board["summary"]["severity_counts"]["CRITICAL"], board["summary"]["disproved_count"]), (0, 1))
+
+    def test_nobody_is_asked_to_look_at_it(self):
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        brief = board["ticket_brief"]
+        stop = next(stop for stop in board["reading_tour"] if stop["finding_ids"])
+        self.assertEqual((brief["reviewer_questions"], brief["tech_summary"]["author_intent_vs_diff"]["risk_callouts"]), ([], []))
+        self.assertEqual(stop["highest_severity"], "CLEAN")
+        self.assertNotIn(self.RULE["title"], json.dumps([board["verdict"]["human_must_check"], stop["focus_checks"]]))
+
+    def test_the_gate_of_the_ci_still_counts_it(self):
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        self.assertEqual(exporters.check_fail_on_gate(board, "critical"), (True, 1))
+
+    def test_the_summary_for_github_gives_the_reason(self):
+        page = exporters.export_markdown(self.board(decision="DROP", challenge_note=self.REASON))
+        rows = [line for line in page.splitlines() if self.RULE["title"] in line]
+        self.assertEqual(len(rows), 1)
+        self.assertIn(f"Disproved: {self.REASON}", rows[0])
+
+    def test_a_verdict_without_a_reason_changes_nothing(self):
+        board = self.board(decision="DROP")
+        self.assertNotIn("disproved", self.the_card(board))
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_security_business_and_blocker_findings_stay_locked(self):
+        for fields in ({"category": "SECURITY"}, {"category": "BIZ"}, {"severity": "BLOCKER"}):
+            board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
+            card = self.the_card(board)
+            self.assertNotIn("disproved", card, fields)
+            self.assertEqual(card["verification_status"], "NEEDS_HUMAN_CHECK", fields)
+            self.assertIn(board["verdict"]["status"], ("NEEDS_CHANGES", "DO_NOT_MERGE"), fields)
+
+    def test_a_finding_of_a_rule_of_the_kit_stays_locked(self):
+        s, p = make_slice()
+        found = finding(id="Q-1", rule_id="QLT-ERR", category="QUALITY", severity="CRITICAL")
+        board = verify(s, p, quality_data={"findings": [found]}, judge_data=judge({"finding_id": "Q-1", "decision": "DROP", "challenge_note": self.REASON}))
+        self.assertNotIn("disproved", by_id(board, "Q-1"))
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_a_lens_cannot_say_that_its_finding_does_not_count(self):
+        s, p = make_slice()
+        board = verify(s, p, lens_outputs=[lens(finding(severity="CRITICAL", custom_rule=True, disproved=True))])
+        self.assertNotIn("disproved", by_id(board, "A-01"))
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_it_counts_when_a_lens_reports_the_same_problem(self):
+        same = finding(rule_id="ACME-ERR", title=self.RULE["title"], severity="HIGH", line=44)
+        board = self.board(lens_outputs=[lens(same)], decision="DROP", challenge_note=self.REASON)
+        card = self.the_card(board)
+        self.assertEqual([m["source"] for m in card["merged_from"]], ["rk-audit"])
+        self.assertNotIn("disproved", card)
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
 
 
 class JudgeLensNameTests(unittest.TestCase):
