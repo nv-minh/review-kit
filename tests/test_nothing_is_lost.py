@@ -7,6 +7,8 @@ has a word that nothing else has. A new kind of document, or a new block of an e
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import re
 import unittest
@@ -15,7 +17,7 @@ from pathlib import Path
 from typing import Any, Dict, List
 from unittest import mock
 
-from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, write_workbook
+from pipeline_support import FakeGitHub, FakeMcp, FakeTwg, PipelineTestCase, comment, write_workbook
 
 from core import context_investigator, context_pack, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
@@ -45,8 +47,9 @@ class NothingIsLostTests(PipelineTestCase):
         self.words: Dict[str, str] = {}  # each word -> the document that has it, by the end of its address
         # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
         self.named_by = {
-            **dict.fromkeys(("906", "908"), "pages about"), **dict.fromkeys(("911", "912"), "pages below"), "913": "PAY-1", "PAY-20": "PAY-7",
-            **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), "900"), "files.acme.io/orders": "orders.xlsx",
+            **dict.fromkeys(("906", "908"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
+            **dict.fromkeys(("PAY-1", "PAY-8", "PAY-9", "PAY-20", "901", "902", "903"), ("PAY-7",)),
+            **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), ("900",)), "files.acme.io/orders": ("orders.xlsx",),
         }
         self.design_items: Dict[str, Dict[str, Any]] = {}
         self.stated: Dict[str, int] = {}  # how many requirements each document has
@@ -129,11 +132,13 @@ class NothingIsLostTests(PipelineTestCase):
         for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913"):
             self.twg.add_page(page, f"SCR-012 {self.word(page)}", f"{self.say(page)}\n\n## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}")
         self.twg.add_page("914", "Orders in HTML", "", html=self.html_of_the_tools("914"))
+        before = set(self.words)
         for page in ("900", "906", "914"):
             self.twg.comments[page] = [
                 {"author": {"displayName": "Ann"}, "inlineOriginalSelection": self.word(page), "body": {"value": self.say(page)}, "replies": [{"author": {"displayName": "Bo"}, "body": {"value": self.say(page)}}]},
                 {"author": {"displayName": "Bo"}, "resolutionStatus": "resolved", "body": {"value": self.say(page)}},
             ]
+        self.on_pages = set(self.words) - before  # what people wrote on the pages
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
         self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
         self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
@@ -198,14 +203,26 @@ class NothingIsLostTests(PipelineTestCase):
 
     # --- the review ---------------------------------------------------------
 
-    def review(self, run: str = "run", **discovery_limits: int) -> None:
+    def review(self, run: str = "run", has_twg: bool = True, **discovery_limits: int) -> None:
         self.write_profile(
             "acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, ssot={"local_spec_dirs": ["specs"], "external_sources": "sources.md"}, discovery_limits=discovery_limits,
         )
         for name, items in self.design_items.items():
             self.write(f"{run}/specs/{name}", json.dumps(items))
-        with self.github.installed(), self.twg.installed():
+        with self.github.installed(), self.twg.installed() if has_twg else contextlib.nullcontext():
             self.prepare(run, prs=[self.pr], profile="acme", docs=self.docs, workspace_root=self.tmp)
+
+    def compile(self, run: str) -> None:
+        """The commands of skills/rk-orchestrator for an agent that has saved the answers of its MCP. They repeat nothing that `rk prepare` was given."""
+
+        def file(name: str) -> str:
+            return str(self.tmp / run / name)
+
+        with contextlib.redirect_stdout(io.StringIO()), self.github.installed():
+            context_investigator.main(["--slice", file("slice.json"), "--cache-dir", file("specs"), "--out", file("investigation.json")])
+            spec_ingest.main(["--slice", file("slice.json"), "--investigation", file("investigation.json"), "--discover-external", "--out", file("spec-contract.json")])
+            reports = [part for name in ("probe", "quality", "security") for part in (f"--{name}", file(f"{name}.json"))]
+            context_pack.main(["--slice", file("slice.json"), *reports, "--spec", file("spec-contract.json"), "--out", file("llm-pack.json")])
 
     @staticmethod
     def about(document: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -227,8 +244,9 @@ class NothingIsLostTests(PipelineTestCase):
         not_searched = [row["ref"] for row in unread if row["type"] == "search"]
         for document in {*self.words.values(), *self.unreadable}:
             places = [len(self.about(document, rows)) for rows in ([*read, *unread], board["spec_sources"])]
-            by = self.named_by.get(document, "")
-            nobody_knows = by and not self.about(by, read) and (not by.startswith("pages") or any(ref.startswith(by) for ref in not_searched))
+            nobody_knows = any(ref.startswith(by) for by in self.named_by.get(document, ()) for ref in not_searched) or any(
+                not self.about(by, read) for by in self.named_by.get(document, ()) if not by.startswith("pages")
+            )
             if places != [0, 0] or not nobody_knows:
                 self.assertEqual(places, [1, 1], f"{document} has one place in the ledger and one on the page")
         for word, document in self.words.items():
@@ -268,6 +286,25 @@ class NothingIsLostTests(PipelineTestCase):
         self.assertEqual({word: document for word, document in self.words.items() if word not in pack}, {})
         unread = [row for row in self.artifact("spec-contract.json")["unavailable_sources"] if not any(self.about(document, [row]) for document in self.unreadable)]
         self.assertEqual([(row["type"], row["ref"].partition(" Confluence")[0]) for row in unread], [("search", "pages below")], "nothing else is unread")
+
+    def test_an_agent_with_an_mcp_brings_the_same_documents(self) -> None:
+        self.words = {word: document for word, document in self.words.items() if word not in self.on_pages}
+        for run in ("newer", "older"):
+            with self.subTest(f"{run} server"):
+                agent = FakeMcp(self.twg, is_old=run == "older")
+                self.review(run, has_twg=False)
+                self.check(run)
+                rounds = 0
+                while agent.save_answers(self.artifact("investigation.json", run)["mcp_handoff_queries"]):
+                    rounds += 1
+                    self.compile(run)
+                    self.check(run)
+                self.assertEqual(rounds, 3)
+                pack = (self.tmp / run / "llm-pack.json").read_text(encoding="utf-8")
+                self.assertEqual({document for word, document in self.words.items() if word not in pack}, {"911", "912"}, "only `twg` can look for the pages below a page")
+                searches = [row["ref"] for row in self.artifact("spec-contract.json", run)["unavailable_sources"] if row["type"] == "search"]
+                self.assertEqual([" ".join(ref.split()[:2]) for ref in searches], ["pages below", "comments on"])
+                self.assertEqual([request["save_as"] for request in self.artifact("investigation.json", run)["mcp_handoff_queries"] if agent.can_answer(request) and not request.get("asked_before")], [])
 
     def test_what_is_over_a_limit_of_the_profile_is_named(self) -> None:
         self.review()

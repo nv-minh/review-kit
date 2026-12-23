@@ -54,6 +54,8 @@ def forms(good: Dict[str, Any]) -> Dict[str, Any]:
 REFUSALS: Dict[str, Tuple[Any, str]] = {
     "an error of the protocol": ({"content": in_blocks("403 Forbidden"), "isError": True}, "is an error: 403 Forbidden"),
     "blocks with an error": (in_blocks("MCP error -32603: Request failed"), "is an error: MCP error -32603: Request failed"),
+    "a result with an error in a block": (in_blocks(json.dumps({"content": in_blocks("Try again later."), "isError": True})), "is an error: Try again later."),
+    "a sentence about its number": (in_blocks("PAY-7 does not exist or you do not have permission to see it."), "is an error: PAY-7 does not exist"),
     "an error object": ({"error": {"code": 403, "message": "No access"}}, "is an error: No access"),
     "an error of Jira": ({"errorMessages": ["Issue does not exist or you do not have permission to see it."], "errors": {}}, "is an error: Issue does not exist"),
     "a status": ({"statusCode": 404, "message": "Not Found"}, "is an error: Not Found"),

@@ -256,8 +256,8 @@ class FakeTwg:
         """The exit code, and the answer or the words of the error."""
         if args[:3] == ["jira", "workitem", "get"]:
             keys = args[3 : args.index("--site")]
-            rows = [self.issues.get(k) or {"key": k, "error": {"message": f"{k} does not exist"}} for k in keys]
-            return 0 if all(k in self.issues for k in keys) else 3, {"data": rows}
+            rows = [self.issues.get(k.upper()) or {"key": k, "error": {"message": f"{k} does not exist"}} for k in keys]
+            return 0 if all(k.upper() in self.issues for k in keys) else 3, {"data": rows}
         if args[:3] == ["confluence", "content", "get"]:
             page, form = dict(self.pages.get(args[3]) or {}), args[args.index("--format") + 1]
             if form not in self.formats or not page:
@@ -283,6 +283,42 @@ class FakeTwg:
     def installed(self) -> Iterator["FakeTwg"]:
         with mock.patch.object(rk, "twg_run_json", self.run), only_binaries({"twg": "/fake/twg"}):
             yield self
+
+
+class FakeMcp:
+    """An agent that looks up what the kit asks for with its Atlassian MCP, and saves the answers. The site is that of `twg`."""
+
+    def __init__(self, twg: FakeTwg, is_old: bool = False) -> None:
+        self.twg = twg
+        self.is_old = is_old  # The servers before 2026 have other tools. And this agent saves an answer in the blocks of the protocol.
+
+    def can_answer(self, request: Dict[str, Any]) -> bool:
+        return not self.is_old or "older_server" in request
+
+    def save_answers(self, requests: Sequence[Dict[str, Any]]) -> int:
+        """Save an answer for every request that has none yet. Return how many these were."""
+        new = [request for request in requests if self.can_answer(request) and not Path(request["save_as"]).is_file()]
+        for request in new:
+            call = request["older_server"] if self.is_old else request
+            answer = self.answer(call["tool"].rpartition("__")[2], call["arguments"])
+            Path(request["save_as"]).write_text(json.dumps([{"type": "text", "text": json.dumps(answer)}] if self.is_old else answer), encoding="utf-8")
+        return len(new)
+
+    def answer(self, tool: str, given: Dict[str, Any]) -> Dict[str, Any]:
+        if "cql" in given:
+            return {"results": [row for part, rows in self.twg.found.items() if part in given["cql"] for row in rows]}
+        wanted = str(given.get("issueIdOrKey") or given.get("contentId") or given.get("pageId"))
+        found = dict((self.twg.issues if "issueIdOrKey" in given else self.twg.pages).get(wanted) or {})
+        if not found:
+            return {"content": [{"type": "text", "text": f"{wanted} does not exist or you do not have permission to see it."}], "isError": True}
+        if "issueIdOrKey" in given:
+            comments = found.pop("comments", [])
+            said = {"comments": comments, "startAt": 0, "total": len(comments), "isLast": True}
+            in_fields = said if "comment" in given.get("fields", ()) else {"total": len(comments)}
+            return said if tool == "listJiraIssueComments" else {**found, "fields": {**found["fields"], "comment": in_fields}}
+        html = found.get("html") or ((found.get("body") or {}).get("storage") or {}).get("value")
+        text = html or found["markdown"]
+        return {"id": wanted, "title": found["title"], "body": text if self.is_old else {"format": "html" if html else "markdown", "value": text}}
 
 
 def only_binaries(found: Dict[str, str]) -> Any:

@@ -55,6 +55,14 @@ def error_in(answer: Any) -> str:
     return _said(said) or "the answer is an error without a reason"
 
 
+_UNKNOWN_RE = re.compile(r"\bnot exist\b|\bnot (?:be )?found\b|\bno longer exists\b|\b404\b", re.IGNORECASE)
+
+
+def is_unknown(why: str) -> bool:
+    """Whether the words of an error say that there is no such ticket or page. Other errors say nothing about that."""
+    return bool(_UNKNOWN_RE.search(why))
+
+
 def errors_in(answer: Any) -> Dict[str, str]:
     """Why a batch lacks some of what was asked for, by its key or its number."""
     if isinstance(answer, dict):
@@ -85,7 +93,7 @@ _BLOCKS = {"text": "text", "resource": "resource", "resource_link": "uri", "imag
 _REFUSAL_RE = re.compile(
     r"(?:mcp )?error(?: -?\d+)?:|(?:http )?[45]\d\d (?:bad|unauthorized|forbidden|not found|too many|internal|service|gateway|error)|request (?:failed|timed out)"
     r"|(?:unauthorized|forbidden|access denied|permission denied|not found|timed? ?out)\b"
-    r"|(?:the |this )?(?:issue|ticket|work item|page|content|space)(?: with id)?(?: \S*\d\S*)? (?:does not exist|(?:(?:was|is|could|can) ?)?not (?:be )?found)\b",
+    r"|(?:(?:the |this )?(?:issue|ticket|work item|page|content|space)(?: with id)?(?: \S*\d\S*)?|[A-Z][A-Z0-9_]+-\d+|\d{5,}) (?:does not exist|(?:(?:was|is|could|can) ?)?not (?:be )?found)\b",
     re.IGNORECASE,
 )
 MOST_CHARS_OF_A_REFUSAL = 1000  # a longer text is a document, whatever it begins with
@@ -122,6 +130,8 @@ def unwrapped(answer: Any) -> Any:
         values = _json_in(answer)
         return answer if not values else unwrapped(values[0] if len(values) == 1 else values)
     is_result = isinstance(answer, dict) and bool(answer) and set(answer) <= _RESULT
+    if is_result and answer.get("isError"):
+        return {"isError": True, "message": unwrapped({"content": answer.get("content")})}
     if is_result and answer.get("structuredContent"):
         return unwrapped(answer["structuredContent"])
     blocks = answer.get("content") if is_result else answer
@@ -139,9 +149,8 @@ def _read(path: Path) -> Tuple[Any, str]:
     """What an agent saved in a file, and what is wrong with it: an error, or the parts that are missing."""
     text = decode(path.read_bytes())
     answer = "" if text.strip() in ("null", "undefined", "None") else unwrapped(text)
-    refused = next((value for value in _json_in(text) if isinstance(value, dict) and value.get("isError")), answer)
-    if error_in(refused):
-        return None if isinstance(answer, str) else answer, f"the answer that was saved is an error: {error_in(refused)}"
+    if error_in(answer):
+        return answer, f"the answer that was saved is an error: {error_in(answer)}"
     if not isinstance(answer, str):
         return answer, what_it_lacks(answer, "the MCP") if words_in(answer) else "the answer that was saved is empty"
     words = " ".join(rich_text(answer).strip("# \n").split())

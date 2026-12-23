@@ -40,7 +40,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
 from core.document_text import Unreadable, fields_of, related_tickets, ticket_to_markdown, unheard_in
-from core.tool_answers import MOST_WORDS, read_comments, read_page, read_rows, read_tickets, rows_in, words_in
+from core.tool_answers import MOST_WORDS, is_unknown, read_comments, read_page, read_rows, read_tickets, rows_in, words_in
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -581,7 +581,9 @@ class _Investigation:
         def call(tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             return {"tool": f"mcp__atlassian__{tool}", "arguments": {"cloudId": self.site, **arguments}}
 
-        more = {"older_server": call(*older)} if older else {}
+        more: Dict[str, Any] = {"older_server": call(*older)} if older else {}
+        if self.use_cache and self.cache_dir and (self.cache_dir / name).is_file():
+            more["asked_before"] = True  # and what was saved is no answer that helps, or this would not be asked for again
         self.handoffs.append({"hop": hop, "capability": "atlassian", **call(tool, arguments), **more, "save_as": self.save_as(name), "reason": reason})
 
     # --- what was found -----------------------------------------------------
@@ -614,11 +616,12 @@ class _Investigation:
             if score_override is not None
             else max(at_least, _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit))
         )
-        full_url = url or f"https://{self.site}/wiki/" + (f"spaces/{self.space_key}/pages/{pid}" if self.space_key else f"pages/viewpage.action?pageId={pid}")
-        if full_url.startswith("/"):
-            full_url = f"https://{self.site}/wiki{full_url}"
+        built_url = f"https://{self.site}/wiki/" + (f"spaces/{self.space_key}/pages/{pid}" if self.space_key else f"pages/viewpage.action?pageId={pid}")
+        full_url = f"https://{self.site}/wiki{url}" if url.startswith("/") else url or built_url
         existing = self.pages.get(pid)
         if existing:
+            if existing["url"] == built_url:
+                existing["url"] = full_url
             if score > existing["relevance_score"]:
                 existing["relevance_score"] = score
                 existing["how_found"] = how_found or existing["how_found"]
@@ -864,7 +867,10 @@ class _Investigation:
         return loaded
 
     def _miss_ticket(self, key: str, why: str, bucket: str) -> None:
-        self.log_lookup("jira", self._ticket_url(key), "unavailable", why, title=self.tickets_around.get(key, ""), background=bucket != "primary_issues")
+        # A screen in the title looks like a ticket. It is none when the pull request names one that is, or when Jira does not know it.
+        tickets = [k for k in self.own_tickets if not rk.may_be_no_ticket(k, self.rules)]
+        is_gap = bucket == "primary_issues" and (key in tickets or not (tickets or is_unknown(why) or why == NOT_RETURNED))
+        self.log_lookup("jira", self._ticket_url(key), "unavailable", why, title=self.tickets_around.get(key, ""), background=not is_gap)
 
     def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], str]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
@@ -1369,16 +1375,15 @@ def _collect_signals(
         signals["github_issues"] = gh_tracker.extract_github_issue_refs(slice_data)
     for pr in slice_data.get("prs", []):
         texts = [text for _, text in rk.pr_texts(pr)]
-        add("primary_jira_keys", rk.own_ticket_keys(pr, rules))
-        add("jira_keys", rk.extract_jira_keys(*texts, profile=rules))
+        own = rk.own_ticket_keys(pr, rules)
+        add("primary_jira_keys", own)
+        add("jira_keys", [*own, *rk.extract_jira_keys(*texts, profile=rules)])
         add("screen_ids", rk.extract_screen_ids(*texts, profile=rules))
         add("explicit_urls", [url for text in texts for url in find_links(text)])
     links = [read_link(url) for url in signals["explicit_urls"]]
     add("jira_keys", [link.name for link in links if link.kind == "jira"])
-    for key in (k for given in jira_keys for k in rk.extract_jira_keys(given)):
-        for name in ("jira_keys", "primary_jira_keys"):
-            if key not in signals[name]:
-                signals[name].insert(0, key)
+    for name in ("jira_keys", "primary_jira_keys"):
+        signals[name] = list(dict.fromkeys([*rk.given_ticket_keys(jira_keys, rules), *signals[name]]))
     add("explicit_urls", [u for u in figma_urls if u])
     return signals
 
@@ -1513,6 +1518,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     )
 
     cache_dir = Path(args.cache_dir) if args.cache_dir else (Path(args.out).parent / "specs" if args.out else None)
+    workspace = args.workspace or ((slice_data or {}).get("given") or {}).get("workspace")  # what `rk prepare` was given for this review
     payload = investigate_context(
         slice_data=slice_data,
         rules=rules,
@@ -1525,7 +1531,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         use_cache=not args.no_cache,
         max_pages_override=args.max_pages,
         include_figma_vars=args.include_figma_vars,
-        workspace_root=Path(args.workspace) if args.workspace else None,
+        workspace_root=Path(workspace) if workspace else None,
     )
     out_text = json.dumps(payload, ensure_ascii=False, indent=2)
     if args.out:

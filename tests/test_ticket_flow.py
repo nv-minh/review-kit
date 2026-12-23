@@ -108,6 +108,23 @@ class JiraTicketTests(TicketTestCase):
         self.assertEqual(list(self.unread()), [ticket_url("GPT-4")])
         self.assertEqual([i["key"] for i in self.contract()["jira_context"]["primary_issues"]], ["PAY-7"])
 
+    def test_a_screen_in_the_title_is_no_ticket_that_nobody_read(self) -> None:
+        screen, refused = ticket_url("SCR-012"), "twg was refused (HTTP 403)"
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        for name, body, error, gaps in (
+            ("the description names the ticket", "For PAY-7", "", []),
+            ("Jira knows no such ticket", "", "", []),
+            ("nobody could ask Jira", "", refused, [screen]),
+            ("nobody could ask, and the description names the ticket", "For PAY-7", refused, [ticket_url("PAY-7")]),
+        ):
+            with self.subTest(name):
+                self.twg.error = error
+                for old in (self.tmp / "run/specs").glob("*.json"):
+                    old.unlink()
+                self.review(title="SCR-012 Orders", body=body, twg=True)
+                self.assertEqual([ref for ref in self.unread() if "/browse/" in ref], gaps)
+                self.assertIn(error or "SCR-012 does not exist", {**self.unread(), **self.unread_around()}[screen], "it is listed all the same")
+
     def test_commits_for_the_ticket_are_not_foreign_when_the_title_names_a_screen(self) -> None:
         for title, foreign in (("SCR-012 Orders", 0), ("PAY-3 Orders", 5)):
             with self.subTest(title):
@@ -176,6 +193,13 @@ class McpHandoffTests(TicketTestCase):
         self.assertIn("above 500 USD", self.requirements())
         self.assertIn("Not for refunds", " ".join(self.texts().values()))
         self.assertEqual((self.handoffs(), self.unread()), ([], {}))
+
+    def test_an_answer_that_did_not_help_is_not_asked_for_as_if_it_were_new(self) -> None:
+        self.review(title="PAY-7 Limit payments")
+        self.assertEqual([h.get("asked_before") for h in self.handoffs()], [None, None, None])
+        self.save_and_compile({"twg-jira-PAY-7.json": {"errorMessages": ["Issue does not exist or you do not have permission to see it."]}})
+        asked = {Path(h["save_as"]).name: h.get("asked_before") for h in self.handoffs()}
+        self.assertEqual((asked.pop("twg-jira-PAY-7.json"), set(asked.values())), (True, {None}))
 
     def test_what_rk_prepare_was_given_stays_when_the_spec_is_compiled_again(self) -> None:
         document, folder = self.write("given.md", "# Limits\n\n- AC-1: one mail"), self.write("work/specs/PAY-7.md", "- AC-2: two mails").parent

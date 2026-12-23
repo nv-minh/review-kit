@@ -85,6 +85,15 @@ class FindPagesTests(InvestigationTestCase):
             inv = self.investigate(atlassian={"space_key": space}, explicit_urls=[page_url(41)])
             self.assertEqual([p["url"] for p in inv["confluence_pages"] if p["page_id"] == "42"], [f"https://{SITE}/wiki/{path}"])
 
+    def test_a_page_keeps_the_address_that_a_document_gives_it(self) -> None:
+        self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Rules", "body": "Orders."}))
+        inv = self.investigate(twg=False, explicit_urls=[page_url(41)])
+        self.assertEqual([p["url"] for p in inv["confluence_pages"]], [page_url(41)])
+        self.write("specs/twg-confluence-42.json", json.dumps({"id": "42", "title": "More", "body": f"See {page_url(43)}"}))
+        self.write("specs/twg-confluence-43.json", json.dumps({"id": "43", "title": "Less", "body": "Orders."}))
+        inv = self.investigate(twg=False, explicit_urls=[page_url(41)])
+        self.assertEqual({p["page_id"]: p["url"] for p in inv["confluence_pages"]}["43"], page_url(43), "it was saved, and then a page that was read links it")
+
     def test_a_screen_and_an_operation_are_searched_in_the_configured_folders(self) -> None:
         self.add_page(11, "SCR-012 checkout", found_by="ancestor = 100")
         self.add_page(12, "SCR-012 mapping", found_by="ancestor = 200")
@@ -217,6 +226,14 @@ class TicketTests(InvestigationTestCase):
         self.twg.found['"SCR-012"'] = [{"source": "jira", "url": f"https://{SITE}/browse/PAY-9", "title": "Checkout screen"}]
         inv = self.investigate(screen_ids=["SCR-012"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["primary_issues"]], ["PAY-9"])
+
+    def test_a_ticket_that_a_person_names_is_read_whatever_its_key_looks_like(self) -> None:
+        for given, asked, key in (("API-12", "API-12", "API-12"), (f"https://{SITE}/browse/PAY-7", "PAY-7", "PAY-7"), (" pay-7", "pay-7", "PAY-7")):
+            with self.subTest(given):
+                self.twg.add_issue(key, "Limit", "text")
+                inv = self.investigate(options={"explicit_jira_keys": [given]}, primary_jira_keys=["PAY-3"], jira_keys=["PAY-3"])
+                self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], [key])
+                self.assertEqual((inv["pr_signals"]["jira_keys"], list(unread(inv))), ([asked, "PAY-3"], [f"https://{SITE}/browse/PAY-3"]))
 
     def test_the_tickets_around_a_ticket_are_read_within_the_limit(self) -> None:
         links = [{"outwardIssue": {"key": "PAY-8"}}, {"inwardIssue": {"key": "PAY-9"}}, {"outwardIssue": {"key": "PAY-10", "fields": {"summary": "Mail"}}}]
