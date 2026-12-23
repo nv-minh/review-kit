@@ -10,6 +10,8 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from html import escape
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
 from unittest import mock
@@ -28,6 +30,47 @@ def new_file(path: str, text: str) -> str:
         f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
         f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
     )
+
+
+def write_workbook(
+    path: Path,
+    sheets: Dict[str, Sequence[Sequence[str]]],
+    *,
+    comments: Optional[Dict[str, Dict[str, str]]] = None,
+    shapes: Optional[Dict[str, Dict[int, str]]] = None,
+    allowed: Optional[Dict[str, Dict[str, str]]] = None,
+    pictures: int = 0,
+) -> Path:
+    """Save an `.xlsx`. By the name of a sheet: its rows, comments by cell, texts in shapes by row, and lists of allowed values by range."""
+    main, office = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    drawing, words = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def relations(targets: Dict[str, str]) -> str:
+        rows = "".join(f'<Relationship Id="{key}" Type="{office}/{key.rstrip("0123456789")}" Target="{target}"/>' for key, target in targets.items())
+        return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>'
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as file:
+        listed = "".join(f'<sheet name="{name}" sheetId="{n}" r:id="worksheet{n}"/>' for n, name in enumerate(sheets, 1))
+        file.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{office}"><sheets>{listed}</sheets></workbook>')
+        file.writestr("xl/_rels/workbook.xml.rels", relations({f"worksheet{n}": f"worksheets/sheet{n}.xml" for n in range(1, len(sheets) + 1)}))
+        for n, (name, rows) in enumerate(sheets.items(), 1):
+            cells = [[f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{escape(value)}</t></is></c>' for c, value in enumerate(row) if value] for r, row in enumerate(rows, 1)]
+            data = "".join(f'<row r="{r}">{"".join(row)}</row>' for r, row in enumerate(cells, 1))
+            lists = "".join(f'<dataValidation type="list" sqref="{cell}"><formula1>{escape(values)}</formula1></dataValidation>' for cell, values in (allowed or {}).get(name, {}).items())
+            file.writestr(f"xl/worksheets/sheet{n}.xml", f'<worksheet xmlns="{main}"><sheetData>{data}</sheetData><dataValidations>{lists}</dataValidations></worksheet>')
+            file.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels", relations({"comments": f"../comments{n}.xml", "drawing": f"../drawings/drawing{n}.xml"}))
+            said = "".join(f'<comment ref="{cell}"><text><r><t>{escape(text)}</t></r></text></comment>' for cell, text in (comments or {}).get(name, {}).items())
+            file.writestr(f"xl/comments{n}.xml", f'<comments xmlns="{main}"><commentList>{said}</commentList></comments>')
+            boxes = "".join(
+                f"<x:twoCellAnchor><x:from><x:col>1</x:col><x:row>{row - 1}</x:row></x:from><x:sp><x:txBody>"
+                + "".join(f"<a:p><a:r><a:t>{escape(line)}</a:t></a:r></a:p>" for line in text.split("\n"))
+                + "</x:txBody></x:sp></x:twoCellAnchor>"
+                for row, text in (shapes or {}).get(name, {}).items()
+            )
+            file.writestr(f"xl/drawings/drawing{n}.xml", f'<x:wsDr xmlns:x="{drawing}" xmlns:a="{words}">{boxes}</x:wsDr>')
+        for n in range(1, pictures + 1):
+            file.writestr(f"xl/media/image{n}.png", b"\x89PNG")
+    return path
 
 
 def comment(author: str, association: str, body: str) -> Dict[str, str]:

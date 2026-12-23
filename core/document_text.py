@@ -15,9 +15,10 @@ import xml.etree.ElementTree as ET
 import zipfile
 from html.parser import HTMLParser
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
+from typing import Any, Container, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
 
 LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
+PART_CHARS = 1200  # a section of a text that is longer is cut into parts
 MOST_SPANNED = 100  # rows or columns of one merged cell
 DEEPEST = 60  # tags inside of each other
 
@@ -26,6 +27,7 @@ UNESCAPE_RE = re.compile(r"\\([_.\-\[\]()*#&`|])")
 _UNESCAPE_IN_TABLE_RE = re.compile(r"\\([_.\-\[\]()*#&`])")
 _FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})")
 _WORD_END_RE = re.compile(r"[\s。、．，；：）」』】]")
+_HEADING_RE = re.compile(r"#{1,6}\s|\*\*[^*]+\*\*[:：]?$")
 
 
 class Unreadable(Exception):
@@ -69,6 +71,32 @@ def split_line(line: str, longest: int = LONGEST_LINE) -> List[str]:
         parts.append(line[:cut].rstrip())
         line = line[cut:]
     return [*parts, line] if line.strip() else parts
+
+
+def cut_into_parts(lines: Sequence[Tuple[str, str]], headers: Container[str] = ()) -> List[Dict[str, Any]]:
+    """The sections of a text, and long sections in parts: the index of the `first` line of each and their `count`.
+
+    `above` are the lines that a part needs to be understood: its heading, and the header of its table. In a workbook, `headers` are the places of
+    those headers, and a new sheet is a new part.
+    """
+    parts: List[Dict[str, Any]] = []
+    heading = table = -1
+    size, sheet, previous = 0, "", ""
+    for n, (place, line) in enumerate(lines):
+        is_heading, is_row = bool(_HEADING_RE.match(line)), line.startswith("|")
+        is_header = place in headers if headers else is_row and not previous.startswith("|")
+        if place.rpartition("!")[0] != sheet:
+            sheet, heading, table, size = place.rpartition("!")[0], -1, -1, PART_CHARS
+        if not parts or size >= PART_CHARS or (is_heading and size >= PART_CHARS // 4):
+            above = [at for at, is_this in ((heading, is_heading), (table, is_header or not is_row)) if at >= 0 and not is_this]
+            parts.append({"first": n, "count": 0, **({"above": above} if above else {})})
+            size = 0
+        parts[-1]["count"] += 1
+        size += len(line)
+        heading = n if is_heading else heading
+        table = n if is_header else table if is_row or headers else -1
+        previous = line
+    return parts
 
 
 Cell = Tuple[str, Any, Any]  # its text, and how many columns and rows it covers
@@ -217,14 +245,145 @@ def _day(milliseconds: Any) -> str:
 
 
 # ---------------------------------------------------------------------------
+# What a tool returned: the text of a field or a page, in whatever form
+# ---------------------------------------------------------------------------
+
+# Markdown can have tags too, but then it also has headings or lists of its own.
+_HTML_RE = re.compile(r"\s*(?:<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(?:!doctype|html|body|p|h[1-6]|ul|ol|table|div|pre|blockquote|hr|a|strong|em|ac:[\w-]+)\b", re.IGNORECASE | re.DOTALL)
+_MARKDOWN_RE = re.compile(r"^ {0,3}(?:#{1,6} |[-*+] |\d+\. |\|.*\|\s*$|```)", re.MULTILINE)
+
+
+def rich_text(value: Any) -> str:
+    """What people wrote, as Markdown. An MCP returns HTML where Markdown has no form for a part of the text."""
+    if isinstance(value, str) and value.lstrip().startswith("{"):
+        with contextlib.suppress(ValueError):
+            value = json.loads(value)
+    if isinstance(value, dict) and value.get("type") != "doc":
+        return json.dumps(value, ensure_ascii=False, indent=1)
+    text = adf_to_markdown(value)
+    return html_to_markdown(text) if isinstance(value, str) and _HTML_RE.match(text) and not _MARKDOWN_RE.search(text) else text
+
+
+def page_to_markdown(page: Dict[str, Any]) -> str:
+    """The text of a Confluence page, as `twg`, an MCP or the REST API returned it."""
+    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
+    if isinstance(body, dict) and body.get("type") != "doc":
+        if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
+            return rich_text(Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace"))
+        forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
+        values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
+        body = next(filter(None, values), body)
+    return rich_text(body)
+
+
+# ---------------------------------------------------------------------------
+# Jira: a ticket with everything that people wrote in it
+# ---------------------------------------------------------------------------
+
+# Fields that say who works on a ticket and when, or that are shown in a place of their own.
+_NOT_ABOUT_THE_WORK = frozenset(
+    "id key self url weburl link type expand names schema renderedfields changelog operations transitions editmeta data errors warnings "
+    "summary description comment comments subtasks parent issuelinks attachment attachments customfields remotelinks remote_links "
+    "assignee creator reporter created updated duedate resolutiondate lastviewed statuscategory statuscategorychangedate project issuetype issuerestriction "
+    "votes watches worklog worklogs workratio progress aggregateprogress timetracking timespent timeestimate timeoriginalestimate "
+    "aggregatetimespent aggregatetimeestimate aggregatetimeoriginalestimate security rank sprint development thumbnail".split()
+)
+_NO_WORDS_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+|\d+\|\S*|\{.*\}", re.DOTALL)  # a time, a rank, data of a plugin
+
+
+def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[Tuple[int, str]]]:
+    """A Jira ticket as Markdown, as `twg`, an MCP or the REST API returned it, and how many of which things are not in this text.
+
+    Teams keep acceptance criteria in fields of their own, so every field with words is here, under the name that people see.
+    """
+    fields: Dict[str, Any] = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
+    names: Dict[str, Any] = issue["names"] if isinstance(issue.get("names"), dict) else {}
+    blocks = [f"# {issue.get('key') or ''}: {fields.get('summary') or ''}", rich_text(fields.get("description")).strip()]
+    lines: List[str] = []
+    for name, value in _ticket_fields(fields, names):
+        words = _field_text(value)
+        if "\n" in words or isinstance(value, dict) and value.get("type") == "doc":
+            blocks += [f"## {name}", words]
+        elif words:
+            lines.append(f"- {name}: {words}")
+    lists = [("Fields", lines), ("Tickets around it", _tickets_around(issue, fields)), ("Links", _remote_links(issue, fields))]
+
+    files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in _dicts(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
+    lists.append(("Attachments", [f"- {name}" for name in files]))
+    said = fields["comment"] if isinstance(fields.get("comment"), dict) else {}
+    comments = _dicts(issue.get("comments") or said.get("comments") or fields.get("comments") or fields.get("comment"))
+    spoken = [(_person(c.get("author")) or "comment", rich_text(c.get("body") or c.get("text")).strip()) for c in comments]
+    lists.append(("Jira Comments", [f"- [{author}] {words}" for author, words in spoken if words]))
+    for title, rows in lists:
+        blocks += [f"## {title}", "\n".join(rows)] if rows else []
+    total = said.get("total")
+    missing = [(len(files), "attachment"), (total - len(comments) if isinstance(total, int) else 0, "comment")]
+    return "\n\n".join(filter(None, blocks)), [(count, what) for count, what in missing if count > 0]
+
+
+def _dicts(value: Any) -> List[Dict[str, Any]]:
+    return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
+
+
+def _person(value: Any) -> str:
+    return str((value.get("displayName") or value.get("name") if isinstance(value, dict) else value) or "")
+
+
+def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
+    """The fields that may say something about the work, long texts first."""
+    own = fields.get("customFields")
+    more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in _dicts(own)]
+    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK]
+    named = [(name, value) for name, value in [*known, *more] if name.lower() not in _NOT_ABOUT_THE_WORK]
+    order = {"Environment": -1, "Labels": 1, "Components": 2, "Priority": 3, "Status": 4}  # what a team added itself comes before the rest
+    return iter(sorted(named, key=lambda row: order.get(row[0], 0)))
+
+
+def _field_text(value: Any) -> str:
+    """The words in a field. Empty for a number, a time, a person and what a plugin keeps for itself."""
+    if isinstance(value, list):
+        return ", ".join(filter(None, map(_field_text, value)))
+    if isinstance(value, dict):
+        if value.get("type") == "doc":
+            return rich_text(value).strip()
+        option = value.get("value") or value.get("name")
+        return ", ".join(filter(None, (_field_text(option), _field_text(value.get("child"))))) if option and "displayName" not in value else ""
+    return "" if not isinstance(value, str) or _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
+
+
+def _tickets_around(issue: Dict[str, Any], fields: Dict[str, Any]) -> List[str]:
+    def line(relation: str, ticket: Any) -> str:
+        ticket = ticket if isinstance(ticket, dict) else {"key": ticket}
+        about = ticket["fields"] if isinstance(ticket.get("fields"), dict) else ticket
+        state = _field_text(about.get("status"))
+        return f"- {relation} {ticket.get('key')}" + (f": {about['summary']}" if about.get("summary") else "") + (f" ({state})" if state else "")
+
+    def rows(*keys: str) -> List[Any]:
+        return next((value for key in keys for value in (fields.get(key), issue.get(key)) if isinstance(value, list)), [])
+
+    found = [line("parent", fields["parent"])] if isinstance(fields.get("parent"), dict) and fields["parent"].get("key") else []
+    found += [line("sub-task", child) for child in rows("subtasks", "subTasks") if child]
+    for link in rows("issuelinks", "issueLinks"):
+        if not isinstance(link, dict):
+            found.append(line("linked", link))
+            continue
+        kind = link["type"] if isinstance(link.get("type"), dict) else {}
+        found += [line(str(kind.get(side) or "linked"), link[f"{side}Issue"]) for side in ("inward", "outward") if link.get(f"{side}Issue")]
+    return found
+
+
+def _remote_links(issue: Dict[str, Any], fields: Dict[str, Any]) -> List[str]:
+    rows = _dicts(issue.get("remoteLinks") or issue.get("remote_links") or fields.get("remoteLinks"))
+    links = [row["object"] if isinstance(row.get("object"), dict) else row for row in rows]
+    return [f"- {_link(str(link.get('title') or ''), str(link['url']))}" for link in links if link.get("url")]
+
+
+# ---------------------------------------------------------------------------
 # Confluence's storage format, and other HTML
 # ---------------------------------------------------------------------------
 
 _NO_END = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _NOT_SHOWN = frozenset("head script style template noscript ac:adf-attribute ac:adf-fallback ac:task-id ac:task-uuid".split())
-# Markdown can have tags too, but then it also has headings or lists of its own.
-_HTML_RE = re.compile(r"\s*(?:<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(?:!doctype|html|body|p|h[1-6]|ul|ol|table|div|pre|blockquote|hr|a|strong|em|ac:[\w-]+)\b", re.IGNORECASE | re.DOTALL)
-_MARKDOWN_RE = re.compile(r"^ {0,3}(?:#{1,6} |[-*+] |\d+\. |\|.*\|\s*$|```)", re.MULTILINE)
 _BLOCKS = frozenset(
     "address article aside blockquote body center dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr html iframe li main nav ol p pre "
     "section summary table tbody td tfoot th thead tr ul ac:layout ac:layout-section ac:layout-cell ac:rich-text-body ac:task-list ac:task ac:adf-extension ac:adf-content".split()
@@ -315,25 +474,6 @@ def _without_cdata(markup: str) -> Iterator[str]:
         end = end if end >= 0 else len(markup)
         yield markup[shown:start] + html.escape(markup[start + 9 : end], quote=False)
         shown = end + 3
-
-
-def page_to_markdown(page: Dict[str, Any]) -> str:
-    """The text of a Confluence page as Markdown, in whatever form `twg`, an MCP or the REST API returned it."""
-    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
-    if isinstance(body, dict) and "type" not in body:
-        if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
-            body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
-        else:
-            forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
-            values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
-            body = next(filter(None, values), None) or json.dumps(body, ensure_ascii=False, indent=1)
-    if isinstance(body, str) and body.lstrip().startswith("{"):
-        with contextlib.suppress(ValueError):
-            body = json.loads(body)
-    if isinstance(body, dict):
-        return adf_to_markdown(body) if body.get("type") == "doc" else json.dumps(body, ensure_ascii=False, indent=1)
-    text = str(body or "")
-    return html_to_markdown(text) if _HTML_RE.match(text) and not _MARKDOWN_RE.search(text) else text
 
 
 def html_to_markdown(markup: str) -> str:
@@ -561,7 +701,7 @@ def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[s
     yield from boxes
 
 
-def sheet_line(cells: Sequence[str]) -> str:
+def sheet_line(cells: Iterable[str]) -> str:
     """A row of a spreadsheet as a row of a table. Empty cells keep their place, except the last ones."""
     filled = [" ".join(cell.split()).replace("|", "\\|") for cell in cells]
     while filled and not filled[-1]:

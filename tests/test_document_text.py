@@ -99,6 +99,60 @@ class AtlassianFormatTests(unittest.TestCase):
         self.assertEqual([dt.adf_to_markdown(value) for value in ("plain", None, 7, [])], ["plain", "", "7", ""])
 
 
+class TicketTests(unittest.TestCase):
+    ISSUE: Dict[str, Any] = {
+        "key": "PAY-7", "names": {"customfield_1": "Acceptance criteria", "customfield_2": "Rank", "customfield_3": "Team", "customfield_5": "Design"},
+        "fields": {
+            "summary": "Preview", "description": block("doc", par("One mail.")), "environment": "Only in Japan\nand on phones",
+            "customfield_1": block("doc", block("bulletList", block("listItem", par("Every order has a receipt")))),
+            "customfield_2": "0|i0001f:", "customfield_3": {"value": "Backend", "child": {"value": "Orders"}}, "customfield_4": 3.0, "customfield_5": PAGE, "customfield_6": None,
+            "labels": ["export", "mail"], "components": [{"name": "Preview", "self": "https://acme.atlassian.net/rest/1"}], "priority": {"name": "High", "iconUrl": "https://acme.io/a"},
+            "status": {"name": "Open"}, "assignee": {"displayName": "Bo"}, "created": "2026-01-01T09:00:00.000+0900", "customfield_7": "2026-01-01T09:00:00.000+0900",
+            "subtasks": [{"key": "PAY-20", "fields": {"summary": "The mail", "status": {"name": "Done"}}}],
+            "parent": {"key": "PAY-1", "fields": {"summary": "Orders"}},
+            "issuelinks": [
+                {"type": {"inward": "is blocked by", "outward": "blocks"}, "outwardIssue": {"key": "PAY-8", "fields": {"summary": "The bank"}}},
+                {"type": {"inward": "is blocked by", "outward": "blocks"}, "inwardIssue": {"key": "PAY-9"}},
+            ],
+            "attachment": [{"filename": "flow.pdf"}, {"filename": "rows.xlsx"}],
+            "comment": {"total": 3, "comments": [{"author": {"displayName": "Ann"}, "body": block("doc", par("Not the old file"))}]},
+        },
+    }
+
+    def test_a_ticket_has_all_that_people_wrote_in_it(self) -> None:
+        text, missing = dt.ticket_to_markdown(self.ISSUE)
+        self.assertEqual(text, "\n".join((
+            "# PAY-7: Preview", "", "One mail.", "",
+            "## Environment", "", "Only in Japan\nand on phones", "",
+            "## Acceptance criteria", "", "- Every order has a receipt", "",
+            "## Fields", "", "- Team: Backend, Orders", f"- Design: {PAGE}", "- Labels: export, mail", "- Components: Preview", "- Priority: High", "- Status: Open", "",
+            "## Tickets around it", "", "- parent PAY-1: Orders", "- sub-task PAY-20: The mail (Done)", "- blocks PAY-8: The bank", "- is blocked by PAY-9", "",
+            "## Attachments", "", "- flow.pdf", "- rows.xlsx", "",
+            "## Jira Comments", "", "- [Ann] Not the old file",
+        )))
+        self.assertEqual(missing, [(2, "attachment"), (2, "comment")])
+
+    def test_a_short_ticket_is_only_its_title_and_text(self) -> None:
+        for issue in ({"key": "PAY-7", "summary": "Preview", "description": "One mail."}, {"key": "PAY-7", "fields": {"summary": "Preview", "description": "One mail.", "labels": []}}):
+            self.assertEqual(dt.ticket_to_markdown(issue), ("# PAY-7: Preview\n\nOne mail.", []))
+
+    def test_the_forms_that_other_tools_return(self) -> None:
+        for issue, line in (
+            ({"fields": {"customFields": {"Acceptance criteria": "One mail"}}}, "- Acceptance criteria: One mail"),
+            ({"fields": {"customFields": [{"name": "Acceptance criteria", "value": "One mail"}]}}, "- Acceptance criteria: One mail"),
+            ({"comments": [{"author": "Ann", "body": "Not the old file"}]}, "- [Ann] Not the old file"),
+            ({"comments": [{"text": "Not the old file"}]}, "- [comment] Not the old file"),
+            ({"comments": [{"body": "<p>Not the <strong>old</strong> file</p>"}]}, "- [comment] Not the old file"),
+            ({"fields": {"description": "<p>One <code>mail</code></p><ul><li>a</li></ul>"}}, "One `mail`"),
+            ({"fields": {"customfield_1": "<p>One</p><p>mail</p>", "names": {}}}, "## customfield_1"),
+            ({"fields": {"comment": {"comments": [{"author": None, "body": "Not the old file"}]}}}, "- [comment] Not the old file"),
+            ({"remoteLinks": [{"object": {"url": PAGE, "title": "The design"}}]}, f"- [The design]({PAGE})"),
+            ({"fields": {"issueLinks": ["PAY-8"], "subTasks": [{"key": "PAY-20", "summary": "The mail"}]}}, "- sub-task PAY-20: The mail"),
+        ):
+            with self.subTest(line):
+                self.assertIn(line, dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines())
+
+
 class PageFormatTests(unittest.TestCase):
     """Confluence's storage format, and any other HTML."""
 
@@ -168,6 +222,7 @@ class PageFormatTests(unittest.TestCase):
             {"markdown": "## Files\n\none"},
             {"body": "## Files\n\none"},
             {"body": {"value": "## Files\n\none", "representation": "markdown"}},
+            {"body": {"type": "markdown", "value": "## Files\n\none"}},
             {"body": {"outputFile": str(saved)}},
             {"body": storage},
             {"markdown": storage},  # a saved copy of an older version

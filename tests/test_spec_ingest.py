@@ -19,6 +19,7 @@ if str(KIT_ROOT) not in sys.path:
 
 from core import context_pack as cp  # noqa: E402
 from core import spec_ingest as si  # noqa: E402
+from core.document_text import adf_to_markdown  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
 RULES = rk.load_rules(profile="default")
@@ -175,7 +176,7 @@ Feature: Checkout
                 },
             ],
         }
-        md = si.adf_to_markdown(adf)
+        md = adf_to_markdown(adf)
         self.assertIn("- [ ] Export rejects totals above the limit", md)
         self.assertIn("- [x] Audit row is written on export", md)
 
@@ -445,7 +446,7 @@ class NothingIsLostTests(unittest.TestCase):
             {"type": "tableRow", "content": [cell("tableHeader", h) for h in ("Requirement", "Values")]},
             {"type": "tableRow", "content": [cell("tableCell", c) for c in ("Export format", "csv|pdf")]},
         ]}
-        self.assertEqual(statements(ingest(si.adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
+        self.assertEqual(statements(ingest(adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
 
     def test_a_long_text_is_read_quickly(self):
         steps, scenario = "Given a cart\n" * 5000, "Scenario: a\nWhen b\n"
@@ -473,7 +474,7 @@ class NothingIsLostTests(unittest.TestCase):
 
         later = [text("The design is not final."), text("Out of scope:"), {"type": "bulletList", "content": [item("Payment by check")]}]
         doc = {"type": "doc", "content": [heading, {"type": "bulletList", "content": [item("Payment by card works", nested)]}, *later]}
-        p = ingest(si.adf_to_markdown(doc))
+        p = ingest(adf_to_markdown(doc))
         self.assertEqual(texts(p), ["Payment by card works", "Declined cards show a retry button", "Expired cards are removed"])
 
     def test_comments_in_a_template_are_not_requirements(self):

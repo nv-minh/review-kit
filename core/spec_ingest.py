@@ -26,25 +26,32 @@ import io
 import itertools
 import json
 import math
+import posixpath
 import re
 import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
-from pathlib import Path
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.document_text import adf_to_markdown, page_to_markdown
+from core.document_text import (
+    Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, read_file, sheet_line, split_line, ticket_to_markdown, unescape,
+)
+from core.secret_patterns import redact
 
 
 XML_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 XML_REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 XML_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+XML_DRAWING_NS = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
+XML_WORDS_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
 URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
 CONFLUENCE_PAGE_ID_RE = re.compile(r"atlassian\.net/wiki/(?:spaces/[^/]+/)?pages/(\d+)")
@@ -114,6 +121,7 @@ MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that i
 MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is closest to the change
 SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
+MOST_DOCUMENT_CHARS = 400_000  # of the text of one document; the rest is only counted
 COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
 # Words of a title or a path that say nothing about what a change is about.
 EMPTY_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset(
@@ -160,13 +168,7 @@ METADATA_TABLE_HEADERS = {
     "updated", "created", "revision", "section", "page", "doc", "document",
     "更新日", "作成日", "作成者", "担当者", "版", "ステータス", "リンク", "参照",
 }
-MD_UNESCAPE_RE = re.compile(r"\\([_\.\-\[\]\(\)\*\#\&\`\|])")
 MD_STRIP_DECOR_RE = re.compile(r"[*`_~]+")
-
-
-def _unescape_md_text(text: str) -> str:
-    """Undo Confluence/twg Markdown backslash escapes (e.g. `file\\_format` -> `file_format`)."""
-    return MD_UNESCAPE_RE.sub(r"\1", str(text or ""))
 
 
 def _meaningful_len(text: str) -> int:
@@ -454,13 +456,17 @@ class _Comparison:
     def _telling_words(text: str) -> Set[str]:
         return _words(text) - rk.GENERAL_WORDS - DATA_FILE_TYPES
 
-    def _closeness(self, text: str) -> float:
+    def closeness(self, text: str) -> float:
         """How much of a text is about the change. A long text is not closer because it has more words."""
         words = self._telling_words(text)
         return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1)
 
+    def is_design(self, document: str) -> bool:
+        """Whether a document around the pull request has some names of the new code."""
+        return document in self._designs
+
     def _counts(self, passage: _Passage, sentence: str) -> bool:
-        return passage.is_own or passage.document in self._designs or not self._change.subject.isdisjoint(self._telling_words(sentence))
+        return passage.is_own or self.is_design(passage.document) or not self._change.subject.isdisjoint(self._telling_words(sentence))
 
     def names_not_in_diff(self) -> List[Dict[str, Any]]:
         """The data files, and then the tables, that the new code does not name. The closest to the change come first."""
@@ -471,7 +477,7 @@ class _Comparison:
                 if self._change.has(kind, name) or not self._counts(p, sentence):
                     continue
                 said = PATH_RE.sub(" ", sentence)  # a path says where a file is, not what it is for
-                rank = (not p.is_own, -self._closeness(DATA_FILE_RE.sub(" ", said)), name not in said)
+                rank = (not p.is_own, -self.closeness(DATA_FILE_RE.sub(" ", said)), name not in said)
                 mentions.setdefault((kind, name.lower()), []).append((rank, name, p.row(sentence)))
         rows = []
         for (kind, _), found in mentions.items():
@@ -482,7 +488,7 @@ class _Comparison:
                 sentences.setdefault(row["text"], row)
             best, *more = sentences.values()
             named = {"name": name, "kind": kind, **best, **({"more": more[:MORE_SENTENCES]} if more else {})}
-            rows.append(((kind != "file", distance - self._closeness(name)), not is_background, named))
+            rows.append(((kind != "file", distance - self.closeness(name)), not is_background, named))
         return _share_places(rows)
 
     def _plans(self) -> Set[_Passage]:
@@ -514,7 +520,7 @@ class _Comparison:
                 _, is_small, first = found.get(sentence, (is_work, True, p))
                 found[sentence] = (is_work, is_small and kind != "load", p if p.is_own and not first.is_own else first)
         limits, work = (
-            [((is_small, -self._closeness(sentence)), p.is_own, p.row(sentence)) for sentence, (is_work, is_small, p) in found.items() if is_work == wanted]
+            [((is_small, -self.closeness(sentence)), p.is_own, p.row(sentence)) for sentence, (is_work, is_small, p) in found.items() if is_work == wanted]
             for wanted in (False, True)
         )
         return [*_share_places(limits), *_share_places(work)][:MAX_LIMITS_IN_PROSE]
@@ -526,10 +532,32 @@ def _share_places(rows: Iterable[Tuple[Any, bool, Dict[str, Any]]]) -> List[Dict
     return _in_turns([(OWN_SHARE, [row for _, is_own, row in ranked if is_own]), (1, [row for _, is_own, row in ranked if not is_own])])
 
 
-class _Document(NamedTuple):
+@dataclass
+class _Text:
+    """What a document says, line by line."""
+
+    src: str = ""  # with the place of a line, this is the `source_ref` of what stands there
+    lines: List[Tuple[str, str]] = field(default_factory=list)  # places and words
+    headers: Set[str] = field(default_factory=set)  # the places of the headers of its tables, when a reader knows them
+    missing: List[str] = field(default_factory=list)  # what the document has and these lines have not
+
+    def add(self, other: "_Text") -> None:
+        self.src = self.src or other.src
+        self.lines += other.lines
+        self.headers |= other.headers
+        self.missing += other.missing
+
+
+@dataclass
+class _Document:
     source: Dict[str, Any]  # its entry in `sources`
-    requirements: List[Dict[str, Any]]  # all that it states, in reading order
-    limit: Optional[int]  # how many of them may be kept; None for a document of the pull request itself
+    limit: Optional[int]  # how many of its requirements may be kept; None for a document of the pull request itself
+    requirements: List[Dict[str, Any]] = field(default_factory=list)  # all that it states, in reading order
+    text: _Text = field(default_factory=_Text)
+
+    @property
+    def is_own(self) -> bool:
+        return self.limit is None
 
 
 class SpecAccumulator:
@@ -559,10 +587,11 @@ class SpecAccumulator:
         self._rule_ids: Set[str] = set()
         self._req_sigs: Set[str] = set()
         self._rule_sigs: Set[str] = set()
-        self._source_digests: Set[str] = set()
+        self._texts_read: Dict[str, str] = {}  # the text of each document, and its title
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._assigned = 0  # so many requirements belong to a document that was read to its end
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
+        self._text = _Text()  # of the document that is read now
         self._explicit_ids: Set[str] = set()
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
@@ -584,15 +613,13 @@ class SpecAccumulator:
                 target_pool.add(cand)
                 return cand
 
-    def mark_content_seen(self, text: str) -> bool:
-        """Return True if normalized content was already ingested (prevents PR body double-load)."""
-        norm = re.sub(r"\s+", " ", text or "").strip()
-        if not norm:
-            return False
-        if norm in self._source_digests:
-            return True
-        self._source_digests.add(norm)
-        return False
+    def read_before(self, text: str, title: str) -> str:
+        """The title of an earlier document with the same text. Empty when there was none; then this one is remembered."""
+        words = " ".join(text.split())
+        if words and words in self._texts_read:
+            return self._texts_read[words]
+        self._texts_read[words] = title
+        return ""
 
     def clear_unavailable_ref(self, substr: str) -> None:
         tok = str(substr or "").strip()
@@ -620,13 +647,38 @@ class SpecAccumulator:
         """Record a document after reading it: what was added since the document before it belongs to this one."""
         key = (src_type, ref)
         if key not in self._documents:
-            source = {"type": src_type, "title": _unescape_md_text(title), "ref": ref, "status": status, "note": note}
+            source = {"type": src_type, "title": unescape(title), "ref": ref, "status": status, "note": note}
             if self._url:
                 source["url"] = self._url
             self.sources.append(source)
-            self._documents[key] = _Document(source, [], self._limit)
-        self._documents[key].requirements.extend(self.requirements[self._assigned:])
+            self._documents[key] = _Document(source, self._limit)
+        document = self._documents[key]
+        document.requirements += self.requirements[self._assigned:]
         self._assigned = len(self.requirements)
+        document.text.add(self._text)
+        self._text = _Text()
+        if document.text.missing:
+            document.source["missing"] = document.text.missing
+
+    def add_lines(self, src: str, lines: Iterable[Tuple[str, str]], headers: Iterable[str] = ()) -> None:
+        """Keep the text of the document that is read now: the place and the words of each line. `src` and a place are a `source_ref`."""
+        text = self._text
+        text.src = text.src or src
+        text.headers.update(headers)
+        room = MOST_DOCUMENT_CHARS - sum(len(line) for _, line in text.lines)
+        left_out: Set[str] = set()
+        for place, words in lines:
+            room -= len(words)
+            if room >= 0:
+                text.lines.append((place, words))
+            else:
+                left_out.add(place)
+        self.note_missing(len(left_out), "more line")
+
+    def note_missing(self, count: int, what: str) -> None:
+        """Say that the document that is read now has something which its text here has not."""
+        if count:
+            self._text.missing.append(f"{count} {what}{'s' if count > 1 else ''}")
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
         """Remember a part of a document for its names and limits, also when it states no requirement."""
@@ -665,8 +717,8 @@ class SpecAccumulator:
         acceptance_criteria: Optional[List[str]] = None,
         priority: str = "MUST",
     ) -> str:
-        clean_title = re.sub(r"\s+", " ", _unescape_md_text(title)).strip()[:180]
-        clean_stmt = re.sub(r"\s+", " ", _unescape_md_text(statement)).strip()
+        clean_title = re.sub(r"\s+", " ", unescape(title)).strip()[:180]
+        clean_stmt = re.sub(r"\s+", " ", unescape(statement)).strip()
         if not clean_title or not clean_stmt:
             return ""
         self.stated += 1
@@ -721,7 +773,7 @@ class SpecAccumulator:
         db_path: str = "",
         note: str = "",
     ) -> str:
-        clean_item = re.sub(r"\s+", " ", _unescape_md_text(screen_item)).strip()
+        clean_item = re.sub(r"\s+", " ", unescape(screen_item)).strip()
         if not clean_item:
             return ""
         self.stated += 1
@@ -734,12 +786,12 @@ class SpecAccumulator:
             {
                 "id": mid,
                 "screen_item": clean_item,
-                "io": _unescape_md_text(io).strip(),
+                "io": unescape(io).strip(),
                 "required": required,
-                "db_table": _unescape_md_text(db_table).strip(),
-                "db_column": _unescape_md_text(db_column).strip(),
-                "db_path": _unescape_md_text(db_path).strip(),
-                "note": re.sub(r"\s+", " ", _unescape_md_text(note)).strip(),
+                "db_table": unescape(db_table).strip(),
+                "db_column": unescape(db_column).strip(),
+                "db_path": unescape(db_path).strip(),
+                "note": re.sub(r"\s+", " ", unescape(note)).strip(),
                 "source_ref": source_ref,
             }
         )
@@ -784,9 +836,9 @@ class SpecAccumulator:
         inputs: Optional[List[str]] = None,
         boundary_cases: Optional[List[str]] = None,
     ) -> str:
-        rname = re.sub(r"\s+", " ", _unescape_md_text(rule_name)).strip()[:160]
-        cond = re.sub(r"\s+", " ", _unescape_md_text(condition)).strip()
-        exp = re.sub(r"\s+", " ", _unescape_md_text(expected_outcome)).strip()
+        rname = re.sub(r"\s+", " ", unescape(rule_name)).strip()[:160]
+        cond = re.sub(r"\s+", " ", unescape(condition)).strip()
+        exp = re.sub(r"\s+", " ", unescape(expected_outcome)).strip()
         if not rname or not exp:
             return ""
         self.stated += 1
@@ -829,7 +881,7 @@ class SpecAccumulator:
             best = sorted(doc.requirements, key=value)
             if doc.source["type"] == "pr_body":
                 last += best
-            elif doc.limit is None:
+            elif doc.limit is None:  # its own
                 own.append((1, best))
             else:
                 with_id = sum(r["id"] in self._explicit_ids for r in best)
@@ -868,6 +920,33 @@ class SpecAccumulator:
                     )
         return warnings
 
+    def _whole_texts(self, compared: _Comparison) -> List[Dict[str, Any]]:
+        """The text of each document, without credentials. Where all of it has no room, the `parts` with the lowest `rank` say the most about the change.
+
+        The documents of the pull request itself take turns, so that a long one does not push out a short one, and get three of four places.
+        """
+        own: List[Tuple[float, List[Dict[str, Any]]]] = []
+        around: List[Tuple[Tuple[bool, float], Dict[str, Any]]] = []
+        texts: List[Dict[str, Any]] = []
+        for n, doc in enumerate(self._documents.values()):
+            if not doc.text.lines:
+                continue
+            words = redact("\n".join(line for _, line in doc.text.lines)).split("\n")
+            lines = [(place, line) for (place, _), line in zip(doc.text.lines, words)]
+            parts = cut_into_parts(lines, doc.text.headers)
+            distance = [-compared.closeness("\n".join(words[p["first"]: p["first"] + p["count"]])) for p in parts]
+            ranked = sorted(zip(distance, parts), key=lambda row: row[0])
+            if doc.is_own:
+                own.append((1, [part for _, part in ranked]))
+            else:
+                around += [((not compared.is_design(str(doc.source.get("url") or "")), far), part) for far, part in ranked]
+            mark = {} if doc.is_own else {"from": "background"}
+            texts.append({"source": n, "title": doc.source["title"], "src": doc.text.src, **mark, "text": [f"{place} {line}" for place, line in lines], "parts": parts})
+        others = [part for _, part in sorted(around, key=lambda row: row[0])]
+        for rank, part in enumerate(_in_turns([(OWN_SHARE, _in_turns(own)), (1, others)]), 1):
+            part["rank"] = rank
+        return texts
+
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
         cuts = self._report_cuts(requirements)
@@ -879,6 +958,7 @@ class SpecAccumulator:
             "jira_keys": self.jira_keys,
             "transports": rk.detect_transports(),
             "sources": self.sources,
+            "documents": self._whole_texts(compared),
             "unavailable_sources": self.unavailable_sources,
             "warnings": self.warnings + cuts,
             "summary": {
@@ -943,7 +1023,7 @@ def _ingest_table_rows(
             cidx = role_to_idx.get(role)
             if cidx is None or cidx >= len(cells):
                 return ""
-            return _unescape_md_text(str(cells[cidx] or "")).strip()
+            return unescape(str(cells[cidx] or "")).strip()
 
         def text_of_columns(
             *,
@@ -957,8 +1037,8 @@ def _ingest_table_rows(
             skipped = {skip_idx, *(role_to_idx.get(r) for r in ("no", *skip))}
             out: List[str] = []
             for idx, raw_cell in enumerate(cells):
-                header = _unescape_md_text(headers[idx]).strip() if idx < len(headers) else ""
-                cell = _unescape_md_text(str(raw_cell or "")).strip()
+                header = unescape(headers[idx]).strip() if idx < len(headers) else ""
+                cell = unescape(str(raw_cell or "")).strip()
                 if idx in skipped or not cell or FIRST_AC_ID_RE.fullmatch(cell):
                     continue
                 if not header or idx in {role_to_idx.get(r) for r in plain}:
@@ -967,7 +1047,7 @@ def _ingest_table_rows(
                     out.append(f"{header}: {cell}")
             return out + ([f"[comment: {cell_comment}]"] if cell_comment else [])
 
-        non_empty = [_unescape_md_text(str(c)).strip() for c in cells if str(c or "").strip()]
+        non_empty = [unescape(str(c)).strip() for c in cells if str(c or "").strip()]
         if not non_empty:
             continue
         row_text = " | ".join(non_empty)
@@ -977,7 +1057,7 @@ def _ingest_table_rows(
         # The first cell with text that is not just the row number.
         filled = [idx for idx, c in enumerate(cells) if str(c or "").strip()]
         first_idx = next((idx for idx in filled if idx != role_to_idx.get("no")), filled[0])
-        first_text = _unescape_md_text(str(cells[first_idx])).strip()
+        first_text = unescape(str(cells[first_idx])).strip()
 
         note = get_col("note")
         if cell_comment:
@@ -1037,7 +1117,7 @@ def _ingest_table_rows(
                 )
         else:
             title_idx = next((role_to_idx[r] for r in ("req_title", "item") if get_col(r)), first_idx)
-            req_title = _unescape_md_text(str(cells[title_idx])).strip()
+            req_title = unescape(str(cells[title_idx])).strip()
             explicit_id = _criterion_id(row_text)
             if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not explicit_id):
                 continue
@@ -1108,44 +1188,56 @@ def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> List[str]:
     return [_xlsx_text(si) for si in root.findall(f"{{{XML_MAIN_NS}}}si")]
 
 
-def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], str]:
-    """Load cell comments linked to a worksheet (e.g. xl/comments1.xml)."""
-    base = Path(sheet_path)
-    rels_path = f"{base.parent.as_posix()}/_rels/{base.name}.rels"
-    if rels_path not in zf.namelist():
-        return {}
-    rels_root = ET.fromstring(zf.read(rels_path))
-    comment_target = ""
-    for rel in rels_root.findall(f"{{{XML_PKG_REL_NS}}}Relationship"):
-        rtype = rel.attrib.get("Type", "")
-        if rtype.endswith("/comments"):
-            comment_target = rel.attrib.get("Target", "")
-            break
-    if not comment_target:
-        return {}
-    # Normalize relative target like ../comments1.xml -> xl/comments1.xml
-    resolved = str((Path(sheet_path).parent / comment_target).as_posix())
-    parts: List[str] = []
-    for seg in resolved.split("/"):
-        if seg == "..":
-            if parts:
-                parts.pop()
-        elif seg and seg != ".":
-            parts.append(seg)
-    norm_target = "/".join(parts)
-    if norm_target not in zf.namelist():
-        return {}
+def _read_xlsx_parts(zf: zipfile.ZipFile, sheet_path: str, kind: str) -> Iterator[ET.Element]:
+    """The parts of a workbook that belong to a sheet, such as its `comments` or its `drawing`."""
+    base = PurePosixPath(sheet_path)
+    relations = f"{base.parent}/_rels/{base.name}.rels"
+    names = set(zf.namelist())
+    if relations not in names:
+        return
+    for relation in ET.fromstring(zf.read(relations)).iter(f"{{{XML_PKG_REL_NS}}}Relationship"):
+        target = relation.attrib.get("Target", "")
+        name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else f"{base.parent}/{target}")
+        if relation.attrib.get("Type", "").endswith(f"/{kind}") and name in names:
+            yield ET.fromstring(zf.read(name))
 
-    croot = ET.fromstring(zf.read(norm_target))
-    comments: Dict[Tuple[int, int], str] = {}
-    for cnode in croot.iter(f"{{{XML_MAIN_NS}}}comment"):
-        ref = cnode.attrib.get("ref", "")
-        if not ref:
-            continue
-        text = _xlsx_text(cnode.find(f"{{{XML_MAIN_NS}}}text")).strip()
-        if text:
-            comments[_parse_cell_ref(ref)] = text
+
+def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], Tuple[str, str]]:
+    """The comments of a sheet: by row and column, the name of the cell and the text."""
+    comments: Dict[Tuple[int, int], Tuple[str, str]] = {}
+    for part in _read_xlsx_parts(zf, sheet_path, "comments"):
+        for comment in part.iter(f"{{{XML_MAIN_NS}}}comment"):
+            ref, text = comment.attrib.get("ref", ""), _xlsx_text(comment.find(f"{{{XML_MAIN_NS}}}text")).strip()
+            if ref and text:
+                comments[_parse_cell_ref(ref)] = (ref, " ".join(text.split()))
     return comments
+
+
+def _read_xlsx_shapes(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[int, str]]:
+    """The texts in the shapes of a sheet, such as the boxes of a flow chart: the row where each begins, and its words."""
+    for part in _read_xlsx_parts(zf, sheet_path, "drawing"):
+        for anchor in part:
+            row = anchor.find(f"{XML_DRAWING_NS}from/{XML_DRAWING_NS}row")
+            for box in anchor.iter(f"{XML_DRAWING_NS}txBody"):
+                words = " ".join("".join(t.text or "" for t in line.iter(f"{XML_WORDS_NS}t")) for line in box.iter(f"{XML_WORDS_NS}p"))
+                if words.strip():
+                    yield int(row.text or 0) + 1 if row is not None else 1, " ".join(words.split())
+
+
+def _xlsx_lines(
+    sheet: str, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]], shapes: Iterable[Tuple[int, str]]
+) -> Iterator[Tuple[str, str]]:
+    """Every row of a sheet, and next to it what stands around the cells: texts in shapes, comments, lists of allowed values."""
+    columns = sorted({column for _, column in grid})
+    rows: List[Tuple[int, int, str]] = [(row, 0, sheet_line(grid.get((row, column), "") for column in columns)) for row in {row for row, _ in grid}]
+    rows += [(row, 1, f"[text box] {words}") for row, words in shapes]
+    rows += [(row, 2, f"[comment on {ref}] {words}") for (row, _), (ref, words) in comments.items()]
+    for rule in root.iter(f"{{{XML_MAIN_NS}}}dataValidation"):
+        values, cells = (rule.findtext(f"{{{XML_MAIN_NS}}}formula1") or "").strip('"'), rule.attrib.get("sqref", "")
+        if rule.attrib.get("type") == "list" and values and cells:
+            rows.append((_parse_cell_ref(re.split(r"[ :]", cells)[0])[0], 3, f"[allowed in {cells}] {values}"))
+    for row, _, words in sorted(rows, key=lambda r: r[:2]):
+        yield from ((f"{sheet}!R{row}", part) for part in split_line(words))
 
 
 def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
@@ -1228,6 +1320,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
+            acc.add_lines(f"xlsx:{path.name}:", _xlsx_lines(sname, sroot, grid, comments, _read_xlsx_shapes(zf, spath)))
             for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
                 acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
 
@@ -1255,13 +1348,10 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
             header_idx = _find_header_row(cells_by_row)
             if header_idx >= 0:
                 headers = cells_by_row[header_idx]
+                acc.add_lines("", (), headers=[f"{sname}!R{candidate_rows[header_idx]}"])
                 data_rows: List[Tuple[int, List[str], Optional[str]]] = []
                 for r_num, row_vals in list(zip(candidate_rows, cells_by_row))[header_idx + 1 :]:
-                    row_comments = [
-                        comments[(r_num, c)]
-                        for c in range(max_col + 1)
-                        if (r_num, c) in comments
-                    ]
+                    row_comments = [comments[(r_num, c)][1] for c in range(max_col + 1) if (r_num, c) in comments]
                     data_rows.append((r_num, row_vals, "; ".join(row_comments) if row_comments else None))
                 total_rows += len(data_rows)
                 _ingest_table_rows(
@@ -1289,6 +1379,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                             source_ref=f"xlsx:{path.name}:{sname}!R{r_num}",
                         )
 
+        acc.note_missing(sum(name.startswith("xl/media/") for name in zf.namelist()), "picture")
         acc.add_parsed_source("xlsx", path.name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
@@ -1297,22 +1388,16 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
 # ---------------------------------------------------------------------------
 
 def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
-    raw = path.read_bytes()
-    text = None
-    for enc in ("utf-8-sig", "cp932", "shift_jis", "latin-1"):
-        try:
-            text = raw.decode(enc)
-            break
-        except UnicodeDecodeError:
-            continue
-    if text is None:
-        acc.add_unavailable("csv", str(path), "unable to decode CSV encoding")
-        return
+    """Read a table whose cells are divided by commas, tabs or, as a European Excel writes it, by semicolons."""
+    text = decode(path.read_bytes())
     before = acc.stated
-    reader = list(csv.reader(io.StringIO(text)))
+    first_line = next((line for line in text.splitlines() if line.strip()), "")
+    reader = list(csv.reader(io.StringIO(text), delimiter=max(",\t;", key=first_line.count)))
     for number, row in enumerate(reader, 1):
         acc.add_passage(_row_text(row), f"csv:{path.name}!R{number}")
     header_idx = max(0, _find_header_row(reader))
+    lines = ((f"R{number}", part) for number, row in enumerate(reader, 1) for part in split_line(sheet_line(row)))
+    acc.add_lines(f"csv:{path.name}!", lines, headers=[f"R{header_idx + 1}"])
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
         _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{path.name}")
@@ -1526,15 +1611,20 @@ def parse_markdown_text(
     harvest_jira_keys: bool = True,
 ) -> None:
     text = unicodedata.normalize("NFC", rk.strip_html_comments(text))
-    if acc.mark_content_seen(text):
+    same = acc.read_before(text, title)
+    if same:
+        if src_type != "pr_body":
+            acc.add_source(src_type, title, ref, note=f"the same text as `{same}`")
         return
     if harvest_jira_keys:
         acc.add_jira_keys(text)
     _note_links(acc, text)
 
     if src_type != "pr_body":
+        acc.add_lines(f"{source_prefix}#", numbered_lines(text))
+        acc.note_missing(count_pictures(text), "picture")
         for number, above, words in _blocks(text):
-            acc.add_passage(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
+            acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
     before = acc.stated
     lines, scenarios = _spec_lines(text)
@@ -1553,7 +1643,7 @@ def parse_markdown_text(
         source_ref = f"{source_prefix}#L{i + 1}"
         found = _heading_at(lines, i)
         if found and (found[0] < LEAD_IN_LEVEL or i >= criterion_end):
-            level, heading = found[0], _unescape_md_text(found[1])
+            level, heading = found[0], unescape(found[1])
             is_title = first_heading and level == 1 and (has_title or not re.search(r"acceptance\s+criteria|受入", heading, re.IGNORECASE))
             first_heading = False
             path = [p for p in path if p[0] < level] + ([] if is_title else [(level, heading)])
@@ -1618,7 +1708,7 @@ def parse_markdown_text(
             if item or PLAIN_AC_LINE_RE.match(line):
                 _add_list_item(
                     acc,
-                    _unescape_md_text(line[item.end():] if item else line).strip(),
+                    unescape(line[item.end():] if item else line).strip(),
                     heading,
                     in_spec_section=kind == "spec" and i >= criterion_end,
                     source_ref=source_ref,
@@ -1628,11 +1718,16 @@ def parse_markdown_text(
     acc.add_parsed_source(src_type, title, ref, f"{len(lines)} line(s)", before=before)
 
 
+def _parse_text(acc: SpecAccumulator, path: Path, text: str) -> None:
+    parse_markdown_text(acc, text, src_type="markdown", title=path.name, ref=str(path), source_prefix=f"md:{path.name}")
+
+
 def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
+    text = decode(path.read_bytes())
     try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except Exception as exc:
-        acc.add_unavailable("json", str(path), f"invalid JSON: {exc}")
+        data = json.loads(text)
+    except ValueError:  # it may have comments
+        _parse_text(acc, path, text)
         return
 
     # 1. Existing spec contract JSON
@@ -1681,6 +1776,9 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 source_ref=br.get("source_ref", f"json:{path.name}"),
             )
         acc.add_source("spec_json", path.name, str(path), status="parsed", note="merged contract")
+        for document in data.get("documents") or []:
+            acc.add_lines(str(document.get("src") or ""), (tuple(line.split(" ", 1)) for line in document.get("text") or [] if " " in line))
+            acc.add_source("spec_json", str(document.get("title") or path.name), f"{path}#{document.get('source')}", note="from a merged contract")
         return
 
     # 2. figma-items.json (Figma MCP / REST extraction schema)
@@ -1690,10 +1788,15 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
             acc.add_source("figma", f"Figma {screen}", str(path), status="unavailable", note=str(data.get("reason", "unavailable")))
             acc.add_unavailable("figma", str(data.get("source", path)), str(data.get("reason", "Figma MCP unavailable")), force=True)
             return
+
+        def say(node: str, kind: str, words: str) -> None:
+            acc.add_lines(f"figma:{screen}:", ((node or "root", part) for part in split_line(f"[{kind}] {' '.join(words.split())}")))
+
         for it in data.get("items", []):
             node = str(it.get("node", ""))
             label = str(it.get("label", ""))
             req_flag = it.get("required")
+            say(node, f"{it.get('type') or 'text'}{', required' if req_flag else ''}", label)
             acc.add_ui_state(
                 screen=screen,
                 label=label,
@@ -1715,6 +1818,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
             node = str(st.get("node", ""))
             sname = str(st.get("name", "state"))
             note = str(st.get("note", ""))
+            say(node, f"state {sname}", note)
             acc.add_ui_state(
                 screen=screen,
                 label=sname,
@@ -1738,6 +1842,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 continue
             c_node = str(cm.get("node") or "root")
             c_author = str(cm.get("author") or "designer")
+            say(c_node, f"comment by {c_author}", msg)
             acc.add_business_rule(
                 rule_name=f"Figma comment [{screen}] ({c_author})",
                 condition=f"Figma node {c_node}",
@@ -1765,6 +1870,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 continue
             author = str((c.get("user") or {}).get("handle") or (c.get("user") or {}).get("name") or "designer")
             c_node = str((c.get("client_meta") or {}).get("node_id") or (c.get("position") or {}).get("nodeId") or "root")
+            acc.add_lines("figma-comment:", ((c_node, part) for part in split_line(f"[comment by {author}] {' '.join(msg.split())}")))
             acc.add_ui_state(
                 screen=path.stem,
                 label=f"comment:{author}",
@@ -1793,8 +1899,8 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
     if _parse_rest_or_twg_json(acc, data, path):
         return
 
-    acc.add_source("json", path.name, str(path), status="unavailable", note="unrecognized JSON spec format")
-    acc.add_unavailable("json", str(path), "unrecognized JSON spec format")
+    # Something else, such as the description of an API. It is a text too; one without line ends gets some.
+    _parse_text(acc, path, text if text.count("\n") > 1 else json.dumps(data, ensure_ascii=False, indent=1))
 
 
 def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> bool:
@@ -1803,26 +1909,13 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     if not key:
         return False
     acc.add_jira_keys(key)
-    fields = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
-    summary = str(fields.get("summary", ""))
-    desc = fields.get("description", "")
-    desc_md = adf_to_markdown(desc) if isinstance(desc, (dict, list)) else str(desc or "")
-    comment_lines: List[str] = []
-    raw_comments = issue.get("comments") or (fields.get("comment") or {}).get("comments") or []
-    for c in raw_comments:
-        if not isinstance(c, dict):
-            continue
-        author = (c.get("author") or {}).get("displayName", "comment")
-        cbody = adf_to_markdown(c.get("body")) if isinstance(c.get("body"), (dict, list)) else str(c.get("body") or "")
-        if cbody.strip():
-            comment_lines.append(f"- [{author}] {cbody.strip()}")
-
-    parts = [f"# {key}: {summary}", "", desc_md]
-    if comment_lines:
-        parts.extend(["", "## Jira Comments", *comment_lines])
+    text, missing = ticket_to_markdown(issue)
+    summary = text.partition("\n")[0][len(f"# {key}: "):]
+    for count, what in missing:
+        acc.note_missing(count, what)
     parse_markdown_text(
         acc,
-        "\n".join(parts),
+        text,
         src_type="jira",
         title=f"Jira {key}: {summary[:60]}",
         ref=str(issue.get("url") or ref),
@@ -1994,12 +2087,18 @@ def discover_external_sources(
                     )
 
 
+FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
+
+
 def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
-    """Ingest raw Figma MCP `get_metadata` XML dump into ui_states[] (read-only structure)."""
+    """Ingest raw Figma MCP `get_metadata` XML dump into ui_states[] (read-only structure). Another XML file is read as a text."""
+    text = decode(path.read_bytes())
     try:
-        root = ET.fromstring(path.read_text(encoding="utf-8", errors="replace"))
-    except Exception as exc:
-        acc.add_unavailable("figma", str(path), f"invalid Figma metadata XML: {exc}")
+        root = ET.fromstring(text.partition("?>")[2] if text.startswith("<?xml") else text)
+    except ET.ParseError:
+        root = ET.Element("")
+    if not any(node.tag.lower() in FIGMA_XML_TAGS and node.attrib.get("id") for node in root.iter()):
+        _parse_text(acc, path, text)
         return
     screen = str(root.attrib.get("name") or path.stem)
     count = 0
@@ -2007,9 +2106,10 @@ def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
         tag = node.tag.lower()
         name = str(node.attrib.get("name") or "").strip()
         nid = str(node.attrib.get("id") or "")
-        if not name or count >= 100:
+        if not name:
             continue
-        if tag in ("text", "frame", "component", "instance", "section"):
+        acc.add_lines(f"figma-xml:{path.name}:", [(nid or "root", f"[{tag}] {' '.join(name.split())}")])
+        if tag in FIGMA_XML_TAGS and count < 100:
             acc.add_ui_state(
                 screen=screen,
                 label=name[:140],
@@ -2202,6 +2302,23 @@ def ingest_investigation_data(
         acc.add_unavailable("google_drive", str(gd["url"]), str(gd.get("note") or _mcp_hint_for_url("google_drive", str(gd["url"]))))
 
 
+def parse_file(acc: SpecAccumulator, path: Path) -> None:
+    """Read a file with the reader for its kind. A file that nobody can read here is listed with the reason."""
+    readers = {
+        ".xlsx": parse_xlsx_file, ".xlsm": parse_xlsx_file, ".csv": parse_csv_file, ".tsv": parse_csv_file,
+        ".json": parse_json_file, ".xml": parse_figma_metadata_xml,
+    }
+    reader = readers.get(path.suffix.lower())
+    try:
+        if reader:
+            reader(acc, path)
+        else:
+            _parse_text(acc, path, read_file(path))
+    except (Unreadable, OSError) as exc:
+        acc.add_source("file", path.name, str(path), status="unavailable", note=str(exc))
+        acc.add_unavailable("file", str(path), str(exc))
+
+
 def ingest_specs(
     *,
     spec_id: str,
@@ -2244,25 +2361,7 @@ def ingest_specs(
             acc.add_source("file", p.name, str(p), status="unavailable", note="file not found")
             acc.add_unavailable("file", str(p), "input document path does not exist")
             continue
-        ext = p.suffix.lower()
-        if ext == ".xlsx":
-            parse_xlsx_file(acc, p)
-        elif ext == ".csv":
-            parse_csv_file(acc, p)
-        elif ext == ".json":
-            parse_json_file(acc, p)
-        elif ext == ".xml":
-            parse_figma_metadata_xml(acc, p)
-        else:
-            text = p.read_text(encoding="utf-8", errors="replace")
-            parse_markdown_text(
-                acc,
-                text,
-                src_type="markdown",
-                title=p.name,
-                ref=str(p),
-                source_prefix=f"md:{p.name}",
-            )
+        parse_file(acc, p)
 
     for idx, txt in enumerate(inline_texts, start=1):
         if txt.strip():
