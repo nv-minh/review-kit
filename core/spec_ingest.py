@@ -46,8 +46,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import find_links, link_titles, read_link, site_host
 from core.document_text import (
-    DAMAGED, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, numbered_lines, page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line,
-    still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
+    DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, numbered_lines, office_xml, page_to_markdown, pages_in, read_file, read_run,
+    sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
 )
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
@@ -718,6 +718,12 @@ class SpecAccumulator:
         """Say that the document that is read now has something which its text here has not."""
         self._text.missing += [part for part in what if part and part not in self._text.missing]
 
+    def add_table(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
+        """Record a file of tables that was read. One in which nobody can read a word was not read."""
+        if not self._text.lines:
+            raise Unreadable(NO_WORDS + (f" (not read: {', '.join(self._text.missing)})" if self._text.missing else ""))
+        self.add_parsed_source(src_type, title, ref, note, before=before)
+
     def add_broken(self, path: Path, why: str) -> None:
         """The file of the document that is read now cannot be read to its end. What there is of it stays, and the rest is named as missing."""
         ref = self._url or str(path)
@@ -1247,13 +1253,14 @@ class _Workbook:
 
     def __init__(self, file: zipfile.ZipFile, acc: SpecAccumulator) -> None:
         self.file, self.acc, self.names = file, acc, file.namelist()
+        self.shapes_without_words = 0
 
     def part(self, name: str, what: str) -> Optional[ET.Element]:
         """The content of a part. None when there is no such part, or when it is damaged."""
         if name not in self.names:
             return None
         try:
-            return ET.fromstring(self.file.read(name))
+            return office_xml(self.file.read(name))
         except DAMAGED as exc:
             self.acc.note_missing(f"{what}, because it is damaged ({exc})")
             return None
@@ -1264,6 +1271,7 @@ class _Look(NamedTuple):
 
     is_struck: bool = False
     shows: str = ""  # the signs of its number format: `y`, `m`, `d`, `h`, `s`, `%`
+    format: str = ""  # its number format, when the workbook has one of its own
 
 
 # The formats that every Excel knows by their number.
@@ -1272,6 +1280,8 @@ _KNOWN_FORMATS = {
     **dict.fromkeys(("14", "15", "16", "17", "27", "28", "29", "30", "31", "34", "35", "36", *map(str, range(50, 59))), "d"),
 }
 _NO_SIGN_RE = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|[_*].|;.*')  # words, colours and spaces in a number format, and what it is for numbers below zero
+# What a number format shows as it is, and the place of the number. The rest shows nothing.
+_FORMAT_RE = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|(General|[0#?][0#?,.]*)|\[[^\]]*\]|[_*].|([ $]|[^\x00-\x7f])|.', re.IGNORECASE | re.DOTALL)
 
 
 def _xlsx_looks(book: _Workbook) -> List[_Look]:
@@ -1280,12 +1290,28 @@ def _xlsx_looks(book: _Workbook) -> List[_Look]:
     if root is None:
         return []
     struck = dict(enumerate(read_run("", font).is_struck for font in root.findall(f"{ns}fonts/{ns}font")))
-    shows = {**_KNOWN_FORMATS, **{str(row.get("numFmtId")): _NO_SIGN_RE.sub("", str(row.get("formatCode"))).lower() for row in root.iter(f"{ns}numFmt")}}
-    return [_Look(struck.get(int(cell.get("fontId") or 0), False), shows.get(str(cell.get("numFmtId")), "")) for cell in root.findall(f"{ns}cellXfs/{ns}xf")]
+    formats = {str(row.get("numFmtId")): str(row.get("formatCode")) for row in root.iter(f"{ns}numFmt")}
+    shows = {**_KNOWN_FORMATS, **{number: _NO_SIGN_RE.sub("", code).lower() for number, code in formats.items()}}
+    looks = ((struck.get(int(cell.get("fontId") or 0), False), str(cell.get("numFmtId"))) for cell in root.findall(f"{ns}cellXfs/{ns}xf"))
+    return [_Look(is_struck, shows.get(number, ""), formats.get(number, "")) for is_struck, number in looks]
 
 
-def _shown_number(value: str, shows: str, first_day: dt.datetime) -> str:
-    """A number of a workbook as people see it, when that says what it means: a day, a time, a percentage."""
+def _in_its_format(number: str, code: str) -> str:
+    """A number with the words that its format puts around it, such as `¥` and `days`, or in its place, such as `none` for zero."""
+    parts = code.split(";")
+    found = _FORMAT_RE.findall(parts[2] if number == "0" and len(parts) > 2 else parts[0])
+    places = [place for _, _, _, place, _ in found if place]
+    before, _, behind = "".join(word or sign or money or (place and "\0") or letter for word, sign, money, place, letter in found).partition("\0")
+    if not places:
+        return before if before.strip(" -") else number
+    if len(places) > 1 or places[0].endswith(","):
+        return number  # the words stand inside of the number, or count its thousands
+    return before + (number.zfill(len(places[0])) if set(places[0]) == {"0"} else number) + behind
+
+
+def _shown_number(value: str, look: _Look, first_day: dt.datetime) -> str:
+    """A number of a workbook as people see it, when that says what it means: a day, a time, a percentage, a unit."""
+    shows = look.shows
     with contextlib.suppress(ValueError, OverflowError):
         number = float(value)
         if "%" in shows:
@@ -1295,14 +1321,14 @@ def _shown_number(value: str, shows: str, first_day: dt.datetime) -> str:
             moment = first_day + dt.timedelta(seconds=round(number * 86400))
             day, time = moment.date().isoformat(), moment.time().isoformat("seconds" if moment.second else "minutes")
             return time if not has_day else f"{day} {time}" if has_time and time != "00:00" else day
-        return f"{number:.15g}" if len(value) > 16 else value  # 1.1 can be 1.1000000000000001 in the file
+        return _in_its_format(f"{number:.15g}" if len(value) > 16 else value, look.format)  # 1.1 can be 1.1000000000000001 in the file
     return value
 
 
 def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look], first_day: dt.datetime) -> str:
     """What people see in a cell."""
     ns, kind, style = f"{{{XML_MAIN_NS}}}", cell.get("t", ""), cell.get("s", "")
-    value = cell.findtext(f"{ns}v") or ""
+    value, formula = cell.findtext(f"{ns}v") or "", cell.findtext(f"{ns}f")
     look = looks[int(style)] if style.isdigit() and int(style) < len(looks) else _Look()
     if kind == "s":
         text = shared[int(value)] if value.isdigit() and int(value) < len(shared) else ""
@@ -1310,8 +1336,10 @@ def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look],
         text = _xlsx_text(cell.find(f"{ns}is"))
     elif kind == "b":
         text = "TRUE" if value == "1" else "FALSE"
+    elif kind not in ("", "n"):
+        text = value
     else:
-        text = _shown_number(value, look.shows, first_day) if kind in ("", "n") else value
+        text = f"={formula}" if formula and not value else _shown_number(value, look, first_day)  # a program that writes a formula need not calculate it
     return struck_out(text.strip()) if look.is_struck else text.strip()
 
 
@@ -1366,10 +1394,13 @@ def _read_xlsx_shapes(sheet: _Sheet) -> Iterator[Tuple[int, str]]:
     for part in _read_xlsx_parts(sheet, "drawing"):
         for anchor in part:
             row = anchor.find(f"{XML_DRAWING_NS}from/{XML_DRAWING_NS}row")
-            for box in anchor.iter(f"{XML_DRAWING_NS}txBody"):
-                words = " ".join("".join(t.text or "" for t in line.iter(f"{XML_WORDS_NS}t")) for line in box.iter(f"{XML_WORDS_NS}p"))
-                if words.strip():
-                    yield int(row.text or 0) + 1 if row is not None else 1, " ".join(words.split())
+            for shape in anchor.iter():
+                if shape.tag in (f"{XML_DRAWING_NS}sp", f"{XML_DRAWING_NS}cxnSp"):
+                    words = " ".join("".join(t.text or "" for t in line.iter(f"{XML_WORDS_NS}t")) for line in shape.iter(f"{XML_WORDS_NS}p"))
+                    if words.strip():
+                        yield int(row.text or 0) + 1 if row is not None else 1, " ".join(words.split())
+                    else:
+                        sheet.book.shapes_without_words += 1
 
 
 def _xlsx_lines(sheet: _Sheet, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]]) -> Iterator[Tuple[str, str]]:
@@ -1379,9 +1410,12 @@ def _xlsx_lines(sheet: _Sheet, root: ET.Element, grid: Dict[Tuple[int, int], str
     rows += [(row, 1, f"[text box] {words}") for row, words in _read_xlsx_shapes(sheet)]
     rows += [(row, 2, f"[comment on {ref}] {words}") for (row, _), (ref, words) in comments.items()]
     rows += [(_parse_cell_ref(ref.partition(":")[0])[0], 2, f"[link on {ref}] {address}") for ref, address in _read_xlsx_links(sheet, root)]
-    for rule in root.iter(f"{{{XML_MAIN_NS}}}dataValidation"):
-        values, cells = (rule.findtext(f"{{{XML_MAIN_NS}}}formula1") or "").strip('"'), rule.attrib.get("sqref", "")
-        if rule.attrib.get("type") == "list" and values and cells:
+    for rule in root.iter():
+        if not rule.tag.endswith("}dataValidation") or rule.get("type") != "list":
+            continue
+        about = {part.tag.rpartition("}")[2]: "".join(part.itertext()) for part in rule}  # with the cells as a part, when the values are in another sheet
+        values, cells = about.get("formula1", "").strip('"'), rule.get("sqref") or about.get("sqref", "")
+        if values and cells:
             rows.append((_parse_cell_ref(re.split(r"[ :]", cells)[0])[0], 3, f"[allowed in {cells}] {values}"))
     for row, _, words in sorted(rows, key=lambda r: r[:2]):
         yield from ((f"{sheet.name}!R{row}", part) for part in split_line(words))
@@ -1397,7 +1431,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         # Map rId -> target path
         rel_map: Dict[str, str] = {}
         if "xl/_rels/workbook.xml.rels" in book.names:
-            rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            rroot = office_xml(zf.read("xl/_rels/workbook.xml.rels"))
             for rel in rroot.findall(f"{{{XML_PKG_REL_NS}}}Relationship"):
                 rid = rel.attrib.get("Id", "")
                 target = rel.attrib.get("Target", "").lstrip("/")
@@ -1405,7 +1439,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                     target = "xl/" + target
                 rel_map[rid] = target
 
-        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        wb_root = office_xml(zf.read("xl/workbook.xml"))
         looks = _xlsx_looks(book)
         counts_from_1904 = any(about.get("date1904") in ("1", "true") for about in wb_root.iter(f"{{{XML_MAIN_NS}}}workbookPr"))
         first_day = dt.datetime(1904, 1, 1) if counts_from_1904 else dt.datetime(1899, 12, 30)
@@ -1507,7 +1541,8 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
 
         for folder, what in (("xl/media/", "picture"), ("xl/charts/chart", "chart"), ("xl/diagrams/data", "diagram")):
             acc.note_missing(counted(sum(part.startswith(folder) for part in book.names), what))
-        acc.add_parsed_source("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
+        acc.note_missing(counted(book.shapes_without_words, "shape", " without words, such as arrows and frames"))
+        acc.add_table("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
 # ---------------------------------------------------------------------------
@@ -1519,6 +1554,7 @@ def parse_csv_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     text = decode(path.read_bytes())
     before = acc.stated
     first_line = next((line for line in text.splitlines() if line.strip()), "")
+    csv.field_size_limit(max(csv.field_size_limit(), len(text)))  # with a quote that never ends, the rest of the file is one cell
     reader = list(csv.reader(io.StringIO(text), delimiter=max(",\t;", key=first_line.count)))
     for number, row in enumerate(reader, 1):
         acc.add_passage(_row_text(row), f"csv:{name}!R{number}")
@@ -1528,7 +1564,7 @@ def parse_csv_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
         _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{name}")
-    acc.add_parsed_source("csv", name, str(path), f"{len(data_rows)} row(s)", before=before)
+    acc.add_table("csv", name, str(path), f"{len(data_rows)} row(s)", before=before)
 
 
 def _criterion_id(text: str) -> str:
@@ -1836,6 +1872,8 @@ def parse_markdown_text(
 
 
 def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type: str = "markdown") -> None:
+    if not rk.strip_html_comments(text).strip():
+        raise Unreadable(NO_WORDS)
     prefix = "md" if src_type == "markdown" else "slice"
     parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}")
 
@@ -2365,15 +2403,21 @@ def ingest_investigation_data(
 _Reader = Callable[[SpecAccumulator, Path, str], None]
 
 
+def _is_workbook(path: Path) -> bool:
+    if not zipfile.is_zipfile(path):
+        return False
+    with zipfile.ZipFile(path) as file:
+        return "xl/workbook.xml" in file.namelist()
+
+
 def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: str = "markdown", reader: Optional[_Reader] = None) -> None:
     """Read a file with the reader for its kind. Whatever is wrong with one file, the others are read, and this one is listed with the reason."""
     readers: Dict[str, _Reader] = {
-        ".xlsx": parse_xlsx_file, ".xlsm": parse_xlsx_file, ".csv": parse_csv_file, ".tsv": parse_csv_file,
-        ".json": parse_json_file, ".xml": parse_markup_file, ".tsx": parse_markup_file, ".jsx": parse_markup_file,
+        ".csv": parse_csv_file, ".tsv": parse_csv_file, ".json": parse_json_file, ".xml": parse_markup_file, ".tsx": parse_markup_file, ".jsx": parse_markup_file,
     }
     name = name or path.name
-    reader = reader or readers.get(path.suffix.lower())
     try:
+        reader = reader or (parse_xlsx_file if _is_workbook(path) else readers.get(path.suffix.lower()))
         if reader:
             reader(acc, path, name)
         else:

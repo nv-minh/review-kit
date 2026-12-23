@@ -20,6 +20,7 @@ if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
 from core import document_text as dt  # noqa: E402
+from pipeline_support import STRICT, with_other_words  # noqa: E402
 
 PAGE = "https://acme.atlassian.net/wiki/spaces/PAY/pages/900/x"
 
@@ -473,6 +474,10 @@ class FileTests(unittest.TestCase):
         picture = '<w:p><w:r><w:drawing><wp:docPr id="1" name="Picture 1"/></w:drawing></w:r></w:p>'
         self.assertEqual(dt.read_file(self.word_file(items + picture)), "- one\n   - two\n- three\n\n![Picture 1]()")
 
+    def test_a_word_file_that_was_saved_as_strict_is_read(self) -> None:
+        body = '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>Refunds</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>One mail</w:t></w:r></w:p></w:tc></w:tr></w:tbl>'
+        self.assertEqual(dt.read_file(with_other_words(self.word_file(body), *STRICT)), "# Refunds\n\n| One mail |\n|---|")
+
     def test_nothing_in_a_word_file_takes_words_away(self) -> None:
         """Word puts controls, marks of a change and the like around each part of a text, also around the rows of a table."""
         said = "<w:r><w:t>inside</w:t></w:r>"
@@ -662,7 +667,7 @@ class FileTests(unittest.TestCase):
             ("spec.md", b"%PDF-1.7\n1 0 obj", "PDF"),
             ("flow.png", b"\x89PNG\r\n\x1a\n\x00\x00", "picture"),
             ("spec.pptx", b"PK\x03\x04\x14\x00\x00\x00", "no text"),
-            ("spec.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", "no text"),
+            ("spec.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", "password"),
             ("spec.docx", b"PK\x03\x04 broken", "Word"),
             ("empty.md", b" \n", "empty"),
             ("old.rtf", b"{\\rtf1\\ansi At most \\'82\\'a0}", "Rich Text"),

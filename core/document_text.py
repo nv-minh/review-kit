@@ -909,6 +909,8 @@ _SIGNS_OF_A_FONT = {
 }
 _SIGNS_OF_AN_EQUATION = {"sup": "^", "num": "", "den": "/", "rad": "√", "d": ""}  # what stands before a part of it, when it is written in one line
 _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
+_STRICT_NAME_RE = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/(\w+)")
+NO_WORDS = "it has no words that can be read here; save what it shows as text or as a Word file, and pass that with `--doc`"
 
 
 def read_file(path: Path) -> str:
@@ -938,7 +940,7 @@ def _text_of(raw: bytes, name: str) -> str:
         if markup and markup[1].lower() == "svg" and text:
             text = f"{_mark(name)}\n\n{text}"  # its words are not all that it shows
     if not text.strip():
-        raise Unreadable("it has no words that can be read here; save what it shows as text or as a Word file, and pass that with `--doc`")
+        raise Unreadable(NO_WORDS)
     return text
 
 
@@ -946,7 +948,9 @@ def decode(raw: bytes) -> str:
     """The text in some bytes, also when a Japanese Windows, Unix or mail program wrote them. Data in it, such as a picture, is left out."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
         return without_data(raw.decode("utf-16", errors="replace"))
-    if b"\x00" in raw[:8192] or raw.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")):
+    if raw.startswith(b"\xd0\xcf\x11\xe0"):
+        raise Unreadable("it has a password, or an old Office wrote it; save it without a password as .docx or .xlsx, and pass that with `--doc`")
+    if b"\x00" in raw[:8192] or raw.startswith(b"PK\x03\x04"):
         raise Unreadable("it has no text that can be read here; save it as text, Word or Excel (.docx, .xlsx), and pass that with `--doc`")
     return without_data(_decoded(raw))
 
@@ -1014,15 +1018,20 @@ def _mail_parts(mail: Message) -> Iterator[str]:
         yield text
 
 
+def office_xml(data: bytes) -> ET.Element:
+    """A part of a Word or Excel file. In one that was saved as "Strict Open XML" the same things have other names."""
+    return ET.fromstring(_STRICT_NAME_RE.sub(rb"http://schemas.openxmlformats.org/\1/2006/\2", data))
+
+
 def _read_word_file(raw: bytes) -> str:
     try:
         with zipfile.ZipFile(io.BytesIO(raw)) as file:
             given = sorted(file.namelist())
             around = [name[5:-4] for name in given if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name)]
-            parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
+            parts = {name: office_xml(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
             for name in parts:
                 if f"word/_rels/{name}.xml.rels" in given:
-                    _put_addresses_in(parts[name], ET.fromstring(file.read(f"word/_rels/{name}.xml.rels")), file)
+                    _put_addresses_in(parts[name], office_xml(file.read(f"word/_rels/{name}.xml.rels")), file)
         body = parts["document"].find(f"{_W}body")
     except DAMAGED as exc:
         raise Unreadable(f"the Word file is broken: {exc}") from exc

@@ -56,12 +56,13 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - A damaged workbook, or a saved answer in an unknown form, stopped the whole review.
+  - A workbook that was saved as "Strict Open XML", and one with only pictures, counted as read. A formula that no program had calculated was an empty cell.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
   - The files of `--doc` were gone when an agent ran `rk spec` once more.
   - The documents with the rules of the team were named with a path that a lens could not open.
   - Links in tables, the short links of Confluence (`/wiki/x/…`), and links that Google, Outlook or Slack had wrapped were not followed.
 - **Ticket keys with digits, such as `P2P-34`, are recognised,** and so is a name such as `API-12` at the beginning of the title. A screen such as `SCR-012` no longer takes the place of the ticket.
-- **A value in a document stays what it is.** 10⁶ was read as `106`, and a date in a workbook as `46366`. Words that people struck out no longer become requirements.
+- **A value in a document stays what it is.** 10⁶ was read as `106`, a date in a workbook as `46366`, and `30 days` as `30` when the format of the cell has the unit. Words that people struck out no longer become requirements.
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
 - The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end. Several pull requests share 8000 characters, and each has at least 1200.
 - The page names the Low findings over the limit. Before, it said only how many there are.

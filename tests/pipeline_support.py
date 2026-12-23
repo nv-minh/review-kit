@@ -99,6 +99,25 @@ def write_workbook(
     return path
 
 
+def with_other_words(path: Path, *changes: Tuple[str, str]) -> Path:
+    """The same Word or Excel file as another program writes it: in each part, the first text of a pair is the second one."""
+    with zipfile.ZipFile(path) as file:
+        parts = {name: file.read(name) for name in file.namelist()}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as file:
+        for name, data in parts.items():
+            for old, new in changes:
+                data = data.replace(old.encode(), new.encode())
+            file.writestr(name, data)
+    return path
+
+
+# The names of a file that was saved as "Strict Open XML".
+STRICT = tuple(
+    (f"http://schemas.openxmlformats.org/{kind}/2006/{name}", f"http://purl.oclc.org/ooxml/{kind}/{name}")
+    for kind, name in (("spreadsheetml", "main"), ("wordprocessingml", "main"), ("officeDocument", "relationships"), ("drawingml", "main"), ("drawingml", "spreadsheetDrawing"))
+)
+
+
 def comment(author: str, association: str, body: str) -> Dict[str, str]:
     """A PR or issue comment; `association` is GitHub's `author_association` (OWNER, MEMBER, NONE, ...)."""
     return {"author": author, "association": association, "body": body}

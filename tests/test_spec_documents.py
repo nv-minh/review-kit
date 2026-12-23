@@ -20,7 +20,7 @@ if str(KIT_ROOT) not in sys.path:
 from core import document_text as dt  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 from core import spec_ingest as si  # noqa: E402
-from pipeline_support import write_workbook  # noqa: E402
+from pipeline_support import STRICT, with_other_words, write_workbook  # noqa: E402
 
 RULES = rk.load_rules(profile="default")
 CHANGE = {
@@ -222,7 +222,7 @@ class WorkbookTests(DocumentTestCase):
         shown = {
             "yyyy/mm/dd": ("46366", "2026-12-10"), '[$-411]ggge"年"m"月"d"日";@': ("46366", "2026-12-10"), "14": ("46366", "2026-12-10"), "m/d/yy h:mm": ("46366.395833333336", "2026-12-10 09:30"),
             "22": ("46366", "2026-12-10"), "20": ("0.39583333333333331", "09:30"), "h:mm:ss": ("0.39584490740740741", "09:30:01"), "0.0%": ("0.10000000000000001", "10%"), "9": ("0.125", "12.5%"),
-            '#,##0"days"': ("1.1000000000000001", "1.1"), "#,##0_);[Red]\\(#,##0\\)": ("46366", "46366"), "[h]:mm": ("1.5", "1.5"), "0.00E+00": ("123456789012345", "123456789012345"), "d": ("1e99", "1e99"),
+            '#,##0"days"': ("1.1000000000000001", "1.1days"), "#,##0_);[Red]\\(#,##0\\)": ("46366", "46366"), "[h]:mm": ("1.5", "1.5"), "0.00E+00": ("123456789012345", "123456789012345"), "d": ("1e99", "1e99"),
         }
         looks = {f"A{n}": look for n, look in enumerate(shown, 1)}
         for first_year, days in ((1900, 0), (1904, 1462)):
@@ -231,6 +231,65 @@ class WorkbookTests(DocumentTestCase):
             numbers = [line.split("| ")[1][:-2] for line in contract["documents"][0]["text"]]
             expected = [str(46366 - days) if expected == "46366" else expected for _, expected in shown.values()]
             self.assertEqual(dict(zip(shown, numbers)), dict(zip(shown, expected)), first_year)
+
+    def test_a_number_has_the_words_that_its_format_puts_around_it(self) -> None:
+        shown = {
+            '#,##0"days"': ("30", "30days"), '"No."0': ("5", "No.5"), "0\\ \"MB\"": ("2.5", "2.5 MB"), "[$¥-411]#,##0;[Red]-[$¥-411]#,##0": ("5000", "¥5000"), 'General"rows"': ("7", "7rows"),
+            '#,##0,"k"': ("12000", "12000"), "000;-000": ("7", "007"), "0": ("7", "7"), '"yes";;"no"': ("1", "yes"), '#,##0"m";;"no";@': ("0", "no"), '#,##0;-#,##0;"-"': ("0", "0"), '0000"/"00': ("202612", "202612"), "000.0": ("7", "7"), '_-* #,##0\\ "EUR"_-;"none"': ("3", "3 EUR"), '0"%"': ("5", "5%"),
+        }
+        looks = {f"A{n}": look for n, look in enumerate(shown, 1)}
+        contract = self.compile(write_workbook(self.folder / "orders.xlsx", {"Items": [[value] for value, _ in shown.values()]}, looks={"Items": looks}))
+        self.assertEqual(dict(zip(shown, [line.split("| ")[1][:-2] for line in contract["documents"][0]["text"]])), {look: expected for look, (_, expected) in shown.items()})
+
+    def test_a_formula_that_nobody_has_calculated_is_there(self) -> None:
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Item", "Rows"], ["Order", "ONE"], ["Mail", "TWO"], ["Fax", "THREE"], ["Bill", "FOUR"]]})
+        changes = {"ONE": "<f>B3*2</f>", "TWO": "<f>B9*3</f><v></v>", "THREE": "<f>B9*4</f><v>8</v>"}
+        with_other_words(path, *((f't="inlineStr"><is><t>{old}</t></is>', f">{new}") for old, new in changes.items()), ('t="inlineStr"><is><t>FOUR</t></is>', 't="str"><f>IF(B9="","",B9)</f><v></v>'))
+        self.assertEqual(self.text_of(path), ["Items!R1 | Item | Rows |", "Items!R2 | Order | =B3*2 |", "Items!R3 | Mail | =B9*3 |", "Items!R4 | Fax | 8 |", "Items!R5 | Bill |"])
+
+    def test_a_list_of_values_from_another_sheet_is_named(self) -> None:
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Item", "State"], ["Order", "new"]]})
+        rule = '<x14:dataValidation type="list"><x14:formula1><xm:f>Lists!$A$1:$A$3</xm:f></x14:formula1><xm:sqref>B2:B9</xm:sqref></x14:dataValidation>'
+        spaces = 'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"'
+        with_other_words(path, ("</worksheet>", f"<extLst><ext><x14:dataValidations {spaces}>{rule}</x14:dataValidations></ext></extLst></worksheet>"))
+        self.assertEqual(self.text_of(path)[-1], "Items!R2 [allowed in B2:B9] Lists!$A$1:$A$3")
+
+    def test_arrows_and_frames_are_counted(self) -> None:
+        path = write_workbook(self.folder / "flow.xlsx", {"Flow": [["Refund"]]}, shapes={"Flow": {2: "Check the order", 5: "Pay"}})
+        with_other_words(path, ("</x:wsDr>", "<x:twoCellAnchor><x:cxnSp/></x:twoCellAnchor><x:twoCellAnchor><x:grpSp><x:sp><x:txBody><a:p/></x:txBody></x:sp><x:cxnSp/></x:grpSp></x:twoCellAnchor></x:wsDr>"))
+        contract = self.compile(path)
+        self.assertEqual(contract["documents"][0]["text"], ["Flow!R1 | Refund |", "Flow!R2 [text box] Check the order", "Flow!R5 [text box] Pay"])
+        self.assertEqual(contract["sources"][0]["missing"], ["3 shapes without words, such as arrows and frames"])
+
+    def test_a_workbook_that_was_saved_as_strict_is_read(self) -> None:
+        rows = {"Items": [["Item", "Rows"], ["Order", "46366"]]}
+        around: Dict[str, Any] = {"comments": {"Items": {"A2": "Since May"}}, "shapes": {"Items": {3: "In a box"}}, "links": {"Items": {"A1": "https://acme.io/orders"}}, "looks": {"Items": {"B2": "14"}}}
+        texts = [self.text_of(write_workbook(self.folder / "one.xlsx", rows, **around)), self.text_of(with_other_words(write_workbook(self.folder / "two.xlsx", rows, **around), *STRICT))]
+        self.assertEqual(texts[0], texts[1])
+        self.assertEqual(len(texts[0]), 5)
+
+    def test_what_a_file_is_does_not_depend_on_its_name(self) -> None:
+        book = write_workbook(self.folder / "orders.xlsx", {"Items": [["Order"]]})
+        for name in ("orders", "orders.xltx", "orders.csv", "orders.md"):
+            self.assertEqual(self.text_of(book.rename(self.folder / name)), ["Items!R1 | Order |"], name)
+            book = self.folder / name
+        self.assertEqual(self.text_of(self.file("export.xlsx", "<html><body><table><tr><td>Order</td></tr></table></body></html>"))[0], "L1 | Order |")
+
+    def test_a_file_without_words_was_not_read(self) -> None:
+        for path, reason in (
+            (write_workbook(self.folder / "pictures.xlsx", {"Items": [[]]}, pictures=2), "(not read: 2 pictures)"),
+            *((self.file(name, text), "no words") for name, text in (("empty.csv", " \n"), ("cells.csv", ",,\n,,\n"), ("empty.json", ""), ("only.md", "<!-- what to write here -->"))),
+            (self.file("locked.xlsx", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1" + bytes(600)), "password"),
+        ):
+            with self.subTest(path.name):
+                contract = self.compile(path)
+                self.assertEqual((contract["documents"], contract["sources"]), ([], []))
+                (row,) = contract["unavailable_sources"]
+                self.assertIn(reason, row["reason"])
+
+    def test_a_quote_in_a_table_that_never_ends_does_not_hide_the_rest(self) -> None:
+        text = self.text_of(self.file("orders.csv", 'Item,Rows\nOrder,"100\n' + "Mail,5\n" * 30000))
+        self.assertEqual((text[0], text[1][:20], sum(line.count("Mail,5") for line in text)), ("R1 | Item | Rows |", "R2 | Order | 100 Mai", 30000))
 
     def test_the_address_behind_a_cell_is_there(self) -> None:
         page = f"{WIKI}/spaces/PAY/pages/901/Orders?a=1&b=2"
@@ -321,7 +380,7 @@ class DamagedFileTests(DocumentTestCase):
         body = b"<w:document/>" * 50
         contract = {"schema": "review-kit.spec.v1", "requirements": 5}
         for path in (
-            self.workbook("rules.xlsx", {"xl/workbook.xml": b"<broken"}), self.pack("other.xlsx", {"a.xml": b"<a/>"}), self.file("text.xlsx", "One mail"),
+            self.workbook("rules.xlsx", {"xl/workbook.xml": b"<broken"}), self.pack("other.xlsx", {"a.xml": b"<a/>"}), self.file("cut.xlsx", b"PK\x03\x04" + bytes(100)),
             self.with_a_damaged_block(self.workbook("block.xlsx", {}), "xl/workbook.xml"), self.with_a_damaged_block(self.pack("block.docx", {"word/document.xml": body}), "word/document.xml"),
             self.pack("broken.docx", {"word/document.xml": b"<w:broken"}), self.file("contract.json", contract), self.folder / "gone.md",
         ):
