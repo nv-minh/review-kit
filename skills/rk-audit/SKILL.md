@@ -10,7 +10,7 @@ Hunt for **real production bugs and security vulnerabilities** in the changed co
 
 ## Input
 
-1. Read `$RUN/llm-pack.json` (`prod_diffs`, `test_index`, `languages`, `recommended_ssot_docs`, `project_conventions`, `static_findings`, `routing`, `delta_context`).
+1. Read `$RUN/llm-pack.json` (`prod_diffs`, `test_index`, `languages`, `recommended_ssot_docs`, `project_conventions`, `static_findings`, `routing`, `delta_context`; and `spec_digest` for the sizes, counts and time limits that `input_limits` needs).
 2. Read ONLY the relevant policy/standard docs in `recommended_ssot_docs`; honor any architectural/security conventions in `project_conventions` (and on Round 2+ `delta_context`, prioritize `delta_changed: true` files, report `prior_open_findings` that are still there again with their old `title`, and list the ids of the fixed ones in the lens JSON as `resolved_prior_findings: ["<id>"]`).
 3. Never duplicate findings already present in `static_findings` (`static_findings_omitted` counts further hits of a minor rule). When `"rk-sec"` is in `routing.active_lenses`, leave deep security/authz/taint hunting to `rk-sec` and focus exclusively on correctness, edge cases, data integrity, concurrency, and reliability.
 
@@ -22,6 +22,21 @@ Hunt for **real production bugs and security vulnerabilities** in the changed co
 
 ## Output (`$RUN/lens-audit.json` — `review-kit.lens.v1`)
 
-Emit valid `review-kit.lens.v1` (`lens: "audit"`) with grounded `findings[]` (`category: "CORRECTNESS"|"SECURITY"|"TEST"`, exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence`, polite English `draft_comment`, `comment_kind`). Drop speculative guesses (`confidence < 50`).
+Emit valid `review-kit.lens.v1` (`lens: "audit"`) with grounded `findings[]` (`category: "CORRECTNESS"|"SECURITY"|"TEST"`, exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence`, polite English `draft_comment`, `comment_kind: "blocking"|"question"|"suggestion"|"nit"`). Drop speculative guesses (`confidence < 50`).
 
 Every finding needs `id` (for example `A-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+
+The file also has the list `input_limits`. It is required: without it `rk verify` prints a warning. One row for each entry point in the change (request, job, consumer, migration) whose work grows with its input. `[]` says that there is none.
+
+- `largest_input` and `time_limit` are numbers that a source states, with that source: `spec_digest.limits_in_prose`, `spec_digest.requirements`, `project_conventions`, or a line of the code, such as a page size or a timeout. When no source states the number, write `""`; `rk verify` then writes the question for the author.
+- `note` is the calculation: how much work the largest input is, and how fast it must go to finish in the time.
+- `status` is `MATCH` when the calculation leaves a wide margin, `DRIFT` when it does not, and `UNVERIFIABLE` when one of the two numbers is `""`. A `DRIFT` needs a finding that names both numbers.
+
+```json
+{
+  "input_limits": [
+    {"entry_point": "job nightly-invoices", "work": "It sends one mail after another for all open invoices.", "code_evidence": "src/jobs/invoices.ts:22", "largest_input": "40,000 open invoices (Invoice design, Volumes)", "time_limit": "15 min (serverless.yml:12)", "status": "DRIFT", "finding_ids": ["A-02"], "note": "40,000 mails in 15 min are 45 mails a second; a mail takes about 0.2 s, so one after another they take more than 2 hours."},
+    {"entry_point": "GET /audit-log/export", "work": "It writes all entries of the tenant into one answer.", "code_evidence": "src/audit/export.ts:17", "largest_input": "", "time_limit": "30 s (CONV-API-04)", "status": "UNVERIFIABLE", "finding_ids": [], "note": "No document says how many entries a tenant can have."}
+  ]
+}
+```

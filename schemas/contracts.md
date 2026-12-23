@@ -54,6 +54,18 @@ The other fields of a finding are optional.
       "comment_kind": "blocking",
       "draft_comment": "Could we compare `amount` with `o.Total` here? At the moment a refund can be higher than the order."
     }
+  ],
+  "input_limits": [
+    {
+      "entry_point": "POST /orders/{id}/refunds",
+      "work": "It writes one row for each line of the order.",
+      "code_evidence": "internal/order/refund.go:4",
+      "largest_input": "200 lines in an order (AC3)",
+      "time_limit": "",
+      "status": "UNVERIFIABLE",
+      "finding_ids": [],
+      "note": "No document says after how long the request is stopped."
+    }
   ]
 }
 ```

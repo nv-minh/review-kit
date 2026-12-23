@@ -1257,6 +1257,8 @@ LENS_LISTS = {
     "spec_coverage": dict,
     "business_truth_table": dict,
     "field_mapping_checks": dict,
+    "data_sources": dict,
+    "input_limits": dict,
     "variant_matrix": dict,
     "reading_tour_patches": dict,
     "human_must_check": str,

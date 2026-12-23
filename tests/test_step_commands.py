@@ -11,7 +11,7 @@ from typing import Any, Dict, Tuple
 
 from pipeline_support import PipelineTestCase, new_file
 
-from core import cli, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import cli, findings_verifier as fv, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 QUERY = 'def find(db, x):\n    return db.execute(f"SELECT * FROM t WHERE id = {x}")'
 LENS = json.loads((rk.KIT_ROOT / "schemas/contracts.md").read_text(encoding="utf-8").partition("```json\n")[2].partition("```")[0] or "{}")
@@ -100,6 +100,21 @@ class StepCommandTests(PipelineTestCase):
         for name in ("audit", "biz", "impact", "quality", "sec"):
             output = (rk.KIT_ROOT / f"skills/rk-{name}/SKILL.md").read_text(encoding="utf-8").partition("## Output")[2]
             self.assertEqual([field for field in rk.FINDING_TEXTS if f"`{field}`" not in output], [], name)
+
+    def test_the_skills_name_the_kinds_of_a_comment(self) -> None:
+        """For another word, such as `issue`, `rk verify` refuses the whole file."""
+        words = "`comment_kind: " + "|".join(f'"{kind}"' for kind in rk.COMMENT_KINDS) + "`"
+        for name in ("audit", "quality", "sec"):
+            self.assertIn(words, (rk.KIT_ROOT / f"skills/rk-{name}/SKILL.md").read_text(encoding="utf-8"), name)
+
+    def test_the_skills_show_the_answers_that_verify_requires(self) -> None:
+        for name, (answer, _) in fv.REQUIRED_ANSWERS.items():
+            output = (rk.KIT_ROOT / f"skills/rk-{name}/SKILL.md").read_text(encoding="utf-8").partition("## Output")[2]
+            rows = json.loads(output.partition("```json\n")[2].partition("```")[0])[answer]
+            self.assertEqual([row["status"] for row in rows], ["DRIFT", "UNVERIFIABLE"], name)
+            self.assertEqual([bool(row["finding_ids"]) for row in rows], [True, False], "what is wrong needs a finding")
+            self.assertEqual(rows[0].keys(), rows[1].keys())
+            self.assertEqual(rk.validate_lens_output({"schema": "review-kit.lens.v1", "lens": name, answer: rows}), [])
 
     def test_verify_refuses_a_previous_review_that_does_not_exist(self) -> None:
         self.run_ok("probe", "slice.json", "--out", "probe.json")

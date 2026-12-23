@@ -85,7 +85,7 @@ def finding(**kw):
 
 
 def lens(*findings, name="rk-audit", **extra):
-    payload = {"schema": "review-kit.lens.v1", "lens": name, "findings": list(findings)}
+    payload = {"schema": "review-kit.lens.v1", "lens": name, "findings": list(findings), "data_sources": [], "input_limits": []}
     payload.update(extra)
     return payload
 
@@ -740,6 +740,8 @@ class MalformedLlmPayloadTests(unittest.TestCase):
             ("spec_coverage", ["REQ-1 ok"], "spec_coverage[0] must be an object"),
             ("business_truth_table", {"rule_id": "R"}, "business_truth_table must be a list"),
             ("field_mapping_checks", [None], "field_mapping_checks[0] must be an object"),
+            ("data_sources", ["orders"], "data_sources[0] must be an object"),
+            ("input_limits", {"entry_point": "GET /export"}, "input_limits must be a list"),
             ("reading_tour_patches", [3], "reading_tour_patches[0] must be an object"),
             ("human_must_check", [{"text": "x"}], "human_must_check[0] must be a text"),
             ("resolved_prior_findings", 7, "resolved_prior_findings must be a list"),
@@ -824,6 +826,74 @@ class TourPatchTests(unittest.TestCase):
         stop = board["reading_tour"][0]
         self.assertEqual((stop["finding_ids"], stop["highest_severity"]), (["A-01"], "HIGH"))
         self.assertIn("[HIGH · CORRECTNESS] Integer overflow in total (export.py:42)", stop["focus_checks"])
+
+
+class RequiredAnswerTests(unittest.TestCase):
+    """`rk-biz` answers whether the change uses the data that the spec names, `rk-audit` whether the largest input finishes in time."""
+
+    def setUp(self):
+        self.s, self.p = make_slice()
+
+    def board(self, *outputs, **kw):
+        return verify(self.s, self.p, lens_outputs=outputs, **kw)
+
+    def test_a_missing_answer_is_named_in_a_warning(self):
+        nothing: dict = {"data_sources": None, "input_limits": None}
+        for name, field in (("rk-biz", "data_sources"), ("audit", "input_limits"), ("audit+quality", "input_limits")):
+            (warning,) = self.board(lens(name=name, **nothing))["warnings"]
+            self.assertIn(f"Lens {name}: `{field}` is missing", warning)
+            self.assertNotIn("warnings", self.board(lens(name=name, **{**nothing, field: []})), "an empty list is an answer")
+        self.assertNotIn("warnings", self.board(lens(name="impact", **nothing)))
+
+    def test_the_answers_point_to_the_findings_of_their_own_lens(self):
+        biz = lens(finding(id="F-01", title="Reads another file", category="BIZ", rule_id="BIZ-SOURCE"), name="rk-biz", data_sources=[{"source": "all.csv", "status": "DRIFT", "finding_ids": ["F-01"]}])
+        audit = lens(finding(id="F-01", title="Too slow", rule_id="AUDIT-SLOW"), name="rk-audit", input_limits=[{"entry_point": "GET /export", "status": "DRIFT", "finding_ids": ["F-01"]}])
+        board = self.board(biz, audit)
+        titles = {f["id"]: f["title"] for f in board["findings"]}
+        self.assertEqual([[titles[i] for i in row["finding_ids"]] for row in (*board["data_sources"], *board["input_limits"])], [["Reads another file"], ["Too slow"]])
+
+    def test_another_source_than_the_spec_names_lowers_the_business_score(self):
+        def score(status):
+            row = {"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}
+            return self.board(lens(name="rk-biz", spec_coverage=[row], data_sources=[{"source": "all.csv", "status": status}]))["scorecards"]["business_accuracy"]["score"]
+
+        self.assertEqual([score("MATCH"), score("UNVERIFIABLE"), score("DRIFT")], [100, 100, 90])
+
+    def asked(self, *rows):
+        rows = [{"entry_point": "GET /export", "work": "It reads every row.", "code_evidence": "src/billing/export.py:42", "status": "UNVERIFIABLE", **row} for row in rows]
+        return self.board(lens(name="audit", input_limits=rows))["ticket_brief"]["reviewer_questions"]
+
+    def test_a_number_that_nobody_states_becomes_a_question_for_the_author(self):
+        (question,) = self.asked({"largest_input": "", "time_limit": "25 s (CONV-01)"})
+        self.assertEqual((question["topic"], question["source_ref"]), ("GET /export", "src/billing/export.py:42"))
+        self.assertEqual(question["question_vi"], "Input lớn nhất là bao nhiêu? `GET /export`, giới hạn thời gian: 25 s (CONV-01).")
+        for numbers, expected in (
+            ({"time_limit": "25 s (CONV-01)"}, "How large can the input get? `GET /export`: It reads every row. Time limit: 25 s (CONV-01)."),
+            ({"largest_input": "2 GB"}, "What is the time limit? `GET /export`: It reads every row. Largest input: 2 GB."),
+            ({}, "How large can the input get, and what is the time limit? `GET /export`: It reads every row."),
+            ({"work": None}, "How large can the input get, and what is the time limit? `GET /export`."),
+            ({"entry_point": None, "work": "Reads `all.csv`"}, "How large can the input get, and what is the time limit? `src/billing/export.py:42`: Reads `all.csv`."),
+            ({"largest_input": "2 GB", "time_limit": "25 s"}, "Does it finish in time, and has it been measured? `GET /export`: It reads every row. Largest input: 2 GB. Time limit: 25 s."),
+        ):
+            self.assertEqual([q["draft_en"] for q in self.asked(numbers)], [expected])
+        for row in ({"status": "MATCH"}, {"status": "DRIFT"}, {"entry_point": "", "code_evidence": ""}):
+            self.assertEqual(self.asked(row), [], row)
+
+    def test_entry_points_without_the_same_number_share_one_question(self):
+        limit, largest = self.asked(
+            {"largest_input": "2 GB"},
+            {"entry_point": "job mails", "work": "", "code_evidence": "src/jobs/mails.py:7", "time_limit": "15 min"},
+            {"entry_point": "`GET /preview`", "work": "It reads one page", "code_evidence": "src/billing/preview.py:9", "largest_input": "100 rows"},
+        )
+        self.assertEqual((limit["topic"], limit["source_ref"]), ("GET /export, GET /preview", "src/billing/export.py:42, src/billing/preview.py:9"))
+        self.assertEqual(limit["question_vi"], "Giới hạn thời gian là bao nhiêu? `GET /export`, input lớn nhất: 2 GB. `GET /preview`, input lớn nhất: 100 rows.")
+        self.assertEqual(limit["draft_en"], "What is the time limit? `GET /export`: It reads every row. Largest input: 2 GB. `GET /preview`: It reads one page. Largest input: 100 rows.")
+        self.assertEqual(largest["draft_en"], "How large can the input get? `job mails`: Time limit: 15 min.")
+
+    def test_the_questions_of_the_brief_stay(self):
+        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+        board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
+        self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], ["Scope", "GET /export"])
 
 
 class LensResultTests(unittest.TestCase):

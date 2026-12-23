@@ -1499,6 +1499,53 @@ def _is_proven(fact: Dict[str, Any]) -> bool:
     return bool(str(fact.get("proof") or "").strip()) and str(fact.get("tier")) not in ("T1", "T2")
 
 
+# What a lens has to answer in every review, and what nobody knows without the answer. An empty list is an answer.
+REQUIRED_ANSWERS = {
+    "biz": ("data_sources", "nobody compared the files and tables that the change reads and writes with the spec"),
+    "audit": ("input_limits", "nobody checked whether the largest input finishes in time"),
+}
+
+
+# What to ask the author about a limit: when the largest input is unknown, when the time limit is unknown.
+LIMIT_QUESTIONS = {
+    (True, False): ("Input lớn nhất là bao nhiêu?", "How large can the input get?"),
+    (False, True): ("Giới hạn thời gian là bao nhiêu?", "What is the time limit?"),
+    (True, True): ("Input lớn nhất và giới hạn thời gian là bao nhiêu?", "How large can the input get, and what is the time limit?"),
+    (False, False): ("Có chạy xong kịp không, và đã đo chưa?", "Does it finish in time, and has it been measured?"),
+}
+
+
+def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What to ask the author when no source tells whether the largest input finishes in time.
+
+    Entry points without the same number share one question, so that a large change does not ask the same thing again and again.
+    """
+    gaps: Dict[Tuple[bool, bool], List[Tuple[str, str, str, str]]] = {}
+    for row in rows:
+        place, work, code, largest, limit = (
+            str(row.get(name) or "").strip().rstrip(".") for name in ("entry_point", "work", "code_evidence", "largest_input", "time_limit")
+        )
+        place = place.strip("`") or code
+        if str(row.get("status")).upper() != "UNVERIFIABLE" or not place:
+            continue
+        numbers = [n for n in (("input lớn nhất", "Largest input", largest), ("giới hạn thời gian", "Time limit", limit)) if n[2]]
+        vi = ", ".join([f"`{place}`", *(f"{name}: {number}" for name, _, number in numbers)])
+        facts = [f"{fact}." for fact in (work, *(f"{name}: {number}" for _, name, number in numbers)) if fact]
+        en = f"`{place}`: {' '.join(facts)}" if facts else f"`{place}`."
+        gaps.setdefault((not largest, not limit), []).append((place, code, f"{vi}.", en))
+    questions = []
+    for gap, asked in gaps.items():
+        places, codes, vi_texts, en_texts = zip(*asked)
+        questions.append({
+            "priority": "HIGH",
+            "topic": ", ".join(places),
+            "question_vi": " ".join([LIMIT_QUESTIONS[gap][0], *vi_texts]),
+            "draft_en": " ".join([LIMIT_QUESTIONS[gap][1], *en_texts]),
+            "source_ref": ", ".join(filter(None, codes)),
+        })
+    return questions
+
+
 class _LensResults:
     """What the lenses and `rk-brief` report besides findings. `cards` tells which card shows a finding of a lens."""
 
@@ -1513,6 +1560,9 @@ class _LensResults:
         self.spec_coverage: List[Dict[str, Any]] = []
         self.business_truth_table: List[Dict[str, Any]] = []
         self.field_mapping_checks: List[Dict[str, Any]] = []
+        self.data_sources: List[Dict[str, Any]] = []
+        self.input_limits: List[Dict[str, Any]] = []
+        self.warnings: List[str] = []
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
         self.tour_patches: Dict[str, Dict[str, Any]] = {}
         self.must_check: List[str] = []
@@ -1528,9 +1578,13 @@ class _LensResults:
         for n, output in enumerate(lens_outputs, 1):
             name = _lens_name(output, n)
             dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
-            for row in output.get("spec_coverage") or []:
-                ids = [cards.get((name, fid), fid) for fid in rk.as_str_list(row.get("finding_ids")) if fid not in dropped]
-                self.spec_coverage.append({**row, "finding_ids": list(dict.fromkeys(ids))})
+            for field, known in (("spec_coverage", self.spec_coverage), ("data_sources", self.data_sources), ("input_limits", self.input_limits)):
+                for row in output.get(field) or []:
+                    ids = [cards.get((name, fid), fid) for fid in rk.as_str_list(row.get("finding_ids")) if fid not in dropped]
+                    known.append({**row, "finding_ids": list(dict.fromkeys(ids))})
+            for lens, (field, gap) in REQUIRED_ANSWERS.items():
+                if lens in _lens_names(name) and output.get(field) is None:
+                    self.warnings.append(f"Lens {name}: `{field}` is missing, so {gap}. Write `[]` when there are none.")
             self.business_truth_table.extend(output.get("business_truth_table") or [])
             self.field_mapping_checks.extend(output.get("field_mapping_checks") or [])
             if output.get("variant_matrix"):
@@ -1820,7 +1874,7 @@ def verify_and_assemble(
     if spec_data:
         results.add_unverified_spec(spec_data, is_en)
     scorecards = compute_scorecards(
-        counted, spec_data, results.spec_coverage, results.business_truth_table, results.field_mapping_checks
+        counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources]
     )
     biz_card = scorecards["business_accuracy"]
     if biz_card["status"] == "NO_SPEC" and not biz_card["spec_sources_count"]:
@@ -1864,6 +1918,7 @@ def verify_and_assemble(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
+    brief["reviewer_questions"] = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
     unread = [
@@ -1919,8 +1974,10 @@ def verify_and_assemble(
         "spec_coverage": results.spec_coverage,
         "business_truth_table": results.business_truth_table,
         "field_mapping_checks": results.field_mapping_checks,
+        "data_sources": results.data_sources,
+        "input_limits": results.input_limits,
     }
-    warnings += firewall.warnings + known_sources.warnings
+    warnings += firewall.warnings + results.warnings + known_sources.warnings
     if warnings:
         board["warnings"] = [_one_line(warning) for warning in warnings]
     if delta_summary is not None:

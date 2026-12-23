@@ -23,6 +23,6 @@ Review **non-mechanical** code quality and design craftsmanship that determinist
 
 ## Output (`$RUN/lens-quality.json` — `review-kit.lens.v1`)
 
-Emit valid `review-kit.lens.v1` (`lens: "quality"`) with grounded `findings[]` (`category: "QUALITY"|"TEST"`, `rule_id: "QUAL-..."`, `evidence_tier`, `confidence`, polite 1–2 sentence English `draft_comment`, `comment_kind`).
+Emit valid `review-kit.lens.v1` (`lens: "quality"`) with grounded `findings[]` (`category: "QUALITY"|"TEST"`, `rule_id: "QUAL-..."`, `evidence_tier`, `confidence`, polite 1–2 sentence English `draft_comment`, `comment_kind: "blocking"|"question"|"suggestion"|"nit"`).
 
 Every finding needs `id` (for example `Q-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

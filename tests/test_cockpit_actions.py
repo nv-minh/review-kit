@@ -209,6 +209,20 @@ class ListTests(CockpitTestCase):
         self.assertEqual(two["hit"], "k = 1")
         self.assertIn("không có dòng code nào", none["code"])
 
+    def test_the_data_and_the_largest_input_are_checks_too(self) -> None:
+        sources = [{"source": "report.csv", "access": "read", "status": "MATCH"},
+                   {"source": "all.csv", "access": "read", "status": "DRIFT", "spec_expected": "The export reads `report.csv`.", "source_ref": "Design", "code_evidence": "a.py:201", "finding_ids": ["F-2"]}]
+        limits = [{"entry_point": "GET /export", "work": "It reads every row.", "code_evidence": "b.py:11", "largest_input": "2 GB (design)", "time_limit": "", "status": "UNVERIFIABLE"}]
+        source, limit = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "data_sources": sources, "input_limits": limits})
+        self.assertEqual(source["rows"], ["all.csv", "report.csv", "GET /export"])
+        self.assertIn("Nguồn dữ liệu1/2 khớp", source["list"])
+        for text in ("Lệch", "The export reads report.csv.", "Design", "Second"):
+            self.assertIn(text, source["note"])
+        self.assertIn("Input lớn nhất so với giới hạn thời gian0/1 khớp", limit["list"])
+        self.assertIn("Input lớn nhất2 GB (design)", limit["note"])
+        self.assertIn("It reads every row.", limit["note"])
+        self.assertEqual((source["hit"], limit["code"].startswith("svc/b.py")), ("k = 1", True))
+
     def test_evidence_opens_the_code_that_it_names(self) -> None:
         names = {
             "svc/a.py:201": ("app#2", "k = 1"),                 # two pull requests change this file: the one with this line
