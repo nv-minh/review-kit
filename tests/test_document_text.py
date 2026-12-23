@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import quopri
+import re
 import sys
 import tempfile
 import time
@@ -281,6 +282,10 @@ class PageFormatTests(unittest.TestCase):
             ('<ac:image><ri:attachment ri:filename="flow.png"/></ac:image>', "![flow.png]()"),
             ('<p><img src="https://acme.io/a.png" alt="flow"/></p>', "![flow](https://acme.io/a.png)"),
             ('<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">refund flow</ac:parameter></ac:structured-macro>', "![drawio: refund flow]()"),
+            ('<ac:image><ri:attachment ri:filename="flow.png"/><ac:caption><p>Only paid ones</p></ac:caption></ac:image>', "![flow.png]()\n\nOnly paid ones"),
+            ('<object data="https://acme.io/a.svg">Order saved</object>', "![object](https://acme.io/a.svg)\n\nOrder saved"), ('<video><source src="https://acme.io/a.mp4"></video>', "![video](https://acme.io/a.mp4)"),
+            ("<canvas></canvas>", "![canvas]()"), ('<audio src="https://acme.io/a.mp3"></audio>', "![audio](https://acme.io/a.mp3)"),
+            ("<table><caption>Rows</caption><tr><td><img alt='a'></td></tr></table>", "Rows\n\n| ![a]() |\n|---|"),
         ):
             with self.subTest(expected):
                 text = dt.html_to_markdown(markup)
@@ -369,6 +374,34 @@ class SameValueTests(unittest.TestCase):
         self.assertEqual([line for _, line in dt.numbered_lines(text)], ["`^\\d+\\.\\d{2}$` and _id_, `a_b", "| `x\\|y\\.` | a.b\\|c |"])
 
 
+class EveryWordTests(unittest.TestCase):
+    """Whatever stands around a word, and also where it does not belong, the word is in the text."""
+
+    def test_no_tag_takes_words_away(self) -> None:
+        tags = (
+            "a abbr address article aside audio b bdi bdo blockquote button canvas caption center cite code data datalist dd del details dfn dialog dir div dl dt em fieldset figcaption figure font footer form "
+            "h1 h2 h3 h4 h5 h6 header hgroup i iframe ins kbd label legend li main map mark menu meter nav object ol optgroup option output p picture pre progress q ruby rt s samp search section select slot small span "
+            "strike strong sub summary sup svg table tbody td text textarea tfoot th thead time title tr tspan tt u ul var video "
+            "ac:adf-content ac:adf-extension ac:adf-node ac:image/ac:caption ac:inline-comment-marker ac:layout ac:layout-cell ac:layout-section ac:link/ac:link-body ac:placeholder ac:rich-text-body ac:structured-macro "
+            "ac:structured-macro/ac:rich-text-body ac:task-list ac:task-list/ac:task/ac:task-body table/tr table/tbody table/tbody/tr/td table/tr/form no-such-tag"
+        ).split()
+        around = [("".join(f"<{name}>" for name in tag.split("/")), "".join(f"</{name}>" for name in reversed(tag.split("/")))) for tag in tags]
+        inside = "".join(f"{start}(in {tag}){end}(behind {tag})" for tag, (start, end) in zip(tags, around))
+        for outer, (start, end) in zip(tags, around):
+            text = dt.html_to_markdown(f"{start}(first){inside}{end}(last)")
+            self.assertEqual([said for said in re.findall(r"\([^()]*\)", f"(first){inside}(last)") if said not in text], [], f"in <{outer}>")
+
+    def test_no_node_takes_words_away(self) -> None:
+        kinds = (
+            "doc paragraph heading bulletList orderedList listItem taskList taskItem blockTaskItem decisionList decisionItem table tableRow tableCell tableHeader panel expand nestedExpand blockquote codeBlock mediaSingle "
+            "mediaGroup caption layoutSection layoutColumn bodiedExtension multiBodiedExtension extensionFrame bodiedSyncBlock noSuchNode"
+        ).split()
+        for outer in kinds:
+            about = {"extensionKey": "details"} if "Extension" in outer else {}
+            text = dt.adf_to_markdown(block(outer, "(first)", *(block(kind, f"(in {kind})") for kind in kinds), par("(last)"), **about))
+            self.assertEqual([said for said in ("(first)", *(f"(in {kind})" for kind in kinds), "(last)") if said not in text], [], f"in {outer}")
+
+
 class FileTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -407,6 +440,48 @@ class FileTests(unittest.TestCase):
             "# Refunds\n\n## Files\n\nAt most 100\nrows\ta day\n\n- one\n\n| File | Rows |\n|---|---|\n| a\\|b | 100 |\n\nIn a box\n\n![refund flow]()\n\n## Comments\n\n- [Ann] Ask the bank\n\n## Notes\n\n- Since May\n- Until June",
         )
 
+    def test_nothing_in_a_word_file_takes_words_away(self) -> None:
+        """Word puts controls, marks of a change and the like around each part of a text, also around the rows of a table."""
+        said = "<w:r><w:t>inside</w:t></w:r>"
+        cell = f"<w:tc><w:p>{said}</w:p></w:tc>"
+        for name in ("sdt/w:sdtContent", "customXml", "smartTag", "ins", "moveTo", "bdo", "dir", "hyperlink", "fldSimple", "noSuchTag"):
+            start, end = f"<w:{name.replace('/', '><')}>", "".join(f"</{part}>" for part in reversed(f"w:{name}".split("/")))
+            for place, body in {
+                "text": f"<w:p>{start}{said}{end}</w:p>", "paragraph": f"{start}<w:p>{said}</w:p>{end}", "table": f"{start}<w:tbl><w:tr>{cell}</w:tr></w:tbl>{end}", "row": f"<w:tbl>{start}<w:tr>{cell}</w:tr>{end}</w:tbl>",
+                "cell": f"<w:tbl><w:tr>{start}{cell}{end}</w:tr></w:tbl>", "in a cell": f"<w:tbl><w:tr><w:tc>{start}<w:p>{said}</w:p>{end}</w:tc></w:tr></w:tbl>",
+            }.items():
+                with self.subTest(name, place=place):
+                    self.assertEqual(dt.read_file(self.word_file(body)).count("inside"), 1)
+
+    def test_a_table_in_a_cell_of_a_word_file_stays_in_that_cell(self) -> None:
+        def row(*cells: str) -> str:
+            return f"<w:tr>{''.join(f'<w:tc>{c}</w:tc>' for c in cells)}</w:tr>"
+
+        def p(text: str) -> str:
+            return f"<w:p><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        table = f"<w:tbl>{row(p('State'), p('Rows'))}{row(p('Open') + '<w:tbl>' + row(p('a'), p('b')) + '</w:tbl>', p('100'))}</w:tbl>"
+        self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[2:], ["| Open \\| a \\| b \\| \\|---\\|---\\| | 100 |"])
+
+    def test_signs_in_a_word_file_that_are_no_letters_are_read(self) -> None:
+        def sign(char: str, font: str = "Wingdings") -> str:
+            return f'<w:tc><w:p><w:r><w:sym w:font="{font}" w:char="{char}"/></w:r></w:p></w:tc>'
+
+        table = f"<w:tbl><w:tr>{''.join(map(sign, ('F0FC', 'F0FB', 'F0FE', 'F0A8', 'F0E0', 'F0AB')))}{sign('2713', 'Arial')}</w:tr></w:tbl>"
+        self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[0], "| ✓ | ✗ | ☑ | ☐ | → | ![Wingdings F0AB]() | ✓ |")
+        self.assertEqual(dt.read_file(self.word_file("<w:p><w:r><w:t>A</w:t><w:noBreakHyphen/><w:t>01</w:t></w:r></w:p>")), "A-01")
+
+    def test_an_equation_in_a_word_file_keeps_its_value(self) -> None:
+        def part(kind: str, *inside: str) -> str:
+            return f'<m:{kind} xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">{"".join(inside)}</m:{kind}>'
+
+        def number(text: str) -> str:
+            return part("r", part("t", text))
+
+        power = part("sSup", part("e", number("10")), part("sup", number("6")))
+        half = part("f", part("num", number("1")), part("den", number("2")))
+        self.assertEqual(dt.read_file(self.word_file(f"<w:p>{part('oMath', power)}<w:r><w:t xml:space='preserve'> rows, </w:t></w:r>{part('oMath', half)}</w:p>")), "10^6 rows, 1/2")
+
     def test_a_word_file_keeps_the_addresses_of_its_links(self) -> None:
         office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
         body = (
@@ -414,10 +489,13 @@ class FileTests(unittest.TestCase):
             f'<w:hyperlink xmlns:r="{office}" w:anchor="files"><w:r><w:t>, files</w:t></w:r></w:hyperlink></w:p>'
             '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://acme.io/old" \\o "tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>old</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p>'
         )
-        path = self.word_file(body)
+        body += """<w:p><w:fldSimple w:instr=' HYPERLINK "https://acme.io/new" '><w:r><w:t>new</w:t></w:r></w:fldSimple></w:p>"""
+        note = f'<w:footnote><w:p><w:hyperlink xmlns:r="{office}" r:id="rId4"><w:r><w:t>rules</w:t></w:r></w:hyperlink></w:p></w:footnote>'
+        path = self.word_file(body, footnotes=note)
         with zipfile.ZipFile(path, "a") as z:
-            z.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="{office}/hyperlink" Target="{PAGE}"/></Relationships>')
-        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).")
+            for name, address in (("document", PAGE), ("footnotes", "https://acme.io/rules")):
+                z.writestr(f"word/_rels/{name}.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="{office}/hyperlink" Target="{address}"/></Relationships>')
+        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).\n\n[new](https://acme.io/new)\n\n## Notes\n\n- [rules](https://acme.io/rules)")
 
     def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
         text = "# 払い戻し\n\n上限は100件です。\n"

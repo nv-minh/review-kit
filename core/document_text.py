@@ -261,7 +261,9 @@ def adf_to_markdown(node: Any) -> str:
     if kind == "taskList":
         return "\n".join(filter(None, map(_task, children)))
     if kind == "table":
-        return _table([_adf_cell(cell) for cell in row.get("content") or [] if isinstance(cell, dict)] for row in children if isinstance(row, dict))
+        rows = [_dicts(child.get("content")) if isinstance(child, dict) else [] for child in children]
+        around = [adf_to_markdown(child) for child, cells in zip(children, rows) if not cells]
+        return "\n\n".join(filter(None, [*around, _table(map(_adf_cell, cells) for cells in rows)]))
 
     inside = _JOINED.get(kind, "\n\n").join(filter(None, map(adf_to_markdown, children)))
     if kind == "paragraph":
@@ -333,11 +335,11 @@ def _marked_text(node: Dict[str, Any]) -> str:
 
 
 def _task(node: Any) -> str:
-    if not isinstance(node, dict):
-        return ""
+    if not isinstance(node, dict) or not isinstance(node.get("content"), list):
+        return adf_to_markdown(node)
     if node.get("type") == "taskList":
         return "  " + adf_to_markdown(node).replace("\n", "\n  ")
-    parts = map(adf_to_markdown, node.get("content") or [])
+    parts = map(adf_to_markdown, node["content"])
     text = " ".join(("" if node.get("type") == "taskItem" else " ").join(parts).split())
     is_done = str((node.get("attrs") or {}).get("state") or "").upper() == "DONE"
     return f"- [{'x' if is_done else ' '}] {text}" if text else ""
@@ -663,6 +665,16 @@ class _Tag:
                 waiting += [c for c in reversed(tag.children) if isinstance(c, _Tag)]
         return found
 
+    def parts(self, *names: str) -> List[Union[str, "_Tag"]]:
+        """The same tags, with everything that stands around them: such as the caption of a table between its rows."""
+        found: List[Union[str, _Tag]] = []
+        for child in self.children:
+            if isinstance(child, str) or child.name in names or not child.all(*names):
+                found.append(child)
+            else:
+                found += child.parts(*names)
+        return found
+
     def raw(self) -> str:
         """All the text inside, with its spaces and line ends."""
         return "".join(c if isinstance(c, str) else "\n" if c.name == "br" else c.raw() for c in self.children)
@@ -755,6 +767,18 @@ def _blocks_in(tag: _Tag, between: str = "\n\n") -> str:
     return struck_out(text) if tag.is_struck else text
 
 
+def _words(part: Union[str, _Tag]) -> str:
+    return " ".join(part.split()) if isinstance(part, str) else _render(part)
+
+
+def _row_cells(row: _Tag) -> Iterator[Cell]:
+    for part in row.parts("td", "th"):
+        if isinstance(part, _Tag) and part.name in ("td", "th"):
+            yield _blocks_in(part), part.attrs.get("colspan"), part.attrs.get("rowspan")
+        elif _words(part):
+            yield _words(part), None, None
+
+
 def _render(tag: _Tag) -> str:
     name, attrs = tag.name, tag.attrs
     if name in _NOT_SHOWN:
@@ -766,20 +790,23 @@ def _render(tag: _Tag) -> str:
         return _code(tag.raw(), language)
     if name in ("ul", "ol", "select", "datalist"):
         first = int(attrs["start"]) if attrs.get("start", "").isdigit() else 1
-        items = [text for text in (_blocks_in(c, "\n") if c.name in ("li", "option") else _render(c) for c in tag.children if isinstance(c, _Tag)) if text]
+        items = [text for text in (_blocks_in(c, "\n") if isinstance(c, _Tag) and c.name in ("li", "option") else _words(c) for c in tag.children) if text]
         return "\n".join(_item(f"{n}." if name == "ol" else "-", text) for n, text in enumerate(items, first))
     if name == "table":
-        return _table([(_blocks_in(cell), cell.attrs.get("colspan"), cell.attrs.get("rowspan")) for cell in row.all("td", "th")] for row in tag.all("tr"))
+        around = [_words(part) for part in tag.parts("tr") if isinstance(part, str) or part.name != "tr"]
+        return "\n\n".join(filter(None, [*around, _table(map(_row_cells, tag.all("tr")))]))
     if name == "ac:task-list":
-        return "\n".join(filter(None, map(_render_task, tag.all("ac:task"))))
+        return "\n".join(filter(None, (_render_task(part) if isinstance(part, _Tag) and part.name == "ac:task" else _words(part) for part in tag.parts("ac:task"))))
     if name == "ac:structured-macro":
         return _render_macro(tag)
     if name == "ac:link":
         return _render_page_link(tag)
-    if name in ("img", "iframe", "video", "object", "embed", "ac:image"):
+    if name in ("img", "iframe", "video", "audio", "canvas", "object", "embed", "ac:image"):
         files = [r.attrs.get("ri:filename", "") for r in tag.all("ri:attachment")]
-        urls = [r.attrs.get("ri:value", "") for r in tag.all("ri:url")]
-        return _mark(attrs.get("ac:alt") or attrs.get("alt") or next(filter(None, files), "") or name, url=attrs.get("src") or next(filter(None, urls), ""))
+        urls = [attrs.get("src"), attrs.get("data"), *(r.attrs.get("ri:value") or r.attrs.get("src") for r in tag.all("ri:url", "source"))]
+        mark = _mark(attrs.get("ac:alt") or attrs.get("alt") or next(filter(None, files), "") or name, url=next(filter(None, urls), None) or "")
+        said = [_blocks_in(caption) for caption in tag.all("ac:caption")] if name == "ac:image" else [_blocks_in(tag)]
+        return "\n\n".join(filter(None, [mark, *said]))
     if name == "time":
         return attrs.get("datetime") or tag.raw()
     if name == "input" and attrs.get("type") in ("checkbox", "radio"):
@@ -787,11 +814,12 @@ def _render(tag: _Tag) -> str:
     if name == "input":
         return "" if attrs.get("type") == "hidden" else attrs.get("value") or attrs.get("placeholder") or ""
     if attrs.get("data-type", "").endswith("extension"):
-        frames = [c for c in tag.children if isinstance(c, _Tag) and c.attrs.get("data-type") == "extension-frame"]
+        inner = [c for c in tag.children if isinstance(c, _Tag)]
+        frames = inner if any(c.attrs.get("data-type") == "extension-frame" for c in inner) else [tag]
         parameters = None
         with contextlib.suppress(ValueError):
             parameters = json.loads(attrs.get("data-parameters", ""))
-        return _extension(attrs.get("data-extension-key") or "macro", parameters, list(map(_blocks_in, frames or [tag])))
+        return _extension(attrs.get("data-extension-key") or "macro", parameters, list(map(_blocks_in, frames)))
     if name == "ac:emoticon":
         return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or ""
     if name.startswith("ri:"):
@@ -842,20 +870,18 @@ def _render_macro(tag: _Tag) -> str:
     name = tag.attrs.get("ac:name", "")
     given = {p.attrs.get("ac:name", ""): " ".join(_blocks_in(p).split()) for p in tag.children if isinstance(p, _Tag) and p.name == "ac:parameter"}
     title = given.get("title", "")
-    plain, rich = ([c for c in tag.children if isinstance(c, _Tag) and c.name == kind] for kind in ("ac:plain-text-body", "ac:rich-text-body"))
+    plain = [c for c in tag.children if isinstance(c, _Tag) and c.name == "ac:plain-text-body"]
+    rich = "\n\n".join(filter(None, (_words(c) for c in tag.children if isinstance(c, str) or c.name not in ("ac:parameter", "ac:plain-text-body"))))
     if name in _ONLY_ABOUT_THE_PAGE:
         return ""
     if name == "status":
         return title
     if name == "jira" and given.get("key"):
         return given["key"]
-    if plain:  # also a diagram as code: `mermaid`, `plantuml`
-        body = _code("".join(p.raw() for p in plain), given.get("language", "") if name in ("code", "noformat") else name)
-    elif rich:
-        body = "\n\n".join(filter(None, map(_blocks_in, rich)))
-    else:
+    if not (plain or rich or tag.all("ac:rich-text-body")):
         return _mark(name or "macro", given.values())
-    return f"**{title}**\n\n{body}" if title else body
+    code = _code("".join(p.raw() for p in plain), given.get("language", "") if name in ("code", "noformat") else name) if plain else ""  # also a diagram as code: `mermaid`, `plantuml`
+    return "\n\n".join(filter(None, [f"**{title}**" if title else "", code, rich]))
 
 
 def _render_page_link(tag: _Tag) -> str:
@@ -876,6 +902,14 @@ _HALF_WIDTH_RE = re.compile(r"[\x00-\x7f\uff61-\uff63\uff66-\uff9f]*")  # withou
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _LINK_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _LINK_FIELD_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"')
+_FIXED_SIGNS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-"}
+# Signs that Word writes as a place in a font, and not as a letter.
+_SIGNS_OF_A_FONT = {
+    "Wingdings": {0xFC: "✓", 0xFB: "✗", 0xFE: "☑", 0xFD: "☒", 0xA8: "☐", 0x6F: "☐", 0xE0: "→", 0xDF: "←", 0x6C: "●", 0xA1: "○", 0x6E: "■"},
+    "Wingdings 2": {0x50: "✓", 0x4F: "✗", 0x52: "☑", 0x54: "☒", 0xA3: "☐"},
+    "Symbol": {0xA3: "≤", 0xB3: "≥", 0xB9: "≠", 0xB1: "±", 0xB4: "×", 0xB7: "•", 0xAE: "→", 0xAC: "←"},
+}
+_SIGNS_OF_AN_EQUATION = {"sup": "^", "num": "", "den": "/", "rad": "√", "d": ""}  # what stands before a part of it, when it is written in one line
 _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
 
 
@@ -988,8 +1022,9 @@ def _read_word_file(raw: bytes) -> str:
             given = sorted(file.namelist())
             around = [name[5:-4] for name in given if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name)]
             parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
-            if "word/_rels/document.xml.rels" in given:
-                _put_addresses_in(parts["document"], ET.fromstring(file.read("word/_rels/document.xml.rels")), file)
+            for name in parts:
+                if f"word/_rels/{name}.xml.rels" in given:
+                    _put_addresses_in(parts[name], ET.fromstring(file.read(f"word/_rels/{name}.xml.rels")), file)
         body = parts["document"].find(f"{_W}body")
     except DAMAGED as exc:
         raise Unreadable(f"the Word file is broken: {exc}") from exc
@@ -1008,16 +1043,35 @@ def _read_word_file(raw: bytes) -> str:
     return re.sub(r"(?m)^((?: {3})*- .*)\n\n(?=(?: {3})*- )", r"\1\n", "\n\n".join(blocks))
 
 
-def _put_addresses_in(document: ET.Element, relations: ET.Element, file: zipfile.ZipFile) -> None:
+def _put_addresses_in(part: ET.Element, relations: ET.Element, file: zipfile.ZipFile) -> None:
     """A link in a Word file has only the number of its address, which stands in another part of the file. So has a text that another tool put in as a whole."""
     addresses = {relation.get("Id"): relation.get("Target") for relation in relations}
-    for link in document.iter(f"{_W}hyperlink"):
+    for link in part.iter(f"{_W}hyperlink"):
         link.set("address", addresses.get(link.get(_LINK_ID)) or "")
-    for chunk in document.iter(f"{_W}altChunk"):
+    for chunk in part.iter(f"{_W}altChunk"):
         name = posixpath.normpath(posixpath.join("/word", addresses.get(chunk.get(_LINK_ID)) or "")).lstrip("/")
         chunk.text = _mark(PurePath(name).name)
         with contextlib.suppress(Unreadable, KeyError):
             chunk.text = _text_of(file.read(name), name)
+
+
+def _nearest(parent: ET.Element, tag: str) -> Iterator[ET.Element]:
+    """The rows of a table or the cells of a row, also those with a control around them, but not those of a table inside."""
+    for element in parent:
+        if element.tag == tag:
+            yield element
+        else:
+            yield from _nearest(element, tag)
+
+
+def _sign(element: ET.Element) -> str:
+    font, place = str(element.get(f"{_W}font")), str(element.get(f"{_W}char"))
+    with contextlib.suppress(ValueError):
+        number = int(place, 16)
+        known = _SIGNS_OF_A_FONT.get(font, {}).get(number & 0xFF) if number < 0x100 or number >> 8 == 0xF0 else chr(number)
+        if known:
+            return known
+    return _mark(f"{font} {place}")
 
 
 def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterator[str]:
@@ -1026,7 +1080,7 @@ def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterat
         if element.tag == f"{_W}p":
             yield from _word_paragraph(element, styles)
         elif element.tag == f"{_W}tbl":
-            yield _table([_word_cell(cell, styles) for cell in row.iter(f"{_W}tc")] for row in element.findall(f"{_W}tr"))
+            yield _table([_word_cell(cell, styles) for cell in _nearest(row, f"{_W}tc")] for row in _nearest(element, f"{_W}tr"))
         elif element.tag == f"{_W}altChunk":
             yield element.text or ""
         elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}moveFrom", "}Fallback")):
@@ -1043,23 +1097,33 @@ def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[s
     boxes: List[str] = []
     address, begin = "", 0  # of the link that is read now, when a field code names it
 
+    def inside(element: ET.Element) -> str:
+        start = len(runs)
+        read(element)
+        text = join_runs(runs[start:])
+        del runs[start:]
+        return text
+
     def read(element: ET.Element) -> None:
         nonlocal address, begin
         for child in element:
             kind = child.tag.rpartition("}")[2]
-            if kind == "t":
-                runs.append(read_run(child.text or "", element.find(f"{_W}rPr")))
-            elif kind == "hyperlink" and child.get("address"):
-                start = len(runs)
-                read(child)
-                runs[start:] = [Run(_link(join_runs(runs[start:]), child.get("address") or ""))]
+            leads_to = child.get("address") or "".join(_LINK_FIELD_RE.findall(child.get(f"{_W}instr") or ""))
+            if kind in ("t", "sym"):
+                runs.append(read_run(_sign(child) if kind == "sym" else child.text or "", element.find(f"{_W}rPr")))
+            elif leads_to:
+                runs.append(Run(_link(inside(child), leads_to)))
             elif kind == "instrText" and _LINK_FIELD_RE.search(child.text or ""):
                 address, begin = _LINK_FIELD_RE.findall(child.text or "")[0], len(runs)
             elif kind == "fldChar" and child.get(f"{_W}fldCharType") == "end" and address:
                 runs[begin:] = [Run(_link(join_runs(runs[begin:]), address))]
                 address = ""
-            elif kind in ("br", "cr", "tab"):
-                runs.append(Run("\t" if kind == "tab" else "\n"))
+            elif kind in _FIXED_SIGNS:
+                runs.append(Run(_FIXED_SIGNS[kind]))
+            elif kind in _SIGNS_OF_AN_EQUATION:
+                words = inside(child)
+                is_one = kind != "d" and re.fullmatch(r"[\w.,]+", words)
+                runs.append(Run(_SIGNS_OF_AN_EQUATION[kind] + (words if is_one else f"({words})") if words else ""))
             elif kind in ("docPr", "imagedata"):
                 runs.append(Run(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture")))
             elif kind == "txbxContent":
