@@ -116,7 +116,7 @@ A document in the background counts when it has at least three names of the new 
 
 ## A finding that the judge disproved
 
-A finding of a `custom_rules[]` rule has `custom_rule: true`, unless the rule has no `category` and seems to be about security or business. A probe can set it too. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
+A finding of a `custom_rules[]` rule or of a file in `custom_probes[]` has `custom_rule: true`, unless it has no `category` and seems to be about security or business. A probe can set it itself. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
 Such a finding stays in `findings[]`, last in the list, with the note. It does not count in `scorecards`, in `verdict`, and by severity and category in `summary`; `summary.disproved_count` says how many there are. `--fail-on` still sees it.
 This is not possible for a `BLOCKER`, a finding about security or business, or a rule with a protected prefix.
 

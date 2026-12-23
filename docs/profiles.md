@@ -233,7 +233,7 @@ For cross-file or multi-line structural invariants (like tenant authorization ch
 
 When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
-A finding of a probe always counts, also when `rk-judge` disproves it. When a check can be wrong, pass `custom_rule=True` to `ctx.add_finding`: its findings are then treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes).
+The findings of a probe are treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes): one that `rk-judge` disproves with a reason stays on the page and no longer counts, unless it is about security or business. When a check is always right, pass `custom_rule=False` to `ctx.add_finding`.
 
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).
 

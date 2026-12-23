@@ -148,7 +148,7 @@ rk profile validate --profile acme
    - `rk-biz` runs in a strictly isolated clean context (never sees author-intent bias or code-quality noise) to produce a Bidirectional RTM & Business Truth Table.
    - Two questions need an answer: does the change read and write the data that the spec names (`rk-biz`, when there is a spec), and does the largest input finish before the time limit (`rk-audit`)? When a number is stated nowhere, the review page has the question for the author.
 3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
-   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`). A finding of your own `custom_rules` that it disproves stays on the page with the reason, and no longer counts in the scores and the verdict.
+   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`). A finding of your own `custom_rules` or `custom_probes` that it disproves stays on the page with the reason, and no longer counts in the scores and the verdict.
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
    - It also looks up the source of every step and rule of `rk-brief`. A source that does not exist is a warning; a row without one is marked as a guess. `rk-impact` also names places outside the diff: `rk verify` cannot look those up, and the page says so.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**

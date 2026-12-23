@@ -25,7 +25,7 @@ def run_project_probes(ctx) -> None:
                         filename=..., line=..., title=..., why=..., action=...,
                         evidence_tier="T3", category="CORRECTNESS",
                         snippet="", draft_comment="", pr_id="",
-                        custom_rule=False)  # True: it no longer counts when `rk-judge` disproves it
+                        custom_rule=False)  # it counts also when `rk-judge` disproves it
     """
     for fentry in ctx.slice_data.get("logic_files", []):
         if fentry.get("layer_id") in ("L7", "L8"):

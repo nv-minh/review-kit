@@ -7,7 +7,7 @@ import contextlib
 import io
 import json
 import unittest
-from typing import Any, List, Tuple
+from typing import Any, Dict, List, Tuple
 
 from pipeline_support import PipelineTestCase, new_file
 
@@ -60,11 +60,40 @@ class CustomProbeTests(ProjectRulesTestCase):
         self.probe(FINDING.replace('line=2', 'line=2, confidence=0.9'))
         self.assertEqual(self.findings(), [("ACME-OWN", "HIGH")])
 
-    def test_a_probe_can_let_the_judge_disprove_its_finding(self) -> None:
-        for argument, marked in (("", None), (", custom_rule=True", True)):
-            self.probe(FINDING.replace("line=2", "line=2" + argument))
-            (found,) = json.loads((self.tmp / "run/probe.json").read_text(encoding="utf-8"))["findings"]
-            self.assertEqual(found.get("custom_rule"), marked)
+    def test_a_finding_that_the_judge_disproved_does_not_count(self) -> None:
+        self.probe(FINDING.replace("HIGH", "CRITICAL"))
+        (found,) = self.reported()
+        reason = "The caller already checks this."
+        verdict = {"finding_id": found["id"], "lens": "probe.json", "decision": "DROP", "challenge_note": reason}
+        judged = self.write("run/judge.json", json.dumps({"schema": "review-kit.judge.v1", "verdicts": [verdict]}))
+        files = [arg for name in ("slice", "probe", "quality") for arg in (f"--{name}", str(self.tmp / f"run/{name}.json"))]
+        board_file = self.tmp / "run/judged.json"
+        code, printed = self.rk("verify", *files, "--judge", str(judged), "--profile", "acme", "--out", str(board_file))
+        self.assertEqual(code, 0, printed)
+        board = json.loads(board_file.read_text(encoding="utf-8"))
+        card = next(f for f in board["findings"] if f["rule_id"] == "ACME-OWN")
+        self.assertEqual((card.get("disproved"), card["severity"], card["challenge_note"]), (True, "CRITICAL", reason))
+        self.assertEqual((board["verdict"]["highest_severity"], board["summary"]["disproved_count"]), ("CLEAN", 1))
+
+    def test_which_findings_of_a_probe_the_judge_may_disprove(self) -> None:
+        """Like a rule in `custom_rules`: not when it is about security or business, and a path does not make it so."""
+        for change, marked in (
+            (("", ""), True),
+            (('why="w"', 'why="`internal/auth/session.go` changed, but internal/auth/session_stub.go did not."'), True),
+            (('why="w"', 'why="A caller without authn/authz can read it."'), None),
+            (('title="Own rule"', 'title="Check the permission first"'), None),
+            (('pass_name="Own"', 'pass_name="Business rules"'), None),
+            (('pass_name="Own"', 'pass_name="Own", cwe="CWE-862"'), None),
+            (("line=2", "line=2, custom_rule=False"), None),
+            (('title="Own rule"', 'title="Close the session", custom_rule=True'), True),
+        ):
+            with self.subTest(change):
+                self.probe(FINDING.replace(*change))
+                (found,) = self.reported()
+                self.assertEqual(found.get("custom_rule"), marked)
+
+    def reported(self) -> List[Dict[str, Any]]:
+        return json.loads((self.tmp / "run/probe.json").read_text(encoding="utf-8"))["findings"]
 
     def test_an_error_in_a_probe_names_its_file_and_line(self) -> None:
         for body, reason in (

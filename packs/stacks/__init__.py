@@ -134,6 +134,7 @@ class ProbeContext:
         self.enable_local_repo_grep = enable_local_repo_grep
         self._id_prefix = id_prefix
         self._seq = 0
+        self.runs_project_probe = False  # set while a file of `custom_probes` adds its findings
 
         self.findings: List[Dict[str, Any]] = []
         self.logic_files: List[Dict[str, Any]] = list(
@@ -224,8 +225,12 @@ class ProbeContext:
         owasp: str = "",
         scanner: str = "",
         exploit_scenario: str = "",
-        custom_rule: bool = False,
+        custom_rule: Optional[bool] = None,
     ) -> None:
+        """Report a problem. `custom_rule` says whether the judge may disprove it.
+
+        By default that is so for a finding of a project probe, unless its texts are about security or business.
+        """
         if self.is_rule_disabled(rule_id):
             return
         if str(severity).upper() not in rk.SEVERITY_ORDER:
@@ -258,6 +263,10 @@ class ProbeContext:
             rec["scanner"] = scanner
         if exploit_scenario:
             rec["exploit_scenario"] = exploit_scenario
+        if custom_rule is None and self.runs_project_probe:
+            # The texts of a probe name files. The rule is not about security because a file is in `internal/auth/`.
+            texts = {name: SOURCE_PATH_RE.sub(" ", text) for name, text in (("title", title), ("why", why), ("action", action))}
+            custom_rule = _may_be_disproved({**texts, "id": rule_id, "pass_name": pass_name, "category": category, "cwe": cwe, "owasp": owasp})
         if custom_rule:
             rec["custom_rule"] = True
         rec["category"] = category or rk.infer_finding_category(rec)
@@ -422,6 +431,9 @@ SECURITY_WORDS_RE = re.compile(
     r"|bảo mật|phân quyền|xác thực|quyền (?:truy cập|hạn)|mật khẩu)\b|セキュリティ|認証|認可|権限|脆弱|個人情報|暗号",
     re.IGNORECASE,
 )
+
+
+SOURCE_PATH_RE = re.compile(r"[\w.@+-]*/[\w./@+-]*\.\w+")  # `internal/auth/session.go`, but not "authn/authz"
 
 
 def _may_be_disproved(rule: Dict[str, Any]) -> bool:
@@ -670,8 +682,11 @@ def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> No
                 raise ValueError("it defines neither `run_project_probes` nor `run_project_quality_probes`")
             run = by_track[track]
             if run:
+                ctx.runs_project_probe = True
                 run(ctx)
         except Exception as exc:
             lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]
             line = lines[-1] if lines else getattr(exc, "lineno", None)
             raise rk.ReviewKitError(f"custom probe {path}{f':{line}' if line else ''} failed: {type(exc).__name__}: {exc}") from exc
+        finally:
+            ctx.runs_project_probe = False

@@ -73,7 +73,7 @@ Every command refuses an argument that it does not know, and names an input file
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
-A finding of a rule in `custom_rules` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
+A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
 
 `rk verify` prints a warning when a lens left out its required answer: `data_sources` of `rk-biz`, or `input_limits` of `rk-audit`. The verdict does not depend on it.
 

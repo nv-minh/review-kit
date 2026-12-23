@@ -9,7 +9,7 @@ A review no longer loses the design of a pull request among older pages, and it 
 
 ### Before you upgrade
 
-- **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of a rule in `custom_rules` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count. A finding of `custom_probes` can stop counting only when the probe passes `custom_rule=True`.
+- **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of `custom_rules` or `custom_probes` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count, and so do those of a probe that passes `custom_rule=False`.
 - **`rk verify` prints a new warning** for a lens file without the list `data_sources` (`rk-biz`) or `input_limits` (`rk-audit`). Copies of these two skills outside the kit need an update.
 - **`max_reqs_per_primary_doc` has less effect.** It no longer cuts the ticket of the pull request, the pages and designs that the ticket links, and the files of `--doc`.
 - **An issue that the pull request only mentions counts less.** Of several GitHub issues, the spec is the one that the pull request closes, or else the one that it links. Each of the others keeps at most 15 requirements (`max_reqs_per_background_doc`).
