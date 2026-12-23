@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import zipfile
+from base64 import b64encode
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
@@ -101,11 +102,28 @@ class WholeTextTests(DocumentTestCase):
             ("orders.csv", 'File,Rows\n"preview\n.csv",100\n', "csv:orders.csv!", ["R1 | File | Rows |", "R2 | preview .csv | 100 |"]),
             ("orders.tsv", "File\tRows\npreview.csv\t1,000\n", "csv:orders.tsv!", ["R1 | File | Rows |", "R2 | preview.csv | 1,000 |"]),
             ("excel.csv", "File;Rows\npreview.csv;1,000\n", "csv:excel.csv!", ["R1 | File | Rows |", "R2 | preview.csv | 1,000 |"]),
+            ("old.csv", "項目,必須\n".encode("euc_jp"), "csv:old.csv!", ["R1 | 項目 | 必須 |"]),
+            ("page.doc", f"Subject: Exported\nMIME-Version: 1.0\nContent-Type: text/html; charset=UTF-8\nContent-Transfer-Encoding: base64\n\n{b64encode('<h1>払い戻し</h1>'.encode()).decode()}", "md:page.doc#", ["L1 Subject: Exported", "L3 # 払い戻し"]),
         ):
             with self.subTest(name):
                 contract = self.compile(self.file(name, content))
                 self.assertEqual([(d["src"], d["text"]) for d in contract["documents"]], [(src, text)])
                 self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_a_picture_in_a_text_does_not_take_its_place(self) -> None:
+        data = "iVBORw0KGgoAAAANSUhEUgAA" * 200
+        text = f"Before\n\n![][image1]\n\nAfter\n\n[image1]: <data:image/png;base64,{data}>"
+        for contract in (self.compile(self.file("a.md", text)), self.compile(texts=[text]), self.compile(pages=[text])):
+            self.assertEqual([line.partition(" ")[2] for line in contract["documents"][0]["text"]][-4:], ["Before", "![][image1]", "After", "[image1]: <data:image/png>"])
+            self.assertEqual(contract["sources"][0]["missing"], ["1 picture"])
+
+    def test_what_is_struck_out_is_no_requirement(self) -> None:
+        text = "## Acceptance criteria\n\n- [ ] ~~AC-1: Every order gets a letter~~\n- [ ] AC-2: At most ~~50~~ 100 orders a day\n\n| File | Rows |\n|---|---|\n| ~~full.csv~~ | ~~50~~ |\n| preview.csv | 100 |"
+        contract = self.compile(pages=[text])
+        self.assertIn("L5 - [ ] ~~AC-1: Every order gets a letter~~", contract["documents"][0]["text"], "the text says what is struck out")
+        self.assertEqual([r["id"] for r in contract["requirements"] if r["id"].startswith("AC")], ["AC-2"])
+        self.assertIn("At most 100 orders a day", contract["requirements"][0]["statement"])
+        self.assertNotIn("50", json.dumps([contract["requirements"], contract["field_mappings"], contract["business_rules"]]))
 
     def test_a_word_file_is_read(self) -> None:
         path = self.folder / "orders.docx"
@@ -188,6 +206,31 @@ class WorkbookTests(DocumentTestCase):
         ])
         self.assertEqual(contract["sources"][0]["missing"], ["2 pictures"])
         self.assertEqual([m["source_ref"] for m in contract["field_mappings"]], ["xlsx:orders.xlsx:Items!R4", "xlsx:orders.xlsx:Items!R5"])
+
+    def test_what_is_struck_out_in_a_sheet_does_not_look_valid(self) -> None:
+        run = "<r><rPr>{}</rPr><t>{}</t></r>"
+        text = run.format("<strike/>", "At most 50 ") + run.format('<strike val="0"/>', "At most 10") + run.format('<vertAlign val="superscript"/>', "6")
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Item", "Required"], ["Order number", "yes"], ["Fax number", "yes"], [text]]}, looks={"Items": {"A3": "strike", "B3": "strike"}})
+        contract = self.compile(path)
+        self.assertEqual(contract["documents"][0]["text"], [
+            "Items!R1 | Item | Required |", "Items!R2 | Order number | yes |", "Items!R3 | ~~Fax number~~ | ~~yes~~ |", "Items!R4 | ~~At most 50~~ At most 10^6 |",
+        ])
+        found = json.dumps([contract["field_mappings"], contract["requirements"], contract["business_rules"]])
+        self.assertEqual(("Order number" in found, "Fax number" in found, "50" in found), (True, False, False))
+
+    def test_a_number_in_a_sheet_says_what_people_see(self) -> None:
+        shown = {
+            "yyyy/mm/dd": ("46366", "2026-12-10"), '[$-411]ggge"年"m"月"d"日";@': ("46366", "2026-12-10"), "14": ("46366", "2026-12-10"), "m/d/yy h:mm": ("46366.395833333336", "2026-12-10 09:30"),
+            "22": ("46366", "2026-12-10"), "20": ("0.39583333333333331", "09:30"), "h:mm:ss": ("0.39584490740740741", "09:30:01"), "0.0%": ("0.10000000000000001", "10%"), "9": ("0.125", "12.5%"),
+            '#,##0"days"': ("1.1000000000000001", "1.1"), "#,##0_);[Red]\\(#,##0\\)": ("46366", "46366"), "[h]:mm": ("1.5", "1.5"), "0.00E+00": ("123456789012345", "123456789012345"), "d": ("1e99", "1e99"),
+        }
+        looks = {f"A{n}": look for n, look in enumerate(shown, 1)}
+        for first_year, days in ((1900, 0), (1904, 1462)):
+            rows = [[str(int(value) - days) if value == "46366" else str(float(value) - days) if "h:mm" in look and float(value) > 1000 else value] for look, (value, _) in shown.items()]
+            contract = self.compile(write_workbook(self.folder / f"{first_year}.xlsx", {"Items": rows}, looks={"Items": looks}, first_year=first_year))
+            numbers = [line.split("| ")[1][:-2] for line in contract["documents"][0]["text"]]
+            expected = [str(46366 - days) if expected == "46366" else expected for _, expected in shown.values()]
+            self.assertEqual(dict(zip(shown, numbers)), dict(zip(shown, expected)), first_year)
 
     def test_the_address_behind_a_cell_is_there(self) -> None:
         page = f"{WIKI}/spaces/PAY/pages/901/Orders?a=1&b=2"

@@ -46,8 +46,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
-    DAMAGED, Unreadable, count_pictures, counted, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
-    tickets_in, unescape, what_a_page_lacks,
+    DAMAGED, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, numbered_lines, page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line,
+    still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
 )
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
@@ -1236,7 +1236,10 @@ def _xlsx_text(node: Optional[ET.Element]) -> str:
     if node is None:
         return ""
     ns = f"{{{XML_MAIN_NS}}}"
-    return "".join(t.text or "" for path in (f"{ns}t", f"{ns}r/{ns}t") for t in node.findall(path))
+    return join_runs([
+        *(read_run(t.text or "", None) for t in node.findall(f"{ns}t")),
+        *(read_run(t.text or "", run.find(f"{ns}rPr")) for run in node.findall(f"{ns}r") for t in run.findall(f"{ns}t")),
+    ])
 
 
 class _Workbook:
@@ -1254,6 +1257,62 @@ class _Workbook:
         except DAMAGED as exc:
             self.acc.note_missing(f"{what}, because it is damaged ({exc})")
             return None
+
+
+class _Look(NamedTuple):
+    """What a cell of a workbook says without words."""
+
+    is_struck: bool = False
+    shows: str = ""  # the signs of its number format: `y`, `m`, `d`, `h`, `s`, `%`
+
+
+# The formats that every Excel knows by their number.
+_KNOWN_FORMATS = {
+    **dict.fromkeys(("9", "10"), "%"), **dict.fromkeys(("18", "19", "20", "21", "32", "33", "45", "47"), "h"), "22": "dh",
+    **dict.fromkeys(("14", "15", "16", "17", "27", "28", "29", "30", "31", "34", "35", "36", *map(str, range(50, 59))), "d"),
+}
+_NO_SIGN_RE = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|[_*].|;.*')  # words, colours and spaces in a number format, and what it is for numbers below zero
+
+
+def _xlsx_looks(book: _Workbook) -> List[_Look]:
+    """The looks of the cells in a workbook. A cell has only the number of its look."""
+    root, ns = book.part("xl/styles.xml", "which cells are struck out, and which numbers are dates"), f"{{{XML_MAIN_NS}}}"
+    if root is None:
+        return []
+    struck = dict(enumerate(read_run("", font).is_struck for font in root.findall(f"{ns}fonts/{ns}font")))
+    shows = {**_KNOWN_FORMATS, **{str(row.get("numFmtId")): _NO_SIGN_RE.sub("", str(row.get("formatCode"))).lower() for row in root.iter(f"{ns}numFmt")}}
+    return [_Look(struck.get(int(cell.get("fontId") or 0), False), shows.get(str(cell.get("numFmtId")), "")) for cell in root.findall(f"{ns}cellXfs/{ns}xf")]
+
+
+def _shown_number(value: str, shows: str, first_day: dt.datetime) -> str:
+    """A number of a workbook as people see it, when that says what it means: a day, a time, a percentage."""
+    with contextlib.suppress(ValueError, OverflowError):
+        number = float(value)
+        if "%" in shows:
+            return f"{number * 100:.10g}%"
+        has_day, has_time = bool(re.search(r"[yd]|^m+$", shows)), bool(re.search("[hs]", shows))
+        if has_day or has_time:
+            moment = first_day + dt.timedelta(seconds=round(number * 86400))
+            day, time = moment.date().isoformat(), moment.time().isoformat("seconds" if moment.second else "minutes")
+            return time if not has_day else f"{day} {time}" if has_time and time != "00:00" else day
+        return f"{number:.15g}" if len(value) > 16 else value  # 1.1 can be 1.1000000000000001 in the file
+    return value
+
+
+def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look], first_day: dt.datetime) -> str:
+    """What people see in a cell."""
+    ns, kind, style = f"{{{XML_MAIN_NS}}}", cell.get("t", ""), cell.get("s", "")
+    value = cell.findtext(f"{ns}v") or ""
+    look = looks[int(style)] if style.isdigit() and int(style) < len(looks) else _Look()
+    if kind == "s":
+        text = shared[int(value)] if value.isdigit() and int(value) < len(shared) else ""
+    elif kind == "inlineStr":
+        text = _xlsx_text(cell.find(f"{ns}is"))
+    elif kind == "b":
+        text = "TRUE" if value == "1" else "FALSE"
+    else:
+        text = _shown_number(value, look.shows, first_day) if kind in ("", "n") else value
+    return struck_out(text.strip()) if look.is_struck else text.strip()
 
 
 class _Sheet(NamedTuple):
@@ -1347,6 +1406,9 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                 rel_map[rid] = target
 
         wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        looks = _xlsx_looks(book)
+        counts_from_1904 = any(about.get("date1904") in ("1", "true") for about in wb_root.iter(f"{{{XML_MAIN_NS}}}workbookPr"))
+        first_day = dt.datetime(1904, 1, 1) if counts_from_1904 else dt.datetime(1899, 12, 30)
         sheets_meta: List[Tuple[str, str]] = []
         for snode in wb_root.iter(f"{{{XML_MAIN_NS}}}sheet"):
             sname = snode.attrib.get("name", "Sheet")
@@ -1380,30 +1442,14 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                         c_num = fallback_col
                     fallback_col = c_num + 1
 
-                    ctype = c_el.attrib.get("t", "")
-                    val = ""
-                    if ctype == "s":
-                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
-                        if v_el is not None and v_el.text and v_el.text.isdigit():
-                            sidx = int(v_el.text)
-                            if 0 <= sidx < len(shared_strings):
-                                val = shared_strings[sidx]
-                    elif ctype == "inlineStr":
-                        val = _xlsx_text(c_el.find(f"{{{XML_MAIN_NS}}}is"))
-                    elif ctype == "b":
-                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
-                        val = "TRUE" if (v_el is not None and v_el.text == "1") else "FALSE"
-                    else:
-                        v_el = c_el.find(f"{{{XML_MAIN_NS}}}v")
-                        if v_el is not None and v_el.text is not None:
-                            val = v_el.text
-                    val = val.strip()
+                    val = _xlsx_value(c_el, shared_strings, looks, first_day)
                     if val:
                         grid[(r_num, c_num)] = val
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
             acc.add_lines(f"xlsx:{name}:", _xlsx_lines(sheet, sroot, grid, comments))
+            grid = {cell: valid for cell, text in grid.items() for valid in [still_valid(text).strip()] if valid}
             for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
                 acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{name}:{sname}!R{r_num}", sname)
 
@@ -1682,7 +1728,7 @@ def parse_markdown_text(
     source_prefix: str,
     harvest_jira_keys: bool = True,
 ) -> None:
-    text = unicodedata.normalize("NFC", rk.strip_html_comments(text))
+    text = unicodedata.normalize("NFC", without_data(rk.strip_html_comments(text)))
     same = acc.read_before(text, title)
     if same:
         if src_type != "pr_body":
@@ -1690,14 +1736,15 @@ def parse_markdown_text(
         return
     if harvest_jira_keys:
         acc.add_jira_keys(text)
+    valid = still_valid(text)  # the text of the document shows what is struck out, and no requirement comes from it
     if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
         acc.note_missing(counted(count_pictures(text), "picture"))
-        for number, above, words in _blocks(text):
+        for number, above, words in _blocks(valid):
             acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
     before = acc.stated
-    lines, scenarios = _spec_lines(text)
+    lines, scenarios = _spec_lines(valid)
     # A ticket or page starts with its own title, which may contain words like "checklist" or "deploy".
     has_title = src_type in ("jira", "github_issue", "confluence")
     heading = ""

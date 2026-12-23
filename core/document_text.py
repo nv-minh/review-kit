@@ -1,4 +1,4 @@
-"""Turns every kind of document into Markdown: Atlassian's formats, HTML, Word files and text in any encoding.
+"""Turns every kind of document into Markdown: Atlassian's formats, HTML, Word files, mails and text in any encoding.
 
 Nothing gets lost in silence. What is not known here keeps its text, what has no text (a picture, a diagram) leaves a mark such as
 `![flow.png]()`, and a file that cannot be read raises `Unreadable` with the reason.
@@ -8,25 +8,42 @@ from __future__ import annotations
 
 import contextlib
 import datetime as dt
+import email
 import html
+import io
 import itertools
 import json
+import posixpath
 import re
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
+from email.header import decode_header, make_header
+from email.message import Message
 from html.parser import HTMLParser
-from pathlib import Path
-from typing import Any, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
+from pathlib import Path, PurePath
+from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
 PART_CHARS = 1200  # a section of a text that is longer is cut into parts
 MOST_SPANNED = 100  # rows or columns of one merged cell
 DEEPEST = 60  # tags inside of each other
 
-PICTURE_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)|<img\b", re.IGNORECASE)
+PICTURE_RE = re.compile(r"!\[[^\]\n]*\](?:\([^)\n]*\)|\[[^\]\n]*\])|<img\b", re.IGNORECASE)
+# Pictures and files that somebody wrote into a text as data, with an address and without one.
+_DATA_ADDRESS_RE = re.compile(
+    r"(?<![A-Za-z0-9_])data:([\w.+-]+/[\w.+-]+)?(?:;[\w.-]+=[^;,\s]{1,100})*"
+    r"(?:;base64,(?:[A-Za-z0-9+/=%]|\s+(?=[A-Za-z0-9+/]{60})|\s+(?=[A-Za-z0-9+/]+=*\s*[\"'>)]))*|,[^\s\"'<>()\[\]\\]{100,})",
+    re.IGNORECASE,
+)
+_DATA_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{60,}(?:(?:\\[nr]|\s)+[A-Za-z0-9+/]{60,})*(?:(?:(?:\\[nr]|\s)+[A-Za-z0-9+/]{1,59})?={1,2})?")
 UNESCAPE_RE = re.compile(r"\\([_.\-\[\]()*#&`|])")
-_UNESCAPE_IN_TABLE_RE = re.compile(r"\\([_.\-\[\]()*#&`])")
+_ESCAPED_RE = re.compile(r"(`[^`\n]+`)|\\([_.\-\[\]()*#&`|])")
+_ESCAPED_IN_TABLE_RE = re.compile(r"(`[^`\n]+`)|\\([_.\-\[\]()*#&`])")
+# Words that are struck out, behind a code block that may look like them. A blank line ends them, as in every tool that shows Markdown.
+_STRUCK_RE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)|(?<!~)~~(?![~\s])((?:(?!~~|\n[ \t]*\n).)+)(?<!\s)~~(?!~) ?", re.MULTILINE | re.DOTALL)
+_BEFORE_WORDS_RE = re.compile(r"\s*(?:(?:[-*+>]|\d+\.|#{1,6})\s+)*(?:\[[ x]\]\s+)?")
+_CELL_RE = re.compile(r"(?<=\| )(?:[^|\\]|\\.)+(?= \|)")
 _FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})")
 _WORD_END_RE = re.compile(r"[\s。、．，；：）」』】]")
 _HEADING_RE = re.compile(r"#{1,6}\s|\*\*[^*]+\*\*[:：]?$")
@@ -50,6 +67,60 @@ def count_pictures(text: str) -> int:
     return len(PICTURE_RE.findall(text))
 
 
+def without_data(text: str) -> str:
+    """A text without the pictures and files that are written into it as data. They say nothing here, and can be longer than all the words around them."""
+    text = _DATA_ADDRESS_RE.sub(lambda m: f"data:{m[1] or ''}", text)
+    return _DATA_RE.sub(lambda m: "![data]()" if len(m[0]) >= 500 and all(re.search(kind, m[0]) for kind in ("[0-9]", "[A-Z]", "[a-z]")) else m[0], text)
+
+
+def _around(text: str, change: Callable[[str], str]) -> str:
+    """Change the words of a text. The spaces around them stay outside."""
+    words = text.strip()
+    return text.replace(words, change(words), 1) if words else text
+
+
+def raised(text: str) -> str:
+    """What stands higher than the other words: `10^6` is not `106`."""
+    return _around(text, lambda words: f"^{words}")
+
+
+def struck_out(text: str) -> str:
+    """Words that no longer hold, marked line by line as Markdown does it, and in a table cell by cell."""
+    lines: List[str] = []
+    for line in text.replace("~~", "").split("\n"):
+        before = _BEFORE_WORDS_RE.match(line)
+        start = before.end() if before else 0
+        if line.startswith("|"):
+            lines.append(_CELL_RE.sub(lambda cell: _around(cell[0], lambda words: f"~~{words}~~"), line))
+        else:
+            lines.append(line if line.startswith("```") else line[:start] + _around(line[start:], lambda words: f"~~{words}~~"))
+    return "\n".join(lines)
+
+
+def still_valid(text: str) -> str:
+    """A text without the words that are struck out. Each line keeps its number."""
+    return _STRUCK_RE.sub(lambda m: m[0] if m[1] else "\n" * m[2].count("\n"), text) if "~~" in text else text
+
+
+class Run(NamedTuple):
+    """A piece of a text in a Word file or a workbook."""
+
+    text: str
+    is_struck: bool = False
+
+
+def read_run(text: str, look: Optional[ET.Element]) -> Run:
+    """A piece of a text with what its look says: that it no longer holds, or that it is a power."""
+    given = {part.tag.rpartition("}")[2]: next((value for name, value in part.attrib.items() if name.rpartition("}")[2] == "val"), "1") for part in (look if look is not None else ())}
+    is_struck = any(given.get(name, "0").lower() not in ("0", "false", "off") for name in ("strike", "dstrike"))
+    return Run(raised(text) if given.get("vertAlign") == "superscript" else text, is_struck)
+
+
+def join_runs(runs: Iterable[Run]) -> str:
+    groups = [(is_struck, "".join(run.text for run in group)) for is_struck, group in itertools.groupby(runs, key=lambda run: run.is_struck)]
+    return "".join(struck_out(text) if is_struck else text for is_struck, text in groups)
+
+
 def unescape(text: str) -> str:
     """Undo the backslashes that a converter to Markdown writes: `file\\_format` is `file_format`."""
     return UNESCAPE_RE.sub(r"\1", str(text or ""))
@@ -68,7 +139,7 @@ def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str,
         if mark and (not fence or mark[1].startswith(fence)):
             fence = "" if fence else mark[1]
         elif not fence:
-            line = (_UNESCAPE_IN_TABLE_RE if line.startswith("|") else UNESCAPE_RE).sub(r"\1", line)
+            line = (_ESCAPED_IN_TABLE_RE if line.startswith("|") else _ESCAPED_RE).sub(r"\1\2", line)
         rows += [(f"L{number}", part) for part in split_line(line, longest)]
     return rows
 
@@ -152,7 +223,8 @@ def _link(text: str, url: str) -> str:
 def _mark(name: str, details: Iterable[str] = (), url: str = "") -> str:
     """What stands for something that is no text."""
     said = ", ".join(" ".join(d.split()).replace("]", ")") for d in details if d and len(d) <= 200)
-    return f"![{name}{': ' + said if said else ''}]({url})"
+    url = url.strip()
+    return f"![{name}{': ' + said if said else ''}]({re.split('[;,]', url, maxsplit=1)[0] if url.startswith('data:') else url})"
 
 
 # ---------------------------------------------------------------------------
@@ -251,11 +323,13 @@ def _marked_text(node: Dict[str, Any]) -> str:
     text = str(node.get("text") or "")
     marks = {str(m.get("type")): m.get("attrs") or {} for m in node.get("marks") or [] if isinstance(m, dict)}
     if "code" in marks:
-        text = f"`{text}`"
+        text = _around(text, lambda words: f"`{words}`")
+    if marks.get("subsup", {}).get("type") == "sup":
+        text = raised(text)
     if "strike" in marks:
-        text = f"~~{text}~~"
+        text = struck_out(text)
     href = str(marks.get("link", {}).get("href") or "")
-    return _link(text, href) if href else text
+    return _around(text, lambda words: _link(words, href)) if href else text
 
 
 def _task(node: Any) -> str:
@@ -557,23 +631,25 @@ _NO_END = frozenset("area base br col embed hr img input link meta param source 
 _NOT_SHOWN = frozenset("head script style template noscript ac:adf-attribute ac:adf-fallback ac:task-id ac:task-uuid".split())
 _BLOCKS = frozenset(
     "address article aside blockquote body center dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr html iframe li main nav ol p pre "
-    "section summary table tbody td tfoot th thead tr ul ac:layout ac:layout-section ac:layout-cell ac:rich-text-body ac:task-list ac:task ac:adf-extension ac:adf-content".split()
+    "section summary table tbody td tfoot th thead tr ul ac:layout ac:layout-section ac:layout-cell ac:rich-text-body ac:task-list ac:task ac:adf-extension ac:adf-content "
+    "select datalist optgroup option button textarea svg text foreignobject".split()
 )
 # A tag that ends an open one of the same kind, and what it does not reach behind.
-_ENDS = {"li": ("li",), "p": ("p",), "tr": ("tr", "td", "th"), "td": ("td", "th"), "th": ("td", "th"), "dt": ("dt", "dd"), "dd": ("dt", "dd")}
-_WALLS = {"li": ("ul", "ol"), "p": ("td", "th", "li", "div"), "tr": ("table",), "td": ("table",), "th": ("table",), "dt": ("dl",), "dd": ("dl",)}
+_ENDS = {"li": ("li",), "option": ("option",), "p": ("p",), "tr": ("tr", "td", "th"), "td": ("td", "th"), "th": ("td", "th"), "dt": ("dt", "dd"), "dd": ("dt", "dd")}
+_WALLS = {"li": ("ul", "ol"), "option": ("select", "datalist"), "p": ("td", "th", "li", "div"), "tr": ("table",), "td": ("table",), "th": ("table",), "dt": ("dl",), "dd": ("dl",)}
 _INLINE_MACROS = ("status", "jira", *_ONLY_ABOUT_THE_PAGE)
 # Tags of the HTML that Atlassian's own tools return. These say nothing when they are empty; another one, such as `sync-block`, shows something.
 _BLANK_TYPE_RE = re.compile(r"(?:panel|layout|column|task|decision|expand|nested-expand|extension-frame|media-single|media-group|status|mention|placeholder)\b")
 
 
 class _Tag:
-    __slots__ = ("name", "attrs", "children", "is_block")
+    __slots__ = ("name", "attrs", "children", "is_block", "is_struck")
 
     def __init__(self, name: str, attrs: Dict[str, str]) -> None:
         self.name, self.attrs = name, attrs
         self.children: List[Union[str, _Tag]] = []
         self.is_block = name in _BLOCKS or (name == "ac:structured-macro" and attrs.get("ac:name") not in _INLINE_MACROS)
+        self.is_struck = name in ("del", "s", "strike") or "line-through" in attrs.get("style", "")
 
     def all(self, *names: str) -> List["_Tag"]:
         """The nearest tags with one of these names, however deep they are. None of them is in another one."""
@@ -599,6 +675,7 @@ class _TreeBuilder(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.root = _Tag("", {})
         self.open = [self.root]
+        self.struck: Set[str] = set()  # the classes of what is struck out; Google Docs and Excel say it like this
 
     def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
         for n in range(len(self.open) - 1, 0, -1):
@@ -617,6 +694,7 @@ class _TreeBuilder(HTMLParser):
 
     def _add(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> _Tag:
         node = _Tag(tag, {name: value or "" for name, value in attrs})
+        node.is_struck = node.is_struck or not self.struck.isdisjoint(node.attrs.get("class", "").split())
         self.open[-1].children.append(node)
         if node.is_block:
             for parent in reversed(self.open):
@@ -628,6 +706,9 @@ class _TreeBuilder(HTMLParser):
     def handle_endtag(self, tag: str) -> None:
         for n in range(len(self.open) - 1, 0, -1):
             if self.open[n].name == tag:
+                for rule in self.open[n].raw().split("}") if tag == "style" else ():
+                    selector, _, look = rule.partition("{")
+                    self.struck.update(re.findall(r"\.([\w-]+)", selector) if "line-through" in look else ())
                 del self.open[n:]
                 return
 
@@ -658,18 +739,20 @@ def html_to_markdown(markup: str) -> str:
 
 
 def _blocks_in(tag: _Tag, between: str = "\n\n") -> str:
-    """What stands in a tag: words next to each other are one block, and each table, list or paragraph is one."""
+    """What stands in a tag: words next to each other are one block, and each table, list or paragraph is one. The spaces in an inline tag belong to its text."""
     blocks: List[str] = []
     words: List[str] = []
     for child in [*tag.children, None]:
         if child is None or (isinstance(child, _Tag) and child.is_block):
-            blocks.append(re.sub(r"[ \t]*\n[ \t]*", "\n", re.sub(r"[ \t]+", " ", "".join(words))).strip())
+            text = re.sub(r"[ \t]*\n[ \t]*", "\n", re.sub(r"[ \t]+", " ", "".join(words)))
+            blocks.append(text.strip() if tag.is_block else text)
             words = []
         if isinstance(child, str):
             words.append(re.sub(r"\s+", " ", child))
         elif child is not None:
             (blocks if child.is_block else words).append(_render(child))
-    return between.join(filter(None, blocks))
+    text = between.join(filter(None, blocks))
+    return struck_out(text) if tag.is_struck else text
 
 
 def _render(tag: _Tag) -> str:
@@ -681,9 +764,9 @@ def _render(tag: _Tag) -> str:
     if name == "pre":
         language = next((m[1] for code in tag.all("code") for m in [re.search(r"language-(\w+)", code.attrs.get("class", ""))] if m), "")
         return _code(tag.raw(), language)
-    if name in ("ul", "ol"):
+    if name in ("ul", "ol", "select", "datalist"):
         first = int(attrs["start"]) if attrs.get("start", "").isdigit() else 1
-        items = [text for text in (_blocks_in(c, "\n") if c.name == "li" else _render(c) for c in tag.children if isinstance(c, _Tag)) if text]
+        items = [text for text in (_blocks_in(c, "\n") if c.name in ("li", "option") else _render(c) for c in tag.children if isinstance(c, _Tag)) if text]
         return "\n".join(_item(f"{n}." if name == "ol" else "-", text) for n, text in enumerate(items, first))
     if name == "table":
         return _table([(_blocks_in(cell), cell.attrs.get("colspan"), cell.attrs.get("rowspan")) for cell in row.all("td", "th")] for row in tag.all("tr"))
@@ -699,8 +782,10 @@ def _render(tag: _Tag) -> str:
         return _mark(attrs.get("ac:alt") or attrs.get("alt") or next(filter(None, files), "") or name, url=attrs.get("src") or next(filter(None, urls), ""))
     if name == "time":
         return attrs.get("datetime") or tag.raw()
-    if name == "input" and attrs.get("type") == "checkbox":
+    if name == "input" and attrs.get("type") in ("checkbox", "radio"):
         return "[x] " if "checked" in attrs else "[ ] "
+    if name == "input":
+        return "" if attrs.get("type") == "hidden" else attrs.get("value") or attrs.get("placeholder") or ""
     if attrs.get("data-type", "").endswith("extension"):
         frames = [c for c in tag.children if isinstance(c, _Tag) and c.attrs.get("data-type") == "extension-frame"]
         parameters = None
@@ -714,20 +799,20 @@ def _render(tag: _Tag) -> str:
 
     inside = _blocks_in(tag)
     line = " ".join(inside.split())
-    if not inside:
-        return _shown_without_words(attrs)
+    if not line:
+        return _shown_without_words(attrs) or inside
     if re.fullmatch("h[1-6]", name):
         return f"{'#' * int(name[1])} {line}"
     if name == "summary" or (name == "p" and _is_bold(tag)):
         return f"**{line}**"  # people write headings like this
     if name == "a":
         href = attrs.get("href", "")
-        return inside if not href or href.startswith("#") else _link(inside, href)
+        return inside if not href or href.startswith("#") else _around(inside, lambda words: _link(words, href))
     if name == "code" and not tag.is_block:
-        return f"`{inside}`"
-    if name in ("del", "s", "strike") and not tag.is_block:
-        return f"~~{inside}~~"
-    return inside
+        return _around(inside, lambda words: f"`{words}`")
+    if name == "sup":
+        return raised(inside)
+    return f"\n{inside}" if name == "tspan" and ("y" in attrs or "dy" in attrs) else inside  # a new line in a diagram
 
 
 def _shown_without_words(attrs: Dict[str, str]) -> str:
@@ -786,6 +871,8 @@ def _render_page_link(tag: _Tag) -> str:
 # Files
 # ---------------------------------------------------------------------------
 
+_MARKUP_RE = re.compile(r"\s*(?:<\?xml[^>]*>\s*|<!--.*?-->\s*)*<(?:!doctype\s+)?(html|svg)\b", re.IGNORECASE | re.DOTALL)
+_HALF_WIDTH_RE = re.compile(r"[\x00-\x7f\uff61-\uff63\uff66-\uff9f]*")  # without ､ and ･, which a Windows shows for each ひらがな and カタカナ of a Unix
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _LINK_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _LINK_FIELD_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"')
@@ -793,42 +880,116 @@ _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM"
 
 
 def read_file(path: Path) -> str:
-    """The text of a file that is Markdown, plain text, HTML or a Word file, whatever its name says."""
-    raw = path.read_bytes()
+    """The text of a file that is Markdown, plain text, HTML, a mail or a Word file, whatever its name says."""
+    return _text_of(path.read_bytes(), path.name)
+
+
+def _text_of(raw: bytes, name: str) -> str:
+    suffix = PurePath(name).suffix.lower()
     if raw.lstrip()[:5] == b"%PDF-":
         raise Unreadable("a PDF cannot be read here; save it as text or as a Word file, and pass that with `--doc`")
+    if raw.lstrip()[:5] == b"{\\rtf":
+        raise Unreadable("Rich Text Format cannot be read here; save it as text or as a Word file, and pass that with `--doc`")
     if raw.startswith(_PICTURES) and b"\x00" in raw[:8192]:
         raise Unreadable("it is a picture; describe in a text what it shows, and pass that with `--doc`")
-    if raw.startswith(b"PK\x03\x04") and path.suffix.lower() == ".docx":
-        return _read_word_file(path)
-    text = decode(raw)
+    if raw.startswith(b"PK\x03\x04") and (suffix == ".docx" or b"word/document.xml" in raw):
+        text = _read_word_file(raw)
+    elif _is_mail(raw):
+        text = _read_mail(email.message_from_bytes(raw))
+    else:
+        text = decode(raw)
+        if not text.strip():
+            raise Unreadable("the file is empty")
+        markup = _MARKUP_RE.match(text)
+        if markup or suffix in (".html", ".htm", ".xhtml"):
+            text = html_to_markdown(text)
+        if markup and markup[1].lower() == "svg" and text:
+            text = f"{_mark(name)}\n\n{text}"  # its words are not all that it shows
     if not text.strip():
-        raise Unreadable("the file is empty")
-    is_html = path.suffix.lower() in (".html", ".htm", ".xhtml") or re.match(r"\s*(?:<\?xml[^>]*>\s*)?<(?:!doctype\s+)?html\b", text[:500], re.IGNORECASE)
-    return html_to_markdown(text) if is_html else text
+        raise Unreadable("it has no words that can be read here; save what it shows as text or as a Word file, and pass that with `--doc`")
+    return text
 
 
 def decode(raw: bytes) -> str:
-    """The text in some bytes, also when a Japanese Windows wrote them."""
+    """The text in some bytes, also when a Japanese Windows, Unix or mail program wrote them. Data in it, such as a picture, is left out."""
     if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
-        return raw.decode("utf-16", errors="replace")
+        return without_data(raw.decode("utf-16", errors="replace"))
     if b"\x00" in raw[:8192] or raw.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")):
         raise Unreadable("it has no text that can be read here; save it as text, Word or Excel (.docx, .xlsx), and pass that with `--doc`")
-    for encoding in ("utf-8-sig", "cp932"):
-        try:
-            return raw.decode(encoding)
-        except UnicodeDecodeError:
-            continue
-    return raw.decode("latin-1")
+    return without_data(_decoded(raw))
 
 
-def _read_word_file(path: Path) -> str:
+def _decoded(raw: bytes) -> str:
+    if b"\x1b$" in raw and raw.isascii():
+        return raw.decode("iso2022_jp", errors="replace")
+    texts: Dict[str, str] = {}
+    for encoding in ("utf-8-sig", "cp932", "euc_jp"):
+        with contextlib.suppress(UnicodeDecodeError):
+            texts[encoding] = raw.decode(encoding)
+            if encoding == "utf-8-sig":
+                return texts[encoding]
+    if "euc_jp" in texts and not _HALF_WIDTH_RE.fullmatch(texts.get("cp932", "\ufffd")):
+        return texts["euc_jp"]  # for a Windows such a text is a mix of ｶﾀｶﾅ and rare letters
+    if "cp932" in texts:
+        return texts["cp932"]
+    text = raw.decode("utf-8-sig", errors="replace")  # a file that was cut, or with a broken letter
+    return text if text.count("\ufffd") * 10 < sum(letter > "\x7f" for letter in text) else raw.decode("latin-1")
+
+
+# The same text in several forms: the one with tables and links first.
+_FORMS_OF_A_MAIL = ("text/html", "multipart/related", "multipart/mixed", "text/plain")
+
+
+def _is_mail(raw: bytes) -> bool:
+    head = re.split(rb"\r?\n\r?\n", raw[:65536].lstrip(), maxsplit=1)[0]
+    return bool(re.match(rb"[A-Za-z][\w-]*:", head) and re.search(rb"^mime-version:", head, re.IGNORECASE | re.MULTILINE))
+
+
+def _read_mail(mail: Message) -> str:
+    """A mail. Confluence exports a page "to Word" in this form, and a browser saves a page like this (`.mht`)."""
+    head = [f"{name}: {_mail_header(mail[name])}" for name in ("Subject", "From", "Date") if mail[name]]
+    return "\n\n".join(filter(None, ["\n".join(head), *_mail_parts(mail)]))
+
+
+def _mail_header(value: Any) -> str:
+    with contextlib.suppress(ValueError, LookupError):
+        value = make_header(decode_header(str(value)))
+    return " ".join(str(value).split())
+
+
+def _mail_parts(mail: Message) -> Iterator[str]:
+    """The texts of a mail. What is attached and cannot be read leaves a mark."""
+    kind = mail.get_content_type()
+    parts: List[Message] = [part for part in mail.get_payload() if isinstance(part, Message)] if mail.is_multipart() else []
+    if kind == "message/rfc822":
+        yield from map(_read_mail, parts)
+    elif kind == "multipart/alternative":
+        order = {form: n for n, form in enumerate(_FORMS_OF_A_MAIL)}
+        texts = ("\n\n".join(_mail_parts(part)) for part in sorted(parts, key=lambda part: order.get(part.get_content_type(), len(order))))
+        yield next(filter(None, texts), "")
+    elif mail.is_multipart():
+        for part in parts[:1] if kind == "multipart/related" else parts:  # what is related to a page are its pictures, and the page has their marks
+            yield from _mail_parts(part)
+    else:
+        name, raw, text = _mail_header(mail.get_filename() or ""), mail.get_payload(decode=True), ""
+        with contextlib.suppress(Unreadable):
+            if isinstance(raw, bytes):
+                with contextlib.suppress(LookupError, UnicodeDecodeError):  # what a mail says about its letters can be wrong
+                    raw = raw.decode(mail.get_content_charset() or "").encode()
+                text = _text_of(raw, "a.html" if kind == "text/html" else name).strip()
+        if name or not (text or kind.startswith("text/")):
+            text = f"## {name}\n\n{text}" if text else _mark(name or kind)
+        yield text
+
+
+def _read_word_file(raw: bytes) -> str:
     try:
-        with zipfile.ZipFile(path) as file:
-            given = set(file.namelist())
-            parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes") if f"word/{name}.xml" in given}
+        with zipfile.ZipFile(io.BytesIO(raw)) as file:
+            given = sorted(file.namelist())
+            around = [name[5:-4] for name in given if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name)]
+            parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
             if "word/_rels/document.xml.rels" in given:
-                _put_addresses_in(parts["document"], ET.fromstring(file.read("word/_rels/document.xml.rels")))
+                _put_addresses_in(parts["document"], ET.fromstring(file.read("word/_rels/document.xml.rels")), file)
         body = parts["document"].find(f"{_W}body")
     except DAMAGED as exc:
         raise Unreadable(f"the Word file is broken: {exc}") from exc
@@ -840,16 +1001,23 @@ def _read_word_file(path: Path) -> str:
     blocks = list(_word_blocks(body if body is not None else [], styles))
     comments = [f"[{c.get(f'{_W}author') or 'comment'}] " + "\n".join(_word_blocks(c, styles)) for c in every("comments", "comment")]
     notes = ["\n".join(_word_blocks(note, styles)) for note in [*every("footnotes", "footnote"), *every("endnotes", "endnote")]]
-    for heading, items in (("## Comments", comments), ("## Notes", [note for note in notes if note])):
+    on_each_page = dict.fromkeys("\n".join(_word_blocks(parts[name], styles)) for name in around)
+    pages = [text for text in on_each_page if re.search(r"[^\W\d]", text)]  # without those that only have the number of the page
+    for heading, items in (("## Comments", comments), ("## Notes", [note for note in notes if note]), ("## Headers and footers", pages)):
         blocks += [heading, "\n".join(_item("-", item) for item in items)] if items else []
     return re.sub(r"(?m)^((?: {3})*- .*)\n\n(?=(?: {3})*- )", r"\1\n", "\n\n".join(blocks))
 
 
-def _put_addresses_in(document: ET.Element, relations: ET.Element) -> None:
-    """A link in a Word file has only the number of its address, which stands in another part of the file."""
+def _put_addresses_in(document: ET.Element, relations: ET.Element, file: zipfile.ZipFile) -> None:
+    """A link in a Word file has only the number of its address, which stands in another part of the file. So has a text that another tool put in as a whole."""
     addresses = {relation.get("Id"): relation.get("Target") for relation in relations}
     for link in document.iter(f"{_W}hyperlink"):
         link.set("address", addresses.get(link.get(_LINK_ID)) or "")
+    for chunk in document.iter(f"{_W}altChunk"):
+        name = posixpath.normpath(posixpath.join("/word", addresses.get(chunk.get(_LINK_ID)) or "")).lstrip("/")
+        chunk.text = _mark(PurePath(name).name)
+        with contextlib.suppress(Unreadable, KeyError):
+            chunk.text = _text_of(file.read(name), name)
 
 
 def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterator[str]:
@@ -859,7 +1027,9 @@ def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterat
             yield from _word_paragraph(element, styles)
         elif element.tag == f"{_W}tbl":
             yield _table([_word_cell(cell, styles) for cell in row.iter(f"{_W}tc")] for row in element.findall(f"{_W}tr"))
-        elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}Fallback")):
+        elif element.tag == f"{_W}altChunk":
+            yield element.text or ""
+        elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}moveFrom", "}Fallback")):
             yield from _word_blocks(element, styles)
 
 
@@ -869,7 +1039,7 @@ def _word_cell(cell: ET.Element, styles: Dict[str, str]) -> Cell:
 
 
 def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[str]:
-    words: List[str] = []
+    runs: List[Run] = []
     boxes: List[str] = []
     address, begin = "", 0  # of the link that is read now, when a field code names it
 
@@ -878,27 +1048,27 @@ def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[s
         for child in element:
             kind = child.tag.rpartition("}")[2]
             if kind == "t":
-                words.append(child.text or "")
+                runs.append(read_run(child.text or "", element.find(f"{_W}rPr")))
             elif kind == "hyperlink" and child.get("address"):
-                start = len(words)
+                start = len(runs)
                 read(child)
-                words[start:] = [_link("".join(words[start:]), child.get("address") or "")]
+                runs[start:] = [Run(_link(join_runs(runs[start:]), child.get("address") or ""))]
             elif kind == "instrText" and _LINK_FIELD_RE.search(child.text or ""):
-                address, begin = _LINK_FIELD_RE.findall(child.text or "")[0], len(words)
+                address, begin = _LINK_FIELD_RE.findall(child.text or "")[0], len(runs)
             elif kind == "fldChar" and child.get(f"{_W}fldCharType") == "end" and address:
-                words[begin:] = [_link("".join(words[begin:]), address)]
+                runs[begin:] = [Run(_link(join_runs(runs[begin:]), address))]
                 address = ""
             elif kind in ("br", "cr", "tab"):
-                words.append("\t" if kind == "tab" else "\n")
+                runs.append(Run("\t" if kind == "tab" else "\n"))
             elif kind in ("docPr", "imagedata"):
-                words.append(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture"))
+                runs.append(Run(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture")))
             elif kind == "txbxContent":
                 boxes.extend(_word_blocks(child, styles))
-            elif kind not in ("del", "Fallback", "pPr", "rPr"):
+            elif kind not in ("del", "moveFrom", "Fallback", "pPr", "rPr"):
                 read(child)
 
     read(paragraph)
-    text = "".join(words).strip()
+    text = join_runs(runs).strip()
     style = paragraph.find(f"{_W}pPr/{_W}pStyle")
     style_id = str(style.get(f"{_W}val")) if style is not None else ""
     level = re.fullmatch(r"(?:heading)?\s*([1-6])", styles.get(style_id, style_id).lower())

@@ -13,6 +13,7 @@ import json
 import re
 import unittest
 import zipfile
+from base64 import b64encode
 from pathlib import Path
 from typing import Any, Dict, List
 from unittest import mock
@@ -55,7 +56,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.stated: Dict[str, int] = {}  # how many requirements each document has
         # Nobody can read these here. They have to be named all the same.
         self.unreadable = {"PAY-20", "flow.pdf", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx", "d/AbCdEfGhIjKlMnOp/edit", "tool.acme.io/orders", "files.acme.io/orders"}
-        self.docs = [self.tmp / "docs" / name for name in ("api.json", "api.yaml", "flow.pdf", "orders.csv", "orders.docx", "orders.html", "orders.txt", "orders.xlsx")]
+        self.docs = [self.tmp / "docs" / name for name in ("api.json", "api.yaml", "export.doc", "flow.pdf", "flow.svg", "letter.eml", "orders.csv", "orders.docx", "orders.html", "orders.txt", "orders.xlsx", "pictures.md")]
         self.add_tickets()
         self.add_pages()
         self.add_designs()
@@ -179,6 +180,11 @@ class NothingIsLostTests(PipelineTestCase):
         self.write("docs/orders.csv", f"Item,Required,Remarks\nName,yes,{word('orders.csv')}\n")
         self.write("docs/orders.html", f"<html><body><p>{say('orders.html')}</p></body></html>")
         self.write("docs/orders.txt", f"{say('orders.txt')}\n")
+        for name, kind in (("export.doc", "html"), ("letter.eml", "plain")):  # a page that Confluence exported "to Word", and a mail
+            self.write(f"docs/{name}", f"Subject: {word(name)}\nMIME-Version: 1.0\nContent-Type: text/{kind}; charset=UTF-8\nContent-Transfer-Encoding: base64\n\n{b64encode(f'<p>払い戻し {say(name)}</p>'.encode()).decode()}\n")
+        self.write("docs/flow.svg", f"<svg><path d='M 1 1'/><g><text>{word('flow.svg')}</text></g></svg>")
+        picture = "iVBORw0KGgoAAAANSUhEUgAA" * 4000  # longer than what there is room for
+        self.write("docs/pictures.md", f"![][one]\n\n{say('pictures.md')}\n\n[one]: <data:image/png;base64,{picture}>\n")
         self.write("specs/PAY-7-orders.md", f"# Orders\n\n{say('PAY-7-orders.md')}\n")
         self.write("sources.md", "## PAY-7 Orders\n\n- [Old tool](https://tool.acme.io/orders)\n")
         with zipfile.ZipFile(self.tmp / "docs/orders.docx", "w") as file:

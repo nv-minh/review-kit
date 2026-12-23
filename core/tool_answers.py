@@ -232,7 +232,6 @@ def read_comments(path: Path) -> Any:
 ONLY_NAMES = "the texts that are not the names of their layers"
 NO_LAYER = "its layers: the answer that was saved names none"
 _ABOUT = ("status", "reason", "screen", "source", "figma_url", "screenshot")
-MOST_CHARS_OF_A_PATH = 1000
 _FINE = {"", "ok", "success", "done", "complete", "completed", "parsed", "true", "200"}
 _LISTS = {  # the rows of a design in the form of the kit: what has their words, and what else is known of them
     "items": (("label",), ("type", "required", "node")), "states": (("name", "note"), ("node",)), "comments": (("message",), ("author", "node")),
@@ -329,8 +328,8 @@ def _design_in(answer: Any) -> Tuple[Dict[str, Any], str]:
     missing = rest.pop("missing", None)
     design: Dict[str, Any] = {name: "" for name in _ABOUT}
     design.update({name: str(rest.pop(name)) for name in _ABOUT if rest.get(name) and not isinstance(rest[name], (dict, list))})
-    if len(design["screenshot"]) > MOST_CHARS_OF_A_PATH:
-        design["screenshot"] = ""  # it is the picture itself
+    if design["screenshot"].startswith(("![", "data:")):
+        design["screenshot"] = ""  # it was the picture itself
     design.update(lines=[], missing=[str(what) for what in (missing if isinstance(missing, list) else [missing]) if what], is_outline=None if missing is None else False)
     for name, (words, more) in _LISTS.items():
         found = rest.pop(name) if isinstance(rest.get(name), list) else None

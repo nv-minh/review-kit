@@ -4,11 +4,13 @@
 from __future__ import annotations
 
 import json
+import quopri
 import sys
 import tempfile
 import time
 import unittest
 import zipfile
+from email.message import EmailMessage
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -341,6 +343,32 @@ class PageFormatTests(unittest.TestCase):
                 self.assertLess(time.process_time() - start, 3)
 
 
+class SameValueTests(unittest.TestCase):
+    """A value is the same in the text as in the document. A tag has no space of its own, and a power is no digit."""
+
+    def test_in_html(self) -> None:
+        for markup, expected in (
+            ("<p>At most <span>50 </span>100<b> rows</b></p>", "At most 50 100 rows"),
+            ("<p><b>Limit<br></b>100<i> </i>rows<span></span>, a<del> 50 </del>b</p>", "Limit\n100 rows, a ~~50~~ b"),
+            (f"<p>See <a href='{PAGE}'>the page </a>and<code> a.csv </code>now</p>", f"See [the page]({PAGE}) and `a.csv` now"),
+            ("<p>10<sup>6</sup> rows<sup> *1 </sup>of H<sub>2</sub>O</p>", "10^6 rows ^*1 of H2O"),
+            ("<p>Rows: <select><option>50<option selected>100</select> <input value='Save'> <input type='hidden' value='x'><input placeholder='Name'> <input type='radio' checked>all</p>", "Rows:\n\n- 50\n- 100\n\nSave Name [x] all"),
+        ):
+            with self.subTest(markup):
+                self.assertEqual(dt.html_to_markdown(markup), expected)
+
+    def test_in_the_format_of_atlassian(self) -> None:
+        power = {"type": "text", "text": "6", "marks": [{"type": "subsup", "attrs": {"type": "sup"}}]}
+        low = {"type": "text", "text": "2", "marks": [{"type": "subsup", "attrs": {"type": "sub"}}]}
+        text = block("paragraph", words("50 ", "strike"), "100 of 10", power, words(" rows ", "code"), "H", low, "O ", words("the page ", href=PAGE), "now")
+        self.assertEqual(dt.adf_to_markdown(text), f"~~50~~ 100 of 10^6 `rows` H2O [the page]({PAGE}) now")
+
+    def test_in_code(self) -> None:
+        """A backslash that a converter wrote before a sign is no part of the text. In code it is one."""
+        text = "`^\\d+\\.\\d{2}$` and \\_id\\_, `a\\_b\n| `x\\|y\\.` | a\\.b\\|c |"
+        self.assertEqual([line for _, line in dt.numbered_lines(text)], ["`^\\d+\\.\\d{2}$` and _id_, `a_b", "| `x\\|y\\.` | a.b\\|c |"])
+
+
 class FileTests(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
@@ -393,16 +421,122 @@ class FileTests(unittest.TestCase):
 
     def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
         text = "# 払い戻し\n\n上限は100件です。\n"
-        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp932"):
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp932", "euc_jp", "iso2022_jp"):
             with self.subTest(encoding):
                 self.assertEqual(dt.read_file(self.file("spec.md", text.encode(encoding))), text)
-        self.assertEqual(dt.read_file(self.file("spec.txt", "naïve café".encode("latin-1"))), "naïve café")
+        self.assertEqual(dt.read_file(self.file("cut.md", (text * 9).encode()[:-5])), (text * 9)[:-3] + "\ufffd", "one broken letter does not make the others unreadable")
+        self.assertEqual(dt.read_file(self.file("mail.txt", b"\x1b$B>e8B\x1b(B 100 \x1b$B-!7o\x1b(B")), "上限 100 \ufffd件", "① is no letter of that encoding")
+        for text, encoding in (("naïve café", "latin-1"), ("振込,ﾌﾘｺﾐ", "cp932"), ("ﾌﾘｺﾐ,100", "cp932"), ("項目,必須", "euc_jp"), ("上限は500ドル、30日以内です。", "euc_jp"), ("在庫は", "euc_jp"), ("データ", "euc_jp"), ("項目,必須", "cp932")):
+            with self.subTest(text, encoding=encoding):
+                self.assertEqual(dt.read_file(self.file("spec.txt", text.encode(encoding))), text)
 
     def test_a_text_that_begins_like_a_picture_is_a_text(self) -> None:
         self.assertEqual(dt.read_file(self.file("spec.md", b"BM25 ranks the rows")), "BM25 ranks the rows")
 
     def test_an_html_file_is_no_source_code(self) -> None:
         self.assertEqual(dt.read_file(self.file("spec.html", b"<html><head><title>Refunds</title></head><body><h1>Refunds</h1><p>100 rows</p></body></html>")), "# Refunds\n\n100 rows")
+
+    def test_a_page_in_the_form_of_a_mail_is_read(self) -> None:
+        """Confluence exports a page "to Word" like this, and a browser saves one as `.mht`. Its words are encoded."""
+        page = "<html><head><title>x</title></head><body><h1>払い戻し</h1><p>上限は100件です。</p><p><img src='flow.png'></p></body></html>"
+        encoded = quopri.encodestring(page.encode()).decode()
+        parts = f"------=_1\nContent-Type: text/html; charset=UTF-8\nContent-Transfer-Encoding: quoted-printable\n\n{encoded}\n------=_1\nContent-Type: image/png\nContent-Location: flow.png\n\niVBORw0K\n------=_1--\n"
+        head = "Date: Thu, 10 Dec 2026 08:12:33 +0000 (UTC)\nMessage-ID: <1@acme>\nSubject: Exported From Confluence\nMIME-Version: 1.0\nContent-Type: multipart/related;\n boundary=\"----=_1\"\n\n"
+        for name in ("Refunds.doc", "Refunds.mht", "Refunds"):
+            with self.subTest(name):
+                text = dt.read_file(self.file(name, (head + parts).encode()))
+                self.assertEqual(text.partition("\n\n")[2], "# 払い戻し\n\n上限は100件です。\n\n![img](flow.png)")
+
+    def test_a_mail_is_read(self) -> None:
+        mail = EmailMessage()
+        mail["Subject"], mail["From"], mail["Date"] = "払い戻しの上限", "Ann <ann@acme.io>", "Thu, 10 Dec 2026 08:12:33 +0000"
+        mail.set_content("上限は100件です。\n")
+        self.assertEqual(dt.read_file(self.file("a.eml", mail.as_bytes())), "Subject: 払い戻しの上限\nFrom: Ann <ann@acme.io>\nDate: Thu, 10 Dec 2026 08:12:33 +0000\n\n上限は100件です。")
+        for encoding, claimed in (("utf-8", "us-ascii"), ("cp932", "x-unknown"), ("iso2022_jp", "")):
+            with self.subTest(encoding, claimed=claimed):
+                head = f"Mime-Version: 1.0\r\nContent-Type: text/plain{'; charset=' + claimed if claimed else ''}\r\nContent-Transfer-Encoding: 8bit\r\n\r\n"
+                self.assertEqual(dt.read_file(self.file("claims.eml", head.encode() + "上限は100件です。".encode(encoding))), "上限は100件です。")
+        mail.add_alternative("<p>上限は<b>100</b>件です。</p>", subtype="html")
+        self.assertTrue(dt.read_file(self.file("b.eml", mail.as_bytes())).endswith("+0000\n\n上限は100件です。"), "the same text twice")
+        other = EmailMessage()
+        other["Subject"] = "Old"
+        other.set_content("At most 50.", charset="iso-2022-jp")
+        mail.add_attachment(b"PK\x03\x04", maintype="application", subtype="zip", filename="注文.xlsx")
+        mail.add_attachment("払い戻し".encode("cp932"), maintype="text", subtype="plain", filename="notes.txt")
+        mail.add_attachment(other)
+        self.assertEqual(dt.read_file(self.file("c.eml", mail.as_bytes())).partition("+0000\n\n")[2], "上限は100件です。\n\n![注文.xlsx]()\n\n## notes.txt\n\n払い戻し\n\nSubject: Old\n\nAt most 50.")
+
+    def test_a_picture_that_is_written_into_a_text_takes_no_room(self) -> None:
+        """Google Docs exports a document like this. Such a picture is longer than all the words."""
+        data = "iVBORw0KGgoAAAANSUhEUgAA" * 200
+        uri, wrapped = f"data:image/png;base64,{data}==", f"data:image/png;base64,{data[:76]}\n{data[:76]}\n"
+        for name, text, expected in (
+            ("a.md", f"One\n\n![a]({uri})\n\nTwo", "One\n\n![a](data:image/png)\n\nTwo"),
+            ("b.md", f"One\n\n![][image1]\n\nTwo\n\n[image1]: <{uri}>", "One\n\n![][image1]\n\nTwo\n\n[image1]: <data:image/png>"),
+            ("c.html", f"<html><body><p>One</p><img alt='a' src='{uri}'><img alt='b' src='{wrapped}'><p>Two</p></body></html>", "One\n\n![a](data:image/png)![b](data:image/png)\n\nTwo"),
+            ("d.md", f"One\n\n![a](data:image/svg+xml;charset=utf-8,{'%3Cpath' * 30})。上限は100件です。", "One\n\n![a](data:image/svg+xml)。上限は100件です。"),
+            ("d.html", """<html><body><p>One</p><img alt='a' src="data:image/svg+xml,%3Csvg xmlns='x' d='M (1 2)'%3E"></body></html>""", "One\n\n![a](data:image/svg+xml)"),
+            ("e.json", f'{{"cells": ["One", "{data}", "Two"]}}', '{"cells": ["One", "![data]()", "Two"]}'),
+            ("f.json", '{"content": "%s\\nAA==\\n", "rows": 100}' % "\\n".join([data[:76]] * 9), '{"content": "![data]()\\n", "rows": 100}'),
+        ):
+            with self.subTest(name):
+                self.assertEqual(dt.read_file(self.file(name, text.encode())), expected)
+                self.assertGreater(dt.count_pictures(expected), 0)
+        long = f"https://acme.io/{'orders/' * 100} and {'a-b_c.' * 100}, the metadata:text/csv,utf-8\n" + "\n".join(["0a1b" * 16] * 20)
+        self.assertEqual(dt.read_file(self.file("g.md", long.encode())), long, "these are words")
+
+    def test_a_diagram_with_words_is_read(self) -> None:
+        picture = b"<?xml version='1.0'?>\n<svg xmlns='http://www.w3.org/2000/svg'><style>.a{fill:red}</style><path d='M 10 10 L 20 20'/><g><text x='1'>Order saved</text></g><foreignObject><div>Mail sent</div></foreignObject></svg>"
+        self.assertEqual(dt.read_file(self.file("flow.svg", picture)), "![flow.svg]()\n\nOrder saved\n\nMail sent")
+        lines = b"<svg><text><tspan x='0'>At most</tspan><tspan x='0' dy='1em'>50 rows</tspan></text><text>a day</text></svg>"
+        self.assertEqual(dt.read_file(self.file("flow", lines)).splitlines()[2:], ["At most", "50 rows", "", "a day"])
+
+    def test_a_power_in_a_word_file_is_no_digit(self) -> None:
+        power = '<w:r><w:rPr><w:vertAlign w:val="superscript"/></w:rPr><w:t>6</w:t></w:r>'
+        self.assertEqual(dt.read_file(self.word_file(f"<w:p><w:r><w:t>10</w:t></w:r>{power}</w:p>")), "10^6")
+
+    def test_what_is_struck_out_does_not_look_valid(self) -> None:
+        def run(text: str, *looks: str) -> str:
+            return f'<w:r><w:rPr>{"".join(looks)}</w:rPr><w:t xml:space="preserve">{text}</w:t></w:r>'
+
+        body = f'<w:p>{run("At most ")}{run("5", "<w:b/>", "<w:strike/>")}{run("0 ", "<w:dstrike w:val=" + chr(34) + "true" + chr(34) + "/>")}{run("100", "<w:strike w:val=" + chr(34) + "0" + chr(34) + "/>")}</w:p>'
+        self.assertEqual(dt.read_file(self.word_file(body)), "At most ~~50~~ 100")
+        for markup, expected in (
+            ('<p>At most <span style="color: red; text-decoration: line-through">50</span> 100</p>', "At most ~~50~~ 100"),
+            ('<p style="text-decoration:line-through;">At most 50</p><p>At most 100</p>', "~~At most 50~~\n\nAt most 100"),
+            ("<del><p>At most 50</p><ul><li>a day</li></ul></del>", "~~At most 50~~\n\n- ~~a day~~"),
+            ("<style>h1{color:red} .c1, .c2{text-decoration:line-through}.c3{color:red}</style><p class='a c2'>Old</p><p class='c3'>New</p>", "~~Old~~\n\nNew"),
+            ("<table><tr><td style='text-decoration:line-through'>Old</td><td>New</td></tr></table><ul><li style='text-decoration:line-through'>a <del>b</del></li></ul>", "| ~~Old~~ | New |\n|---|---|\n\n- ~~a b~~"),
+            ("<del>| a | b\\|c |<br>|---|---|<br># Old<br><br>1. one<br>- [x] two</del>", "| ~~a~~ | ~~b\\|c~~ |\n|---|---|\n# ~~Old~~\n\n1. ~~one~~\n- [x] ~~two~~"),
+        ):
+            with self.subTest(markup):
+                self.assertEqual(dt.html_to_markdown(markup), expected)
+        for text, expected in (
+            ("At most ~~50~~ 100, ~~a day~~\n- ~~once~~", "At most 100, \n- "),
+            ("~~At most\n50~~ rows\n\n~~a day\n\ntwo~~", "\nrows\n\n~~a day\n\ntwo~~"),
+            ("~~~\nx ~~y~~\n~~~\n~~z~~", "~~~\nx ~~y~~\n~~~\n"),
+            ("takes ~~ 5 min ~~ and ~~~a~~~", "takes ~~ 5 min ~~ and ~~~a~~~"),
+        ):
+            with self.subTest(text):
+                self.assertEqual(dt.still_valid(text), expected)
+
+    def test_text_that_was_moved_away_is_read_once(self) -> None:
+        moved = "<w:p><w:moveFrom><w:r><w:t>One rule</w:t></w:r></w:moveFrom></w:p><w:p><w:moveTo><w:r><w:t>One rule</w:t></w:r></w:moveTo></w:p>"
+        self.assertEqual(dt.read_file(self.word_file(moved)), "One rule")
+
+    def test_a_text_that_another_tool_put_into_a_word_file_is_read(self) -> None:
+        office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        path = self.word_file(f'<w:p><w:r><w:t>Before</w:t></w:r></w:p><w:altChunk xmlns:r="{office}" r:id="a"/><w:altChunk xmlns:r="{office}" r:id="b"/>')
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr("word/_rels/document.xml.rels", '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="a" Target="page.mht"/><Relationship Id="b" Target="/word/old.rtf"/></Relationships>')
+            z.writestr("word/page.mht", "MIME-Version: 1.0\nContent-Type: text/html\n\n<p>One rule</p>")
+            z.writestr("word/old.rtf", "{\\rtf1 x}")
+        self.assertEqual(dt.read_file(path), "Before\n\nOne rule\n\n![old.rtf]()")
+
+    def test_what_stands_above_and_below_each_page_is_read(self) -> None:
+        said = '<w:p><w:r><w:t>{}</w:t></w:r></w:p>'
+        path = self.word_file(said.format("One rule"), header1=said.format("Only for the web shop"), header2=said.format("Only for the web shop"), footer1=said.format("1"))
+        self.assertEqual(dt.read_file(path), "One rule\n\n## Headers and footers\n\n- Only for the web shop")
 
     def test_a_file_without_text_says_why(self) -> None:
         for name, content, reason in (
@@ -413,10 +547,16 @@ class FileTests(unittest.TestCase):
             ("spec.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", "no text"),
             ("spec.docx", b"PK\x03\x04 broken", "Word"),
             ("empty.md", b" \n", "empty"),
+            ("old.rtf", b"{\\rtf1\\ansi At most \\'82\\'a0}", "Rich Text"),
+            ("app.html", b"<html><body><div id='root'></div><script src='app.js'></script></body></html>", "no words"),
+            ("flow.svg", b"<svg><path d='M 1 1'/></svg>", "no words"),
         ):
             with self.subTest(name=name, reason=reason), self.assertRaises(dt.Unreadable) as caught:
                 dt.read_file(self.file(name, content))
             self.assertIn(reason, str(caught.exception))
+        with self.assertRaises(dt.Unreadable) as caught:
+            dt.read_file(self.word_file("<w:altChunk/>"))
+        self.assertIn("no words", str(caught.exception), "some tools put the whole text into another part of the file")
 
 
 class LineTests(unittest.TestCase):

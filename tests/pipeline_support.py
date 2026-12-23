@@ -40,9 +40,15 @@ def write_workbook(
     shapes: Optional[Dict[str, Dict[int, str]]] = None,
     allowed: Optional[Dict[str, Dict[str, str]]] = None,
     links: Optional[Dict[str, Dict[str, str]]] = None,
+    looks: Optional[Dict[str, Dict[str, str]]] = None,
     pictures: int = 0,
+    first_year: int = 1900,
 ) -> Path:
-    """Save an `.xlsx`. By the name of a sheet: its rows, comments and links by cell, texts in shapes by row, and lists of allowed values by range."""
+    """Save an `.xlsx`. By the name of a sheet: its rows, comments and links by cell, texts in shapes by row, and lists of allowed values by range.
+
+    `looks` are the cells whose text is struck out (`strike`), and those with a number: its format, or the number of a format that every Excel knows.
+    A value that begins with `<r>` is a text in several runs.
+    """
     main, office = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     drawing, words = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main"
 
@@ -50,23 +56,36 @@ def write_workbook(
         rows = "".join(f'<Relationship Id="{key}" Type="{office}/{key.rstrip("0123456789")}" Target="{target}"/>' for key, target in targets.items())
         return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>'
 
+    styles = ["", "strike", *sorted({look for by_cell in (looks or {}).values() for look in by_cell.values()} - {"strike"})]
+
+    def cell(place: str, value: str, look: str) -> str:
+        if look in ("", "strike"):
+            text = value if value.startswith("<r>") else f"<t>{escape(value)}</t>"
+            return f'<c r="{place}" s="{styles.index(look)}" t="inlineStr"><is>{text}</is></c>'
+        return f'<c r="{place}" s="{styles.index(look)}"><v>{value}</v></c>'
+
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as file:
+        formats = "".join(f'<numFmt numFmtId="{200 + n}" formatCode="{escape(look, {chr(34): "&quot;"})}"/>' for n, look in enumerate(styles))
+        numbers = [look if look.isdigit() else "0" if look in ("", "strike") else str(200 + n) for n, look in enumerate(styles)]
+        used = "".join(f'<xf numFmtId="{number}" fontId="{int(look == "strike")}"/>' for number, look in zip(numbers, styles))
+        file.writestr("xl/styles.xml", f'<styleSheet xmlns="{main}"><numFmts>{formats}</numFmts><fonts><font><strike val="0"/></font><font><strike/></font></fonts><cellXfs>{used}</cellXfs></styleSheet>')
         listed = "".join(f'<sheet name="{name}" sheetId="{n}" r:id="worksheet{n}"/>' for n, name in enumerate(sheets, 1))
-        file.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{office}"><sheets>{listed}</sheets></workbook>')
+        file.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{office}"><workbookPr date1904="{int(first_year == 1904)}"/><sheets>{listed}</sheets></workbook>')
         file.writestr("xl/_rels/workbook.xml.rels", relations({f"worksheet{n}": f"worksheets/sheet{n}.xml" for n in range(1, len(sheets) + 1)}))
         for n, (name, rows) in enumerate(sheets.items(), 1):
-            cells = [[f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{escape(value)}</t></is></c>' for c, value in enumerate(row) if value] for r, row in enumerate(rows, 1)]
+            look = (looks or {}).get(name, {})
+            cells = [[cell(f"{chr(65 + c)}{r}", value, look.get(f"{chr(65 + c)}{r}", "")) for c, value in enumerate(row) if value] for r, row in enumerate(rows, 1)]
             data = "".join(f'<row r="{r}">{"".join(row)}</row>' for r, row in enumerate(cells, 1))
-            lists = "".join(f'<dataValidation type="list" sqref="{cell}"><formula1>{escape(values)}</formula1></dataValidation>' for cell, values in (allowed or {}).get(name, {}).items())
+            lists = "".join(f'<dataValidation type="list" sqref="{place}"><formula1>{escape(values)}</formula1></dataValidation>' for place, values in (allowed or {}).get(name, {}).items())
             linked = (links or {}).get(name, {})
-            cells_with_links = "".join(f'<hyperlink ref="{cell}" r:id="hyperlink{at}"/>' for at, cell in enumerate(linked, 1))
+            cells_with_links = "".join(f'<hyperlink ref="{place}" r:id="hyperlink{at}"/>' for at, place in enumerate(linked, 1))
             file.writestr(
                 f"xl/worksheets/sheet{n}.xml",
                 f'<worksheet xmlns="{main}" xmlns:r="{office}"><sheetData>{data}</sheetData><dataValidations>{lists}</dataValidations><hyperlinks>{cells_with_links}</hyperlinks></worksheet>',
             )
             targets = {f"hyperlink{at}": escape(url) for at, url in enumerate(linked.values(), 1)}
             file.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels", relations({"comments": f"../comments{n}.xml", "drawing": f"../drawings/drawing{n}.xml", **targets}))
-            said = "".join(f'<comment ref="{cell}"><text><r><t>{escape(text)}</t></r></text></comment>' for cell, text in (comments or {}).get(name, {}).items())
+            said = "".join(f'<comment ref="{place}"><text><r><t>{escape(text)}</t></r></text></comment>' for place, text in (comments or {}).get(name, {}).items())
             file.writestr(f"xl/comments{n}.xml", f'<comments xmlns="{main}"><commentList>{said}</commentList></comments>')
             boxes = "".join(
                 f"<x:twoCellAnchor><x:from><x:col>1</x:col><x:row>{row - 1}</x:row></x:from><x:sp><x:txBody>"
