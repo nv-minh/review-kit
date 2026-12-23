@@ -34,6 +34,7 @@ A review no longer loses the design of a pull request among older pages, and it 
 - A page that only the epic or a linked ticket links ranks below the pages of the ticket itself.
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.
+- The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
 
 ### Fixed
 

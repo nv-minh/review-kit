@@ -2033,8 +2033,9 @@ def verify_and_assemble(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
-    brief["reviewer_questions"] += _questions_about_limits(results.input_limits)
-    brief["reviewer_questions"] += _questions_about_files(slice_data, spec_data, results, [*shown, *brief["reviewer_questions"]])
+    asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
+    asked = [*_questions_about_files(slice_data, spec_data, results, [*shown, *asked]), *asked]
+    brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
     unread = [

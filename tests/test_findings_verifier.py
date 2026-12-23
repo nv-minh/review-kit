@@ -1012,9 +1012,13 @@ class RequiredAnswerTests(unittest.TestCase):
         self.assertEqual(row("A-01", table="data_sources", decision="DROP", challenge_note=reason), ("DRIFT", [], None), "what differs from the spec stays")
 
     def test_the_questions_of_the_brief_stay(self):
-        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
-        board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
-        self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], ["Scope", "GET /export"])
+        small = {"topic": "Name", "question_vi": "Tên này có đúng không?", "priority": "LOW"}
+        first, middle = ["Scope", "GET /export", "Name"], ["GET /export", "Scope", "Name"]
+        for priority, topics in (("HIGH", first), ("high", first), ("MEDIUM", middle), ("", middle), ("P1", middle)):
+            with self.subTest(priority=priority):
+                brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [small, {"topic": "Scope", "question_vi": "Có gồm bản mobile không?", "priority": priority}]}
+                board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
+                self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], topics)
 
 
 class AnotherFileQuestionTests(unittest.TestCase):
@@ -1038,6 +1042,12 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual((question["topic"], question["source_ref"]), ("export.csv", "confluence:9#L4"))
         self.assertEqual(question["question_vi"], "Thay đổi này có phải dùng file mà tài liệu nêu không? Code mới không nhắc tới `export.csv`: “| `export.csv` | export tab |”")
         self.assertEqual(question["draft_en"], "Should this change use the file that the design names? The new code does not mention `export.csv`: “| `export.csv` | export tab |”")
+
+    def test_the_most_important_question_comes_first(self):
+        """The first questions are what a person reads. When the change reads the wrong file, all others can wait."""
+        found = [finding(id=f"B-0{n}", rule_id=f"BIZ-{n}", category="BIZ", severity=severity, title=f"{severity} difference") for n, severity in enumerate(("HIGH", "MEDIUM", "LOW"), 1)]
+        topics = [q["topic"] for q in self.asked(found=found, input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}])]
+        self.assertEqual(topics, ["export.csv", "HIGH difference", "GET /export", "MEDIUM difference", "LOW difference"])
 
     def test_several_files_share_one_question(self):
         names = [{"name": f"{part}_export.csv", "text": f"Part {part}.", "source_ref": f"confluence:9#L{n}"} for n, part in enumerate(("first", "second", "third", "fourth"), 1)]
