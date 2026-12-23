@@ -249,9 +249,8 @@ class PrBodyCapTests(unittest.TestCase):
     def test_pack_prefers_independent_requirements_over_pr_body(self):
         reqs = [{"id": f"AC-{i}", "source_ref": "pr:svc#7#L1"} for i in range(90)]
         reqs += [{"id": "REQ-01", "source_ref": "jira:PROJ-1#L3"}]
-        ordered = cp._requirements_by_priority(reqs)
-        self.assertEqual(ordered[0]["id"], "REQ-01")
-        self.assertIn("REQ-01", [r["id"] for r in ordered[:80]])
+        chosen = [r["id"] for r in cp._choose_requirements(reqs, 80)]
+        self.assertEqual((chosen[0], len(chosen)), ("REQ-01", 80))
 
 
 def statements(payload):
@@ -477,7 +476,213 @@ class NothingIsLostTests(unittest.TestCase):
         text = "## Requirements\n" + "".join(f"- Report number {n} is sent by email\n" for n in range(5))
         p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=None, rules=rules, discover_external=False)
         self.assertEqual(len(p["requirements"]), 3)
-        self.assertTrue(any("2 requirement(s)" in w and "max_total_spec_requirements=3" in w for w in p["warnings"]), p["warnings"])
+        self.assertEqual(p["warnings"], ["`Inline Spec #1`: only 3 of its 5 requirements are kept (max_total_spec_requirements=3)"])
+        self.assertEqual([(s["requirements_kept"], s["requirements_stated"]) for s in p["sources"]], [(3, 5)])
+
+    def test_nothing_is_said_about_a_document_that_is_kept_whole(self):
+        p = ingest("## Requirements\n- Every order has a receipt\n- Every refund has a receipt\n", "## Requirements\n- Every order has a receipt\n")
+        self.assertEqual([sorted(s) for s in p["sources"]], [["note", "ref", "status", "title", "type"]] * 2, "a sentence of another document is not left out")
+        self.assertEqual(p["warnings"], [])
+
+
+class WhichRequirementsAreKeptTests(unittest.TestCase):
+    """With more requirements than places, the ones that the change is about stay."""
+
+    PLAIN = [f"Screen {n} keeps the order of the list" for n in range(1, 31)]
+
+    def kept(self, *lines, most=4, patch="@@ -0,0 +1 @@\n+func LoadPreview(path string) { open(path, FullCsv) }"):
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": most}}
+        text = "## Specification\n" + "".join(f"- {line}\n" for line in lines)
+        change = {"prs": [], "logic_files": [{"filename": "svc/reader.go", "patch": patch}]}
+        p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=change, rules=rules, discover_external=False)
+        return [s.split("] ", 1)[1] for s in statements(p)]
+
+    def test_lines_that_share_a_word_with_the_change_come_first(self):
+        about = ["The preview shows the first lines of `preview.csv`", "Export uses `full.csv`"]
+        self.assertEqual(self.kept(*self.PLAIN, *about), [*self.PLAIN[:2], *about])
+
+    def test_a_word_that_most_lines_have_says_little(self):
+        common = [f"Preview {n} keeps the order of the list" for n in range(30)]
+        self.assertIn("Every file is a csv file", self.kept(*common, "Every file is a csv file"))
+
+    def test_lines_with_a_limit_stay(self):
+        for limit in (
+            "An upload has up to 2 GB", "The answer comes within 25 seconds", "At most 1,000 rows are shown", "Above 500 USD nobody is asked",
+            "ファイルは最大2GBまでとする", "処理は25秒以内に終わること", "Mỗi lần tải lên tối đa 500 dòng",
+        ):
+            with self.subTest(limit):
+                self.assertIn(limit, self.kept(*self.PLAIN, limit))
+        for date in ("この画面は2026年12月23日に更新された", "The office opens again at 10時30分 on that day"):
+            with self.subTest(date):
+                self.assertNotIn(date, self.kept(*self.PLAIN, date))
+
+    def test_japanese_names_are_compared_too(self):
+        patch = '@@ -0,0 +1 @@\n+label = "請求書番号"'
+        self.assertIn("請求書番号は十桁の数字である", self.kept(*self.PLAIN, "請求書番号は十桁の数字である", patch=patch))
+
+    def test_criteria_with_an_id_are_always_kept(self):
+        criteria = [f"AC-{n}: Every refund has a receipt with the number {n}" for n in range(1, 7)]
+        self.assertEqual(self.kept(*self.PLAIN, *criteria), criteria)
+
+    def test_the_number_of_a_requirement_does_not_depend_on_the_change(self):
+        """The next round has another diff. `REQ-31` must still be the same sentence."""
+        lines = [*self.PLAIN, "The preview shows `preview.csv`", "The invoice shows `invoice.csv`"]
+        text = "## Specification\n" + "".join(f"- {line}\n" for line in lines)
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": 3}}
+        ids = {}
+        for word in ("Preview", "Invoice"):
+            change = {"prs": [], "logic_files": [{"filename": "a.go", "patch": f"@@ -0,0 +1 @@\n+Load{word}()"}]}
+            p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[text], slice_data=change, rules=rules, discover_external=False)
+            ids[word] = {r["id"]: r["statement"].split("] ", 1)[1] for r in p["requirements"]}
+        self.assertEqual((ids["Preview"]["REQ-31"], ids["Invoice"]["REQ-32"]), tuple(lines[-2:]))
+        self.assertEqual({k: v for k, v in ids["Preview"].items() if k in ids["Invoice"]}, {k: v for k, v in ids["Invoice"].items() if k in ids["Preview"]})
+
+
+class NamesNotInDiffTests(unittest.TestCase):
+    """The data files and tables that the design names and the change does not."""
+
+    PATCH = '@@ -1,2 +1,2 @@\n func LoadPreview(id string) {\n-\treturn open(id, "draft.csv")\n+\treturn open(id, "Full.csv")'
+
+    def listed(self, *texts, patch=PATCH, filename="svc/preview_reader.go", body="", rules=RULES):
+        change = {"prs": [{"id": "shop#5", "title": "t", "body": body}], "logic_files": [{"filename": filename, "patch": patch}]}
+        p = si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=change, rules=rules, discover_external=False)
+        return p["names_not_in_diff"]
+
+    def names(self, *texts, **change):
+        return [n["name"] for n in self.listed(*texts, **change)]
+
+    def test_a_file_that_only_the_design_names_comes_with_its_sentence(self):
+        design = "# Upload\n\nEvery upload has two files.\n\n## Preview\n\nThe screen is fast. It shows the first 100 rows of `preview.csv`,\nand `full.csv` is only for the export. Nothing else is read.\n"
+        self.assertEqual(self.listed(design), [{
+            "name": "preview.csv", "kind": "file", "source_ref": "inline:1#L7",
+            "text": "[Preview] It shows the first 100 rows of `preview.csv`, and `full.csv` is only for the export.",
+        }])
+
+    def test_only_the_new_side_of_the_change_counts(self):
+        self.assertEqual(self.names("The job reads draft.csv and full.csv"), ["draft.csv"], "the change removes `draft.csv`")
+        self.assertEqual(self.names("The job reads draft.csv", filename="testdata/draft.csv"), [])
+
+    def test_a_name_inside_a_longer_word_is_another_name(self):
+        for code, expected in (('open(id + "_port.csv")', []), ('open("report.csv")', ["port.csv"]), ('open(dir + "/port.csv.gz")', ["port.csv"])):
+            with self.subTest(code):
+                self.assertEqual(self.names("The preview reads port.csv", patch=f"@@ -0,0 +1 @@\n+{code}"), expected)
+
+    def test_names_are_found_between_words_of_other_languages(self):
+        self.assertEqual(self.names("プレビューはpreview.csvを読む。"), ["preview.csv"])
+        self.assertEqual(self.names("Màn hình đọc preview.csv, không đọc full.csv."), ["preview.csv"])
+        self.assertEqual(self.names("The name is preview\\_v2.csv"), ["preview_v2.csv"])
+
+    def test_a_linked_document_is_not_a_data_file(self):
+        self.assertEqual(self.names("See [mapping.xlsx](https://acme.example/files/mapping.xlsx) and https://acme.example/list.csv"), [])
+
+    def test_names_in_the_part_that_was_cut_are_found(self):
+        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_total_spec_requirements": 1}}
+        design = "## Specification\n- The preview loads at once\n- Nightly jobs write archive.csv\n"
+        self.assertEqual(self.names(design, rules=rules), ["archive.csv"])
+
+    def test_tables(self):
+        for text, expected in (
+            ("The total is in the `orders` table", ["orders"]),
+            ("Rows go to table order_items", ["order_items"]),
+            ("ordersテーブルに保存する", ["orders"]),
+            ("Lưu vào bảng `orders`", ["orders"]),
+            ("```sql\nSELECT id\nFROM shop.orders o\nJOIN refunds r ON r.order_id = o.id\n```", ["shop.orders", "refunds"]),
+            ("```sql\nUPDATE orders SET paid = 1\n```", ["orders"]),
+            ("The table below shows the fields. See the table of contents.", []),
+            ("Các cột trong bảng dưới đây", []),
+            ("DATA FROM the last month", []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.names(text), expected)
+
+    def test_a_table_may_have_another_spelling_in_the_code(self):
+        for table, code in (("order_items", "class OrderItem(Base)"), ("orders", "repo.findOrder(id)"), ("categories", "type Category struct"), ("shop.orders", "from orders")):
+            with self.subTest(table):
+                self.assertEqual(self.names(f"Rows go to the `{table}` table", patch=f"@@ -0,0 +1 @@\n+{code}"), [])
+
+    def test_the_tables_of_a_field_mapping_count(self):
+        design = "## Mapping\n| Screen item | Table | Column |\n|---|---|---|\n| Total | invoices | total |\n| Name | - | - |\n"
+        self.assertEqual(self.names(design), ["invoices"])
+
+    def test_the_sentence_that_is_closest_to_the_change_is_shown_and_comes_first(self):
+        design = "Files: raw.csv, preview.csv.\n\nThe nightly job deletes raw.csv.\n\nTo load a preview, the service opens preview.csv.\n"
+        self.assertEqual([(n["name"], n["text"]) for n in self.listed(design)], [
+            ("preview.csv", "To load a preview, the service opens preview.csv."), ("raw.csv", "Files: raw.csv, preview.csv."),
+        ])
+
+    def test_a_sentence_may_start_with_a_name(self):
+        for text in ("The customer sends `full.csv`. `preview.csv` has 100 rows. `full.csv` stays.", "All is kept. `preview.csv` has 100 rows."):
+            self.assertEqual(self.listed(text)[0]["text"], "`preview.csv` has 100 rows.")
+        self.assertEqual(self.listed("It reads a short file, e.g. `preview.csv`.")[0]["text"], "It reads a short file, e.g. `preview.csv`.")
+
+    def test_a_very_long_sentence_is_cut_on_both_sides(self):
+        text = self.listed("word " * 200 + "reads preview.csv " + "word " * 200)[0]["text"]
+        self.assertRegex(text, r"^….{150,170}reads preview\.csv.{140,160}…$")
+
+    def test_the_description_of_the_pull_request_is_not_the_design(self):
+        self.assertEqual(self.names("The preview is fast", body="Reads preview.csv"), [])
+
+    def test_without_a_change_there_is_nothing_to_compare(self):
+        self.assertEqual(ingest("The preview reads preview.csv")["names_not_in_diff"], [])
+
+    def test_a_huge_document_is_read_quickly(self):
+        began = time.process_time()
+        text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
+        self.assertEqual(len(self.listed(text)), 20000)
+        self.assertLess(time.process_time() - began, 5)
+
+
+class LimitsInProseTests(unittest.TestCase):
+    def limits(self, *texts, **more):
+        return [limit["text"] for limit in ingest(*texts, **more)["limits_in_prose"]]
+
+    def test_a_limit_that_no_requirement_states_is_listed(self):
+        design = "# Upload\n\nThe worker checks the file. The file may be as large as 2 GB. It is deleted later.\n\n## Notes\n- 変換は30秒以内に終わる。\n"
+        self.assertEqual(self.limits(design), ["[Upload] The file may be as large as 2 GB.", "[Notes] 変換は30秒以内に終わる。"])
+
+    def test_the_length_of_a_field_is_no_limit_of_the_work(self):
+        table = "# Upload\n\n| Field | Note |\n|---|---|\n| Name | 255 characters |\n| Code | 10桁の数字 |\n| Label | tối đa 20 ký tự |\n| File | 2 GB, its name has 80 characters |\n"
+        self.assertEqual(self.limits(table), ["[Upload] | File | 2 GB, its name has 80 characters |"])
+
+    def test_a_limit_is_found_in_every_way_to_write_it(self):
+        for text in (
+            "The gateway has a 25-second timeout.", "A 2-GB file must work.", "A call takes 10-20 seconds.", "A customer sends up to 10 million rows.", "An export has 500K rows.",
+            "Up to 2 gigabytes per file.", "Exports are kept for 1 week.", "At most 100 users work at the same time.", "A survey has 2 million answers.",
+            "ファイルは最大２ＧＢです。", "件数は最大10万件です。", "件数は最大100,000件です。", "タイムアウトは２５秒です。", "保存期間は1週間です。", "保存期間は30日です。",
+            "File có tới 10 triệu dòng.", "Mỗi lần tải khoảng 500 nghìn bản ghi.", "Giữ file trong 1 tuần.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [text])
+
+    def test_a_number_in_a_name_a_date_or_an_order_is_no_limit(self):
+        for text in (
+            "The worker lists the S3 files of the tenant.", "OAuth2 requests use the token.", "See the V2 requests of the client.", "The PAY-7 files are in the bucket.",
+            "第1回レビューで決めた。", "2行目はヘッダーです。", "1回目の指摘を直す。", "23日までに直す。", "12月23日に直す。", "Họp ngày 23 tháng 12 năm 2026.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [])
+
+    def test_a_size_a_time_and_a_large_number_come_first(self):
+        change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}
+        small = [f"The preview of phase {n} files comes later." for n in range(2, 6)] + ["In 2026 files get a preview."]
+        sure = ["An upload has up to 2 GB in 3 files.", "It stops after 25 seconds.", "A sheet has 100,000 rows.", "A survey has 2 million answers."]
+        self.assertEqual(self.limits("\n\n".join([*small, "An order over 1,000,000 VND is checked.", *sure]), slice_data=change), [*sure, *small, "An order over 1,000,000 VND is checked."])
+
+    def test_a_limit_of_a_requirement_is_not_told_twice(self):
+        contract = ingest("## Specification\n- The file may be as large as 2 GB\n\n## Notes\nIt stops after 25 seconds.\n")
+        digest = cp._digest_spec(contract)
+        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Notes] It stops after 25 seconds."])
+        self.assertNotIn("omitted", digest)
+
+    def test_the_contract_does_not_grow_with_every_number(self):
+        self.assertEqual(len(self.limits("\n\n".join(f"Part {n} has {n} files." for n in range(1, 400)))), 120)
+
+    def test_the_description_of_the_pull_request_does_not_count(self):
+        self.assertEqual(self.limits(slice_data={"prs": [{"id": "svc#7", "url": "u", "title": "t", "body": "Files up to 2 GB."}]}), [])
+
+    def test_the_limit_that_is_closest_to_the_change_comes_first(self):
+        change = {"prs": [{"id": "svc#7", "title": "Load the preview"}]}
+        self.assertEqual(self.limits("Logs stay 30 days.\n\nThe preview has 100 rows.", slice_data=change), ["The preview has 100 rows.", "Logs stay 30 days."])
 
 
 class PrBodyIsNotTheSpecTests(unittest.TestCase):
@@ -491,6 +696,10 @@ class PrBodyIsNotTheSpecTests(unittest.TestCase):
     def test_pasted_criteria_keep_the_ticket_as_their_source(self):
         p = self.ingest_with_body(self.CRITERIA.replace("AC-2: Every refund has a receipt", "AC-2: Refunds work"))
         self.assertEqual([(r["id"], r["source_ref"].split("#")[0]) for r in p["requirements"]][:2], [("AC-1", "inline:1"), ("AC-2", "inline:1")])
+
+    def test_the_kit_does_not_use_a_number_that_a_document_has(self):
+        p = ingest("## Requirements\n- REQ-1: The ticket shows 100 rows\n", "## Requirements\n- The page keeps a file for a month\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["REQ-1", "REQ-02"])
 
     def test_the_ticket_keeps_its_own_ids(self):
         p = self.ingest_with_body("- AC-1: Payments above 900 USD are rejected\n")
@@ -549,6 +758,24 @@ class SpreadsheetTests(unittest.TestCase):
         path = self.tmp / "spec.csv"
         path.write_text("Payment screen,,\nItem,Required,Note\nName,yes,shown on the invoice\n", encoding="utf-8")
         self.assertEqual([m["screen_item"] for m in ingest(doc_paths=[path])["field_mappings"]], ["Name"])
+
+    def test_names_and_limits_are_read_with_their_row(self):
+        rows = [["File", "Contents", "Size"], ["preview.csv", "the first 100 rows", ""], ["original.csv", "the file of the customer", "2 GB"]]
+        csv_file = self.tmp / "files.csv"
+        csv_file.write_text("\n".join(",".join(row) for row in rows), encoding="utf-8")
+        change = {"prs": [{"id": "shop#5", "title": "t"}], "logic_files": [{"filename": "svc/reader.go", "patch": '@@ -0,0 +1 @@\n+open("original.csv")'}]}
+        for path, place in ((self.workbook(rows), "xlsx:spec.xlsx:Items!R"), (csv_file, "csv:files.csv!R")):
+            with self.subTest(path.name):
+                p = ingest(doc_paths=[path], slice_data=change)
+                heading = "[Items] " if path.suffix == ".xlsx" else ""
+                self.assertEqual(p["names_not_in_diff"], [{"name": "preview.csv", "kind": "file", "text": f"{heading}preview.csv — the first 100 rows", "source_ref": f"{place}2"}])
+                self.assertEqual({(n["text"], n["source_ref"]) for n in p["limits_in_prose"]}, {
+                    (f"{heading}preview.csv — the first 100 rows", f"{place}2"), (f"{heading}original.csv — the file of the customer — 2 GB", f"{place}3"),
+                })
+
+    def test_a_merged_cell_states_its_limit_once(self):
+        rows = [["Files up to 2 GB", "Name", "Note"], ["", "preview", "small"], ["", "original", "as sent"]]
+        self.assertEqual([n["source_ref"] for n in ingest(doc_paths=[self.workbook(rows, merge="A1:A3")])["limits_in_prose"]], ["xlsx:spec.xlsx:Items!R1"])
 
     def test_a_file_without_requirements_is_reported(self):
         csv_file, broken, unknown = self.tmp / "list.csv", self.tmp / "broken.xlsx", self.tmp / "unknown.json"

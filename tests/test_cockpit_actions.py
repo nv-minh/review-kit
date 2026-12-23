@@ -175,6 +175,20 @@ class CodeTests(CockpitTestCase):
         self.assertNotIn("Hay báo sai", first["note"])
         self.assertIn("Hay báo sai62% trong 13 lần quyết trước", noisy["note"])
 
+    def test_a_disproved_finding_comes_last_and_starts_with_the_reason(self) -> None:
+        worst, *others = self.board["findings"]
+        worst = {**worst, "severity": "CRITICAL", "challenge_note": "The caller checks it."}
+        counted, disproved = {**self.board, "findings": [worst, *others]}, {**self.board, "findings": [{**worst, "disproved": True}, *others]}
+        self.assertEqual([item["id"] for item in self.play([], board=counted)[0]["items"]], ["F-1"])  # the page suggests a comment
+        result, copied = self.play([("key", "k")], [("key", "s"), ("click", "Copy Markdown")], board=disproved)
+        self.assertEqual((result["items"], result["rows"]), ([], ["Second", "Third", "First"]))
+        self.assertIn("Đã bị bác1First", result["list"])
+        self.assertTrue(result["note"].startswith("Đã bị bácCritical"), result["note"])
+        reason, _, details = result["note"].partition("Chi tiết kiểm chứng")
+        self.assertIn("The caller checks it.", reason)
+        self.assertNotIn("The caller checks it.", details)
+        self.assertIn("| **CRITICAL** | `CORRECTNESS` | `app/svc/a.py:11` | First | Disproved: The caller checks it. |", copied["copied"])
+
 
 class ListTests(CockpitTestCase):
     def test_requirements_that_need_attention_come_first(self) -> None:
@@ -194,6 +208,41 @@ class ListTests(CockpitTestCase):
         self.assertIn("svc/b.py", two["code"])
         self.assertEqual(two["hit"], "k = 1")
         self.assertIn("không có dòng code nào", none["code"])
+
+    def test_the_data_and_the_largest_input_are_checks_too(self) -> None:
+        sources = [{"source": "report.csv", "access": "read", "status": "MATCH"},
+                   {"source": "all.csv", "access": "read", "status": "DRIFT", "spec_expected": "The export reads `report.csv`.", "source_ref": "Design", "code_evidence": "a.py:201", "finding_ids": ["F-2"]}]
+        limits = [{"entry_point": "GET /export", "work": "It reads every row.", "code_evidence": "b.py:11", "largest_input": "2 GB (design)", "time_limit": "", "status": "UNVERIFIABLE"}]
+        source, limit = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "data_sources": sources, "input_limits": limits})
+        self.assertEqual(source["rows"], ["all.csv", "report.csv", "GET /export"])
+        self.assertIn("Nguồn dữ liệu1/2 khớp", source["list"])
+        for text in ("Lệch", "The export reads report.csv.", "Design", "Second"):
+            self.assertIn(text, source["note"])
+        self.assertIn("Input lớn nhất so với giới hạn thời gian0/1 khớp", limit["list"])
+        self.assertIn("Input lớn nhất2 GB (design)", limit["note"])
+        self.assertIn("It reads every row.", limit["note"])
+        self.assertEqual((source["hit"], limit["code"].startswith("svc/b.py")), ("k = 1", True))
+
+    def test_a_limit_that_the_judge_disproved_says_why(self) -> None:
+        limits = [{"entry_point": "GET /export", "status": "DISPROVED", "reason": "The gateway refuses uploads above 5 MB."}, {"entry_point": "GET /all", "status": "DRIFT"}]
+        drift, disproved = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "input_limits": limits})
+        self.assertEqual(drift["rows"], ["GET /all", "GET /export"])
+        self.assertIn("Input lớn nhất so với giới hạn thời gian1/2 khớp", drift["list"])
+        for text in ("Đã bị bác", "Lý doThe gateway refuses uploads above 5 MB."):
+            self.assertIn(text, disproved["note"])
+        self.assertNotIn("Nên hỏi author", disproved["note"])
+        self.assertIn("Nên hỏi author", drift["note"])
+
+    def test_a_case_does_not_say_its_title_twice(self) -> None:
+        cases = [{"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "status": "DRIFT"}, {"rule_name": "Receipt", "status": "MATCH"}]
+        (result,) = self.play([("key", "2")], board={**self.board, "business_truth_table": cases})
+        self.assertIn("60 + 60 of 100Refund limitLệch", result["list"])
+        self.assertEqual(result["list"].count("Receipt"), 1)
+
+    def test_a_field_opens_the_code_that_reads_it(self) -> None:
+        fields = [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "b.py:11", "status": "DRIFT"}]
+        (result,) = self.play([("key", "2"), ("key", "j")], board={**self.board, "field_mapping_checks": fields})
+        self.assertEqual((result["rows"], result["hit"]), (["Amount"], "k = 1"))
 
     def test_evidence_opens_the_code_that_it_names(self) -> None:
         names = {
@@ -303,6 +352,19 @@ class OverviewTests(CockpitTestCase):
         self.assertIn(unchecked, home("APPROVE_WITH_NOTES", unchecked))
         self.assertNotIn("Chặn merge —", home("DO_NOT_MERGE", "Chặn merge — 1 BLOCKER"))  # this half is the verdict itself
 
+    def test_a_document_is_listed_once_and_says_what_was_cut(self) -> None:
+        url, page = "https://acme.example/browse/PAY-7", "https://acme.example/wiki/pages/9"
+        read = [
+            {"type": "jira", "title": "Jira PAY-7: Limit", "ref": "specs/twg-jira-PAY-7.json", "url": url, "status": "parsed", "requirements_kept": 40, "requirements_stated": 57},
+            {"type": "confluence", "title": "Design", "ref": "confluence:9", "url": page, "status": "parsed"},
+        ]
+        lineage = [{"title": "PAY-7: Limit", "ref": url, "status": "parsed"}, {"title": "Design", "ref": page, "status": "parsed"}]
+        for language, said in (("vi", "PAY-7: Limit (giữ 40/57 yêu cầu), Design"), ("en", "PAY-7: Limit (40 of 57 requirements kept), Design")):
+            with self.subTest(language):
+                home = self.play([], board={**self.board, "project_brand": {"ui_lang": language}, "spec_sources": read, "ticket_brief": {"context_lineage": lineage}})[0]["home"]
+                self.assertIn(said, home)
+                self.assertEqual((home.count("PAY-7"), home.count("Design")), (1, 1))
+
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
         result = self.play([], board={**self.board, "ticket_brief": {"reviewer_questions": [asked, nothing]}})[0]
@@ -396,6 +458,13 @@ class SourceTests(CockpitTestCase):
         self.assertIn("The customer gets a mail", opened["note"])
         self.assertEqual(asked["hit"], "log(mail)")
         self.assertIn("Ai gửi mail?", asked["note"])
+
+    def test_ids_that_differ_only_by_a_zero_are_two_requirements(self) -> None:
+        coverage = [{"req_id": req_id, "requirement": text, "status": "MATCH"} for req_id, text in (("AC-1", "100 rows"), ("AC-01", "30 days"), ("AC-02", "A receipt"))]
+        steps = [{"action": ref, "source_ref": ref} for ref in ("AC-1", "AC-01", "AC 2")]
+        opened = self.play(*([("click", step["source_ref"])] for step in steps), board={**self.said(flow=steps), "spec_coverage": coverage})
+        for result, text in zip(opened, ("100 rows", "30 days", "A receipt")):
+            self.assertIn(text, result["note"])
 
     def test_the_overview_waits_while_a_source_is_open(self) -> None:
         back = self.play([("open", "Luồng nghiệp vụ"), ("scroll", 420), ("click", "mail.py:-21"), ("key", "j"), ("key", "o")], board=self.said(flow=[self.STEP]))[0]

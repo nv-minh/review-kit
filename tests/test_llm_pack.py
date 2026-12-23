@@ -117,6 +117,12 @@ class ListBudgetTests(unittest.TestCase):
         self.assertNotIn("omitted", build([new_file("svc/a.py", "x = 1")], spec=spec(40))["spec_digest"])
         self.assertNotIn("static_findings_omitted", build([new_file("svc/a.py", "x = 1")]))
 
+    def test_the_digest_keeps_the_requirements_with_the_best_rank_in_reading_order(self) -> None:
+        rows = [{"id": f"REQ-{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": "x", "rank": 101 - n} for n in range(1, 101)]
+        spec = {"spec_id": "s", "sources": [], "requirements": rows}
+        digest = build([new_file("svc/a.py", "x = 1")], spec=spec)["spec_digest"]
+        self.assertEqual([r["id"] for r in digest["requirements"]], [f"REQ-{n}" for n in range(21, 101)])
+
 
 if __name__ == "__main__":
     unittest.main()

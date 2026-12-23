@@ -8,6 +8,7 @@ import io
 import json
 import os
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List
 from unittest import mock
@@ -24,8 +25,18 @@ def ticket_url(key: str) -> str:
     return f"https://{SITE}/browse/{key}"
 
 
+def page_url(page_id: int) -> str:
+    return f"https://{SITE}/wiki/spaces/PAY/pages/{page_id}/x"
+
+
 def limit_spec(usd: int) -> str:
     return f"## Acceptance Criteria\n\n- The system must reject any payment above {usd} USD.\n"
+
+
+def listed(topic: str, count: int, *more: str) -> str:
+    """A specification with `count` requirements on a topic, and then `more`."""
+    rows = [f"{topic} step {n} keeps the order of the list" for n in range(1, count + 1)]
+    return "## Specification\n\n" + "".join(f"- {row}\n" for row in [*rows, *more])
 
 
 class TicketTestCase(PipelineTestCase):
@@ -140,6 +151,123 @@ class McpHandoffTests(TicketTestCase):
         self.save_and_compile({"twg-confluence-456.json": {"id": "456", "title": "Limits", "body": limit_spec(500)}})
         self.assertIn("above 500 USD", self.requirements())
 
+    def test_a_design_is_only_cut_when_another_document_links_it(self) -> None:
+        design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop?node-id=1-2"
+        items = [{"label": f"Label {n}", "node": f"1:{n}", "type": "text", "required": True} for n in range(60)]
+        saved = {"figma-items-pay.json": {"status": "ok", "screen": "Pay", "source": "figma://AbCdEf1234567890AbCdEf/1:2", "items": items}}
+
+        def ticket(key: str, text: str, *linked: str) -> Dict[str, Any]:
+            return {f"twg-jira-{key}.json": {"key": key, "fields": {"summary": "Pay", "description": text, "issuelinks": [{"outwardIssue": {"key": k}} for k in linked]}}}
+
+        def page(page_id: str, text: str) -> Dict[str, Any]:
+            return {f"twg-confluence-{page_id}.json": {"id": page_id, "title": "Pay", "body": text}}
+
+        for name, documents, kept in (
+            ("the ticket", ticket("PAY-7", design), 60),
+            ("a page of the ticket", {**ticket("PAY-7", page_url(900)), **page("900", design)}, 60),
+            ("another ticket and a page of this one", {**ticket("PAY-7", page_url(900), "PAY-8"), **ticket("PAY-8", design), **page("900", design)}, 60),
+            ("another ticket", {**ticket("PAY-7", "Pay", "PAY-8"), **ticket("PAY-8", design)}, 45),
+            ("a page of another ticket", {**ticket("PAY-7", "Pay", "PAY-8"), **ticket("PAY-8", page_url(100)), **page("100", design)}, 45),
+        ):
+            with self.subTest(name):
+                for old in (self.tmp / "run/specs").glob("*.json"):
+                    old.unlink()
+                self.review(title="PAY-7 Limit payments")
+                self.save_and_compile({**documents, **saved})
+                self.assertEqual(len(self.contract()["requirements"]), kept)
+
+    def test_a_saved_page_of_another_ticket_does_not_count_as_a_page_of_this_one(self) -> None:
+        self.review(title="PAY-7 Limit payments")
+        own = {"summary": "Limit", "description": page_url(900), "issuelinks": [{"outwardIssue": {"key": "PAY-8"}}]}
+        self.save_and_compile({
+            "twg-jira-PAY-7.json": {"key": "PAY-7", "fields": own},
+            "twg-jira-PAY-8.json": {"key": "PAY-8", "fields": {"summary": "Mail", "description": page_url(100)}},
+            **{f"twg-confluence-{n}.json": {"id": str(n), "title": f"Page {n}", "body": limit_spec(n)} for n in (100, 456, 900)},
+        })
+        pages = self.artifact("investigation.json")["confluence_pages"]
+        self.assertEqual([p["page_id"] for p in pages], ["900", "456", "100"], "the page of the ticket, the page that the agent found, the page of the other ticket")
+        self.assertTrue(all(p["fetched"] for p in pages))
+
+
+class TooMuchToReadTests(TicketTestCase):
+    """The page that describes the change reaches the lenses, however much there is to read around its ticket."""
+
+    DESIGN = ("The preview shows the first 100 rows of `preview.csv`", "`full.csv` is only for the export job", "An upload may have up to 2 GB")
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.twg.add_issue(
+            "PAY-7", "Preview", listed("Upload", 60) + f"\nDesign: {page_url(900)}\n",
+            parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": key}} for key in ("PAY-8", "PAY-9")],
+        )
+        for key, topic, page in (("PAY-1", "Epic", 300), ("PAY-8", "Billing", 100), ("PAY-9", "Mail", 200)):
+            self.twg.add_issue(key, topic, listed(topic, 40) + f"\nSee {page_url(page)}\n")
+            self.twg.add_page(str(page), f"{topic} of last year", listed(f"Old {topic}", 80))
+        self.twg.add_page("900", "Preview design", listed("Layout", 20, *self.DESIGN))
+
+    def places(self) -> Dict[str, Dict[str, int]]:
+        """How many requirements of each document are in the contract, and how many the lenses get."""
+        lists = {"contract": self.contract()["requirements"], "pack": self.artifact("llm-pack.json")["spec_digest"]["requirements"]}
+        return {name: dict(Counter((r.get("source_ref") or r.get("src")).split("#")[0] for r in rows)) for name, rows in lists.items()}
+
+    def test_the_ticket_and_its_page_get_three_of_four_places(self) -> None:
+        self.review(title="PAY-7 Preview", twg=True)
+        places = self.places()
+        self.assertEqual({name: sum(count.values()) for name, count in places.items()}, {"contract": 120, "pack": 80})
+        self.assertEqual({name: (count["jira:PAY-7"], count["confluence:900"]) for name, count in places.items()}, {"contract": (60, 23), "pack": (37, 23)})
+        pack = {s["title"]: (s.get("requirements_kept"), s.get("requirements_stated")) for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
+        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((37, 60), (None, None)), "a lens sees what is missing from its own list")
+        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40))
+        links = {s["title"]: s.get("url") for s in self.contract()["sources"]}
+        self.assertEqual((links["Jira PAY-7: Preview"], links["Preview design (900)"]), (ticket_url("PAY-7"), page_url(900)))
+        for line in self.DESIGN:
+            self.assertIn(line.replace("`", ""), json.dumps(self.artifact("llm-pack.json")).replace("`", ""))
+        self.assertEqual(self.warnings(), [], "that other tickets and old pages are cut is nothing to act on")
+        cut = {s["title"]: (s["requirements_kept"], s["requirements_stated"]) for s in self.contract()["sources"] if "requirements_kept" in s}
+        old_pages = {f"{topic} of last year ({page})": 80 for topic, page in (("Billing", 100), ("Mail", 200), ("Epic", 300))}
+        self.assertEqual({title: stated for title, (_, stated) in cut.items()}, {"Jira PAY-1: Epic": 40, "Jira PAY-8: Billing": 40, "Jira PAY-9: Mail": 40, **old_pages})
+        self.assertEqual(sum(kept for kept, _ in cut.values()), 120 - 60 - 23)
+
+    def test_the_lenses_get_the_files_that_only_the_design_names(self) -> None:
+        self.twg.add_page("300", "Epic of last year", "The report reads `report.csv`")
+        self.review(title="PAY-7 Preview", twg=True)
+        names = self.artifact("llm-pack.json")["spec_digest"]["names_not_in_diff"]
+        self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
+        self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
+
+    def test_a_design_in_prose_is_a_spec_too(self) -> None:
+        """It states no requirement, but the business lens has to compare the files that the change reads with it."""
+        self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
+        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer told us 2 days ago.", False)):
+            with self.subTest(text):
+                self.twg.add_page("900", "Preview design", text)
+                self.review(title="PAY-7 Preview", twg=True, ci_mode=True)
+                self.assertEqual(self.contract()["requirements"], [])
+                self.assertEqual(("rk-biz" in self.receipt["routing"]["active_lenses"], self.receipt["routing"]["tier"] == "quick"), (lens_runs, not lens_runs))
+                self.assertEqual(self.artifact("review.json")["review_tier"], self.receipt["routing"]["tier"])
+
+    def test_a_limit_reaches_the_lenses_when_its_requirement_does_not(self) -> None:
+        criteria = "".join(f"- AC-{n}: Step {n} keeps the order of the list\n" for n in range(1, 101))
+        self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
+        self.twg.add_page("900", "Preview design", f"## Specification\n\n{criteria}- The gateway stops a request after 25 seconds\n- An upload may have up to 2 GB\n")
+        self.review(title="PAY-7 Preview", twg=True)
+        digest = self.artifact("llm-pack.json")["spec_digest"]
+        self.assertEqual({r["id"][:3] for r in digest["requirements"]}, {"AC-"}, "criteria with an ID take all 80 places")
+        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Specification] The gateway stops a request after 25 seconds", "[Specification] An upload may have up to 2 GB"])
+
+    def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
+        self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
+        self.twg.add_page("900", "Preview design", listed("Layout", 57))
+        self.review(title="PAY-7 Preview", twg=True)
+        self.assertEqual(self.places(), {name: {"confluence:900": 57} for name in ("contract", "pack")})
+        self.assertEqual(self.warnings(), ["source `Jira PAY-7: Preview` (jira) parsed_empty: 0 requirements extracted - check the document format or ingest it explicitly"])
+
+    def test_of_an_epic_the_lines_that_are_about_the_change_stay(self) -> None:
+        self.twg.add_issue("PAY-1", "Epic", listed("Epic", 40, "A pay link expires after its amount changes"))
+        self.review(title="PAY-7 Preview", twg=True)
+        self.assertLessEqual(self.places()["contract"]["jira:PAY-1"], 15)
+        self.assertIn("A pay link expires after its amount changes", self.requirements())
+
 
 class GitHubIssueTests(TicketTestCase):
     def test_an_issue_github_refuses_does_not_look_like_no_spec(self) -> None:
@@ -176,6 +304,21 @@ class GitHubIssueTests(TicketTestCase):
             self.gh.add_issue("acme/shop", n, f"Part {n}", "## Requirements\n" + "".join(f"- Report {n}.{i} is sent by email\n" for i in range(40)))
         self.review(body="Fixes #70, fixes #71")
         self.assertEqual((len(self.contract()["requirements"]), self.warnings()), (80, []))
+
+    def test_an_issue_that_is_only_mentioned_is_not_the_spec(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Preview", listed("Preview", 100) + f"\nDesign: {page_url(900)}\n")
+        self.gh.add_issue("acme/shop", 12, "Old billing work", listed("Billing", 60, "Reads `billing.csv`") + f"\nDesign: {page_url(100)}\n")
+        for page, count in (("900", 5), ("100", 20)):
+            self.twg.add_page(page, f"Page {page}", listed(f"Page {page}", count))
+
+        def kept(body: str) -> Dict[str, int]:
+            self.review(body=body, twg=True)
+            return dict(Counter(r["source_ref"].split("#L")[0] for r in self.contract()["requirements"]))
+
+        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 85, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(self.contract()["names_not_in_diff"], [])
+        both = kept("See #70 and #12.")
+        self.assertEqual((both["gh:acme/shop#12"] > 15, [n["name"] for n in self.contract()["names_not_in_diff"]]), (True, ["billing.csv"]), "without a closing word nobody can say which one is the spec")
 
     def test_examples_in_a_pr_template_are_not_looked_up(self) -> None:
         design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop"

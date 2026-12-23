@@ -106,6 +106,15 @@ class ReconcileTests(unittest.TestCase):
             ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
         self.assertEqual(ctx["prior_open_findings"][0]["line"], 7)
 
+    def test_the_lenses_are_not_told_to_look_for_what_the_judge_disproved(self):
+        found = {"severity": "HIGH", "category": "CORRECTNESS", "repo": "app", "file": "a.py", "line": 7}
+        board = {"review_id": "r1", "prs": [], "findings": [{**found, "id": "F-1", "title": "Open"}, {**found, "id": "F-2", "title": "Wrong", "disproved": True}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            path.write_text(json.dumps(board), encoding="utf-8")
+            ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
+        self.assertEqual(([f["id"] for f in ctx["prior_open_findings"]], ctx["prior_findings_count"]), (["F-1"], 1))
+
 
 class WhichFindingWasFixedTests(unittest.TestCase):
     def test_the_fixed_finding_is_the_one_reported_as_resolved(self):

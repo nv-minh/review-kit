@@ -23,6 +23,7 @@ import datetime as dt
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -49,7 +50,7 @@ MIN_EXCERPT_LINES = 9
 SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
 # A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
 MAX_MINOR_FINDINGS_PER_RULE = 5
-SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40}
+SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
 
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
 
@@ -304,7 +305,7 @@ def _recommend_routing(
     )
     # Like the business scorecard: what the PR author wrote in the PR body is a claim, not a spec.
     spec = spec_data or {}
-    stated = [r for k in ("requirements", "field_mappings", "business_rules", "ui_states") for r in spec.get(k) or []]
+    stated = [r for k in rk.SPEC_LISTS for r in spec.get(k) or []]
     has_spec = any(not str(r.get("source_ref") or "").startswith("pr:") for r in stated) or any(
         s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or []
     )
@@ -433,10 +434,12 @@ def filter_project_conventions(
     return matched
 
 
-def _requirements_by_priority(requirements: Any) -> List[Dict[str, Any]]:
-    """Order requirements so independent spec sources outrank the PR description (`pr:` refs) under the cap."""
+def _choose_requirements(requirements: Any, most: int) -> List[Dict[str, Any]]:
+    """The requirements that `rk spec` ranks highest, in reading order. Without a rank, what the PR description says comes last."""
     reqs = [r for r in (requirements or []) if isinstance(r, dict)]
-    return sorted(reqs, key=lambda r: 1 if str(r.get("source_ref") or "").startswith("pr:") else 0)
+    reqs.sort(key=lambda r: str(r.get("source_ref") or "").startswith("pr:"))
+    best = sorted(range(len(reqs)), key=lambda n: reqs[n]["rank"] if isinstance(reqs[n].get("rank"), int) else 0)[:most]
+    return [reqs[n] for n in sorted(best)]
 
 
 def _patch_positions(lines: Sequence[str]) -> List[Tuple[int, int]]:
@@ -641,19 +644,35 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
     return listed, {rule: count - MAX_MINOR_FINDINGS_PER_RULE for rule, count in minor.items() if count > MAX_MINOR_FINDINGS_PER_RULE}
 
 
+def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The documents of the spec. When the pack has not all requirements of one, it says how many."""
+    here = Counter(r.get("source") for r in chosen)
+    in_contract = Counter(r.get("source") for r in spec_data.get("requirements") or [] if isinstance(r, dict))
+    listed = []
+    for n, source in enumerate(spec_data.get("sources") or []):
+        row = {k: source.get(k) for k in ("type", "title", "status", "requirements_kept", "requirements_stated")}
+        stated = source.get("requirements_stated") or in_contract[n]
+        if n in in_contract and here[n] < stated:
+            row.update(requirements_kept=here[n], requirements_stated=stated)
+        listed.append(row)
+    return listed
+
+
 def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     """The spec without empty fields; `omitted` counts what is over the limit of each list."""
-    rows = {name: list(spec_data.get(name) or [])[:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
-    rows["requirements"] = _requirements_by_priority(spec_data.get("requirements"))[: SPEC_DIGEST_LIMITS["requirements"]]
+    stated = {name: list(spec_data.get(name) or []) for name in SPEC_DIGEST_LIMITS}
+    rows = {name: stated[name][:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
+    rows["requirements"] = _choose_requirements(spec_data.get("requirements"), SPEC_DIGEST_LIMITS["requirements"])
+    # A sentence that is one of these requirements is not told twice.
+    said = "\n".join(str(r.get("statement") or "") for r in rows["requirements"])
+    stated["limits_in_prose"] = [n for n in stated["limits_in_prose"] if re.sub(r"^\[.*?\] ", "", str(n.get("text") or "")) not in said]
+    rows["limits_in_prose"] = stated["limits_in_prose"][: SPEC_DIGEST_LIMITS["limits_in_prose"]]
     return _prune_empty(
         {
             "spec_id": spec_data.get("spec_id"),
             "jira_keys": spec_data.get("jira_keys", [])[:8],
             "jira_context": spec_data.get("jira_context"),
-            "sources": [
-                {"type": s.get("type"), "title": s.get("title"), "status": s.get("status")}
-                for s in spec_data.get("sources", [])
-            ],
+            "sources": _list_sources(spec_data, rows["requirements"]),
             "figma_targets": [
                 {
                     "screen": fg.get("screen_hint") or fg.get("file_name"),
@@ -709,7 +728,11 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
                 }
                 for u in rows["ui_states"]
             ],
-            "omitted": {name: len(spec_data.get(name) or []) - len(kept) for name, kept in rows.items() if len(spec_data.get(name) or []) > len(kept)},
+            "limits_in_prose": [{"text": n.get("text"), "src": n.get("source_ref")} for n in rows["limits_in_prose"]],
+            "names_not_in_diff": [
+                {"name": n.get("name"), "kind": n.get("kind"), "text": n.get("text"), "src": n.get("source_ref")} for n in rows["names_not_in_diff"]
+            ],
+            "omitted": {name: len(stated[name]) - len(kept) for name, kept in rows.items() if len(stated[name]) > len(kept)},
             "unavailable_count": len(spec_data.get("unavailable_sources", [])),
             "unavailable": rk.describe_unread_specs(spec_data),
         }

@@ -29,11 +29,13 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 ### Stage 0 — Zero-Token Deterministic Preparation (`0` LLM tokens)
 1. **`rk slice` (`core/diff_slicer.py`):** Fetches PR metadata, commits, comments, and non-generated diffs concurrently (`ThreadPoolExecutor`). Asks again, in smaller pages, for files that GitHub's file list names without their lines, and falls back to the full diff. Keeps generated code (`L8`) away from the lenses, classifies every file into semantic risk layers `L0`–`L8`, stores each unified patch once (lazy hunk parsing), builds the Guided Reading Tour, and extracts PR/issue/screen/symbol signals.
 2. **`rk investigate` (`core/context_investigator.py`):** Runs bounded multi-hop discovery:
-   - **Hop 1a:** Hydrates linked GitHub Issues (`#123`, `Fixes #123`, issue URLs) via `packs/trackers/github_issues.py`.
+   - **Hop 1a:** Hydrates linked GitHub Issues (`#123`, `Fixes #123`, issue URLs) via `packs/trackers/github_issues.py`. The issue that the PR closes is its spec; one that it only mentions is background.
    - **Hop 1b:** Hydrates Jira ticket + Parent Epic + linked sibling tickets when Atlassian is enabled or linked.
    - **Hop 2–3:** Concurrent Confluence CQL / Rovo search and child tree expansion with relevance scoring and link chasing.
    - **Hop 4:** Multi-transport Figma discovery (budgeted MCP call plans reserving `get_design_context` for top-2 primary nodes, REST API fallback, or local `figma-items-*.json`).
-3. **`rk spec` (`core/spec_ingest.py`):** Normalizes Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira, Confluence, and Figma artifacts into `review-kit.spec.v1` with noise filtering, fenced-code safety, and relevance-tiered requirement caps.
+3. **`rk spec` (`core/spec_ingest.py`):** Normalizes Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira, Confluence, and Figma artifacts into `review-kit.spec.v1` with noise filtering, fenced-code safety, and requirement caps:
+   - **Places:** the ticket of the PR, and the pages and designs it links, get three of four places; the epic, linked tickets and other pages share the rest. When a document is cut, lines with an id, with rare words of the diff, or with a limit such as "2 GB" stay, and the contract says how many were left out.
+   - **Names:** data files and tables that the PR's own documents name and no new line of the diff has, each with its sentence, also from plain text and from the part that was cut.
 4. **`rk probe` & `rk quality` (`core/probe_runner.py`):** Auto-activates matching Stack Packs, evaluates profile declarative JSON rules, executes optional `probes.py` structural hooks, runs batched cross-repo `git -C ... grep` consumer tracing, and builds the 4-axis Impact Vector.
 5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with `L0–L6` prod diffs (a file with a HIGH+ finding gets its lines first, and a long file shows the code around its findings), `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`.
 
@@ -43,13 +45,17 @@ Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
 - **`standard` tier** (`150 <= prod_loc < 800` or spec present): parallel `rk-brief` *(absorbs tour polish)*, isolated `rk-biz` *(skipped on `NO_SPEC`)*, combined language-gated `rk-audit+quality`, conditional `rk-impact`.
 - **`deep` tier** (`prod_loc >= 800`, multi-repo/PR, or `L0`/`L2`/critical probe hits): full separation across all 5 lenses.
 
+Two answers are required, whatever else a lens finds. `rk verify` warns when one is missing:
+- **`rk-biz` → `data_sources[]`:** does the change read and write the files, tables and APIs that the spec names for this step?
+- **`rk-audit` → `input_limits[]`:** does the largest input finish before the time limit? When nobody states one of the two numbers, `rk verify` writes the question for the author.
+
 ### Stage 3 — Adversarial Verification Firewall & Dual Scorecards
 1. **`rk-judge`:** Runs in a fresh, isolated context on qualifying `HIGH+` (standard) or `MEDIUM+` (deep) candidates, issuing `KEEP`, `DROP`, or `DOWNGRADE` verdicts backed by exact code/spec proof.
 2. **`rk verify` (`core/findings_verifier.py`):** Enforces 5 deterministic gates:
    - **Gate 1 — Diff & Line Grounding:** Drops hallucinated file paths; downgrades lines outside the diff.
    - **Gate 2 — Generated & Linter Exclusion:** Suppresses `L8` and formatter-owned nitpicks (`gofmt`, `Prettier`, etc.).
    - **Gate 3 — Historical Dismissal Suppression:** Auto-suppresses repeated dismissed fingerprints while strictly protecting `BLOCKER`, `SECURITY`, `BIZ`, and profile-protected rule prefixes.
-   - **Gate 4 — Judge Integration & Root-Cause Deduplication:** Merges Judge verdicts and deduplicates overlapping findings within a 5-line sliding window while preserving distinct `BIZ` requirements.
+   - **Gate 4 — Judge Integration & Root-Cause Deduplication:** Merges Judge verdicts and deduplicates overlapping findings within a 5-line sliding window while preserving distinct `BIZ` requirements. The Judge cannot remove findings of tools. When it disproves one of a `custom_rules[]` rule with a reason, the finding stays visible and in `--fail-on`, but no longer counts in the scores and the verdict.
    - **Gate 5 — Dual Scorecards & Verdict:** Independently grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)**, plus baseline-or-merged `ticket_brief`.
 3. **Sources (`core/source_refs.py`):** `rk verify` looks up where the steps and rules of `rk-brief` come from: in the spec, in the lines of the diff, and among the pull requests. A source that does not exist is a warning for the agent. A row without a source is marked as a guess, and a rule that only the code has as unconfirmed. `rk-impact` also reads code outside the diff. There, `rk verify` finds only a row without a source and an id that the spec does not have. See [schemas/contracts.md](../schemas/contracts.md#what-an-ai-says-about-the-change-and-where-it-comes-from).
 

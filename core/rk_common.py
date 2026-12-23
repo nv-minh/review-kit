@@ -1252,11 +1252,21 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     return errors
 
 
+def plain_req_id(value: Any) -> str:
+    """`REQ-01` and `req-1` are the same requirement, unless a spec has both."""
+    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
+
+
+# What a spec can state. When all of these are empty, there is nothing to compare the change with.
+SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
+
 # What a lens can report besides findings, and what the lists contain.
 LENS_LISTS = {
     "spec_coverage": dict,
     "business_truth_table": dict,
     "field_mapping_checks": dict,
+    "data_sources": dict,
+    "input_limits": dict,
     "variant_matrix": dict,
     "reading_tour_patches": dict,
     "human_must_check": str,

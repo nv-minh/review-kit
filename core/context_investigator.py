@@ -62,6 +62,9 @@ SIGNAL_NAMES = (
     "graphql_ops", "db_tables", "routes", "ui_labels_ja", "explicit_urls",
 )
 
+# How relevant a page is that a ticket links. What another ticket links is mostly about other work.
+LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 70}
+
 FIGMA_STATE_KEYWORDS = (
     ("empty", ("empty", "no data", "0件", "データがありません", "空")),
     ("loading", ("loading", "skeleton", "spinner", "読み込み", "ローディング")),
@@ -478,13 +481,12 @@ def _score_confluence_candidate(
     hop: int,
     signals: Dict[str, Any],
     explicit: bool = False,
-    from_epic: bool = False,
     from_tree: bool = False,
 ) -> int:
     """Deterministic 0..100 relevance score so noise pages are never fetched."""
     if explicit:
         return 100
-    score = 40 if from_epic else 25
+    score = 25
     t_low = (title or "").lower()
     e_low = (excerpt or "").lower()
 
@@ -653,7 +655,6 @@ class _Investigation:
         how_found: str = "",
         excerpt: str = "",
         explicit: bool = False,
-        from_epic: bool = False,
         from_tree: bool = False,
         score_override: Optional[int] = None,
     ) -> None:
@@ -671,7 +672,6 @@ class _Investigation:
                 hop=hop,
                 signals=self.signals,
                 explicit=explicit,
-                from_epic=from_epic,
                 from_tree=from_tree,
             )
         )
@@ -706,11 +706,15 @@ class _Investigation:
         *,
         found_in: str,
         hop: int,
-        from_epic: bool = False,
+        relevance: int = 100,
         title_hint: str = "",
         screen_context: str = "",
     ) -> None:
-        """Add what a link leads to: a Confluence page, a design or a Google Drive file. Other links are ignored."""
+        """Add what a link leads to: a Confluence page, a design or a Google Drive file. Other links are ignored.
+
+        `relevance` is the score of a page linked in hop 1: 100 when the pull request, its ticket or its issue has the link.
+        In hop 3 it is the score of the page that has the link. A design that a document with 100 links is a part of the spec.
+        """
         clean = _unescape_md_url(url)
         low = clean.lower()
         host = (urllib.parse.urlsplit(clean).hostname or "").lower()
@@ -731,13 +735,11 @@ class _Investigation:
                 url=clean,
                 hop=hop,
                 how_found=f"Embedded link in {found_in}",
-                explicit=(hop == 1 and not from_epic),
-                from_epic=from_epic,
-                score_override=(85 if from_epic else 100) if hop == 1 else None,
+                score_override=relevance if hop == 1 else None,
             )
         elif "figma.com/" in low:
             context = f"{screen_context}\n{title_hint}\n{found_in}"
-            self._register_design(clean, found_in=found_in, hop=hop, screen_context=context, needed=(hop == 1 and not from_epic))
+            self._register_design(clean, found_in=found_in, hop=hop, screen_context=context, is_spec=relevance >= 100)
         elif "docs.google.com/" in low or "drive.google.com/" in low:
             self.register_drive_file(
                 clean,
@@ -746,17 +748,19 @@ class _Investigation:
                 note="Export workbook as .xlsx or .csv locally and pass via `--doc` if detailed sheet rows are needed.",
             )
 
-    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, needed: bool) -> None:
+    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, is_spec: bool) -> None:
         parsed = rk.parse_figma_url(url)
         if not parsed:
             return
         if parsed.get("file_name") and parsed.get("file_key"):
             self.figma_files.setdefault(parsed["file_name"].replace(" ", "_"), parsed["file_key"])
         key = (parsed["file_key"], parsed["normalized_node_id"])
+        if key in self.designs:
+            self.designs[key]["is_spec"] |= is_spec
         if key in self.designs or key in self.designs_left_out:
             return
         if len(self.designs) >= self.max_figma:
-            if needed:
+            if is_spec and hop == 1:
                 self.designs_left_out.add(key)
                 self.log_lookup("figma", parsed["url"], "unavailable", f"over the limit max_figma_nodes={self.max_figma}", hop=hop)
             return
@@ -765,6 +769,7 @@ class _Investigation:
             **parsed,
             "screen_hint": screens[0] if screens else (parsed["file_name"] or parsed["file_key"]),
             "found_in": found_in,
+            "is_spec": is_spec,
             "hop": hop,
             "status": "pending_mcp" if self.transports["figma"]["kind"] == "mcp" else "unavailable",
             "mcp_calls": [],  # planned in hop 4, when the number of designs is known
@@ -827,7 +832,8 @@ class _Investigation:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
             for url in _extract_urls_from_text(combined):
-                self.register_url(url, found_in=f"GitHub Issue {issue['key']}", hop=1)
+                relevance = LINK_RELEVANCE["primary_issues" if issue["is_spec"] else "linked_issues"]
+                self.register_url(url, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
             self.add_screens(rk.extract_screen_ids(combined, profile=self.rules))
 
     def read_tickets(self) -> None:
@@ -873,7 +879,7 @@ class _Investigation:
             key = str(issue.get("key") or "").strip()
             if key and key not in self.tickets_read:
                 self.tickets_read.add(key)
-                loaded.append(self._ticket_record(key, issue, from_epic=(bucket == "parent_epics")))
+                loaded.append(self._ticket_record(key, issue, LINK_RELEVANCE[bucket]))
         self.tickets[bucket].extend(loaded)
         tool = "twg.jira.get" if self.has_twg else "mcp_handoff.jira"
         self.log_query(1, tool, ", ".join(pending), len(loaded), [t["key"] for t in loaded], error or reason)
@@ -906,7 +912,7 @@ class _Investigation:
                 self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key}, reason, save_as=self.save_as(f"twg-jira-{key}.json"))
         return issues, error
 
-    def _ticket_record(self, key: str, issue: Dict[str, Any], *, from_epic: bool) -> Dict[str, Any]:
+    def _ticket_record(self, key: str, issue: Dict[str, Any], link_relevance: int) -> Dict[str, Any]:
         """What later steps need from a ticket. Follows the links and screens that its texts name."""
         fields = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
 
@@ -927,7 +933,7 @@ class _Investigation:
         )
         self.add_screens(rk.extract_screen_ids(text))
         for url in _extract_urls_from_text(text):
-            self.register_url(url, found_in=f"jira:{key}", hop=1, from_epic=from_epic, screen_context=summary)
+            self.register_url(url, found_in=f"jira:{key}", hop=1, relevance=link_relevance, screen_context=summary)
 
         links = [lk for lk in fields.get("issuelinks") or issue.get("issuelinks") or [] if isinstance(lk, dict)]
         targets = [lk.get(side) for lk in links for side in ("inwardIssue", "outwardIssue")]
@@ -1059,15 +1065,20 @@ class _Investigation:
 
     # --- hop 3: read the best pages, and what they link to ------------------
 
+    def ranked_pages(self) -> List[Dict[str, Any]]:
+        """The most relevant pages first. Pages that count alike stay in the order in which they were found."""
+        return sorted(self.pages.values(), key=lambda p: (-p["relevance_score"], p["hop"]))
+
     def _best_pages(self) -> List[Dict[str, Any]]:
-        good = [p for p in self.pages.values() if p["relevance_score"] >= self.min_score]
-        return sorted(good, key=lambda p: (-p["relevance_score"], p["hop"], p["page_id"]))
+        return [p for p in self.ranked_pages() if p["relevance_score"] >= self.min_score]
 
     def add_saved_pages(self) -> None:
         """Without `twg` the searches are handed to the agent too; the pages it picked are the ones it saved here."""
         if not self.has_twg and self.use_cache and self.cache_dir:
             for path in sorted(self.cache_dir.glob("twg-confluence-*.json")):
-                self.register_page(path.stem[len("twg-confluence-"):], how_found="Page saved in the run folder", explicit=True)
+                page_id = path.stem[len("twg-confluence-"):]
+                if self.pages.get(page_id, {}).get("relevance_score", 0) < self.min_score:
+                    self.register_page(page_id, how_found="Page saved in the run folder", score_override=80)
 
     def add_child_pages(self) -> None:
         """The pages below the best ones."""
@@ -1156,10 +1167,11 @@ class _Investigation:
         page["fetched"] = True
 
         labels = {_unescape_md_url(m.group(2)): m.group(1).replace("\\_", "_").strip() for m in MD_LINK_RE.finditer(text)}
+        found = {"hop": 3, "relevance": page["relevance_score"], "screen_context": page["title"]}
         for url in _extract_urls_from_text(text):
-            self.register_url(url, found_in=f"confluence:{page_id}", hop=3, title_hint=labels.get(url, ""), screen_context=page["title"])
+            self.register_url(url, found_in=f"confluence:{page_id}", title_hint=labels.get(url, ""), **found)
         for url in _extract_shorthand_figma_urls(text, self.figma_files):
-            self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", hop=3, screen_context=page["title"])
+            self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", **found)
 
 
 class _DesignReader:
@@ -1390,7 +1402,7 @@ def investigate_context(
     for target in designs:
         reader.read(target)
 
-    pages = sorted(inv.pages.values(), key=lambda p: (-int(p["relevance_score"]), int(p["hop"]), p["page_id"]))
+    pages = inv.ranked_pages()
     first_issue = inv.github_issues[0]["key"] if inv.github_issues else "context-investigation"
     first_key = signals["jira_keys"][0] if signals["jira_keys"] else ""
     payload = {

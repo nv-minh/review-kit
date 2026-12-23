@@ -17,8 +17,10 @@ if str(KIT_ROOT) not in sys.path:
 
 from core import (  # noqa: E402
     diff_slicer as ds,
+    exporters,
     findings_verifier as fv,
     probe_runner as pr_mod,
+    profile_loader as pl,
     rk_common as rk,
 )
 
@@ -83,7 +85,7 @@ def finding(**kw):
 
 
 def lens(*findings, name="rk-audit", **extra):
-    payload = {"schema": "review-kit.lens.v1", "lens": name, "findings": list(findings)}
+    payload = {"schema": "review-kit.lens.v1", "lens": name, "findings": list(findings), "data_sources": [], "input_limits": []}
     payload.update(extra)
     return payload
 
@@ -255,6 +257,107 @@ class JudgeVerdictTests(unittest.TestCase):
         ):
             got = by_id(self.judged(verdict, **fields), "A-01")
             self.assertEqual((got["severity"], got["verification_status"], got["confidence"]), ("BLOCKER", status, confidence), verdict)
+
+
+class DisprovedProfileRuleTests(unittest.TestCase):
+    """The judge can disprove a finding of a rule in `custom_rules`: it stays on the board, but no longer counts."""
+
+    RULE = {"id": "ACME-ERR", "title": "Raise a billing error", "severity": "CRITICAL", "pattern": "raise ValueError"}
+    REASON = "The caller turns every ValueError into a billing error."
+
+    def board(self, rule=None, lens_outputs=(), **verdict):
+        rules = pl._deep_merge(RULES, {"custom_rules": [{**self.RULE, **(rule or {})}]})
+        s, _ = make_slice()
+        quality = pr_mod.run_quality_probes(s, rules)
+        found = next(f for f in quality["findings"] if f["rule_id"] == "ACME-ERR")
+        return fv.verify_and_assemble(
+            slice_data=s,
+            probe_data=pr_mod.run_probes(s, rules, enable_local_repo_grep=False),
+            quality_data=quality,
+            rules=rules,
+            lens_outputs=lens_outputs,
+            judge_data=judge({"finding_id": found["id"], "lens": "quality.json", **verdict}),
+            bot_patterns_path=Path("/nonexistent/none.md"),
+        )
+
+    def the_card(self, board):
+        return next(f for f in board["findings"] if f["rule_id"] == "ACME-ERR")
+
+    def test_it_stays_with_the_reason_and_does_not_count(self):
+        counted = self.board(decision="KEEP")
+        self.assertEqual((counted["verdict"]["status"], counted["scorecards"]["code_quality"]["grade"]), ("NEEDS_CHANGES", "C"))
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        card = self.the_card(board)
+        self.assertEqual((card["disproved"], card["severity"], card["challenge_note"]), (True, "CRITICAL", self.REASON))
+        self.assertEqual(board["scorecards"]["code_quality"]["score"], 100)
+        self.assertEqual((board["verdict"]["status"], board["verdict"]["highest_severity"]), ("LOOKS_GOOD", "CLEAN"))
+        self.assertIn("1 finding bị bác", board["verdict"]["headline"])
+        self.assertEqual((board["summary"]["severity_counts"]["CRITICAL"], board["summary"]["disproved_count"]), (0, 1))
+
+    def test_nobody_is_asked_to_look_at_it(self):
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        brief = board["ticket_brief"]
+        stop = next(stop for stop in board["reading_tour"] if stop["finding_ids"])
+        self.assertEqual((brief["reviewer_questions"], brief["tech_summary"]["author_intent_vs_diff"]["risk_callouts"]), ([], []))
+        self.assertEqual(stop["highest_severity"], "CLEAN")
+        self.assertNotIn(self.RULE["title"], json.dumps([board["verdict"]["human_must_check"], stop["focus_checks"]]))
+
+    def test_the_gate_of_the_ci_still_counts_it(self):
+        board = self.board(decision="DROP", challenge_note=self.REASON)
+        self.assertEqual(exporters.check_fail_on_gate(board, "critical"), (True, 1))
+
+    def test_the_summary_for_github_gives_the_reason(self):
+        page = exporters.export_markdown(self.board(decision="DROP", challenge_note=self.REASON))
+        rows = [line for line in page.splitlines() if self.RULE["title"] in line]
+        self.assertEqual(len(rows), 1)
+        self.assertIn(f"Disproved: {self.REASON}", rows[0])
+
+    def test_a_verdict_without_a_reason_changes_nothing(self):
+        for reason in ({}, {"challenge_note": " \n"}):
+            board = self.board(decision="DROP", **reason)
+            self.assertNotIn("disproved", self.the_card(board), reason)
+            self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_a_rule_about_security_or_business_is_locked_also_when_it_does_not_say_so(self):
+        for fields in (
+            {"pass_name": "Business rules"}, {"title": "Check the permission first", "category": "SECURTY"},
+            {"title": "Mutating handler without authz check"}, {"title": "Check the permission first"}, {"why": "A tenant could read the data of another one"},
+            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
+        ):
+            board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
+            self.assertNotIn("disproved", self.the_card(board), fields)
+            self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES", fields)
+        for fields in ({"title": "Name the author of the change"}, {"title": "Close the session", "category": "QUALITY"}):
+            self.assertIn("disproved", self.the_card(self.board(rule=fields, decision="DROP", challenge_note=self.REASON)), fields)
+
+    def test_security_business_and_blocker_findings_stay_locked(self):
+        for fields in ({"category": "SECURITY"}, {"category": "BIZ"}, {"severity": "BLOCKER"}):
+            board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
+            card = self.the_card(board)
+            self.assertNotIn("disproved", card, fields)
+            self.assertEqual(card["verification_status"], "NEEDS_HUMAN_CHECK", fields)
+            self.assertIn(board["verdict"]["status"], ("NEEDS_CHANGES", "DO_NOT_MERGE"), fields)
+
+    def test_a_finding_of_a_rule_of_the_kit_stays_locked(self):
+        s, p = make_slice()
+        found = finding(id="Q-1", rule_id="QLT-ERR", category="QUALITY", severity="CRITICAL")
+        board = verify(s, p, quality_data={"findings": [found]}, judge_data=judge({"finding_id": "Q-1", "decision": "DROP", "challenge_note": self.REASON}))
+        self.assertNotIn("disproved", by_id(board, "Q-1"))
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_a_lens_cannot_say_that_its_finding_does_not_count(self):
+        s, p = make_slice()
+        board = verify(s, p, lens_outputs=[lens(finding(severity="CRITICAL", custom_rule=True, disproved=True))])
+        self.assertNotIn("disproved", by_id(board, "A-01"))
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_it_counts_when_a_lens_reports_the_same_problem(self):
+        same = finding(rule_id="ACME-ERR", title=self.RULE["title"], severity="HIGH", line=44)
+        board = self.board(lens_outputs=[lens(same)], decision="DROP", challenge_note=self.REASON)
+        card = self.the_card(board)
+        self.assertEqual([m["source"] for m in card["merged_from"]], ["rk-audit"])
+        self.assertNotIn("disproved", card)
+        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
 
 
 class JudgeLensNameTests(unittest.TestCase):
@@ -650,6 +753,8 @@ class MalformedLlmPayloadTests(unittest.TestCase):
             ("spec_coverage", ["REQ-1 ok"], "spec_coverage[0] must be an object"),
             ("business_truth_table", {"rule_id": "R"}, "business_truth_table must be a list"),
             ("field_mapping_checks", [None], "field_mapping_checks[0] must be an object"),
+            ("data_sources", ["orders"], "data_sources[0] must be an object"),
+            ("input_limits", {"entry_point": "GET /export"}, "input_limits must be a list"),
             ("reading_tour_patches", [3], "reading_tour_patches[0] must be an object"),
             ("human_must_check", [{"text": "x"}], "human_must_check[0] must be a text"),
             ("resolved_prior_findings", 7, "resolved_prior_findings must be a list"),
@@ -736,6 +841,89 @@ class TourPatchTests(unittest.TestCase):
         self.assertIn("[HIGH · CORRECTNESS] Integer overflow in total (export.py:42)", stop["focus_checks"])
 
 
+class RequiredAnswerTests(unittest.TestCase):
+    """`rk-biz` answers whether the change uses the data that the spec names, `rk-audit` whether the largest input finishes in time."""
+
+    def setUp(self):
+        self.s, self.p = make_slice()
+
+    def board(self, *outputs, **kw):
+        return verify(self.s, self.p, lens_outputs=outputs, **kw)
+
+    def test_a_missing_answer_is_named_in_a_warning(self):
+        nothing: dict = {"data_sources": None, "input_limits": None}
+        for name, field in (("rk-biz", "data_sources"), ("audit", "input_limits"), ("audit+quality", "input_limits")):
+            (warning,) = self.board(lens(name=name, **nothing))["warnings"]
+            self.assertIn(f"Lens {name}: `{field}` is missing", warning)
+            self.assertNotIn("warnings", self.board(lens(name=name, **{**nothing, field: []})), "an empty list is an answer")
+        self.assertNotIn("warnings", self.board(lens(name="impact", **nothing)))
+
+    def test_the_answers_point_to_the_findings_of_their_own_lens(self):
+        biz = lens(finding(id="F-01", title="Reads another file", category="BIZ", rule_id="BIZ-SOURCE"), name="rk-biz", data_sources=[{"source": "all.csv", "status": "DRIFT", "finding_ids": ["F-01"]}])
+        audit = lens(finding(id="F-01", title="Too slow", rule_id="AUDIT-SLOW"), name="rk-audit", input_limits=[{"entry_point": "GET /export", "status": "DRIFT", "finding_ids": ["F-01"]}])
+        board = self.board(biz, audit)
+        titles = {f["id"]: f["title"] for f in board["findings"]}
+        self.assertEqual([[titles[i] for i in row["finding_ids"]] for row in (*board["data_sources"], *board["input_limits"])], [["Reads another file"], ["Too slow"]])
+
+    def test_another_source_than_the_spec_names_lowers_the_business_score(self):
+        def score(status):
+            row = {"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}
+            return self.board(lens(name="rk-biz", spec_coverage=[row], data_sources=[{"source": "all.csv", "status": status}]))["scorecards"]["business_accuracy"]["score"]
+
+        self.assertEqual([score("MATCH"), score("UNVERIFIABLE"), score("DRIFT")], [100, 100, 90])
+
+    def asked(self, *rows):
+        rows = [{"entry_point": "GET /export", "work": "It reads every row.", "code_evidence": "src/billing/export.py:42", "status": "UNVERIFIABLE", **row} for row in rows]
+        return self.board(lens(name="audit", input_limits=rows))["ticket_brief"]["reviewer_questions"]
+
+    def test_a_number_that_nobody_states_becomes_a_question_for_the_author(self):
+        (question,) = self.asked({"largest_input": "", "time_limit": "25 s (CONV-01)"})
+        self.assertEqual((question["topic"], question["source_ref"]), ("GET /export", "src/billing/export.py:42"))
+        self.assertEqual(question["question_vi"], "Input lớn nhất là bao nhiêu? `GET /export`, giới hạn thời gian: 25 s (CONV-01).")
+        for numbers, expected in (
+            ({"time_limit": "25 s (CONV-01)"}, "How large can the input get? `GET /export`: It reads every row. Time limit: 25 s (CONV-01)."),
+            ({"largest_input": "2 GB"}, "What is the time limit? `GET /export`: It reads every row. Largest input: 2 GB."),
+            ({}, "How large can the input get, and what is the time limit? `GET /export`: It reads every row."),
+            ({"work": None}, "How large can the input get, and what is the time limit? `GET /export`."),
+            ({"entry_point": None, "work": "Reads `all.csv`"}, "How large can the input get, and what is the time limit? `src/billing/export.py:42`: Reads `all.csv`."),
+            ({"largest_input": "2 GB", "time_limit": "25 s"}, "Does it finish in time, and has it been measured? `GET /export`: It reads every row. Largest input: 2 GB. Time limit: 25 s."),
+        ):
+            self.assertEqual([q["draft_en"] for q in self.asked(numbers)], [expected])
+        for row in ({"status": "MATCH"}, {"status": "DRIFT"}, {"entry_point": "", "code_evidence": ""}):
+            self.assertEqual(self.asked(row), [], row)
+
+    def test_entry_points_without_the_same_number_share_one_question(self):
+        limit, largest = self.asked(
+            {"largest_input": "2 GB"},
+            {"entry_point": "job mails", "work": "", "code_evidence": "src/jobs/mails.py:7", "time_limit": "15 min"},
+            {"entry_point": "`GET /preview`", "work": "It reads one page", "code_evidence": "src/billing/preview.py:9", "largest_input": "100 rows"},
+        )
+        self.assertEqual((limit["topic"], limit["source_ref"]), ("GET /export, GET /preview", "src/billing/export.py:42, src/billing/preview.py:9"))
+        self.assertEqual(limit["question_vi"], "Giới hạn thời gian là bao nhiêu? `GET /export`, input lớn nhất: 2 GB. `GET /preview`, input lớn nhất: 100 rows.")
+        self.assertEqual(limit["draft_en"], "What is the time limit? `GET /export`: It reads every row. Largest input: 2 GB. `GET /preview`: It reads one page. Largest input: 100 rows.")
+        self.assertEqual(largest["draft_en"], "How large can the input get? `job mails`: Time limit: 15 min.")
+
+    def test_a_limit_whose_finding_the_judge_dropped_is_not_open(self):
+        def row(*finding_ids, status="DRIFT", table="input_limits", **verdict):
+            found = [finding(id="A-01"), finding(id="A-02", title="Reads the file twice", rule_id="AUDIT-TWICE", line=44)]
+            output = lens(*found, name="audit", **{table: [{"entry_point": "GET /export", "status": status, "finding_ids": list(finding_ids)}]})
+            (shown,) = self.board(output, judge_data=judge({"finding_id": "A-01", **verdict}))[table]
+            return shown["status"], shown["finding_ids"], shown.get("reason")
+
+        reason = "The gateway refuses uploads above 5 MB."
+        self.assertEqual(row("A-01", decision="DROP", challenge_note=reason), ("DISPROVED", [], reason))
+        self.assertEqual(row("A-01", decision="KEEP", challenge_note=reason), ("DRIFT", ["A-01"], None))
+        self.assertEqual(row("A-01", confidence=10), ("DRIFT", [], None), "nobody has said why this is no problem")
+        self.assertEqual(row("A-01", status="UNVERIFIABLE", decision="DROP", challenge_note=reason), ("UNVERIFIABLE", [], None), "the number is still missing")
+        self.assertEqual(row("A-01", "A-02", decision="DROP", challenge_note=reason), ("DRIFT", ["A-02"], None), "the other finding stands")
+        self.assertEqual(row("A-01", table="data_sources", decision="DROP", challenge_note=reason), ("DRIFT", [], None), "what differs from the spec stays")
+
+    def test_the_questions_of_the_brief_stay(self):
+        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+        board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
+        self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], ["Scope", "GET /export"])
+
+
 class LensResultTests(unittest.TestCase):
     """What lenses and the brief report besides findings."""
 
@@ -749,8 +937,44 @@ class LensResultTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
         self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
         self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
-        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"variant": "f", "doubt": "guess"}], [{"case": "c"}]))
+        self.assertEqual((board["variant_matrix"], [row["case_label"] for row in board["business_truth_table"]]), ([{"variant": "f", "doubt": "guess"}], ["c"]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_the_board_has_its_own_names_for_the_fields_of_a_row(self):
+        """`rk-biz` prescribes no names, and the page showed a row without a title for the ones that lenses like to use."""
+        found = finding(id="F-01", title="Refunds twice", category="BIZ", rule_id="BIZ-REFUND")
+        case = {"rule": "Refund limit", "condition": "60 + 60 of 100", "expected": "refused", "actual": "accepted", "code_evidence": "export.py:42", "status": "DRIFT", "finding_ids": ["F-01"]}
+        field = {"field": "Amount", "expected": "required", "actual": "optional", "code_evidence": "export.py:43", "status": "MATCH"}
+        board = verify(self.s, self.p, lens_outputs=[lens(finding(id="F-01"), name="audit"), lens(found, name="rk-biz", business_truth_table=[case, {"scenario": "none", "case_label": "No refund"}], field_mapping_checks=[field])])
+        ids = {f["title"]: f["id"] for f in board["findings"]}
+        self.assertEqual(board["business_truth_table"], [
+            {"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "spec_expected": "refused", "code_actual": "accepted", "evidence": "export.py:42", "status": "DRIFT", "finding_ids": [ids["Refunds twice"]]},
+            {"scenario": "none", "case_label": "No refund", "finding_ids": []},
+        ])
+        self.assertEqual(board["field_mapping_checks"], [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "export.py:43", "status": "MATCH", "finding_ids": []}])
+
+    def test_a_requirement_is_shown_in_the_words_of_the_spec(self):
+        spec = {"schema": "review-kit.spec.v1", "sources": [{"type": "jira", "status": "parsed"}], "requirements": [
+            {"id": "AC-1", "title": "Refunds", "statement": "A refund is at most the total", "source_ref": "jira:PAY-7#L3"}, {"id": "REQ-02", "title": "Every refund has a receipt", "statement": "Every refund has a receipt", "source_ref": "jira:PAY-7#L4"},
+        ]}
+        rows = [{"req_id": "AC-1", "status": "MATCH"}, {"req_id": "REQ-02", "status": "MATCH", "requirement": "Receipts", "source_ref": "PAY-7"}, {"req_id": "X-9", "status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("requirement"), r.get("source_ref")) for r in board["spec_coverage"]], [
+            ("Refunds — A refund is at most the total", "jira:PAY-7#L3"), ("Receipts", "PAY-7"), (None, None),
+        ])
+
+    def test_ids_that_differ_only_by_a_zero_keep_their_own_words(self):
+        """A ticket numbers its list `REQ-1`, and the kit numbers the lines of a page `REQ-01`."""
+        spec = {"sources": [{"type": "jira", "status": "parsed"}], "requirements": [
+            {"id": "REQ-1", "title": "100 rows", "statement": "100 rows", "source_ref": "jira:PAY-7#L3"},
+            {"id": "REQ-01", "title": "30 days", "statement": "30 days", "source_ref": "confluence:900#L5"},
+            {"id": "REQ-02", "title": "A receipt", "statement": "A receipt", "source_ref": "confluence:900#L6"},
+        ]}
+        rows = [{"req_id": "REQ-1", "status": "MATCH"}, {"req_id": "req-2", "status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r["req_id"], r["requirement"], r["status"]) for r in board["spec_coverage"]], [
+            ("REQ-1", "100 rows", "MATCH"), ("req-2", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
+        ])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
         proven = {"fact": "one caller", "tier": "T4", "proof": "git grep Export"}
@@ -890,6 +1114,17 @@ class VerdictTests(unittest.TestCase):
             got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=RULES, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])["verdict"]
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES", status)
             self.assertIn("1 điểm", got["headline"])
+
+    def test_a_difference_from_the_spec_is_open_also_without_a_finding(self):
+        s, p = make_slice()
+        for table in ("data_sources", "business_truth_table", "field_mapping_checks"):
+            for coverage in ([{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}], []):
+                board = verify(s, p, lens_outputs=[lens(name="rk-biz", spec_coverage=coverage, **{table: [{"status": "DRIFT"}, {"status": "MATCH"}]})])
+                card = board["scorecards"]["business_accuracy"]
+                self.assertEqual((board["verdict"]["status"], card["status"], card["score"]), ("APPROVE_WITH_NOTES", "WARN", 90), (table, coverage))
+                self.assertIn("1 điểm", board["verdict"]["headline"])
+                self.assertIn("1 mục khác với spec", card["summary"])
+                self.assertEqual("REQ khớp" in card["summary"], bool(coverage), card["summary"])
 
     def test_a_large_change_needs_more_than_the_static_checks(self):
         self.assertEqual(self.verdict(loc=300, lenses=False)["status"], "APPROVE_WITH_NOTES")

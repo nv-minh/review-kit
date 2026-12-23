@@ -60,6 +60,12 @@ class CustomProbeTests(ProjectRulesTestCase):
         self.probe(FINDING.replace('line=2', 'line=2, confidence=0.9'))
         self.assertEqual(self.findings(), [("ACME-OWN", "HIGH")])
 
+    def test_a_probe_can_let_the_judge_disprove_its_finding(self) -> None:
+        for argument, marked in (("", None), (", custom_rule=True", True)):
+            self.probe(FINDING.replace("line=2", "line=2" + argument))
+            (found,) = json.loads((self.tmp / "run/probe.json").read_text(encoding="utf-8"))["findings"]
+            self.assertEqual(found.get("custom_rule"), marked)
+
     def test_an_error_in_a_probe_names_its_file_and_line(self) -> None:
         for body, reason in (
             ("ctx.slice_data['nothing']", "KeyError: 'nothing'"),

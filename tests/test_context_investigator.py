@@ -190,6 +190,24 @@ class ReadPagesTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["41", "42"])
         self.assertEqual(unread(inv), {}, "a page that only a search found is no gap in the spec")
 
+    def test_the_pages_of_the_ticket_are_read_before_the_pages_of_other_tickets(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", page_url(49), parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        self.twg.add_issue("PAY-1", "Epic", page_url(42))
+        self.twg.add_issue("PAY-8", "Mail", page_url(41))
+        for page_id in (41, 42, 49):
+            self.add_page(page_id, f"Page {page_id}")
+        for most, expected in ((3, ["49", "42", "41"]), (1, ["49"])):
+            inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": most})
+            self.assertEqual(read_pages(inv), expected)
+            self.assertEqual(unread(inv), {}, "only a page that the ticket itself links is a gap in the spec")
+
+    def test_pages_that_count_alike_are_read_in_the_order_of_their_links(self) -> None:
+        for page_id in (41, 42, 43):
+            self.add_page(page_id, "Rules")
+        self.twg.add_issue("PAY-7", "Limit", f"First {page_url(43)}, then {page_url(41)} and {page_url(42)}")
+        inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": 2})
+        self.assertEqual((read_pages(inv), list(unread(inv))), (["43", "41"], [page_url(42)]))
+
     def test_a_linked_page_over_the_limit_is_reported(self) -> None:
         for page_id in (41, 42, 43):
             self.add_page(page_id, "Rules")

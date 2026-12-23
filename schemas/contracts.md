@@ -12,13 +12,13 @@ for full backward compatibility.
 | `review-kit.delta.v1` | *(new in v3.2)* | `rk slice --since-run` / `--auto-since` | Round 2+ incremental delta context (`prev_sha..curr_sha`, `delta_files`, `prior_open_findings`) |
 | `review-kit.slice.v1` | `mint-diff-slice.v1` | `rk slice` | Compact unified patches (`L0`–`L8`), Reading Tour, PR/issue/screen signals, optional `delta_context` |
 | `review-kit.investigation.v1` | `mint-context-investigation.v1` | `rk investigate` | Multi-hop GitHub Issues, Jira, Confluence, Drive, Figma discovery + MCP plans |
-| `review-kit.spec.v1` | `mint-spec-contract.v1` | `rk spec` | Normalized requirements (`REQ-*`), business rules, field mappings, UI states |
+| `review-kit.spec.v1` | `mint-spec-contract.v1` | `rk spec` | Normalized requirements (`REQ-*`), business rules, field mappings, UI states, data files and tables that only the documents name, limits in sentences |
 | `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
-| `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, kinds of data, safety facts, rollout, tour patches |
+| `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
 | `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest`) |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
-| `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings) |
+| `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings; a disproved finding of a `custom_rules[]` rule stays, but does not count) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
 | `review-kit.triage.v1` | `mint-triage-board.v1` | `rk triage` | Ranked PR stack DAG (`stack_order`, edges, conflicts, LOC breakdown) |
 | `review-kit.decisions.v1` | `mint-review-decisions.v1` | Cockpit HTML | Submitted reviewer actions (`comment`, `question`, `fix`, `followup`, `dismiss`) |
@@ -54,6 +54,18 @@ The other fields of a finding are optional.
       "comment_kind": "blocking",
       "draft_comment": "Could we compare `amount` with `o.Total` here? At the moment a refund can be higher than the order."
     }
+  ],
+  "input_limits": [
+    {
+      "entry_point": "POST /orders/{id}/refunds",
+      "work": "It writes one row for each line of the order.",
+      "code_evidence": "internal/order/refund.go:4",
+      "largest_input": "200 lines in an order (AC3)",
+      "time_limit": "",
+      "status": "UNVERIFIABLE",
+      "finding_ids": [],
+      "note": "No document says after how long the request is stopped."
+    }
   ]
 }
 ```
@@ -61,6 +73,49 @@ The other fields of a finding are optional.
 - `severity` is `BLOCKER`, `CRITICAL`, `HIGH`, `MEDIUM` or `LOW`; `category` is `BIZ`, `CORRECTNESS`, `SECURITY`, `IMPACT`, `QUALITY` or `TEST`.
 - `evidence_tier` goes from `T1` (only claimed) to `T5` (a test or command that ran shows it). `T3` means that the code in the diff shows it, and `T4` that a rule found it.
 - `confidence` is a number from 0 to 100, and `comment_kind` is `blocking`, `question`, `suggestion` or `nit`.
+
+## The two answers that every review needs
+
+| List | Lens | One row for each | Fields |
+|---|---|---|---|
+| `data_sources[]` | `rk-biz` | file, table, bucket, queue or external API that the changed code reads or writes | `source`, `access`, `code_evidence`, `spec_expected`, `source_ref`, `status`, `finding_ids`, `note` |
+| `input_limits[]` | `rk-audit` | entry point whose work grows with its input | `entry_point`, `work`, `code_evidence`, `largest_input`, `time_limit`, `status`, `finding_ids`, `note` |
+
+- `rk verify` prints a warning when the lens ran and its list is missing. An empty list is an answer: there is nothing to compare.
+- `status` is `MATCH`, `DRIFT` or `UNVERIFIABLE`. In `data_sources`, `DRIFT` says that the spec names another source for this step. In `input_limits`, it says that the largest input does not finish in time.
+- Each `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
+- When the judge drops all findings of a `DRIFT` row in `input_limits`, `rk verify` changes its status to `DISPROVED` and writes the note of the judge as `reason`.
+- `largest_input` and `time_limit` are empty when no document and no line of code states the number. `rk verify` then adds a question for the author to `ticket_brief.reviewer_questions[]`. Entry points that lack the same number share one question.
+
+## The other tables of `rk-biz`
+
+The board has its own names for the fields of these two tables. `rk verify` also accepts the short names and changes them.
+
+| Table | On the board | Short names |
+|---|---|---|
+| `business_truth_table[]` | `case_label`, `rule_name`, `input_condition`, `spec_expected`, `code_actual`, `evidence` | `case`, `scenario` or `boundary`; `rule`, `condition`, `expected`, `actual`, `code_evidence` |
+| `field_mapping_checks[]` | `screen_item`, `db_target`, `required_spec`, `code_mapping`, `evidence` | `field`, `expected`, `actual`, `code_evidence` |
+
+A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+
+## What the spec contract says about its documents
+
+| Field of `review-kit.spec.v1` | Meaning |
+|---|---|
+| `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. |
+| `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
+| `sources[].url` | The link of the document |
+| `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
+| `names_not_in_diff[]` | A data file or a table that a document of the pull request names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref` |
+| `limits_in_prose[]` | A sentence of these documents with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`. Sizes, short times and large numbers come first, and at most 120 stay. |
+
+`llm-pack.json` holds the first 80 requirements, the first 12 names and the first 8 sentences in `spec_digest`. A sentence that one of these requirements states is not repeated. `spec_digest.omitted` counts the others, and `spec_digest.sources[]` says how many requirements of each document are in the pack.
+
+## A finding that the judge disproved
+
+A finding of a `custom_rules[]` rule has `custom_rule: true`, unless the rule has no `category` and seems to be about security or business. A probe can set it too. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
+Such a finding stays in `findings[]`, last in the list, with the note. It does not count in `scorecards`, in `verdict`, and by severity and category in `summary`; `summary.disproved_count` says how many there are. `--fail-on` still sees it.
+This is not possible for a `BLOCKER`, a finding about security or business, or a rule with a protected prefix.
 
 ## What an AI says about the change, and where it comes from
 

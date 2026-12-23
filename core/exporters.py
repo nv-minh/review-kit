@@ -181,7 +181,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             )
             if sec_meta:
                 title = f"{title} ({sec_meta})"
-            action = rk.table_cell(f.get("draft_comment") or f.get("action"), 180)
+            action = rk.table_cell(f"Disproved: {f.get('challenge_note')}" if f.get("disproved") else f.get("draft_comment") or f.get("action"), 180)
             lines.append(f"| {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
         if len(findings) > max_findings:
             lines.append(f"\n_... +{len(findings) - max_findings} additional finding(s) omitted._")

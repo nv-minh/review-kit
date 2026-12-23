@@ -69,6 +69,7 @@ rk verify \
 
 3. When `rk verify` prints one of these warnings, correct the file and run it again:
    - `Judge verdict ... was not applied`: the `lens` / `finding_id` in `judge-verdicts.json`.
+   - `Lens biz: ... is missing` or `Lens audit: ... is missing`: the lens left out its required answer. Run that lens again for this list and add it to its file.
    - `... names a source that does not exist`: the `source_ref` of that row, in `ticket-brief.json` for `Brief:` or in `lens-impact.json` for `Lens impact:`. Look the place up again, and delete a row that nothing supports.
 
 ### Stage 4 — Render Cockpit & Handle Decisions

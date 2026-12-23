@@ -19,17 +19,21 @@ Python 3.9+ standard library only. Strictly read-only on project repos.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 import datetime as dt
 import io
+import itertools
 import json
+import math
 import re
 import sys
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
+from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -76,6 +80,46 @@ GWT_START_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?given(?:\*\*)?\s+\S", re.IGNO
 GWT_STEP_RE = re.compile(r"^(?:[-*+]\s+)?(?:\*\*)?(given|when|then|and|but)(?:\*\*)?\s+\S", re.IGNORECASE)
 GHERKIN_KEYWORD_RE = re.compile(r"^(feature|rule|background|scenario|scenario (?:outline|template)|example)\s*:\s*(.*)$", re.IGNORECASE)
 PR_BODY_MAX_REQS = 20
+# A word of a text or a part of a name: `LoadPreview` and `preview_rows` have the word "preview" in common.
+WORD_RE = re.compile(r"[A-Z\u00c0-\u00de]?[a-z\u00df-\u024f\u1e00-\u1eff]+|[A-Z]+(?![a-z])|\d+|[\u3005\u4e00-\u9fff]{2,}|[\u30a1-\u30fc]{2,}")
+# A number with a unit is a limit that the code has to keep: "2 GB", "25-second", "10 million rows", "10万件". A number in a name is none
+# (`S3 files`, `PAY-7 files`), nor one in a date (12月23日, 23 tháng 12) or in an order (第1回, 2行目).
+_WORD_END = r"(?![a-z\u00df-\u024f\u1e00-\u1eff])"
+QUANTITY_RE = re.compile(
+    r"(?<![A-Za-z\d.,_$€£¥年月時第])(?<![A-Za-z]-)(?P<number>\d+(?:[.,]\d+)*(?:[KM](?=[\s-]))?)"
+    rf"(?P<scale>[\s-]?(?:thousand|million|billion|nghìn|ngàn|triệu|tỷ){_WORD_END}|[千万億]+)?"
+    rf"(?:[\s-]?(?:(?P<length>(?:characters?|digits?|ký tự){_WORD_END}|文字|桁)"
+    rf"|(?P<price>(?:USD|EUR|JPY|VND|yen|dollars?|đồng){_WORD_END}|円|%)"
+    rf"|(?P<load>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?|m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}"
+    r"|(?:キロ|メガ|ギガ|テラ)?バイト|(?:ミリ)?秒|分(?!の))"
+    r"|(?P<count>(?:h|hours?|days?|weeks?|months?|years?|rows?|records?|lines?|items?|files?|requests?|users?|times"
+    rf"|giờ|ngày|tuần|(?:tháng|năm)(?!\s?\d)|dòng|bản ghi|lần|người dùng){_WORD_END}"
+    r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人|名)(?!目))))?",
+    re.IGNORECASE,
+)
+SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
+# The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
+HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
+QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
+MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that its 80 requirements state
+OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
+# Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
+DATA_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{0,100}[A-Za-z0-9_-]\.(?:csv|tsv|jsonl?|ndjson|parquet|avro|orc|xlsx?|zip|gz|txt|xml)(?![A-Za-z0-9(])", re.IGNORECASE
+)
+_NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
+# "the table below" names nothing, so a table needs backticks or an underscore; what stands right before テーブル is always a name.
+TABLE_RE = re.compile(
+    rf"(?:\b[Tt]ables?|テーブル|\b[Bb]ảng)\s?[:：]?\s?(?:`({_NAME})`|({_SNAKE_NAME})(?![A-Za-z0-9_]))"
+    rf"|(?:`({_NAME})`|(?<![A-Za-z0-9_])({_SNAKE_NAME}))\s?(?:の\s?)?(?:[Tt]ables?\b|テーブル)"
+    rf"|(?<![A-Za-z0-9_.])({_NAME})\s?テーブル"
+)
+SQL_RE = re.compile(r"\b(?:SELECT|INSERT|UPDATE|DELETE|CREATE|ALTER)\s")
+SQL_TABLE_RE = re.compile(
+    rf"\b(?:FROM|JOIN|INTO|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+[`\"\[]?({_NAME})|\bUPDATE\s+[`\"\[]?({_NAME})[`\"\]]?\s+SET\b"
+)
+IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
+SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.!?][)\"'`]*\s+(?=[^\Wa-z0-9_]|`)|[。！？]")
 METADATA_TABLE_HEADERS = {
     "version", "date", "author", "owner", "status", "link", "links", "url",
     "figma", "jira", "ticket", "pr", "repo", "repository", "reviewer",
@@ -295,16 +339,102 @@ def adf_to_markdown(node: Any) -> str:
     return "\n\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
 
 
+def _words(text: str) -> Set[str]:
+    return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
+
+
+def _table_stem(name: str) -> str:
+    """What the names `shop.order_items` and `OrderItem` have in common."""
+    flat = re.sub(r"[_-]", "", name.rpartition(".")[2].lower())
+    return re.sub(r"(?:ies|es|s)$", "", flat) if len(flat) > 5 else flat
+
+
+def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
+    """The data files and the database tables that a text names: the kind, the name and its place. Linked documents are not data."""
+    linked = {name.lower() for url in URL_RE.findall(text) for name in DATA_FILE_RE.findall(url)}
+    for m in DATA_FILE_RE.finditer(text):
+        name = m.group().lstrip("._-")
+        if name.lower() not in linked:
+            yield "file", name, m.start()
+    for m in [*TABLE_RE.finditer(text), *(SQL_TABLE_RE.finditer(text) if SQL_RE.search(text) else ())]:
+        yield "table", next(filter(None, m.groups())), m.start()
+
+
+def _quantities(text: str) -> Iterator[Tuple[int, str]]:
+    """Where a text says how much or how long something is, and what: `length` of a text, `load`, or `other`.
+
+    A size, a short time and a large number are a load. The others may also be a price, a small count or a time of the day.
+    """
+    for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
+        if m["length"] or m["price"]:
+            yield m.start(), "length" if m["length"] else "other"
+        elif m["load"] or m["scale"]:
+            yield m.start(), "load"
+        elif m["count"]:
+            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+
+
+def _sentence_at(text: str, at: int) -> str:
+    """The sentence around a place in a text, or the part that is nearest when it is very long."""
+    before, after = text[max(0, at - 160):at], text[at:at + 160]
+    starts = [m.end() for m in SENTENCE_END_RE.finditer(before)]
+    end = SENTENCE_END_RE.search(after)
+    left = before[starts[-1]:] if starts else ("…" if at > 160 else "") + before
+    right = after[:end.end()] if end else after + ("…" if at + 160 < len(text) else "")
+    return left.lstrip() + right.rstrip()
+
+
+class _Change:
+    """What the pull requests change, as far as a text can be compared with it."""
+
+    def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
+        titles = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
+        new_code: List[str] = []
+        old_code: List[str] = []
+        for changed in (slice_data or {}).get("logic_files") or []:
+            new_code.append(str(changed.get("filename") or ""))
+            for hunk in rk.get_file_hunks(changed):
+                new_code.append(str(hunk.get("context") or ""))  # the function that the lines are in
+                for raw in hunk.get("raw_lines", [])[1:]:
+                    (old_code if raw[:1] == "-" else new_code).append(raw[1:])
+        text = "\n".join(new_code)
+        self.words = _words("\n".join([*titles, text, *old_code]))
+        # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
+        self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
+        self._identifiers = " ".join({re.sub(r"[_-]", "", name.lower()) for name in IDENTIFIER_RE.findall(text)})
+
+    def __bool__(self) -> bool:
+        return bool(self._identifiers)
+
+    def has(self, kind: str, name: str) -> bool:
+        """Whether the new code names this data file or table."""
+        return name.lower() in self._files if kind == "file" else _table_stem(name) in self._identifiers
+
+
+def _in_turns(groups: Sequence[Tuple[float, Sequence[Dict[str, Any]]]]) -> List[Dict[str, Any]]:
+    """Merge weighted lists. Every beginning of the result has from each list a part that fits its weight, until the list ends."""
+    places = [((n + 1) / weight, g, row) for g, (weight, rows) in enumerate(groups) for n, row in enumerate(rows)]
+    return [row for _, _, row in sorted(places, key=lambda place: place[:2])]
+
+
+class _Document(NamedTuple):
+    source: Dict[str, Any]  # its entry in `sources`
+    requirements: List[Dict[str, Any]]  # all that it states, in reading order
+    limit: Optional[int]  # how many of them may be kept; None for a document of the pull request itself
+
+
 class SpecAccumulator:
     """Builds a deduplicated, sequentially numbered `review-kit.spec.v1`."""
 
-    def __init__(self, spec_id: str, *, max_total_reqs: int = 120) -> None:
+    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None) -> None:
         self.spec_id = spec_id
         self.max_total_reqs = max_total_reqs
+        self._change = _Change(slice_data)
+        self._names_not_in_diff: Dict[Tuple[str, str], Tuple[int, Dict[str, str]]] = {}
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
         self.unavailable_sources: List[Dict[str, Any]] = []
-        self.requirements: List[Dict[str, Any]] = []
+        self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
         self.field_mappings: List[Dict[str, Any]] = []
         self.ui_states: List[Dict[str, Any]] = []
         self.business_rules: List[Dict[str, Any]] = []
@@ -316,16 +446,19 @@ class SpecAccumulator:
         self.mcp_handoff_queries: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
         self._req_ids: Set[str] = set()
+        self._plain_explicit_ids: Set[str] = set()
         self._rule_ids: Set[str] = set()
         self._req_sigs: Set[str] = set()
         self._rule_sigs: Set[str] = set()
         self._source_digests: Set[str] = set()
-        self._source_keys: Set[Tuple[str, str]] = set()
+        self._documents: Dict[Tuple[str, str], _Document] = {}
+        self._assigned = 0  # so many requirements belong to a document that was read to its end
+        self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
+        self._limits_in_prose: Dict[str, Tuple[bool, int, str]] = {}  # by sentence: is it a load, words of the change in it, its place
+        self._explicit_ids: Set[str] = set()
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
-        self._doc_req_counts: Dict[str, int] = {}
-        self._doc_limit: Optional[Tuple[str, int]] = None  # (setting, how many requirements one document may add)
-        self._left_out: Dict[Tuple[str, int], int] = {}
+        self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
 
@@ -339,7 +472,7 @@ class SpecAccumulator:
         while True:
             self._counters[prefix] = self._counters.get(prefix, 0) + 1
             cand = f"{prefix}-{self._counters[prefix]:02d}"
-            if cand not in target_pool:
+            if cand not in target_pool and rk.plain_req_id(cand) not in self._plain_explicit_ids:
                 target_pool.add(cand)
                 return cand
 
@@ -363,20 +496,55 @@ class SpecAccumulator:
         ]
         self._unavail_refs = {k for k in self._unavail_refs if not rk.mentions_key(k, tok)}
 
+    @contextlib.contextmanager
+    def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
+        """What is read inside is the document at `url`. It keeps at most `limit` requirements, and more only when they have an ID.
+
+        Without a limit (`None`, as everywhere else) a document counts as the spec of the pull request itself.
+        """
+        self._url, self._limit = url, limit
+        try:
+            yield
+        finally:
+            self._url, self._limit = "", None
+
     def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> None:
-        skey = (src_type, ref)
-        if skey in self._source_keys:
+        """Record a document after reading it: what was added since the document before it belongs to this one."""
+        key = (src_type, ref)
+        if key not in self._documents:
+            source = {"type": src_type, "title": _unescape_md_text(title), "ref": ref, "status": status, "note": note}
+            if self._url:
+                source["url"] = self._url
+            self.sources.append(source)
+            self._documents[key] = _Document(source, [], self._limit)
+        self._documents[key].requirements.extend(self.requirements[self._assigned:])
+        self._assigned = len(self.requirements)
+
+    def note_names_and_limits(self, text: str, source_ref: str, heading: str = "") -> None:
+        """Remember the limits in a document of the pull request, and the data files and tables that its new code does not name.
+
+        This also reads what states no requirement, such as prose. Of all the sentences with a name, the closest to the change is kept.
+        """
+        if self._limit is not None:
             return
-        self._source_keys.add(skey)
-        self.sources.append(
-            {
-                "type": src_type,
-                "title": _unescape_md_text(title),
-                "ref": ref,
-                "status": status,
-                "note": note,
-            }
-        )
+
+        def sentence_at(at: int) -> Tuple[int, str]:
+            sentence = (f"[{heading}] " if heading else "") + _sentence_at(text, at)
+            return len(_words(sentence) & self._change.words), sentence
+
+        for at, kind in _quantities(text):
+            if kind == "length":  # a table can state the length of every field, and that is not how much work there is
+                continue
+            shared, sentence = sentence_at(at)
+            is_load, _, place = self._limits_in_prose.get(sentence, (False, shared, source_ref))
+            self._limits_in_prose[sentence] = (is_load or kind == "load", shared, place)
+        for kind, name, at in _data_names(text) if self._change else ():
+            if self._change.has(kind, name):
+                continue
+            shared, sentence = sentence_at(at)
+            key = (kind, name.lower())
+            if key not in self._names_not_in_diff or self._names_not_in_diff[key][0] < shared:
+                self._names_not_in_diff[key] = (shared, {"name": name, "kind": kind, "text": sentence, "source_ref": source_ref})
 
     def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
@@ -419,18 +587,11 @@ class SpecAccumulator:
         sig = f"{category}:{clean_title.lower()}:{clean_stmt.lower()}"
         if sig in self._req_sigs:
             return ""
-        doc_key = re.sub(r"[#!][LR]\d+$", "", source_ref)
-        # Enforce global & per-doc caps (always allow explicit AC-/REQ- IDs, except from the PR body:
-        # the PR author must not be able to flood or crowd out the real spec with self-numbered items)
-        if source_ref.startswith("pr:") and self._doc_req_counts.get(doc_key, 0) >= PR_BODY_MAX_REQS:
-            return ""
-        if not explicit_id:
-            limit = ("max_total_spec_requirements", self.max_total_reqs) if len(self.requirements) >= self.max_total_reqs else None
-            if not limit and self._doc_limit and self._doc_req_counts.get(doc_key, 0) >= self._doc_limit[1]:
-                limit = self._doc_limit
-            if limit:
-                self._left_out[limit] = self._left_out.get(limit, 0) + 1
+        if source_ref.startswith("pr:"):  # the author must not be able to flood the spec with self-numbered items
+            doc_key = re.sub(r"[#!][LR]\d+$", "", source_ref)
+            if self._pr_body_counts.get(doc_key, 0) >= PR_BODY_MAX_REQS:
                 return ""
+            self._pr_body_counts[doc_key] = self._pr_body_counts.get(doc_key, 0) + 1
         self._req_sigs.add(sig)
 
         prefix_map = {
@@ -445,8 +606,10 @@ class SpecAccumulator:
             self._req_ids.add(rid)
         else:
             rid = self._next_id(prefix)
+        if explicit_id:
+            self._explicit_ids.add(rid)
+            self._plain_explicit_ids.add(rk.plain_req_id(rid))
 
-        self._doc_req_counts[doc_key] = self._doc_req_counts.get(doc_key, 0) + 1
         self.requirements.append(
             {
                 "id": rid,
@@ -479,6 +642,8 @@ class SpecAccumulator:
         mid = self._next_id("MAP")
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
+        if re.fullmatch(_NAME, db_table):
+            self.note_names_and_limits(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
         self.field_mappings.append(
             {
                 "id": mid,
@@ -557,7 +722,70 @@ class SpecAccumulator:
         )
         return bid
 
+    def _by_importance(self) -> List[Dict[str, Any]]:
+        """The requirements that may be kept, in the order in which they get the places.
+
+        Three of four places go to the documents of the pull request: its ticket, the pages that the ticket links, given files.
+        They take turns. The other documents share the rest by their limits, and the description of the pull request comes last.
+        """
+        in_change = {r["id"]: _words(r["statement"]) & self._change.words for r in self.requirements}
+        frequency = Counter(word for words in in_change.values() for word in words)
+
+        def value(r: Dict[str, Any]) -> Tuple[bool, float]:
+            """What has an ID comes first, then rare words of the change and limits."""
+            rare = sum(math.log(1 + len(in_change) / frequency[word]) for word in in_change[r["id"]])
+            return r["id"] not in self._explicit_ids, -rare - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
+
+        own: List[Tuple[float, List[Dict[str, Any]]]] = []
+        others: List[Tuple[float, List[Dict[str, Any]]]] = []
+        last = self.requirements[self._assigned:]
+        for doc in self._documents.values():
+            best = sorted(doc.requirements, key=value)
+            if doc.source["type"] == "pr_body":
+                last += best
+            elif doc.limit is None:
+                own.append((1, best))
+            else:
+                with_id = sum(r["id"] in self._explicit_ids for r in best)
+                others.append((max(doc.limit, 1), best[: max(doc.limit, with_id)]))
+        return _in_turns([(OWN_SHARE, _in_turns(own)), (1, _in_turns(others))]) + last
+
+    def _keep_requirements(self) -> List[Dict[str, Any]]:
+        """The requirements that fit into the limits, in reading order.
+
+        `rank` 1 is the one to keep first, and `source` is the place of its document in `sources`.
+        """
+        ranked = self._by_importance()
+        rank = {r["id"]: n for n, r in enumerate(ranked, 1)}
+        always = {r["id"] for r in ranked if r["id"] in self._explicit_ids and not r["source_ref"].startswith("pr:")}
+        source = {r["id"]: n for n, doc in enumerate(self._documents.values()) for r in doc.requirements}
+        return [
+            {**r, "rank": rank[r["id"]], "source": source.get(r["id"])}
+            for r in self.requirements
+            if r["id"] in rank and (rank[r["id"]] <= self.max_total_reqs or r["id"] in always)
+        ]
+
+    def _report_cuts(self, kept: Sequence[Dict[str, Any]]) -> List[str]:
+        """Write next to each document how much of it is kept, if that is not all, and return the warnings.
+
+        Only a cut in a document of the pull request itself is a warning: an epic or an old page is not the spec of this change.
+        """
+        ids = {r["id"] for r in kept}
+        warnings: List[str] = []
+        for doc in self._documents.values():
+            there, stated = sum(r["id"] in ids for r in doc.requirements), len(doc.requirements)
+            if there < stated:
+                doc.source.update(requirements_kept=there, requirements_stated=stated)
+                if doc.limit is None and doc.source["type"] != "pr_body":
+                    warnings.append(
+                        f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept (max_total_spec_requirements={self.max_total_reqs})"
+                    )
+        return warnings
+
     def to_payload(self) -> Dict[str, Any]:
+        requirements = self._keep_requirements()
+        cuts = self._report_cuts(requirements)
+        limits = sorted(self._limits_in_prose.items(), key=lambda n: (not n[1][0], -n[1][1]))[:MAX_LIMITS_IN_PROSE]
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -566,24 +794,22 @@ class SpecAccumulator:
             "transports": rk.detect_transports(),
             "sources": self.sources,
             "unavailable_sources": self.unavailable_sources,
-            "warnings": self.warnings + [
-                f"{count} requirement(s) left out: over the limit {setting}={limit}"
-                for (setting, limit), count in self._left_out.items()
-                if setting != "max_reqs_per_background_doc"  # by design: an umbrella page is not the spec of this PR
-            ],
+            "warnings": self.warnings + cuts,
             "summary": {
                 "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
                 "sources_parsed_empty": sum(1 for s in self.sources if s["status"] == "parsed_empty"),
                 "sources_unavailable": len(self.unavailable_sources),
-                "requirements_count": len(self.requirements),
+                "requirements_count": len(requirements),
                 "field_mappings_count": len(self.field_mappings),
                 "ui_states_count": len(self.ui_states),
                 "business_rules_count": len(self.business_rules),
             },
-            "requirements": self.requirements,
+            "requirements": requirements,
             "field_mappings": self.field_mappings,
             "ui_states": self.ui_states,
             "business_rules": self.business_rules,
+            "limits_in_prose": [{"text": text, "source_ref": ref} for text, (_, _, ref) in limits],
+            "names_not_in_diff": [n for _, n in sorted(self._names_not_in_diff.values(), key=lambda n: (n[1]["kind"] != "file", -n[0]))],
             "discovery_lineage": self.discovery_lineage,
             "figma_targets": self.figma_targets,
             "jira_context": self.jira_context,
@@ -776,6 +1002,11 @@ def _find_header_row(rows: Sequence[Sequence[str]]) -> int:
     return best
 
 
+def _row_text(cells: Iterable[str]) -> str:
+    """The cells of a row of a spreadsheet as one line."""
+    return " — ".join(filter(None, (" ".join(cell.split()) for cell in cells)))
+
+
 def _xlsx_text(node: Optional[ET.Element]) -> str:
     """Text of an `si`, `is` or `text` element: one `t`, or one per formatted run. `rPh` (furigana) is not text."""
     if node is None:
@@ -911,6 +1142,9 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
+            for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
+                acc.note_names_and_limits(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
+
             # Expand merged cells so every row inherits the merged header/category. A merge may span whole rows
             # or columns (`A1:XFD1`), so it is filled in only as far as the sheet has cells.
             for mc in sroot.iter(f"{{{XML_MAIN_NS}}}mergeCell"):
@@ -990,6 +1224,8 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
         return
     before = acc.stated
     reader = list(csv.reader(io.StringIO(text)))
+    for number, row in enumerate(reader, 1):
+        acc.note_names_and_limits(_row_text(row), f"csv:{path.name}!R{number}")
     header_idx = max(0, _find_header_row(reader))
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
@@ -1088,6 +1324,24 @@ def _spec_lines(text: str) -> Tuple[List[str], Dict[int, Tuple[str, str]]]:
             item = i if is_step or LIST_ITEM_RE.match(line) or PLAIN_AC_LINE_RE.match(line) else -1
         after_gap = False
     return lines, scenarios
+
+
+def _blocks(text: str) -> Iterator[Tuple[int, str, str]]:
+    """The headings, paragraphs, list items, table rows and code blocks of a text: the first line, the heading above it and the words."""
+    lines = [*map(str.strip, text.splitlines()), ""]
+    heading, first = "", 0
+    block: List[str] = []
+    for i, line in enumerate(lines):
+        title, fence = _heading_at(lines, i), FENCE_RE.match(line)
+        if block and (not line or title or fence or NEW_BLOCK_RE.match(line)):
+            yield first, heading, " ".join(block)
+            block = []
+        if title:
+            yield i + 1, "", title[1]
+            heading = title[1]
+        elif line and not fence:
+            first = first if block else i + 1
+            block.append(line if block else LIST_ITEM_RE.sub("", line))
 
 
 def _table_cells(line: str) -> List[str]:
@@ -1191,6 +1445,10 @@ def parse_markdown_text(
     if harvest_jira_keys:
         acc.add_jira_keys(text)
     _note_links(acc, text)
+
+    if src_type != "pr_body":
+        for number, above, words in _blocks(text):
+            acc.note_names_and_limits(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
 
     before = acc.stated
     lines, scenarios = _spec_lines(text)
@@ -1739,8 +1997,8 @@ def ingest_investigation_data(
 ) -> None:
     """Ingest all cached GitHub/Jira/Confluence/Figma artifacts and lineage from `review-kit.investigation.v1`."""
     limits = (rules or {}).get("discovery_limits", {})
-    primary = ("max_reqs_per_primary_doc", int(limits.get("max_reqs_per_primary_doc", 45)))
-    background = ("max_reqs_per_background_doc", int(limits.get("max_reqs_per_background_doc", 15)))
+    primary = int(limits.get("max_reqs_per_primary_doc", 45))
+    background = int(limits.get("max_reqs_per_background_doc", 15))
     signals = inv_data.get("pr_signals") or {}
     for k in signals.get("jira_keys", []):
         acc.add_jira_keys(k)
@@ -1753,45 +2011,6 @@ def ingest_investigation_data(
     for u in inv_data.get("unavailable_sources") or []:
         acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")))
 
-    # 0. Native GitHub Issues (non-Jira projects)
-    for gi in acc.github_issues:
-        if not isinstance(gi, dict):
-            continue
-        gkey = str(gi.get("key") or f"#{gi.get('number', '')}")
-        gtitle = str(gi.get("title") or gkey)
-        gurl = str(gi.get("url") or gkey)
-        acc.discovery_lineage.append(
-            {
-                "hop": 1,
-                "source_type": "github_issue",
-                "title": f"{gkey}: {gtitle}".strip(": "),
-                "ref": gurl,
-                "how_found": "Linked GitHub Issue",
-                "status": "parsed",
-                "relevance": 100,
-            }
-        )
-        parts = [f"# {gkey}: {gtitle}", "", str(gi.get("body") or "")]
-        c_lines = [
-            f"- [{c.get('author', 'comment')}] {str(c.get('body') or '').strip()}"
-            for c in (gi.get("comments") or [])
-            if isinstance(c, dict) and str(c.get("body") or "").strip()
-        ]
-        if c_lines:
-            parts.extend(["", "## Issue Comments", *c_lines])
-        acc._doc_limit = primary
-        try:
-            parse_markdown_text(
-                acc,
-                "\n".join(parts),
-                src_type="github_issue",
-                title=f"GitHub Issue {gkey}: {gtitle[:60]}",
-                ref=gurl,
-                source_prefix=f"gh:{gkey}",
-            )
-        finally:
-            acc._doc_limit = None
-
     # Pre-register all fetched Confluence page IDs & Jira keys so cross-links between fetched pages NEVER re-add to unavailable_sources
     for bucket in ("primary_issues", "parent_epics", "linked_issues"):
         for iss in (acc.jira_context.get(bucket) or []):
@@ -1802,12 +2021,44 @@ def ingest_investigation_data(
             acc.clear_unavailable_ref(str(cp_obj["page_id"]))
 
     seen_cached: Set[str] = set()
-    # 1. Jira primary / epic / linked cached JSONs
-    for bucket, hop_label in (
-        ("primary_issues", "Jira ticket (PR)"),
-        ("parent_epics", "Parent Epic"),
-        ("linked_issues", "Linked sibling ticket"),
-    ):
+
+    def read_issues(is_spec: bool, how_found: str, limit: Optional[int]) -> None:
+        for gi in acc.github_issues:
+            if not isinstance(gi, dict) or bool(gi.get("is_spec", True)) != is_spec:
+                continue
+            gkey = str(gi.get("key") or f"#{gi.get('number', '')}")
+            gtitle = str(gi.get("title") or gkey)
+            gurl = str(gi.get("url") or gkey)
+            acc.discovery_lineage.append(
+                {
+                    "hop": 1,
+                    "source_type": "github_issue",
+                    "title": f"{gkey}: {gtitle}".strip(": "),
+                    "ref": gurl,
+                    "how_found": how_found,
+                    "status": "parsed",
+                    "relevance": 100 if is_spec else 70,
+                }
+            )
+            parts = [f"# {gkey}: {gtitle}", "", str(gi.get("body") or "")]
+            c_lines = [
+                f"- [{c.get('author', 'comment')}] {str(c.get('body') or '').strip()}"
+                for c in (gi.get("comments") or [])
+                if isinstance(c, dict) and str(c.get("body") or "").strip()
+            ]
+            if c_lines:
+                parts.extend(["", "## Issue Comments", *c_lines])
+            with acc.reading(gurl, limit):
+                parse_markdown_text(
+                    acc,
+                    "\n".join(parts),
+                    src_type="github_issue",
+                    title=f"GitHub Issue {gkey}: {gtitle[:60]}",
+                    ref=gurl,
+                    source_prefix=f"gh:{gkey}",
+                )
+
+    def read_tickets(bucket: str, hop_label: str, limit: Optional[int]) -> None:
         for iss in (acc.jira_context.get(bucket) or []):
             if not isinstance(iss, dict):
                 continue
@@ -1825,46 +2076,51 @@ def ingest_investigation_data(
             cp = str(iss.get("cached_path") or "")
             if cp and cp not in seen_cached and Path(cp).is_file():
                 seen_cached.add(cp)
-                acc._doc_limit = primary if bucket == "primary_issues" else background
-                try:
+                with acc.reading(str(iss.get("url") or iss.get("key") or ""), limit):
                     parse_json_file(acc, Path(cp))
-                finally:
-                    acc._doc_limit = None
 
-    # 2. Confluence pages (sorted highest relevance first so primary PRDs get full cap before umbrella background docs)
-    sorted_cf = sorted(
+    def read_pages(cf_pages: Sequence[Dict[str, Any]]) -> None:
+        for cp_obj in cf_pages:
+            pid = str(cp_obj.get("page_id") or "")
+            cached = str(cp_obj.get("cached_path") or "")
+            rel_score = int(cp_obj.get("relevance_score") or 50)
+            fetched = bool(cp_obj.get("fetched")) and bool(cached) and Path(cached).is_file()
+            acc.discovery_lineage.append(
+                {
+                    "hop": int(cp_obj.get("hop") or 2),
+                    "source_type": "confluence",
+                    "title": str(cp_obj.get("title") or f"Confluence {pid}"),
+                    "ref": str(cp_obj.get("url") or f"confluence:{pid}"),
+                    "how_found": str(cp_obj.get("how_found") or "Confluence search"),
+                    "status": "parsed" if fetched else "discovered",
+                    "relevance": rel_score,
+                }
+            )
+            if fetched and cached not in seen_cached:
+                seen_cached.add(cached)
+                with acc.reading(str(cp_obj.get("url") or f"confluence:{pid}"), None if rel_score >= 100 else primary if rel_score >= 80 else background):
+                    parse_json_file(acc, Path(cached))
+            elif not fetched and pid and rel_score >= 45:
+                acc.add_unavailable(
+                    "confluence",
+                    str(cp_obj.get("url") or f"confluence:{pid}"),
+                    f"Discovered ({cp_obj.get('how_found', '')}) — not yet fetched; run twg or Atlassian MCP",
+                )
+
+    pages = sorted(
         [c for c in (inv_data.get("confluence_pages") or []) if isinstance(c, dict)],
         key=lambda x: (-int(x.get("relevance_score") or 0), int(x.get("hop") or 2)),
     )
-    for cp_obj in sorted_cf:
-        pid = str(cp_obj.get("page_id") or "")
-        cached = str(cp_obj.get("cached_path") or "")
-        rel_score = int(cp_obj.get("relevance_score") or 50)
-        fetched = bool(cp_obj.get("fetched")) and bool(cached) and Path(cached).is_file()
-        acc.discovery_lineage.append(
-            {
-                "hop": int(cp_obj.get("hop") or 2),
-                "source_type": "confluence",
-                "title": str(cp_obj.get("title") or f"Confluence {pid}"),
-                "ref": str(cp_obj.get("url") or f"confluence:{pid}"),
-                "how_found": str(cp_obj.get("how_found") or "Confluence search"),
-                "status": "parsed" if fetched else "discovered",
-                "relevance": rel_score,
-            }
-        )
-        if fetched and cached not in seen_cached:
-            seen_cached.add(cached)
-            acc._doc_limit = primary if rel_score >= 80 else background
-            try:
-                parse_json_file(acc, Path(cached))
-            finally:
-                acc._doc_limit = None
-        elif not fetched and pid and rel_score >= 45:
-            acc.add_unavailable(
-                "confluence",
-                str(cp_obj.get("url") or f"confluence:{pid}"),
-                f"Discovered ({cp_obj.get('how_found', '')}) — not yet fetched; run twg or Atlassian MCP",
-            )
+    own_pages = [p for p in pages if int(p.get("relevance_score") or 0) >= 100]
+    # 1. The issue, the ticket and the pages that they link are the spec of this pull request, so they are read first.
+    read_issues(True, "Linked GitHub Issue", None)
+    read_tickets("primary_issues", "Jira ticket (PR)", None)
+    read_pages(own_pages)
+    # 2. What is around them, most relevant pages first
+    read_issues(False, "Mentioned GitHub Issue", background)
+    read_tickets("parent_epics", "Parent Epic", background)
+    read_tickets("linked_issues", "Linked sibling ticket", background)
+    read_pages(pages[len(own_pages):])
 
     # 3. Figma targets
     for ft in acc.figma_targets:
@@ -1885,7 +2141,8 @@ def ingest_investigation_data(
         )
         if parsed_ok and ip not in seen_cached:
             seen_cached.add(ip)
-            parse_json_file(acc, Path(ip))
+            with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
+                parse_json_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
             acc.add_unavailable(
                 "figma",
@@ -1933,6 +2190,7 @@ def ingest_specs(
     acc = SpecAccumulator(
         spec_id=spec_id,
         max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
+        slice_data=slice_data,
     )
     ws = workspace_root or fm_home
     resolved_site = (

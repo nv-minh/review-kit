@@ -48,6 +48,10 @@ Every command refuses an argument that it does not know, and names an input file
 - `rk investigate` reads the copies in `--cache-dir` first, because an agent may have saved them there through an MCP. `--no-cache` ignores them.
 - A line counts as a requirement when it starts with an ID such as `AC-1:` or `AC1:`. A list item counts when it has such an ID, or when it is below a heading such as Acceptance Criteria, Requirements, Validation or Business Rules, in English, Vietnamese or Japanese. A bold line and `Acceptance criteria:` above a list count as headings too, and sub-headings belong to the section above them. Given/When/Then scenarios and tables are read anywhere; scenarios also in a `gherkin` code block. Other code blocks are skipped.
 - What the author writes in the PR description is compared with the ticket, but it is never the only spec: it does not activate the business lens.
+- When the documents state more requirements than fit, the ticket of the pull request, and the pages and designs that it links, get three of four places. The epic, linked tickets and other pages share the rest. Within a document, what has an ID stays first, then lines with rare words of the diff or with a limit such as "2 GB". A criterion with an ID is never left out of `spec-contract.json`.
+- When a pull request names several GitHub issues, its spec is the one that it closes (`Fixes #70`), or else the one that it links. An issue that it only mentions is background, like an epic.
+- `rk prepare` prints a warning when it had to cut a document of the pull request itself. The page says "15 of 45 requirements kept" next to each document that was cut. The limits are in [`discovery_limits`](profiles.md#9-how-much-of-the-tickets-and-documents-is-read-discovery_limits).
+- The whole text of the pull request's own documents is read for two more things: data files and tables that the diff does not name (`names_not_in_diff`), and sentences with a limit (`limits_in_prose`). Such a name starts the business lens, also when no document states a requirement. A limit alone does not.
 - A linked ticket or page that cannot be read is named, with the reason, in the warnings, on the board and in `spec-contract.json` (`unavailable_sources`).
 - `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
 
@@ -67,6 +71,10 @@ Every command refuses an argument that it does not know, and names an input file
 | `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
+
+A finding of a rule in `custom_rules` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
+
+`rk verify` prints a warning when a lens left out its required answer: `data_sources` of `rk-biz`, or `input_limits` of `rk-audit`. The verdict does not depend on it.
 
 `rk probe --emit-review` sends its findings through the same gates as `rk verify`, but without a lens or a spec.
 

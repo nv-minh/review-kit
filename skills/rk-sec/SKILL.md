@@ -49,6 +49,6 @@ Emit valid `review-kit.lens.v1` (`lens: "security"`) with grounded `findings[]` 
 - `category: "SECURITY"`, `scanner: "rk-sec"`, `rule_id` (`SEC-AUTHZ-*`, `SEC-IDOR-*`, `SEC-LOGIC-*`, `SEC-AI-*`, etc.)
 - Canonical `cwe` (e.g. `"CWE-639"`) and `owasp` (e.g. `"A01:2021"` or `"LLM01:2025"`)
 - Concrete 1–2 sentence `exploit_scenario` proving how an attacker exploits the flaw
-- Exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence` (`>= 65`), and polite English `draft_comment` (`comment_kind`).
+- Exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence` (`>= 65`), and polite English `draft_comment` (`comment_kind: "blocking"|"question"|"suggestion"|"nit"`).
 
 Every finding needs `id` (for example `S-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.

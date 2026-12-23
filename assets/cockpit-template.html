@@ -76,7 +76,8 @@ summary .muted { font-weight: 400; margin-left: 8px; }
 .search { width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); font-size: 13px; }
 .rows { flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
 .rows > p { padding: 14px; }
-.group { display: flex; justify-content: space-between; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
+.group { display: flex; justify-content: space-between; gap: 10px; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
+.group > :last-child { flex: none; }
 .row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; scroll-margin: 36px 0 12px; }
 .row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
 .row.is-open { background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
@@ -216,6 +217,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "check.req": "Yêu cầu",
       "check.case": "Case nghiệp vụ",
       "check.field": "Map field",
+      "check.data": "Nguồn dữ liệu",
+      "check.limit": "Input lớn nhất so với giới hạn thời gian",
       "status.MISSING": "Thiếu",
       "status.GAP": "Thiếu",
       "status.DRIFT": "Lệch",
@@ -223,15 +226,19 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "status.UNTESTED": "Chưa có test",
       "status.SCOPE_CREEP": "Ngoài spec",
       "status.UNVERIFIABLE": "Chưa kiểm được",
+      "status.DISPROVED": "Đã bị bác",
       "status.MATCH": "Khớp",
       "fact.source": "Nguồn",
       "fact.rule": "Quy tắc",
       "fact.input": "Đầu vào",
       "fact.column": "Cột DB",
+      "fact.largest": "Input lớn nhất",
+      "fact.limit": "Giới hạn thời gian",
       "fact.spec": "Spec",
       "fact.code": "Code",
       "fact.test": "Test",
       "fact.evidence": "Bằng chứng",
+      "fact.reason": "Lý do",
       "fact.note": "Ghi chú",
       "related": "Finding liên quan",
       "unclaimed": "Chưa có finding nào cho mục này. Nên hỏi author.",
@@ -245,6 +252,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "mark_read": "Đánh dấu đã đọc",
       "read": "Đã đọc",
       "exploit": "Cách bị khai thác",
+      "disproved": "Đã bị bác",
+      "disproved.why": "Vì sao không tính vào điểm và kết luận",
       "action": "Cách sửa",
       "sure": "Độ tin cậy {0}%",
       "proof": "Chi tiết kiểm chứng",
@@ -296,6 +305,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round": "{0} đã hết, {1} còn lại, {2} mới",
       "round.commits": "{0} commit mới, {1} → {2}",
       "side.sources": "Tài liệu đã đọc",
+      "side.kept": "giữ {0}/{1} yêu cầu",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
       "before": "Trước đây: {0}",
@@ -428,6 +438,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "check.req": "Requirements",
       "check.case": "Business cases",
       "check.field": "Field mapping",
+      "check.data": "Data sources",
+      "check.limit": "Largest input against the time limit",
       "status.MISSING": "Missing",
       "status.GAP": "Missing",
       "status.DRIFT": "Differs",
@@ -435,15 +447,19 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "status.UNTESTED": "No test",
       "status.SCOPE_CREEP": "Not in the spec",
       "status.UNVERIFIABLE": "Not checked",
+      "status.DISPROVED": "Disproved",
       "status.MATCH": "Matches",
       "fact.source": "Source",
       "fact.rule": "Rule",
       "fact.input": "Input",
       "fact.column": "Column",
+      "fact.largest": "Largest input",
+      "fact.limit": "Time limit",
       "fact.spec": "Spec",
       "fact.code": "Code",
       "fact.test": "Test",
       "fact.evidence": "Evidence",
+      "fact.reason": "Reason",
       "fact.note": "Note",
       "related": "Findings for this",
       "unclaimed": "No finding covers this. Ask the author.",
@@ -457,6 +473,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "mark_read": "Mark as read",
       "read": "Read",
       "exploit": "How it can be exploited",
+      "disproved": "Disproved",
+      "disproved.why": "Why it does not count in the score and the verdict",
       "action": "How to fix it",
       "sure": "{0}% confident",
       "proof": "How this was checked",
@@ -508,6 +526,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round": "{0} gone, {1} still open, {2} new",
       "round.commits": "{0} new commit(s), {1} → {2}",
       "side.sources": "Documents that were read",
+      "side.kept": "{0} of {1} requirements kept",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
       "before": "Before: {0}",
@@ -639,11 +658,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const KEY_OF = { comment: "c", question: "q", none: "x", dismiss: "d", followup: "u", fix: "f" };
   const peer = (data.review_perspective || brief.perspective || "self") === "peer";
   const nameOf = (severity) => severity[0] + severity.slice(1).toLowerCase();
+  const colourOf = (f) => (f.disproved ? "ink-2" : f.severity);
   const base = (path) => String(path || "").split("/").pop();
   const list = (items) => (Array.isArray(items) ? items : []);
 
-  // What the three lists hold. Every item has a `key`.
-  const findings = SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity).map((f) => ({ ...f, key: f.id })));
+  // What the three lists hold. Every item has a `key`. The findings are in the groups of their list: what `rk-judge` disproved comes last.
+  const GROUPS = [...SEVERITIES.map((severity) => ({ name: nameOf(severity), sev: severity, has: (f) => !f.disproved && f.severity === severity })), { name: t("disproved"), sev: "ink-2", has: (f) => f.disproved }];
+  const findings = GROUPS.flatMap((group) => SEVERITIES.flatMap((severity) => (data.findings || []).filter((f) => f.severity === severity && group.has(f)).map((f) => ({ ...f, key: f.id }))));
   const generated = { title: t("generated") };
   const files = [
     ...(data.reading_tour || []).flatMap((stop) => (stop.files || []).map((file, i) => ({ ...file, stop, key: `${stop.id}/${i}` }))),
@@ -653,7 +674,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const fileOf = (f) => files.find((file) => file.filename === f.file && samePr(file, f));
   const findingsIn = (file) => findings.filter((f) => fileOf(f) === file);
 
-  const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "MATCH"];
+  const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "DISPROVED", "MATCH"];
+  const isSettled = (check) => ["DISPROVED", "MATCH"].includes(check.status);
   const STATUS_COLOUR = { MISSING: "CRITICAL", GAP: "CRITICAL", DRIFT: "CRITICAL", PARTIAL: "MEDIUM", UNTESTED: "MEDIUM", SCOPE_CREEP: "MEDIUM" };
   const rank = ({ status }) => STATUSES.indexOf(status) + 1 || STATUSES.length - 0.5;
   const checksOf = (kind, records, read) => (records || []).map((record, i) => {
@@ -662,8 +684,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   }).sort((a, b) => rank(a) - rank(b));
   const checks = [
     ...checksOf("req", data.spec_coverage, (r) => ({ id: r.req_id, title: r.requirement || r.req_id, meta: r.req_id, facts: { source: r.source_ref, code: r.code_evidence || r.evidence, test: r.test_evidence, note: r.note } })),
-    ...checksOf("case", data.business_truth_table, (r) => ({ id: r.rule_id, title: r.case_label || r.input_condition || r.rule_name, meta: r.input_condition, facts: { rule: r.rule_name, input: r.input_condition, spec: r.spec_expected, code: r.code_actual, evidence: r.evidence } })),
-    ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, note: r.note } })),
+    ...checksOf("case", data.business_truth_table, (r) => {
+      const [title, meta] = [...new Set([r.case_label, r.input_condition, r.rule_name])].filter(Boolean);
+      return { id: r.rule_id, title, meta, facts: { rule: r.rule_name, input: r.input_condition, spec: r.spec_expected, code: r.code_actual, evidence: r.evidence } };
+    }),
+    ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, evidence: r.evidence, note: r.note } })),
+    ...checksOf("data", data.data_sources, (r) => ({ title: r.source, meta: r.access, facts: { spec: r.spec_expected, source: r.source_ref, code: r.code_evidence, note: r.note } })),
+    ...checksOf("limit", data.input_limits, (r) => ({ title: r.entry_point, meta: r.largest_input, facts: { largest: r.largest_input, limit: r.time_limit, code: [r.work, r.code_evidence].filter(Boolean).join(" "), reason: r.reason, note: r.note } })),
   ];
   const isAbout = (f, check) => check.ids.includes(f.id) || (check.kind === "req" && (f.req_ids || []).includes(check.id));
 
@@ -694,12 +721,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const address = /([^/]+)\/(?:blob|blame|raw|tree)\/./.exec(before), owner = address ? address[1] : before.slice(0, -1).split("/").pop();
     return !before || (isWhole && ["/", "./", "a/", "b/"].includes(before)) || ([file.repo, file.pr_id].includes(owner) && (before.endsWith(":") || (isWhole && before.endsWith("/"))));
   }
-  // `REQ-01`, `req 1` and `REQ1` are the same requirement
+  // `REQ-01`, `req 1` and `REQ1` are the same requirement, unless there is a `REQ-1` too: then the exact one is meant
   const plainId = (id) => String(id || "").toLowerCase().replace(/(\p{L})[-_ #]+(?=\d)/gu, "$1").replace(/(^|\D)0+(?=\d)/g, "$1");
-  const checkOf = new Map(checks.map((check) => [plainId(check.id), check]).reverse());
+  const exactId = (id) => String(id || "").toLowerCase();
+  const checkOf = new Map([plainId, exactId].flatMap((form) => checks.map((check) => [form(check.id), check]).reverse()));
   function checksIn(text) {
     const words = text.matchAll(/\p{L}+(?:-\p{L}+)*[-_ #]{0,2}\d+(?:\.\d+)*(?![\p{L}\d_]|\.\d)|[\p{L}\d_][\p{L}\d_-]*(?:\.[\p{L}\d_]+)*/gu);
-    return [...words].map((word) => ({ check: checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
+    return [...words].map((word) => ({ check: checkOf.get(exactId(word[0])) || checkOf.get(plainId(word[0])), from: word.index, to: word.index + word[0].length })).filter(({ check }) => check);
   }
   // Is this the line that a number means? `-22` is line 22 of the old file, and a deleted file has only old lines.
   const isLine = (row, line, file) => (line < 0 || file.status === "removed" ? row.a === Math.abs(line) : row.b === line);
@@ -713,7 +741,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const isFinding = (text) => findings.some((f) => text.startsWith(`[${f.severity} · `) && text.includes(f.title));
 
   /* ---- Decisions. `done` is false for what the page suggests and nobody has looked at yet; `note` is what the reviewer typed. */
-  const suggested = (f) => (!["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
+  const suggested = (f) => (f.disproved || !["BLOCKER", "CRITICAL"].includes(f.severity) ? "none" : peer && f.comment_kind === "question" ? "question" : "comment");
   const decisions = new Map(findings.map((f) => [f.id, { act: suggested(f), done: false, note: "" }]));
   const isDone = (f) => decisions.get(f.id).done;
   const state = { list: findings.length ? "finding" : "file", kind: "home", id: "", line: 0, help: false, query: "", overall: "draft_pending_review", read: new Set() };
@@ -832,7 +860,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       if (gap) return h("div", { className: "ln ln--gap" }, h("span", {}, gap));
       const number = numberOf({ a, b }), hit = !!target && isLine({ a, b }, target.line, place);
       const here = number === "" ? [] : others.filter((f) => f.line === number), next = here.find((f) => f.id !== state.id) || here[0];
-      const dot = next && button("dot", "", () => go("finding", next.id), { sev: next.severity, title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
+      const dot = next && button("dot", "", () => go("finding", next.id), { sev: colourOf(next), title: here.map((f) => f.title).join("\n"), "aria-label": next.title });
       return h("div", { className: "ln" + (hit ? " ln--hit" : oneSided || !sign ? "" : sign === "+" ? " ln--add" : " ln--del"), sev: hit && sev },
         h("span", { className: "ln__no" }, a), h("span", { className: "ln__no" }, b), h("span", { className: "ln__dot" }, dot),
         h("span", { className: "ln__sign" }, !oneSided && sign), h("span", { className: "ln__text" }, paint(text, syntax)));
@@ -849,25 +877,25 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   /* ---- Lists: groups of rows. `sev` colours the mark on the right; without it the mark is a decision of the reviewer. */
   const matches = (...texts) => state.query.split(/\s+/).every((part) => texts.join(" ").toLowerCase().includes(part));
   const findingRow = (f) => ({ key: f.key, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) });
-  const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: check.status === "MATCH" });
+  const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: isSettled(check) });
   function fileRow(file) {
     const inside = findingsIn(file), done = state.read.has(file.key), twins = files.some((other) => other.filename !== file.filename && base(other.filename) === base(file.filename));
-    const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: inside[0].severity } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
+    const mark = done ? { mark: t("read"), done } : inside.length ? { mark: t("findings", inside.length), sev: colourOf(inside[0]) } : file.suspect_hand_edit ? { mark: t("hand_edit"), sev: "HIGH" } : {};
     return { key: file.key, title: file.filename.split("/").slice(twins ? -2 : -1).join("/"), tip: [file.filename, ...(file.suspect_reasons || [])].join("\n"), meta: [prs.filter((p) => file.stop === generated || p.repo === file.repo).length > 1 && file.pr_id, `+${file.additions || 0} −${file.deletions || 0}`].filter(Boolean).join("  "), ...mark };
   }
   const LISTS = {
     finding: {
       items: findings,
-      groups: () => SEVERITIES.map((severity) => ({
-        name: nameOf(severity), sev: severity,
-        rows: findings.filter((f) => f.severity === severity && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+      groups: () => GROUPS.map(({ name, sev, has }) => ({
+        name, sev,
+        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
       })),
     },
     check: {
       items: checks,
-      groups: () => ["req", "case", "field"].map((kind) => {
+      groups: () => ["req", "case", "field", "data", "limit"].map((kind) => {
         const all = checks.filter((check) => check.kind === kind);
-        return { name: t(`check.${kind}`), count: t("matched", all.filter((check) => check.status === "MATCH").length, all.length), rows: all.filter((check) => matches(check.id, check.title, word("status", check.status), ...Object.values(check.facts))).map(checkRow) };
+        return { name: t(`check.${kind}`), count: t("matched", all.filter(isSettled).length, all.length), rows: all.filter((check) => matches(check.id, check.title, word("status", check.status), ...Object.values(check.facts))).map(checkRow) };
       }),
     },
     file: {
@@ -895,7 +923,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   };
 
   /* ---- The right column: why it matters, and what to do with it */
-  const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: nameOf(f.severity), sev: f.severity }));
+  const linkedFindings = (some) => some.map((f) => drawRow("finding", { ...findingRow(f), mark: f.disproved ? t("disproved") : nameOf(f.severity), sev: colourOf(f) }));
   const note = (sev, kind, title, body, footer) => h("aside", { className: "note" }, sev && h("i", { className: "leader", sev }),
     h("div", { className: "note__text" }, kind.length > 0 && h("div", { className: "note__kind" }, kind), h("h2", { tabIndex: -1 }, rich(title)), body),
     footer && h("div", { className: "decide" }, footer));
@@ -915,18 +943,19 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       if (isNew) draw([renderTop, renderList, drawChoices]);
     };
     drawChoices();
-    const checked = f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
-    return note(f.severity,
-      [h("span", { className: "sev", sev: f.severity }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
+    const checked = f.disproved || f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
+    return note(colourOf(f),
+      [f.disproved && h("b", {}, t("disproved")), h("span", { className: "sev", sev: colourOf(f) }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
         checks.filter((check) => check.kind === "req" && isAbout(f, check)).map((check) => button("text-btn", check.id, () => go("check", check.key), { title: check.title })),
         h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)],
       f.title,
       [
+        block(t("disproved.why"), f.disproved && para(f.challenge_note)),
         para(f.why),
         block(t("exploit"), para(f.exploit_scenario)),
         block(t("action"), para(f.action)),
         h("details", {}, h("summary", {}, checked), facts([
-          [t("proof.judge"), f.challenge_note],
+          [t("proof.judge"), !f.disproved && f.challenge_note],
           [t("proof.tier"), f.evidence_tier],
           [t("proof.rule"), f.rule_id],
           [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
@@ -946,7 +975,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     return note(sev, [h("span", { className: "sev", sev }, word("status", check.status)), h("span", {}, check.id)], check.title, [
       facts(Object.entries(check.facts).map(([name, value]) => [t(`fact.${name}`), value])),
       block(t("related"), linkedFindings(some)),
-      isRead && !some.length && check.status !== "MATCH" && h("p", { className: "muted" }, t("unclaimed")),
+      isRead && !some.length && !isSettled(check) && h("p", { className: "muted" }, t("unclaimed")),
     ]);
   }
   // A question in plain text has only a topic
@@ -1106,9 +1135,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   function side() {
     const intent = (brief.tech_summary || {}).author_intent_vs_diff || {}, summary = data.summary || {}, delta = data.delta_summary, toRead = files.filter((file) => file.stop !== generated).length;
     const headline = String(verdict.headline || ""), isSaid = ["DO_NOT_MERGE", "NEEDS_CHANGES"].includes(verdict.status);  // "Do not merge — 1 BLOCKER": the first half is the verdict
-    const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter((check) => check.status === "MATCH").length;
-    const sources = new Map([...list(brief.context_lineage), ...list(data.spec_sources)].map((source) => [source.ref || source.title, source]).reverse());
-    const documents = (isRead) => [...sources.values()].reverse().filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": "))]);
+    const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter(isSettled).length;
+    const sources = new Map();
+    for (const source of [...list(brief.context_lineage), ...list(data.spec_sources)]) {
+      const key = source.url || source.ref || source.title;
+      sources.set(key, { ...source, ...sources.get(key) });
+    }
+    const documents = (isRead) => [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), source.requirements_stated > source.requirements_kept && h("span", { className: "muted" }, ` (${t("side.kept", source.requirements_kept, source.requirements_stated)})`)]);
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
       h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),
@@ -1173,7 +1206,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       ...(delta ? [`- **Delta:** ${delta.resolved_count || 0} resolved · ${delta.still_open_count || 0} still open · ${delta.new_count || 0} new`] : []), "",
       `### Verified Findings (${findings.length})`,
       ...(findings.length ? ["| Sev | Cat | Location | Finding | Action |", "|---|---|---|---|---|"] : ["_No blocking or quality findings reported._"]),
-      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.draft_comment || f.action)} |`),
+      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
     ].join("\n") + "\n";
   }
   // Gives the decisions to the agent, or downloads them. Returns the name of the file.
@@ -1214,7 +1247,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       h("span", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)),
       h("h1", {}, brief.ticket_key && [link(brief.ticket_key, brief.ticket_url), " "], title),
       h("div", { className: "top__prs" }, prs.map((p) => link(p.id, p.url, [p.title, p.base && p.head && `${p.base} ← ${p.head}`].filter(Boolean).join("\n"))), author && h("span", {}, `@${author}`)),
-      h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: f.severity, title: `${nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
+      h("div", { className: "strip", role: "group", "aria-label": t("strip"), title: t("strip") }, findings.map((f) => button((isDone(f) ? "is-done" : "") + (state.kind === "finding" && state.id === f.id ? " is-open" : ""), "", () => go("finding", f.id), { sev: colourOf(f), title: `${f.disproved ? t("disproved") : nameOf(f.severity)}: ${f.title}`, "aria-label": f.title }))),
       findings.length > 0 && h("span", { className: "muted" }, t("decided", findings.filter(isDone).length, findings.length)),
       button("btn btn--pen", t("send"), openSend, { "data-k": "send" }),
       button("theme", "◐", toggleTheme, { title: t("theme"), "aria-label": t("theme") }),
@@ -1241,7 +1274,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   let overview = null, scrolled = 0, scrolledWindow = 0, used = null;  // on a narrow page the window scrolls
   const VIEWS = {
     home: () => [overview = overview || home()],
-    finding: (f) => [stage(fileOf(f), f, f.severity, f.snippet), findingNote(f)],
+    finding: (f) => [stage(fileOf(f), f, colourOf(f), f.snippet), findingNote(f)],
     check(check) {
       const place = placeIn(Object.values(check.facts).join("\n")), f = findings.find((some) => isAbout(some, check)), sev = STATUS_COLOUR[check.status] || "ink-2";
       return [place ? stage(place.file, place, sev) : f ? stage(fileOf(f), f, sev, f.snippet) : stage(), checkNote(check)];
