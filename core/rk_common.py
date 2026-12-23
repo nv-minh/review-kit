@@ -32,6 +32,7 @@ except ImportError:
 from core import profile_loader as pl
 from core import regex_guard
 from core import secret_patterns
+from core.tool_answers import what_it_lacks
 
 KIT_ROOT = pl.KIT_ROOT
 
@@ -752,29 +753,29 @@ def twg_run_json(
         )
     except Exception as exc:
         return None, f"twg execution failed: {exc}"
-    error: Optional[str] = None
-    if proc.returncode == 3:  # partial results; the usable part is on stdout
-        error = f"twg returned partial results: {' '.join(proc.stderr.split())[:300]}"
-    elif proc.returncode != 0:
-        return None, f"twg exited {proc.returncode}: {' '.join((proc.stderr or proc.stdout).split())[:300]}"
+    return read_twg_answer(proc.returncode, proc.stdout, proc.stderr)
 
-    out = proc.stdout.strip()
+
+def read_twg_answer(exit_code: int, out: str, err: str = "") -> Tuple[Optional[Any], Optional[str]]:
+    """The data in what `twg` printed, and why there is none or not all of it."""
+    out, err = out.strip(), " ".join(err.split())
+    if exit_code not in (0, 3):  # 3: partial results
+        return None, f"twg exited {exit_code}: {(err or ' '.join(out.split()))[:300]}"
     if not out:
         return None, "twg returned empty output"
-    if out.startswith("{") or out.startswith("["):
-        try:
-            return json.loads(out), error
-        except json.JSONDecodeError as exc:
-            return None, f"invalid twg JSON: {exc}"
-    m = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
-    if m:
-        p = Path(m.group(1))
-        if p.is_file():
-            try:
-                return json.loads(p.read_text(encoding="utf-8")), error
-            except Exception as exc:
-                return None, f"failed reading twg stdout file {p}: {exc}"
-    return None, f"could not locate JSON payload in twg output: {out[:160]}"
+    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer
+        named = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
+        if not named or not Path(named[1]).is_file():
+            return None, f"could not locate JSON payload in twg output: {out[:160]}"
+        out = Path(named[1]).read_text(encoding="utf-8", errors="replace")
+    try:
+        data = json.loads(out)
+    except ValueError as exc:
+        return None, f"invalid twg JSON: {exc}"
+    error = what_it_lacks(data)
+    if exit_code == 3:
+        error = (error or "twg returned partial results") + (f": {err[:300]}" if err else "")
+    return data, error or None
 
 
 def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) -> str:

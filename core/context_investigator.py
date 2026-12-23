@@ -39,7 +39,8 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
-from core.document_text import page_to_markdown, pages_in, related_tickets, ticket_to_markdown, tickets_in
+from core.document_text import pages_in, related_tickets, ticket_to_markdown, tickets_in
+from core.twg import NO_TEXT, NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
 
@@ -474,6 +475,23 @@ class _Search(NamedTuple):
 
 
 TwgAnswer = Tuple[Optional[Any], Optional[str]]
+
+
+class Incomplete(NamedTuple):
+    """Why a search did not find all that there is, so that it does not look like one that found nothing."""
+
+    why: str
+    is_gap: bool  # it may have missed the ticket or a page of the change
+
+
+def _why_incomplete(data: Optional[Any], error: str) -> Incomplete:
+    if data is None:
+        return Incomplete(f"the search failed: {error}", True)
+    # Without Google Drive, or with a mere warning, a search still finds the tickets and pages that there are.
+    only_drive = re.search("drive", error, re.IGNORECASE) and not re.search("confluence|jira", error, re.IGNORECASE)
+    return Incomplete(f"the search is not complete: {error}", not error.startswith("twg warns") and not only_drive)
+
+
 AT_ONCE = 4  # so many programs run beside each other
 
 
@@ -536,7 +554,8 @@ class _Investigation:
         self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it
         self.designs: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.drive_links: Dict[str, Dict[str, Any]] = {}
-        self.searches_failed: Dict[str, str] = {}  # what nobody could search for, and why
+        self.searches_failed: Dict[Incomplete, Dict[str, None]] = {}  # why searches found not all pages -> what they searched for
+        self.ticket_search_failed: Optional[Tuple[str, Incomplete]] = None
 
     def limit(self, name: str, default: int) -> int:
         return int(self.rules.get("discovery_limits", {}).get(name, default))
@@ -820,6 +839,8 @@ class _Investigation:
         rows = _unwrap_twg_items(data)
         links = [read_link(str(row.get("url") or "")) for row in rows]
         found = list(dict.fromkeys(link.name for link in links if link.kind == "jira"))
+        if error:
+            self.ticket_search_failed = (terms[0], _why_incomplete(data, error))
         note = error or "PR omitted Jira key; inferred candidate ticket(s) from screen/op signals"
         self.log_query(1, "twg.rovo.jira_fallback", terms[0], len(found), found[:2], note)
         signals["jira_keys"].extend(found[:2])
@@ -839,7 +860,7 @@ class _Investigation:
         if not pending:
             return []
         self.tickets_tried.update(pending)
-        issues, error = self._fetch_tickets(pending, bucket, reason, is_sure)
+        issues, why_not_all = self._fetch_tickets(pending, bucket, reason, is_sure)
         loaded: List[Dict[str, Any]] = []
         for issue in issues:
             key = str(issue.get("key") or "").strip()
@@ -848,22 +869,17 @@ class _Investigation:
                 loaded.append(self._ticket_record(key, issue, LINK_RELEVANCE[bucket]))
         self.tickets[bucket].extend(loaded)
         tool = "twg.jira.get" if self.has_twg else "mcp_handoff.jira"
-        self.log_query(1, tool, ", ".join(pending), len(loaded), [t["key"] for t in loaded], error or reason)
+        self.log_query(1, tool, ", ".join(pending), len(loaded), [t["key"] for t in loaded], why_not_all or reason)
         return loaded
 
     def _miss_ticket(self, key: str, why: str, bucket: str) -> None:
         self.log_lookup("jira", self._ticket_url(key), "unavailable", why, title=self.tickets_around.get(key, ""), background=bucket != "primary_issues")
 
-    def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], str]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
         copies = {k: tickets_in(self.saved_copy(f"twg-jira-{k}.json")) for k in keys}
         to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k])]
-        issues: List[Dict[str, Any]] = []
-        error = None if self.has_twg else self.no_twg
-        if to_fetch:
-            data, error = self.run_twg(["jira", "workitem", "get", *to_fetch, "--site", self.site, "--full", "-o", "json"])
-            # A batch has a row for every key; the ones that could not be read hold an error instead of fields.
-            issues = tickets_in(data)
+        issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], dict.fromkeys(keys, self.no_twg))
         fetched = {str(i.get("key") or "").strip(): i for i in issues}
         for key, issue in fetched.items():
             if key:
@@ -874,15 +890,15 @@ class _Investigation:
             if copies[key]:
                 issues.extend(copies[key])
                 if self.refresh:
-                    self.log_lookup("jira", self._ticket_url(key), "stale", error or "`twg` did not return it")
+                    self.log_lookup("jira", self._ticket_url(key), "stale", why.get(key, NOT_RETURNED))
                 continue
             if not is_sure:
                 continue
-            self._miss_ticket(key, error or "`twg` did not return it", bucket)
+            self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket)
             if not self.has_twg:
                 ask = f"{reason}. When the answer has no comments, save it as `issue`, and the answer of `listJiraIssueComments` as `comments` next to it."
                 self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, ask, save_as=self.save_as(f"twg-jira-{key}.json"))
-        return issues, error
+        return issues, next(iter(why.values()), "")
 
     def _ticket_record(self, key: str, issue: Dict[str, Any], relevance: int) -> Dict[str, Any]:
         """What later steps need from a ticket. Follows the links and screens that its texts name."""
@@ -946,9 +962,11 @@ class _Investigation:
             self._take_search_results(search, *self._run_search(search))
 
         # Nothing links a page that only a search finds, so nobody else would say that it is missing.
-        if self.searches_failed:
-            why = next(iter(self.searches_failed.values()))
-            self.log_lookup("search", f"pages about {_some(list(self.searches_failed))}", "unavailable", why, hop=2, background=self.offline)
+        for (why, is_gap), found_little in self.searches_failed.items():
+            self.log_lookup("search", f"pages about {_some(list(found_little))}", "unavailable", why, hop=2, background=not is_gap)
+        if self.ticket_search_failed and self.ticket_search_failed[1] not in self.searches_failed:
+            term, (why, is_gap) = self.ticket_search_failed
+            self.log_lookup("search", f"tickets about {term}", "unavailable", why, background=not is_gap)
         if planned[most:]:
             terms = list(dict.fromkeys(search.term for search in planned[most:]))
             self.log_lookup("search", f"pages about {_some(terms)}", "unavailable", f"not searched for everywhere: over the limit max_search_queries={most}", hop=2, background=True)
@@ -999,10 +1017,10 @@ class _Investigation:
             query = self._cql(space, search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
             self.hand_over(2, "searchConfluence", {"cql": query, "limit": 6}, search.label, save_as=self.save_as(self._answer_file(search)))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
-            self.searches_failed[search.term] = f"nobody searched for them: {self.no_twg}"
+            self.searches_failed.setdefault(Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline), {})[search.term] = None
             return
-        if data is None:
-            self.searches_failed[search.term] = f"the search failed: {error}"
+        if error:
+            self.searches_failed.setdefault(_why_incomplete(data, error), {})[search.term] = None
         rows = _unwrap_twg_items(data)
         take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
         selected = [found for found in (take(row, search) for row in rows) if found]
@@ -1094,12 +1112,11 @@ class _Investigation:
                     )
                     added.append(child_id)
             self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")
-            if data is None:
-                self.log_lookup("search", f"pages below {parent['url']}", "unavailable", f"the search failed: {error}", hop=3, background=True)
+            if error:
+                self.log_lookup("search", f"pages below {parent['url']}", "unavailable", _why_incomplete(data, error).why, hop=3, background=True)
 
     def _miss_board(self, url: str, title: str) -> None:
-        """A whiteboard or a database: only people can open it."""
-        self.log_lookup("confluence", url, "unavailable", "it has no text that can be fetched; export it, and pass that with `--doc`", hop=3, title=title, background=True)
+        self.log_lookup("confluence", url, "unavailable", "the kit does not read whiteboards and databases; export it, and pass that with `--doc`", hop=3, title=title, background=True)
 
     def read_pages(self, most: int) -> None:
         """Read the best pages, then the best of those that they link to, until nothing is left or the limit is reached. The others are listed."""
@@ -1108,13 +1125,12 @@ class _Investigation:
             batch = self._next_pages(tried)[: min(AT_ONCE, most - len(tried))]  # each of them may link a better one
             if not batch:
                 break
-            for page, (data, error, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch)):
+            for page, (content, why, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch)):
                 tried.add(page["page_id"])
-                content = next(iter(pages_in(data)), None)
                 if content is None:
-                    self._report_unread_page(page, "the answer has no text of it" if data else error or "`twg` did not return it")
+                    self._report_unread_page(page, why)
                 else:
-                    self._take_page(page, content, error, from_copy)
+                    self._take_page(page, content, why, from_copy)
         for page in self.ranked_pages():
             if page["page_id"] not in tried:
                 worth_it = page["relevance_score"] >= self.min_score or page["page_id"] in self.linked_by
@@ -1130,18 +1146,14 @@ class _Investigation:
         title = "" if page["title"] == f"Confluence {page['page_id']}" else page["title"]
         self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=title, background=page["relevance_score"] < 100)
 
-    def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Any], Optional[str], bool]:
+    def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, bool]:
         """Return the page, why it was not fetched, and whether it is a saved copy."""
-        page_id = page["page_id"]
-        copy = self.saved_copy(f"twg-confluence-{page_id}.json")
+        saved = self.saved_copy(f"twg-confluence-{page['page_id']}.json")
+        copy = next(iter(pages_in(saved)), None)
         if not self.has_twg or (copy is not None and not self.refresh):
-            return copy, None if self.has_twg else self.no_twg, copy is not None
-        data, error = self.run_twg(
-            ["confluence", "content", "get", page_id, "--site", self.site, "--detail", "full", "--format", "md", "-o", "json"]
-        )
-        if data is None and copy is not None:
-            return copy, error, True
-        return data, error, False
+            return copy, NO_TEXT if saved else self.no_twg, copy is not None
+        content, why = get_page(self.run_twg, self.site, page["page_id"])
+        return content or copy, why, content is None and copy is not None
 
     def _report_unread_page(self, page: Dict[str, Any], why: str) -> None:
         self._miss_page(page, why)
@@ -1150,16 +1162,15 @@ class _Investigation:
             arguments = {"contentId": page["page_id"], "detail": "full", "content_format": "markdown"}
             self.hand_over(3, "getConfluenceContent", arguments, page["how_found"], save_as=self.save_as(name))
 
-    def _take_page(self, page: Dict[str, Any], content: Dict[str, Any], error: Optional[str], from_copy: bool) -> None:
+    def _take_page(self, page: Dict[str, Any], content: Dict[str, Any], why: str, from_copy: bool) -> None:
         """Save the page and follow the links in its text."""
         page_id, name = page["page_id"], f"twg-confluence-{page['page_id']}.json"
         if from_copy and self.refresh:
-            self.log_lookup("confluence", page["url"], "stale", error or "`twg` did not return it", hop=3)
-        text = page_to_markdown(content)
-        page["title"] = str(content.get("title") or page["title"])
+            self.log_lookup("confluence", page["url"], "stale", why, hop=3)
+        kept = to_keep(content, page_id, page["title"])
+        text, page["title"] = kept["markdown"], kept["title"]
         if self.cache_dir:
-            # `twg` may keep the text in a file of its own; the saved copy holds all of it.
-            self.save(name, {"data": {**content, "id": page_id, "title": page["title"], "markdown": text, "comments": None}})
+            self.save(name, {"data": kept})
             page["cached_path"] = str(self.cache_dir / name)
         page["fetched"] = True
 

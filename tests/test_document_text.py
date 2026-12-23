@@ -145,7 +145,7 @@ class TicketTests(unittest.TestCase):
             "## Attachments", "", "- flow.pdf", "- rows.xlsx", "",
             "## Jira Comments", "", "- [Ann] Not the old file",
         )))
-        self.assertEqual(missing, [(2, "attachment"), (2, "comment")])
+        self.assertEqual(missing, ["2 attachments", "2 comments"])
 
     def test_a_short_ticket_is_only_its_title_and_text(self) -> None:
         for issue in ({"key": "PAY-7", "summary": "Preview", "description": "One mail."}, {"key": "PAY-7", "fields": {"summary": "Preview", "description": "One mail.", "labels": []}}):
@@ -285,8 +285,24 @@ class PageFormatTests(unittest.TestCase):
         self.assertEqual(dt.page_to_markdown({"body": None}), "")
         self.assertIn("new_format", dt.page_to_markdown({"body": {"new_format": {"text": "one"}}}), "an unknown form is shown as it is")
 
+    def test_html_is_known_also_when_its_text_looks_like_markdown(self) -> None:
+        markup = """<section data-type="layout-two-equal">
+  <div data-type="column">
+    <p>
+      1. Open the file
+    </p>
+    <pre><code>- a
+
+# b</code></pre>
+  </div>
+</section>"""
+        for page in ({"markdown": markup}, {"body": {"value": markup}}):
+            self.assertEqual(dt.page_to_markdown(page), "1. Open the file\n\n```\n- a\n\n# b\n```")
+        for said in ({"format": "html"}, {"representation": "storage"}, {"type": "html"}, {"contentFormat": "html"}):
+            self.assertEqual(dt.page_to_markdown({"body": {"value": "<p>a</p>\n\n- b <b>c</b>", **said}}), "a\n\n- b c", said)
+
     def test_a_tag_in_a_text_does_not_make_it_html(self) -> None:
-        for text in ("Use `<p>` here.\n\n- one\n- two", "<details>\n\n## Files\n\n- one\n</details>", "a < b", "<100 rows>\n- one"):
+        for text in ("Use `<p>` here.\n\n- one\n- two", "<details>\n\n## Files\n\n- one\n</details>", "a < b", "<100 rows>\n- one", '<p align="center">x</p>\n\n| a | b |\n|---|---|'):
             with self.subTest(text):
                 self.assertEqual(dt.page_to_markdown({"markdown": text}), text)
 
@@ -430,7 +446,7 @@ class AnswerTests(unittest.TestCase):
 
     def test_comments_that_were_asked_for_on_their_own_belong_to_the_ticket(self) -> None:
         said = [{"author": {"displayName": "Kim"}, "body": "The limit is 500"}]
-        for comments, missing in ((said, []), ({"comments": said, "total": 3}, [(2, "comment")])):
+        for comments, missing in ((said, []), ({"comments": said, "total": 3}, ["2 comments"]), ({"data": {"results": said, "nextCursor": "x"}}, ["the comments after the first 1"])):
             (ticket,) = dt.tickets_in({"issue": self.TICKET, "comments": comments})
             text, left_out = dt.ticket_to_markdown(ticket)
             self.assertIn("- [Kim] The limit is 500", text)
@@ -454,6 +470,20 @@ class AnswerTests(unittest.TestCase):
         for comments in (said, {"results": said}):
             self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": comments}), "Text\n\n## Comments\n\n- [Kim] 100 rows are enough\n- [Lee] Agreed")
         self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": 2}), "Text")
+
+    def test_what_an_answer_says_about_the_rest_of_a_page_is_named(self) -> None:
+        for page, missing in (
+            ({"markdown": "Text"}, []),
+            ({"markdown": "Text", "comments": 2}, ["2 comments"]),
+            ({"markdown": "Text", "comments": {"results": [{"body": "Good"}], "nextCursor": "x"}}, ["the comments after the first 1"]),
+            ({"markdown": "Text", "comments": {"results": [{"body": "Good"}], "isLast": False}}, ["the comments after the first 1"]),
+            ({"markdown": "Text", "comments": {"results": [{"body": "Good"}], "_links": {"next": "/rest"}}}, ["the comments after the first 1"]),
+            ({"markdown": "Text", "comments": {"results": [{"body": "Good"}], "isLast": True, "_links": {"self": "/rest"}}}, []),
+            ({"markdown": "Text", "missing": "the end"}, ["the end"]),
+            ({"body": {"value": "Text", "lossyConversion": True}, "missing": ["a table"]}, ["a table", dt.LOST_IN_MARKDOWN]),
+        ):
+            with self.subTest(page):
+                self.assertEqual(dt.what_a_page_lacks(page), missing)
 
 
 if __name__ == "__main__":

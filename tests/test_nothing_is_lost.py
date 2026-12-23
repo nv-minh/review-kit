@@ -46,7 +46,7 @@ class NothingIsLostTests(PipelineTestCase):
         # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
         self.named_by = {
             **dict.fromkeys(("906", "908"), "pages about"), **dict.fromkeys(("911", "912"), "pages below"), "913": "PAY-1", "PAY-20": "PAY-7",
-            **dict.fromkeys(("910", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), "900"), "files.acme.io/orders": "orders.xlsx",
+            **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), "900"), "files.acme.io/orders": "orders.xlsx",
         }
         self.design_items: Dict[str, Dict[str, Any]] = {}
         self.stated: Dict[str, int] = {}  # how many requirements each document has
@@ -121,16 +121,40 @@ class NothingIsLostTests(PipelineTestCase):
                 f'<ac:link><ri:page ri:content-title="{word(page)}"/></ac:link><ac:image><ri:attachment ri:filename="{word(page)}.png"/></ac:image>',
             ])
 
-        others = f"{page_url(910)} https://{SITE}/wiki/x/AbCdEf https://{SITE}/wiki/spaces/PAY/whiteboard/931 https://www.notion.so/Orders-932 https://acme.sharepoint.com/orders-933.docx"
+        others = f"{page_url(910)} {page_url(914)} https://{SITE}/wiki/x/AbCdEf https://{SITE}/wiki/spaces/PAY/whiteboard/931 https://www.notion.so/Orders-932 https://acme.sharepoint.com/orders-933.docx"
         self.twg.add_page("900", "Orders", f"{markdown('900')}\n\n{others}")
         self.twg.add_page("905", "Storage", "")
         self.twg.pages["905"] = {"id": "905", "title": "Storage", "body": {"storage": {"value": storage("905")}}}
         self.twg.add_page("906", "Orders of PAY-7", markdown("906"))
         for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913"):
             self.twg.add_page(page, f"SCR-012 {self.word(page)}", f"{self.say(page)}\n\n## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}")
+        self.twg.add_page("914", "Orders in HTML", "", html=self.html_of_the_tools("914"))
+        for page in ("900", "906", "914"):
+            self.twg.comments[page] = [
+                {"author": {"displayName": "Ann"}, "inlineOriginalSelection": self.word(page), "body": {"value": self.say(page)}, "replies": [{"author": {"displayName": "Bo"}, "body": {"value": self.say(page)}}]},
+                {"author": {"displayName": "Bo"}, "resolutionStatus": "resolved", "body": {"value": self.say(page)}},
+            ]
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
         self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
         self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
+
+    def html_of_the_tools(self, page: str) -> str:
+        """The form in which the tools of Atlassian return a page. Some of its words are only in attributes."""
+        say, word = self.say, self.word
+
+        def macro(kind: str, name: str, inside: str = "", **parameters: str) -> str:
+            given = json.dumps({"macroParams": {key: {"value": value} for key, value in parameters.items()}}).replace('"', "&quot;")
+            return f'<div data-type="{kind}" data-extension-key="{name}" data-parameters="{given}">{inside}</div>\n'
+
+        return "".join([
+            f'<section data-type="layout-two-equal">\n  <div data-type="column">\n    <p>\n      1. {say(page)}\n    </p>\n  </div>\n</section>\n',
+            f'<div data-type="panel-warning"><p>{say(page)}</p></div>\n<p>Name <span data-type="status">{word(page)}</span> <span data-type="mention">@{word(page)}</span></p>\n',
+            f'<ul data-type="task-list"><li data-type="task-item"><input type="checkbox" checked>{say(page)}</li></ul>\n<ul data-type="decision-list"><li>{say(page)}</li></ul>\n',
+            f"<details><summary>{word(page)}</summary><p>{say(page)}</p></details>\n<pre><code>- {word(page)}\n\n# {word(page)}</code></pre>\n",
+            f'<div data-type="media-single"><div data-type="media" data-alt="{word(page)}.png"></div></div>\n',
+            macro("bodied-extension", "expand", f"<p>{say(page)}</p>", title=word(page)), macro("extension", "jira", key="PAY-30"), macro("extension", "roadmap"),
+            f"<table><tbody><tr><th><p>State</p></th><th><p>What happens</p></th></tr><tr><td><p>Open</p></td><td><p>{say(page)}</p></td></tr></tbody></table>",
+        ])
 
     def add_designs(self) -> None:
         for node in (2, 3, 4):

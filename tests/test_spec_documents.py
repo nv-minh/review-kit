@@ -48,7 +48,7 @@ class DocumentTestCase(unittest.TestCase):
         """The contract of given files and texts, and of pages that the investigation read."""
         listed = [
             {"page_id": str(n), "url": f"https://acme.atlassian.net/wiki/pages/{n}", "relevance_score": relevance, "fetched": True,
-             "cached_path": str(self.file(f"page-{n}.json", {"id": str(n), "title": f"Page {n}", "markdown": text}))}
+             "cached_path": str(self.file(f"page-{n}.json", {"id": str(n), "title": f"Page {n}", "markdown": text, "comments": []}))}
             for n, text in enumerate(pages, 900)
         ]
         return si.ingest_specs(
@@ -143,6 +143,7 @@ class WholeTextTests(DocumentTestCase):
     def test_each_page_of_an_export_is_a_document(self) -> None:
         pages = [{"id": str(n), "title": title, "body": {"storage": {"value": f"<p>About {title}</p>"}}} for n, title in ((9, "Rules"), (10, "Files"))]
         contract = self.compile(self.file("pages.json", {"results": pages}))
+        self.assertEqual([(row["ref"], row["reason"], row["from"]) for row in contract["unavailable_sources"]], [("comments on Rules, Files", "nobody read them: the answer that was saved does not have them", "background")])
         self.assertEqual([(d["title"], d["text"][-1]) for d in contract["documents"]], [("Rules (9)", "L3 About Rules"), ("Files (10)", "L3 About Files")])
 
     def test_a_file_with_tickets_and_pages_has_both(self) -> None:
@@ -348,7 +349,7 @@ class UnreadDocumentTests(DocumentTestCase):
         self.assertEqual([(Path(u["ref"]).name, u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [("PAY-7", None, None), ("PAY-8", "Mails", "background")])
 
     def test_how_a_document_was_found_has_the_state_that_it_has_now(self) -> None:
-        self.file("page-900.json", {"id": "900", "title": "Orders", "markdown": "The rows."})
+        self.file("page-900.json", {"id": "900", "title": "Orders", "markdown": "The rows.", "comments": []})
         pages = [{"page_id": n, "url": f"{WIKI}/spaces/PAY/pages/{n}/x", "title": "Orders", "relevance_score": 55} for n in ("900", "901")]
         contract = si.ingest_specs(
             spec_id="t", doc_paths=[self.folder / "page-900.json"], inline_texts=[f"See {WIKI}/pages/901"], slice_data=None, rules=RULES, discover_external=False,

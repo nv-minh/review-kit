@@ -45,10 +45,11 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
-    DAMAGED, Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
-    tickets_in, unescape,
+    DAMAGED, Unreadable, count_pictures, counted, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
+    tickets_in, unescape, what_a_page_lacks,
 )
 from core.secret_patterns import redact
+from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
 XML_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -292,11 +293,6 @@ NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `
 
 def _words(text: str) -> Set[str]:
     return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
-
-
-def _counted(count: int, what: str, more: str = "") -> str:
-    """`2 pictures`; nothing when there are none."""
-    return f"{count} {what}{'s' if count > 1 else ''}{more}" if count else ""
 
 
 def _flat(name: str) -> str:
@@ -566,6 +562,7 @@ class SpecAccumulator:
         self.sources: List[Dict[str, Any]] = []
         self.unread: Dict[str, Dict[str, Any]] = {}  # the documents that were found and not read, by what they are
         self.old_copies: Dict[str, str] = {}  # why only the copy of an earlier run is there, by what the document is
+        self.comments_missed: Dict[str, List[str]] = {}  # why nobody read what people wrote on some pages -> the titles of these pages
         self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
         self.field_mappings: List[Dict[str, Any]] = []
         self.ui_states: List[Dict[str, Any]] = []
@@ -708,7 +705,7 @@ class SpecAccumulator:
                 text.lines.append((place, words))
             else:
                 left_out.add(place)
-        self.note_missing(_counted(len(left_out), "more line"))
+        self.note_missing(counted(len(left_out), "more line"))
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
@@ -997,6 +994,8 @@ class SpecAccumulator:
         return rows
 
     def to_payload(self) -> Dict[str, Any]:
+        for why, titles in self.comments_missed.items():
+            self.add_unavailable("search", f"comments on {', '.join(rk.first_of(titles, 20))}", f"nobody read them: {why}", background=True)
         requirements = self._keep_requirements()
         warnings = self._report_cuts(requirements)
         if self._without_requirement:
@@ -1454,7 +1453,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                         )
 
         for folder, what in (("xl/media/", "picture"), ("xl/charts/chart", "chart"), ("xl/diagrams/data", "diagram")):
-            acc.note_missing(_counted(sum(part.startswith(folder) for part in book.names), what))
+            acc.note_missing(counted(sum(part.startswith(folder) for part in book.names), what))
         acc.add_parsed_source("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
@@ -1686,7 +1685,7 @@ def parse_markdown_text(
         acc.add_jira_keys(text)
     if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
-        acc.note_missing(_counted(count_pictures(text), "picture"))
+        acc.note_missing(counted(count_pictures(text), "picture"))
         for number, above, words in _blocks(text):
             acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
@@ -1977,7 +1976,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     acc.add_jira_keys(key)
     text, missing = ticket_to_markdown(issue)
     summary = text.partition("\n")[0][len(f"# {key}: "):]
-    acc.note_missing(*(_counted(count, what) for count, what in missing))
+    acc.note_missing(*missing)
     parse_markdown_text(
         acc,
         text,
@@ -1996,6 +1995,7 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
     if not pid or ("body" not in page and "markdown" not in page):
         return False
     title = str(page.get("title") or fallback_name)
+    acc.note_missing(*what_a_page_lacks(page))
     parse_markdown_text(
         acc,
         f"# {title}\n\n{page_to_markdown(page)}",
@@ -2006,6 +2006,9 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
         harvest_jira_keys=False,
     )
     acc.mark_read(f"confluence:{pid}")
+    why = page.get("comments_missed", "" if "comments" in page else "the answer that was saved does not have them")
+    if why:
+        acc.comments_missed.setdefault(str(why), []).append(title)
     return True
 
 
@@ -2041,12 +2044,12 @@ def fetch_atlassian_via_cli(
     keys = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
     wanted = keys[:max_tickets]
     if wanted:
-        data, error = rk.twg_run_json(["jira", "workitem", "get", *wanted, "--site", site, "--full", "-o", "json"])
-        if data is not None:
-            save(f"twg-jira-{'_'.join(wanted)}.json", data)
-            _ingest_json_data(acc, data, name="twg-jira", ref=f"https://{site}/browse/{wanted[0]}")
+        issues, why = get_tickets(rk.twg_run_json, site, wanted)
+        for issue in issues:
+            save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
+        _ingest_json_data(acc, {"data": issues}, name="twg-jira", ref=f"https://{site}/browse/{wanted[0]}")
         for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
-            reason = f"twg fetch failed ({error or 'it was not returned'}); use Atlassian MCP fallback" if key in wanted else f"over the limit max_jira_issues={max_tickets}"
+            reason = f"over the limit max_jira_issues={max_tickets}" if key not in wanted else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
             acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
 
     links = [read_link(str(row["ref"])) for row in acc.unread.values()]
@@ -2056,11 +2059,13 @@ def fetch_atlassian_via_cli(
         if n >= max_pages:
             acc.add_unavailable("confluence", url, f"over the limit max_confluence_pages={max_pages}")
             continue
-        data, error = rk.twg_run_json(["confluence", "content", "get", page_id, "--site", site, "--detail", "full", "--format", "md", "-o", "json"])
-        if data is not None:
-            save(f"twg-confluence-{page_id}.json", data)
-            _ingest_json_data(acc, data, name=f"confluence-{page_id}", ref=url)
-        acc.add_unavailable("confluence", url, f"twg fetch failed ({error or 'it was not returned'}); use Atlassian MCP fallback")
+        page, why_not = get_page(rk.twg_run_json, site, page_id)
+        if page is None:
+            acc.add_unavailable("confluence", url, f"{why_not}; an Atlassian MCP may be able to read it")
+            continue
+        kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}
+        save(f"twg-confluence-{page_id}.json", kept)
+        _ingest_json_data(acc, kept, name=f"confluence-{page_id}", ref=url)
 
 
 def _parse_rest_or_twg_json(acc: SpecAccumulator, data: Any, path: Path) -> bool:
@@ -2231,7 +2236,7 @@ def ingest_investigation_data(
             if c_lines:
                 parts.extend(["", "## Issue Comments", *c_lines])
             acc.mark_read(read_link(gurl).key or f"github_issue:{gkey.lower()}")
-            acc.note_missing(_counted(int(gi.get("comments_left_out") or 0), "comment", " by people without access to the repository"))
+            acc.note_missing(counted(int(gi.get("comments_left_out") or 0), "comment", " by people without access to the repository"))
             with acc.reading(gurl, limit):
                 parse_markdown_text(
                     acc,

@@ -13,7 +13,7 @@ import unittest
 import zipfile
 from html import escape
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -226,31 +226,51 @@ class FakeTwg:
     def __init__(self) -> None:
         self.issues: Dict[str, Dict[str, Any]] = {}
         self.pages: Dict[str, Dict[str, Any]] = {}
+        self.formats = ["html", "md"]  # the forms of a page that this version knows
+        self.comments: Dict[str, List[Dict[str, Any]]] = {}  # page id -> what people wrote on it
+        self.comments_error = ""
         self.children: Dict[str, List[Dict[str, Any]]] = {}  # page id -> the pages below it
         self.found: Dict[str, List[Dict[str, Any]]] = {}  # part of a search query -> what the search answers
+        self.left_out: Dict[str, Dict[str, Any]] = {}  # part of a command -> what its answer says about the parts that are missing
         self.error = ""
         self.calls: List[List[str]] = []
 
     def add_issue(self, key: str, summary: str, description: str, **fields: Any) -> None:
         self.issues[key] = {"key": key, "fields": {"summary": summary, "description": description, **fields}}
 
-    def add_page(self, page_id: str, title: str, markdown: str) -> None:
-        self.pages[page_id] = {"pageId": page_id, "title": title, "markdown": markdown}
+    def add_page(self, page_id: str, title: str, markdown: str, html: str = "") -> None:
+        """`html` is for a page that says more in that form."""
+        self.pages[page_id] = {"pageId": page_id, "title": title, "markdown": markdown, **({"html": html} if html else {})}
 
     def run(self, args: Sequence[str], **_kwargs: Any) -> Tuple[Optional[Any], Optional[str]]:
         self.calls.append(list(args))
         if self.error:
             return None, self.error
+        exit_code, answer = self._answer(args)
+        if isinstance(answer, str):
+            return rk.read_twg_answer(exit_code, "", answer)
+        about = {name: value for part, said in self.left_out.items() if part in " ".join(args) for name, value in said.items()}
+        return rk.read_twg_answer(exit_code, json.dumps({**answer, **about}))
+
+    def _answer(self, args: Sequence[str]) -> Tuple[int, Union[Dict[str, Any], str]]:
+        """The exit code, and the answer or the words of the error."""
         if args[:3] == ["jira", "workitem", "get"]:
             keys = args[3 : args.index("--site")]
-            rows = [self.issues.get(k) or {"key": k, "error": {"message": "Issue does not exist"}} for k in keys]
-            return {"data": rows}, None if all(k in self.issues for k in keys) else "twg returned partial results"
+            rows = [self.issues.get(k) or {"key": k, "error": {"message": f"{k} does not exist"}} for k in keys]
+            return 0 if all(k in self.issues for k in keys) else 3, {"data": rows}
         if args[:3] == ["confluence", "content", "get"]:
-            page = self.pages.get(args[3])
-            return ({"data": page}, None) if page else (None, f"twg exited 1: page {args[3]} not found")
+            page, form = dict(self.pages.get(args[3]) or {}), args[args.index("--format") + 1]
+            if form not in self.formats or not page:
+                return (1, f"page {args[3]} not found") if form in self.formats else (2, f"unknown format {form}")
+            html = page.pop("html", "")
+            return 0, {"data": {**page, "markdown": None, "body": {"value": html}} if html and form == "html" else page}
+        if args[:4] == ["confluence", "content", "comments", "list"]:
+            rows, most = self.comments.get(args[args.index("--id") + 1], []), int(args[args.index("--limit") + 1])
+            more = {"nextCursor": "x"} if len(rows) > most else {}
+            return (2, self.comments_error) if self.comments_error else (0, {"data": {"results": rows[:most], **more}})
         if args[:2] == ["confluence", "tree"]:
-            return {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}, None
-        return {"data": [row for part, rows in self.found.items() if part in self.query(args) for row in rows]}, None
+            return 0, {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}
+        return 0, {"data": [row for part, rows in self.found.items() if part in self.query(args) for row in rows]}
 
     @staticmethod
     def query(args: Sequence[str]) -> str:

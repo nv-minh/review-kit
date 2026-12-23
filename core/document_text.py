@@ -40,6 +40,11 @@ class Unreadable(Exception):
 DAMAGED = (zipfile.BadZipFile, zlib.error, ET.ParseError, LookupError, ValueError, EOFError, RuntimeError, OSError)
 
 
+def counted(count: int, what: str, more: str = "") -> str:
+    """`2 pictures`; nothing when there are none."""
+    return f"{count} {what}{'s' if count > 1 else ''}{more}" if count else ""
+
+
 def count_pictures(text: str) -> int:
     """How many pictures, diagrams and other things without a text a document has."""
     return len(PICTURE_RE.findall(text))
@@ -275,9 +280,19 @@ def _day(milliseconds: Any) -> str:
 # What a tool returned: the text of a field or a page, in whatever form
 # ---------------------------------------------------------------------------
 
-# Markdown can have tags too, but then it also has headings or lists of its own.
-_HTML_RE = re.compile(r"\s*(?:<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(?:!doctype|html|body|p|h[1-6]|ul|ol|table|div|pre|blockquote|hr|a|strong|em|ac:[\w-]+)\b", re.IGNORECASE | re.DOTALL)
-_MARKDOWN_RE = re.compile(r"^ {0,3}(?:#{1,6} |[-*+] |\d+\. |\|.*\|\s*$|```)", re.MULTILINE)
+_HTML_RE = re.compile(
+    r"\s*(?:<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(?:!doctype|html|body|p|h[1-6]|ul|ol|dl|table|div|section|article|aside|header|footer|main|nav|figure|details|pre|blockquote|hr|a|strong|em|ac:[\w-]+)\b",
+    re.IGNORECASE | re.DOTALL,
+)
+# Markdown can start with a tag too. A blank line ends that HTML, and a heading, a list or a table behind it is Markdown. HTML has those only in its code.
+_MARKDOWN_RE = re.compile(r"\n[ \t]*\n {0,3}(?:#{1,6} |[-*+] |\d+\. |\||```)")
+_CODE_RE = re.compile(r"</?pre\b|<!\[CDATA\[|\]\]>", re.IGNORECASE)
+_NAMES_OF_A_FORMAT = ("format", "representation", "type", "contentFormat", "content_format")
+_FORMS_OF_HTML = {"html", "storage", "view", "export_view"}
+
+
+def _is_html(text: str) -> bool:
+    return bool(_HTML_RE.match(text)) and not _MARKDOWN_RE.search("".join(_CODE_RE.split(text)[::2]))
 
 
 def rich_text(value: Any) -> str:
@@ -288,33 +303,74 @@ def rich_text(value: Any) -> str:
     if isinstance(value, dict) and value.get("type") != "doc":
         return json.dumps(value, ensure_ascii=False, indent=1)
     text = adf_to_markdown(value)
-    return html_to_markdown(text) if isinstance(value, str) and _HTML_RE.match(text) and not _MARKDOWN_RE.search(text) else text
+    return html_to_markdown(text) if isinstance(value, str) and _is_html(text) else text
+
+
+KEPT = "Markdown of this kit"  # the format of a page that was read before; a tag in its text is a word of the page
+LOST_IN_MARKDOWN = "what Markdown has no form for, such as status marks and macros"
+
+
+def _missing_in(answer: Dict[str, Any], *more: str) -> List[str]:
+    """What is not in the text of an answer: known from the one who asked for it, and `more`."""
+    known = answer.get("missing")
+    return list(dict.fromkeys(str(what) for what in [*(known if isinstance(known, list) else [known]), *more] if what))
+
+
+def what_a_page_lacks(page: Dict[str, Any]) -> List[str]:
+    """What a tool did not return of a page."""
+    body = _body(page)
+    lossy = isinstance(body, dict) and body.get("lossyConversion")
+    return _missing_in(page, LOST_IN_MARKDOWN if lossy else "", _spoken(page.get("comments"))[1])
 
 
 def page_to_markdown(page: Dict[str, Any]) -> str:
     """The text of a Confluence page or of one of its comments, as `twg`, an MCP or the REST API returned it, with the comments below it."""
+    if page.get("format") == KEPT:
+        return str(page["markdown"])
     body = _body(page)
+    form = ""
     if isinstance(body, dict) and body.get("type") != "doc":
+        form = next((str(body[name]) for name in _NAMES_OF_A_FORMAT if body.get(name)), "").lower()
         if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
             body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
         else:
-            forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
-            values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
-            body = next(filter(None, values), body)
+            forms = [(name, body.get(name)) for name in ("storage", "atlas_doc_format", "view", "export_view")]
+            values = [(name, value.get("value")) for name, value in [*forms, (form, body)] if isinstance(value, dict)]
+            form, body = next((row for row in values if row[1]), (form, body))
+    text = html_to_markdown(body) if form in _FORMS_OF_HTML and isinstance(body, str) and "<" in body else rich_text(body)
     spoken, _ = _spoken(page.get("comments"))
-    return "\n\n".join([rich_text(body), *(["## Comments", "\n".join(spoken)] if spoken else [])])
+    return "\n\n".join([text, *(["## Comments", "\n".join(spoken)] if spoken else [])])
 
 
 def _body(page: Dict[str, Any]) -> Any:
     return next((page[name] for name in ("markdown", "body", "text") if page.get(name) is not None), None)
 
 
-def _spoken(said: Any) -> Tuple[List[str], int]:
-    """The comments in an answer, each as an item of a list, and how many more there are."""
-    total = said.get("total") if isinstance(said, dict) else None
-    comments = _dicts((said.get("comments") or said.get("results")) if isinstance(said, dict) else said)
-    rows = [(_person(c.get("author")) or "comment", page_to_markdown(c).strip()) for c in comments]
-    return [f"- [{author}] {words}" for author, words in rows if words], max(0, total - len(comments)) if isinstance(total, int) else 0
+def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
+    """The comments in an answer, and what is said about their list."""
+    about: Dict[str, Any] = {}
+    while isinstance(said, dict):
+        about.update(said)
+        said = next((said[name] for name in ("comments", "results", "items", "data") if isinstance(said.get(name), (list, dict))), None)
+    return _dicts(said), about
+
+
+def _spoken(said: Any) -> Tuple[List[str], str]:
+    """The comments in an answer, each as an item of a list with its replies behind it, and which ones are not in the answer."""
+    if isinstance(said, int):
+        return [], counted(said, "comment")
+    comments, about = _comments_in(said)
+    rows: List[str] = []
+    for comment, is_reply in ((c, n > 0) for top in comments for n, c in enumerate([top, *_comments_in(top.get("replies"))[0]])):
+        words = page_to_markdown({**comment, "comments": None}).strip()
+        place = " ".join(str(comment.get("inlineOriginalSelection") or "").split())
+        marks = [f'about "{place}"' if place else "", "in reply" if is_reply else "", "resolved" if str(comment.get("resolutionStatus")).lower() == "resolved" else ""]
+        if words:
+            rows.append(f"- [{', '.join(filter(None, [_person(comment.get('author') or comment.get('authorName')) or 'comment', *marks]))}] {words}")
+    more = about["total"] - len(comments) if isinstance(about.get("total"), int) else 0
+    links = about.get("_links")
+    goes_on = about.get("nextCursor") or about.get("isLast") is False or (isinstance(links, dict) and links.get("next"))
+    return rows, counted(more, "comment") if more > 0 else f"the comments after the first {len(comments)}" if goes_on else ""
 
 
 # ---------------------------------------------------------------------------
@@ -333,8 +389,8 @@ _TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
 _NO_WORDS_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+|\d+\|\S*|\{.*\}", re.DOTALL)  # a time, a rank, data of a plugin
 
 
-def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[Tuple[int, str]]]:
-    """A Jira ticket as Markdown, as `twg`, an MCP or the REST API returned it, and how many of which things are not in this text.
+def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
+    """A Jira ticket as Markdown, as `twg`, an MCP or the REST API returned it, and what is not in this text.
 
     Teams keep acceptance criteria in fields of their own, so every field with words is here, under the name that people see.
     """
@@ -356,7 +412,7 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[Tuple[int, str]
     lists.append(("Jira Comments", spoken))
     for title, rows in lists:
         blocks += [f"## {title}", "\n".join(rows)] if rows else []
-    return "\n\n".join(filter(None, blocks)), [(count, what) for count, what in ((len(files), "attachment"), (unheard, "comment")) if count]
+    return "\n\n".join(filter(None, blocks)), _missing_in(issue, counted(len(files), "attachment"), unheard)
 
 
 def tickets_in(answer: Any) -> List[Dict[str, Any]]:

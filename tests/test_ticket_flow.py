@@ -98,7 +98,7 @@ class JiraTicketTests(TicketTestCase):
 
     def test_a_ticket_twg_cannot_return_is_reported(self) -> None:
         self.review(title="PAY-7 Limit payments", twg=True)
-        self.assertIn(ticket_url("PAY-7"), self.unread())
+        self.assertEqual(self.unread(), {ticket_url("PAY-7"): "PAY-7 does not exist"}, "in the words of the row that stands for the ticket")
         self.assertTrue(any("PAY-7" in w for w in self.warnings()), self.warnings())
 
     def test_a_word_that_looks_like_a_key_does_not_lose_the_ticket(self) -> None:
@@ -117,6 +117,18 @@ class JiraTicketTests(TicketTestCase):
                     data, error = rk.twg_run_json(["jira", "workitem", "get", "PAY-7", "GPT-4"])
                 self.assertEqual(data, expected)
                 self.assertEqual("not found" in (error or ""), code != 0)
+
+    def test_what_an_answer_says_about_its_missing_parts_is_an_error_too(self) -> None:
+        for answer, said in (
+            ({"data": [1]}, None),
+            ({"data": [1], "resultInfo": {"partial": False, "skipped": [], "warnings": []}}, None),
+            ({"data": [1], "resultInfo": {"partial": True}}, "twg returned partial results"),
+            ({"data": {"results": [1], "resultInfo": {"skipped": [{"source": "google-drive", "reason": "not connected"}]}}}, "twg returned partial results: google-drive, not connected"),
+            ({"data": [1], "meta": {"partial": True, "failures": [{"app": "confluence", "error": {"code": 504, "message": "timed out"}}]}}, "twg returned partial results: confluence, timed out"),
+            ({"data": [1], "warnings": ["Old results may be missing"]}, "twg warns: Old results may be missing"),
+        ):
+            with self.subTest(answer):
+                self.assertEqual(rk.read_twg_answer(0, json.dumps(answer)), (answer, said))
 
     def test_the_reason_twg_gives_is_shown(self) -> None:
         self.twg.error = "twg exited 1: not logged in"
@@ -745,6 +757,35 @@ class SpecCommandTests(TicketTestCase):
         self.twg.error = "twg exited 77: not logged in"
         self.spec("--fetch-atlassian", *keys)
         self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in range(3, 10)])
+
+    def test_a_page_and_a_ticket_are_asked_for_in_the_same_way_as_by_prepare(self) -> None:
+        self.twg.add_page("901", "Checkout", "The name is needed.", html='<p>The name is <span data-type="status">OPTIONAL</span></p>')
+        self.twg.comments["901"] = [{"author": {"displayName": "Ann"}, "body": {"value": "Since May"}}]
+        self.spec("--fetch-atlassian", "--jira-key=PAY-7", "--confluence-id=901")
+        self.assertIn("PAY-7 does not exist", self.unread()[ticket_url("PAY-7")])
+        (document,) = self.contract()["documents"]
+        self.assertEqual([line.split(" ", 1)[1] for line in document["text"]], ["# Checkout", "The name is OPTIONAL", "## Comments", "- [Ann] Since May"])
+        self.twg.formats = ["md"]
+        self.spec("--fetch-atlassian", "--confluence-id=901")
+        self.assertEqual(self.contract()["sources"][0]["missing"], ["what Markdown has no form for, such as status marks and macros"])
+
+    def test_comments_that_nobody_could_read_are_said_once(self) -> None:
+        for n in (901, 902):
+            self.twg.add_page(str(n), f"Page {n}", "Once a day.")
+        self.twg.comments_error = "unknown command"
+        missed = {"comments on Page 901, Page 902": "nobody read them: twg exited 2: unknown command"}
+        for how in ("--fetch-atlassian", "--investigate"):  # the second one uses the copies of the first
+            self.spec(how, "--confluence-id=901", "--confluence-id=902")
+            self.assertEqual((self.unread(), self.unread_around()), ({}, missed))
+
+    def test_what_the_answer_says_about_the_rest_of_a_ticket_is_kept(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "One mail")
+        self.twg.left_out["PAY-7"] = {"warnings": ["only the first 50 comments"]}
+        self.spec("--fetch-atlassian", "--jira-key=PAY-7", "--jira-key=PAY-8")
+        self.assertNotIn("missing", self.contract()["sources"][0], "it may be about the other ticket, which has a row of its own")
+        for how in ("--fetch-atlassian", "--investigate"):
+            self.spec(how, "--jira-key=PAY-7")
+            self.assertEqual(self.contract()["sources"][0].get("missing"), ["twg warns: only the first 50 comments"], how)
 
     def test_the_texts_are_in_the_contract_without_a_folder_for_copies(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", f"See {page_url(123)}. " + limit_spec(500))

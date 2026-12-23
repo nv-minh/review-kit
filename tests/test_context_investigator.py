@@ -11,6 +11,7 @@ from unittest import mock
 from pipeline_support import FakeTwg, PipelineTestCase
 
 from core import context_investigator as ci, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core.document_text import page_to_markdown  # noqa: E402
 
 SITE = "acme.atlassian.net"
 FIGMA_KEY = "AbCdEf1234567890AbCdEf"
@@ -125,6 +126,30 @@ class FindPagesTests(InvestigationTestCase):
     def test_a_search_that_failed_is_a_gap(self) -> None:
         self.twg.error = "twg exited 1: not logged in"
         self.assertEqual(unread(self.investigate(screen_ids=["SCR-012"], rpc_ops=["CreatePayment"])), {"pages about SCR-012, CreatePayment": "the search failed: twg exited 1: not logged in"})
+
+    def test_a_search_that_did_not_reach_everything_is_a_gap(self) -> None:
+        self.add_page(11, "SCR-012 checkout", found_by="SCR-012")
+        for about, why, ledger, other in (
+            ({"partial": True}, "twg returned partial results", unread, unread_around),
+            ({"partial": True, "skipped": ["confluence"]}, "twg returned partial results: confluence", unread, unread_around),
+            ({"partial": True, "skipped": [{"source": "google-drive"}]}, "twg returned partial results: google-drive", unread_around, unread),
+            ({"warnings": ["Old results may be missing"]}, "twg warns: Old results may be missing", unread_around, unread),
+        ):
+            self.twg.left_out["search"] = {"resultInfo": about}
+            inv = self.investigate(screen_ids=["SCR-012"])
+            self.assertEqual((read_pages(inv), ledger(inv), other(inv)), (["11"], {"pages about SCR-012": f"the search is not complete: {why}"}, {}))
+
+    def test_searches_that_failed_for_different_reasons_are_said_apart(self) -> None:
+        answer = self.twg.run
+        self.twg.run = lambda args: (None, "HTTP 500") if "SCR-012" in " ".join(args) else (None, "HTTP 403") if "SCR-013" in " ".join(args) else answer(args)  # type: ignore[method-assign]
+        inv = self.investigate(screen_ids=["SCR-012", "SCR-013", "SCR-014"], jira_keys=["PAY-7"])
+        inv["unavailable_sources"] = [row for row in inv["unavailable_sources"] if row["type"] == "search"]
+        self.assertEqual(unread(inv), {"pages about SCR-012": "the search failed: HTTP 500", "pages about SCR-013": "the search failed: HTTP 403"})
+
+    def test_a_failed_search_for_the_ticket_is_a_gap(self) -> None:
+        answer = self.twg.run
+        self.twg.run = lambda args: (None, "HTTP 500") if "rovo" in args else answer(args)  # type: ignore[method-assign]
+        self.assertEqual(unread(self.investigate(screen_ids=["SCR-012"])), {"tickets about SCR-012": "the search failed: HTTP 500"})
 
     def test_text_from_a_pull_request_cannot_change_a_query(self) -> None:
         self.investigate(screen_ids=['X" OR space = "HR'], rpc_ops=["Op) OR (1=1"], jira_keys=['PAY-7" --app all'])
@@ -258,6 +283,7 @@ class ReadPagesTests(InvestigationTestCase):
             inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], limits={"max_confluence_pages": most})
             self.assertEqual(sorted(read_pages(inv)), pages, "what names nothing of the change has the last place")
             self.assertEqual((unread(inv), list(unread_around(inv))), ({}, ["Flow", *missed]))
+            self.assertIn("the kit does not read whiteboards", unread_around(inv)["Flow"])
             self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
 
     def test_pages_below_that_nobody_looked_for_are_said(self) -> None:
@@ -284,6 +310,15 @@ class ReadPagesTests(InvestigationTestCase):
         answer = self.twg.run
         self.twg.run = lambda args: (None, "HTTP 500") if "tree" in args else answer(args)  # type: ignore[method-assign]
         self.assertEqual(unread_around(self.investigate(explicit_urls=[page_url(41)])), {f"pages below {page_url(41)}": "the search failed: HTTP 500"})
+
+    def test_a_list_of_the_pages_below_that_is_not_complete_is_said(self) -> None:
+        self.add_page(41, "Checkout")
+        self.add_page(42, "Checkout details")
+        self.twg.children["41"] = [{"type": "page", "id": "42", "title": "Checkout details"}]
+        self.twg.left_out["tree"] = {"resultInfo": {"partial": True, "warnings": ["2 pages are hidden"]}}
+        inv = self.investigate(explicit_urls=[page_url(41)])
+        self.assertEqual((read_pages(inv), unread(inv)), (["41", "42"], {}))
+        self.assertEqual(unread_around(inv), {f"pages below {page_url(41)}": "the search is not complete: twg returned partial results: 2 pages are hidden"})
 
     def test_an_answer_without_the_text_does_not_count_as_read(self) -> None:
         self.write("specs/twg-confluence-41.json", json.dumps({"data": {"id": "41", "title": "Checkout", "summary": {"excerpt": "The li..."}}}))
@@ -325,6 +360,47 @@ class ReadPagesTests(InvestigationTestCase):
         saved = {p["page_id"]: json.loads(Path(p["cached_path"]).read_text(encoding="utf-8"))["data"]["markdown"] for p in inv["confluence_pages"]}
         self.assertEqual(saved, {"41": f"Design: {design_url('1-2')}", "42": "stored text"})
         self.assertEqual([t["found_in"] for t in inv["figma_targets"]], ["confluence:41"])
+
+    def saved(self, page_id: int) -> Dict[str, Any]:
+        return json.loads((self.tmp / f"specs/twg-confluence-{page_id}.json").read_text(encoding="utf-8"))["data"]
+
+    def test_a_page_is_read_in_the_form_that_has_all_of_it(self) -> None:
+        self.twg.add_page("41", "Checkout", "The name is needed.", html='<p>The name is <span data-type="status">OPTIONAL</span></p>')
+        for formats, text, missing in ((["html", "md"], "The name is OPTIONAL", []), (["md"], "The name is needed.", ["what Markdown has no form for, such as status marks and macros"])):
+            self.twg.formats = formats
+            self.assertEqual(read_pages(self.investigate(explicit_urls=[page_url(41)], options={"refresh": True})), ["41"])
+            self.assertEqual((self.saved(41)["markdown"], self.saved(41)["missing"]), (text, missing))
+
+    def test_the_comments_on_a_page_belong_to_it(self) -> None:
+        self.add_page(41, "Checkout", "At most 500 rows.")
+        self.add_page(42, "Refunds", "Once a day.")
+        self.add_page(43, "Refunds of last year")
+        ann, bo = {"displayName": "Ann"}, {"displayName": "Bo"}
+        self.twg.comments["41"] = [
+            {"author": ann, "inlineOriginalSelection": "500 rows", "body": {"value": f"Per day? See {page_url(43)}"}, "replies": [{"author": bo, "body": {"value": "Per file"}}]},
+            {"author": bo, "resolutionStatus": "resolved", "body": {"value": "A typo"}},
+        ]
+        self.twg.comments["42"] = [{"author": ann, "body": {"value": f"Question {n}"}} for n in range(260)]
+        self.assertEqual(read_pages(self.investigate(explicit_urls=[page_url(41), page_url(42)])), ["41", "42", "43"])
+        said = f'- [Ann, about "500 rows"] Per day? See {page_url(43)}\n- [Bo, in reply] Per file\n- [Bo, resolved] A typo'
+        self.assertEqual((self.saved(41)["markdown"], self.saved(41)["missing"]), (f"At most 500 rows.\n\n## Comments\n\n{said}", []))
+        self.assertEqual((self.saved(42)["markdown"].count("Question"), self.saved(42)["missing"]), (250, ["the comments after the first 250"]))
+
+    def test_what_an_answer_says_about_the_rest_of_a_page_is_kept(self) -> None:
+        self.add_page(41, "Checkout")
+        for command, said, missing in (
+            ("content get", {"warnings": ["2 macros have no text"]}, ["twg warns: 2 macros have no text"]),
+            ("comments list", {"resultInfo": {"partial": True}}, ["some comments: twg returned partial results"]),
+        ):
+            self.twg.left_out = {command: said}
+            self.investigate(explicit_urls=[page_url(41)], options={"refresh": True})
+            self.assertEqual((self.saved(41)["missing"], self.saved(41)["comments_missed"]), (missing, ""))
+
+    def test_a_saved_page_has_the_same_text_when_it_is_read_again(self) -> None:
+        self.twg.add_page("41", "Tags", "", html="<p>&lt;table&gt; is a tag, and &lt;b&gt; is one</p>")
+        for _ in range(2):
+            self.investigate(explicit_urls=[page_url(41)])
+            self.assertEqual((self.saved(41)["markdown"], page_to_markdown(self.saved(41))), ("<table> is a tag, and <b> is one",) * 2)
 
     def test_the_most_relevant_pages_are_read_first(self) -> None:
         self.add_page(41, "Linked in the pull request")
