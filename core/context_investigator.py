@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
+from core.document_text import adf_to_markdown, page_to_markdown
 from packs.trackers import github_issues as gh_tracker
 
 
@@ -101,32 +102,6 @@ def filter_meaningful_terms(terms: Sequence[str], *, min_len: int = 3) -> List[s
     return out
 
 
-def _extract_text_from_adf(node: Any) -> str:
-    """Lightweight plain-text + link extractor for Jira ADF JSON."""
-    if node is None:
-        return ""
-    if isinstance(node, str):
-        return node
-    if isinstance(node, list):
-        return "\n".join(x for x in (_extract_text_from_adf(c) for c in node) if x)
-    if not isinstance(node, dict):
-        return str(node)
-    ntype = str(node.get("type", ""))
-    if ntype == "text":
-        txt = str(node.get("text", ""))
-        for mk in node.get("marks") or []:
-            if isinstance(mk, dict) and mk.get("type") == "link":
-                href = (mk.get("attrs") or {}).get("href", "")
-                if href:
-                    return f"{txt} {href}"
-        return txt
-    if ntype == "inlineCard":
-        return str((node.get("attrs") or {}).get("url", ""))
-    return "\n".join(
-        x for x in (_extract_text_from_adf(c) for c in (node.get("content") or [])) if x
-    )
-
-
 def _unescape_md_url(url: str) -> str:
     """Undo Confluence/twg Markdown escapes inside URLs (e.g. `App\\_Screen` -> `App_Screen`)."""
     s = str(url or "").strip().rstrip(".,;)>]\"'")
@@ -163,17 +138,6 @@ def _extract_shorthand_figma_urls(
                 if cand not in found:
                     found.append(cand)
     return found
-
-
-def _read_confluence_markdown(page_obj: Dict[str, Any]) -> str:
-    """Resolve Confluence markdown body (including twg outputFile indirection) into inline text."""
-    body = page_obj.get("markdown") if page_obj.get("markdown") is not None else page_obj.get("body")
-    if isinstance(body, dict):
-        out_file = body.get("outputFile")
-        if out_file and Path(str(out_file)).is_file():
-            return Path(str(out_file)).read_text(encoding="utf-8", errors="replace")
-        return str((body.get("storage") or {}).get("value") or body.get("value") or "")
-    return str(body or "")
 
 
 def _unwrap_twg_items(data: Any) -> List[Dict[str, Any]]:
@@ -926,8 +890,8 @@ class _Investigation:
         text = "\n".join(
             [
                 summary,
-                _extract_text_from_adf(fields.get("description")),
-                *(_extract_text_from_adf(c.get("body")) for c in comments if isinstance(c, dict)),
+                adf_to_markdown(fields.get("description")),
+                *(adf_to_markdown(c.get("body")) for c in comments if isinstance(c, dict)),
                 *(url for url in remote_urls if url),
             ]
         )
@@ -1155,7 +1119,7 @@ class _Investigation:
         if from_copy and self.refresh:
             self.log_lookup("confluence", page["url"], "stale", error or "`twg` did not return it", hop=3)
         body = data["data"] if isinstance(data, dict) and isinstance(data.get("data"), dict) else data
-        text = _read_confluence_markdown(body) if isinstance(body, dict) else ""
+        text = page_to_markdown(body) if isinstance(body, dict) else ""
         if text:
             body["markdown"] = text  # `twg` may keep the text in a file of its own; the saved copy holds all of it
             if body.get("title"):

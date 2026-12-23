@@ -1,0 +1,569 @@
+"""Turns every kind of document into Markdown: Atlassian's formats, HTML, Word files and text in any encoding.
+
+Nothing gets lost in silence. What is not known here keeps its text, what has no text (a picture, a diagram) leaves a mark such as
+`![flow.png]()`, and a file that cannot be read raises `Unreadable` with the reason.
+"""
+
+from __future__ import annotations
+
+import contextlib
+import datetime as dt
+import html
+import json
+import re
+import xml.etree.ElementTree as ET
+import zipfile
+from html.parser import HTMLParser
+from pathlib import Path
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Tuple, Union
+
+LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
+MOST_SPANNED = 100  # rows or columns of one merged cell
+DEEPEST = 60  # tags inside of each other
+
+PICTURE_RE = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)|<img\b", re.IGNORECASE)
+UNESCAPE_RE = re.compile(r"\\([_.\-\[\]()*#&`|])")
+_UNESCAPE_IN_TABLE_RE = re.compile(r"\\([_.\-\[\]()*#&`])")
+_FENCE_RE = re.compile(r"\s*(`{3,}|~{3,})")
+_WORD_END_RE = re.compile(r"[\s。、．，；：）」』】]")
+
+
+class Unreadable(Exception):
+    """Why a file has no text that this kit can read."""
+
+
+def count_pictures(text: str) -> int:
+    """How many pictures, diagrams and other things without a text a document has."""
+    return len(PICTURE_RE.findall(text))
+
+
+def unescape(text: str) -> str:
+    """Undo the backslashes that a converter to Markdown writes: `file\\_format` is `file_format`."""
+    return UNESCAPE_RE.sub(r"\1", str(text or ""))
+
+
+def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str, str]]:
+    """The lines of a text, each with its place: `("L3", "- the third line")`. Without empty lines, and without the backslashes of a converter.
+
+    A line that is too long goes on in the next row, with the same place.
+    """
+    rows: List[Tuple[str, str]] = []
+    fence = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        line = line.rstrip()
+        mark = _FENCE_RE.match(line)
+        if mark and (not fence or mark[1].startswith(fence)):
+            fence = "" if fence else mark[1]
+        elif not fence:
+            line = (_UNESCAPE_IN_TABLE_RE if line.startswith("|") else UNESCAPE_RE).sub(r"\1", line)
+        rows += [(f"L{number}", part) for part in split_line(line, longest)]
+    return rows
+
+
+def split_line(line: str, longest: int = LONGEST_LINE) -> List[str]:
+    """A line in parts that are not too long. Each one ends with a word, if there is one in its second half."""
+    parts: List[str] = []
+    while len(line) > longest:
+        ends = [m.end() for m in _WORD_END_RE.finditer(line, longest // 2, longest)]
+        cut = ends[-1] if ends else longest
+        parts.append(line[:cut].rstrip())
+        line = line[cut:]
+    return [*parts, line] if line.strip() else parts
+
+
+Cell = Tuple[str, Any, Any]  # its text, and how many columns and rows it covers
+
+
+def _span(value: Any) -> int:
+    return max(1, min(int(value), MOST_SPANNED)) if str(value or "").isdigit() else 1
+
+
+def _table(rows: Iterable[Iterable[Cell]]) -> str:
+    """A Markdown table. A merged cell is written into each place that it covers, so that no value moves under another header."""
+    lines: List[str] = []
+    from_above: Dict[int, Tuple[str, int]] = {}  # column -> the text of a cell that covers more rows, and how many of them are left
+    for row in rows:
+        cells = {column: text for column, (text, _) in from_above.items()}
+        from_above = {column: (text, left - 1) for column, (text, left) in from_above.items() if left > 1}
+        column = 0
+        for text, columns, height in row:
+            text = " ".join(text.split()).replace("|", "\\|")
+            for _ in range(_span(columns)):
+                while column in cells:
+                    column += 1
+                cells[column] = text
+                if _span(height) > 1:
+                    from_above[column] = (text, _span(height) - 1)
+        if cells:
+            lines.append("| " + " | ".join(cells.get(n, "") for n in range(max(cells) + 1)) + " |")
+            if len(lines) == 1:
+                lines.append("|" + "---|" * (max(cells) + 1))
+    return "\n".join(lines)
+
+
+def _item(sign: str, text: str) -> str:
+    """A list item; what follows its first line is indented, so that it belongs to the item."""
+    return f"{sign} " + text.strip().replace("\n", "\n   ")
+
+
+def _link(text: str, url: str) -> str:
+    return url if text in ("", url) else f"[{text}]({url})"
+
+
+def _mark(name: str, details: Iterable[str] = (), url: str = "") -> str:
+    """What stands for something that is no text."""
+    said = ", ".join(" ".join(d.split()).replace("]", ")") for d in details if d and len(d) <= 200)
+    return f"![{name}{': ' + said if said else ''}]({url})"
+
+
+# ---------------------------------------------------------------------------
+# Jira and Confluence: Atlassian Document Format (JSON)
+# ---------------------------------------------------------------------------
+
+_SPOKEN = ("mention", "status", "placeholder")  # nodes whose words are in their attributes
+_CARDS = ("inlineCard", "blockCard", "embedCard")
+_JOINED = {"paragraph": "", "heading": "", "codeBlock": "", "caption": "", "taskItem": "", "decisionItem": "", "listItem": "\n"}
+# Nodes that say nothing when they are empty. Another one without a text stands for something that a text cannot show, such as a diagram.
+_BLANK = frozenset(
+    "doc rule panel blockquote expand nestedExpand layoutSection layoutColumn listItem decisionItem table tableRow tableCell tableHeader mediaSingle mediaGroup caption".split()
+)
+_ONLY_ABOUT_THE_PAGE = ("toc", "anchor")  # macros that repeat what the page says
+
+
+def adf_to_markdown(node: Any) -> str:
+    """Atlassian's document format as Markdown."""
+    if isinstance(node, list):
+        return "\n\n".join(filter(None, map(adf_to_markdown, node)))
+    if not isinstance(node, dict):
+        return "" if node is None else str(node)
+    kind = str(node.get("type") or "")
+    attrs: Dict[str, Any] = node["attrs"] if isinstance(node.get("attrs"), dict) else {}
+    children: List[Any] = node["content"] if isinstance(node.get("content"), list) else []
+    if kind == "text":
+        return _marked_text(node)
+    if kind == "hardBreak":
+        return "\n"
+    if kind in ("bulletList", "orderedList", "decisionList"):
+        first = int(attrs["order"]) if str(attrs.get("order") or "").isdigit() else 1
+        items = [text for text in map(adf_to_markdown, children) if text.strip()]
+        return "\n".join(_item(f"{n}." if kind == "orderedList" else "-", text) for n, text in enumerate(items, first))
+    if kind == "taskList":
+        return "\n".join(filter(None, map(_task, children)))
+    if kind == "table":
+        return _table([_adf_cell(cell) for cell in row.get("content") or [] if isinstance(cell, dict)] for row in children if isinstance(row, dict))
+
+    inside = _JOINED.get(kind, "\n\n").join(filter(None, map(adf_to_markdown, children)))
+    if kind == "paragraph":
+        is_bold = children and all(isinstance(c, dict) and any(m.get("type") == "strong" for m in c.get("marks") or []) for c in children)
+        return f"**{inside.strip()}**" if is_bold and inside.strip() else inside.strip()  # people write headings like this
+    if kind == "heading":
+        level = int(attrs["level"]) if str(attrs.get("level") or "").isdigit() else 2
+        return f"{'#' * max(1, min(6, level))} {' '.join(inside.split())}" if inside.strip() else ""
+    if kind == "codeBlock":
+        return f"```{attrs.get('language') or ''}\n{inside}\n```"
+    if kind in ("expand", "nestedExpand") and str(attrs.get("title") or "").strip():
+        return f"**{str(attrs['title']).strip()}**\n\n{inside}".strip()
+    if kind == "date":
+        return _day(attrs.get("timestamp"))
+    if kind == "emoji":
+        return str(attrs.get("text") or attrs.get("shortName") or "")
+    if kind in _SPOKEN:
+        return str(attrs.get("text") or "")
+    if kind in _CARDS:
+        data: Dict[str, Any] = attrs["data"] if isinstance(attrs.get("data"), dict) else {}
+        return str(attrs.get("url") or data.get("url") or data.get("name") or "")
+    if kind in ("media", "mediaInline"):
+        return _mark(str(attrs.get("alt") or "file"), url=str(attrs.get("url") or ""))
+    if inside or not attrs or kind in _BLANK or attrs.get("extensionKey") in _ONLY_ABOUT_THE_PAGE:
+        return inside
+    given = attrs["parameters"].get("macroParams") if isinstance(attrs.get("parameters"), dict) else None
+    values = [value.get("value") if isinstance(value, dict) else value for value in given.values()] if isinstance(given, dict) else []
+    return str(attrs.get("text") or "") or _mark(str(attrs.get("extensionKey") or kind), [v for v in values if isinstance(v, str)])
+
+
+def _adf_cell(cell: Dict[str, Any]) -> Cell:
+    attrs = cell.get("attrs") or {}
+    return adf_to_markdown(cell), attrs.get("colspan"), attrs.get("rowspan")
+
+
+def _marked_text(node: Dict[str, Any]) -> str:
+    """Words with what changes their meaning: a name in code, something that no longer holds, a link."""
+    text = str(node.get("text") or "")
+    marks = {str(m.get("type")): m.get("attrs") or {} for m in node.get("marks") or [] if isinstance(m, dict)}
+    if "code" in marks:
+        text = f"`{text}`"
+    if "strike" in marks:
+        text = f"~~{text}~~"
+    href = str(marks.get("link", {}).get("href") or "")
+    return _link(text, href) if href else text
+
+
+def _task(node: Any) -> str:
+    if not isinstance(node, dict):
+        return ""
+    if node.get("type") == "taskList":
+        return "  " + adf_to_markdown(node).replace("\n", "\n  ")
+    parts = map(adf_to_markdown, node.get("content") or [])
+    text = " ".join(("" if node.get("type") == "taskItem" else " ").join(parts).split())
+    is_done = str((node.get("attrs") or {}).get("state") or "").upper() == "DONE"
+    return f"- [{'x' if is_done else ' '}] {text}" if text else ""
+
+
+def _day(milliseconds: Any) -> str:
+    try:
+        return dt.datetime.fromtimestamp(int(milliseconds) / 1000, dt.timezone.utc).date().isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return str(milliseconds or "")
+
+
+# ---------------------------------------------------------------------------
+# Confluence's storage format, and other HTML
+# ---------------------------------------------------------------------------
+
+_NO_END = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_NOT_SHOWN = frozenset("head script style template noscript ac:adf-attribute ac:adf-fallback ac:task-id ac:task-uuid".split())
+# Markdown can have tags too, but then it also has headings or lists of its own.
+_HTML_RE = re.compile(r"\s*(?:<!--.*?-->\s*|<\?xml[^>]*>\s*)*<(?:!doctype|html|body|p|h[1-6]|ul|ol|table|div|pre|blockquote|hr|a|strong|em|ac:[\w-]+)\b", re.IGNORECASE | re.DOTALL)
+_MARKDOWN_RE = re.compile(r"^ {0,3}(?:#{1,6} |[-*+] |\d+\. |\|.*\|\s*$|```)", re.MULTILINE)
+_BLOCKS = frozenset(
+    "address article aside blockquote body center dd details dialog div dl dt fieldset figcaption figure footer form h1 h2 h3 h4 h5 h6 header hr html iframe li main nav ol p pre "
+    "section summary table tbody td tfoot th thead tr ul ac:layout ac:layout-section ac:layout-cell ac:rich-text-body ac:task-list ac:task ac:adf-extension ac:adf-content".split()
+)
+# A tag that ends an open one of the same kind, and what it does not reach behind.
+_ENDS = {"li": ("li",), "p": ("p",), "tr": ("tr", "td", "th"), "td": ("td", "th"), "th": ("td", "th"), "dt": ("dt", "dd"), "dd": ("dt", "dd")}
+_WALLS = {"li": ("ul", "ol"), "p": ("td", "th", "li", "div"), "tr": ("table",), "td": ("table",), "th": ("table",), "dt": ("dl",), "dd": ("dl",)}
+_INLINE_MACROS = ("status", "jira", *_ONLY_ABOUT_THE_PAGE)
+
+
+class _Tag:
+    __slots__ = ("name", "attrs", "children", "is_block")
+
+    def __init__(self, name: str, attrs: Dict[str, str]) -> None:
+        self.name, self.attrs = name, attrs
+        self.children: List[Union[str, _Tag]] = []
+        self.is_block = name in _BLOCKS or (name == "ac:structured-macro" and attrs.get("ac:name") not in _INLINE_MACROS)
+
+    def all(self, *names: str) -> List["_Tag"]:
+        """The nearest tags with one of these names, however deep they are. None of them is in another one."""
+        found: List[_Tag] = []
+        waiting = [c for c in reversed(self.children) if isinstance(c, _Tag)]
+        while waiting:
+            tag = waiting.pop()
+            if tag.name in names:
+                found.append(tag)
+            else:
+                waiting += [c for c in reversed(tag.children) if isinstance(c, _Tag)]
+        return found
+
+    def raw(self) -> str:
+        """All the text inside, with its spaces and line ends."""
+        return "".join(c if isinstance(c, str) else "\n" if c.name == "br" else c.raw() for c in self.children)
+
+
+class _TreeBuilder(HTMLParser):
+    """The tags of a page as a tree, also when some of them are never closed."""
+
+    def __init__(self) -> None:
+        super().__init__(convert_charrefs=True)
+        self.root = _Tag("", {})
+        self.open = [self.root]
+
+    def handle_starttag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        for n in range(len(self.open) - 1, 0, -1):
+            if self.open[n].name in _WALLS.get(tag, ()) or tag not in _ENDS:
+                break
+            if self.open[n].name in _ENDS[tag]:
+                del self.open[n:]
+                if tag != "tr" or not any(t.name in ("tr", "td", "th") for t in self.open[n - 1 : n]):
+                    break
+        node = self._add(tag, attrs)
+        if tag not in _NO_END and len(self.open) < DEEPEST:
+            self.open.append(node)
+
+    def handle_startendtag(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> None:
+        self._add(tag, attrs)
+
+    def _add(self, tag: str, attrs: List[Tuple[str, Optional[str]]]) -> _Tag:
+        node = _Tag(tag, {name: value or "" for name, value in attrs})
+        self.open[-1].children.append(node)
+        if node.is_block:
+            for parent in reversed(self.open):
+                if parent.is_block:
+                    break
+                parent.is_block = True
+        return node
+
+    def handle_endtag(self, tag: str) -> None:
+        for n in range(len(self.open) - 1, 0, -1):
+            if self.open[n].name == tag:
+                del self.open[n:]
+                return
+
+    def handle_data(self, data: str) -> None:
+        self.open[-1].children.append(data)
+
+
+def _without_cdata(markup: str) -> Iterator[str]:
+    """The marked text of code macros as normal text. The parsers of different Python versions do not agree on where it ends."""
+    shown = 0
+    while True:
+        start = markup.find("<![CDATA[", shown)
+        if start < 0:
+            yield markup[shown:]
+            return
+        end = markup.find("]]>", start)
+        end = end if end >= 0 else len(markup)
+        yield markup[shown:start] + html.escape(markup[start + 9 : end], quote=False)
+        shown = end + 3
+
+
+def page_to_markdown(page: Dict[str, Any]) -> str:
+    """The text of a Confluence page as Markdown, in whatever form `twg`, an MCP or the REST API returned it."""
+    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
+    if isinstance(body, dict) and "type" not in body:
+        if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
+            body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
+        else:
+            forms = [body.get(name) for name in ("storage", "atlas_doc_format", "view", "export_view")]
+            values = [form.get("value") for form in [*forms, body] if isinstance(form, dict)]
+            body = next(filter(None, values), None) or json.dumps(body, ensure_ascii=False, indent=1)
+    if isinstance(body, str) and body.lstrip().startswith("{"):
+        with contextlib.suppress(ValueError):
+            body = json.loads(body)
+    if isinstance(body, dict):
+        return adf_to_markdown(body) if body.get("type") == "doc" else json.dumps(body, ensure_ascii=False, indent=1)
+    text = str(body or "")
+    return html_to_markdown(text) if _HTML_RE.match(text) and not _MARKDOWN_RE.search(text) else text
+
+
+def html_to_markdown(markup: str) -> str:
+    """A page of Confluence in storage format, or any HTML, as Markdown."""
+    builder = _TreeBuilder()
+    builder.feed("".join(_without_cdata(markup)))
+    builder.close()
+    return re.sub(r"\n{3,}", "\n\n", _blocks_in(builder.root)).strip()
+
+
+def _blocks_in(tag: _Tag, between: str = "\n\n") -> str:
+    """What stands in a tag: words next to each other are one block, and each table, list or paragraph is one."""
+    blocks: List[str] = []
+    words: List[str] = []
+    for child in [*tag.children, None]:
+        if child is None or (isinstance(child, _Tag) and child.is_block):
+            blocks.append(re.sub(r"[ \t]*\n[ \t]*", "\n", re.sub(r"[ \t]+", " ", "".join(words))).strip())
+            words = []
+        if isinstance(child, str):
+            words.append(re.sub(r"\s+", " ", child))
+        elif child is not None:
+            (blocks if child.is_block else words).append(_render(child))
+    return between.join(filter(None, blocks))
+
+
+def _render(tag: _Tag) -> str:
+    name, attrs = tag.name, tag.attrs
+    if name in _NOT_SHOWN:
+        return ""
+    if name == "br":
+        return "\n"
+    if name == "pre":
+        language = next((m[1] for code in tag.all("code") for m in [re.search(r"language-(\w+)", code.attrs.get("class", ""))] if m), "")
+        return _code(tag.raw(), language)
+    if name in ("ul", "ol"):
+        first = int(attrs["start"]) if attrs.get("start", "").isdigit() else 1
+        items = [text for text in (_blocks_in(c, "\n") if c.name == "li" else _render(c) for c in tag.children if isinstance(c, _Tag)) if text]
+        return "\n".join(_item(f"{n}." if name == "ol" else "-", text) for n, text in enumerate(items, first))
+    if name == "table":
+        return _table([(_blocks_in(cell), cell.attrs.get("colspan"), cell.attrs.get("rowspan")) for cell in row.all("td", "th")] for row in tag.all("tr"))
+    if name == "ac:task-list":
+        return "\n".join(filter(None, map(_render_task, tag.all("ac:task"))))
+    if name == "ac:structured-macro":
+        return _render_macro(tag)
+    if name == "ac:link":
+        return _render_page_link(tag)
+    if name in ("img", "iframe", "video", "object", "embed", "ac:image"):
+        files = [r.attrs.get("ri:filename", "") for r in tag.all("ri:attachment")]
+        urls = [r.attrs.get("ri:value", "") for r in tag.all("ri:url")]
+        return _mark(attrs.get("ac:alt") or attrs.get("alt") or next(filter(None, files), "") or name, url=attrs.get("src") or next(filter(None, urls), ""))
+    if name == "time":
+        return attrs.get("datetime") or tag.raw()
+    if name == "ac:emoticon":
+        return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or ""
+    if name.startswith("ri:"):
+        return next((attrs[key] for key in ("ri:content-title", "ri:filename", "ri:value") if attrs.get(key)), "@user" if name == "ri:user" else "")
+
+    inside = _blocks_in(tag)
+    line = " ".join(inside.split())
+    if not inside:
+        return ""
+    if re.fullmatch("h[1-6]", name):
+        return f"{'#' * int(name[1])} {line}"
+    if name == "summary" or (name == "p" and _is_bold(tag)):
+        return f"**{line}**"  # people write headings like this
+    if name == "a":
+        href = attrs.get("href", "")
+        return inside if not href or href.startswith("#") else _link(inside, href)
+    if name == "code" and not tag.is_block:
+        return f"`{inside}`"
+    if name in ("del", "s", "strike") and not tag.is_block:
+        return f"~~{inside}~~"
+    return inside
+
+
+def _is_bold(tag: _Tag) -> bool:
+    return all(isinstance(c, _Tag) and c.name in ("strong", "b") or isinstance(c, str) and not c.strip() for c in tag.children)
+
+
+def _code(text: str, language: str = "") -> str:
+    return f"```{language}\n{text.strip(chr(10))}\n```"
+
+
+def _render_task(task: _Tag) -> str:
+    is_done = "".join(status.raw() for status in task.all("ac:task-status")).strip().lower() == "complete"
+    text = " ".join(" ".join(map(_blocks_in, task.all("ac:task-body"))).split())
+    return f"- [{'x' if is_done else ' '}] {text}" if text else ""
+
+
+def _render_macro(tag: _Tag) -> str:
+    name = tag.attrs.get("ac:name", "")
+    given = {p.attrs.get("ac:name", ""): " ".join(_blocks_in(p).split()) for p in tag.children if isinstance(p, _Tag) and p.name == "ac:parameter"}
+    title = given.get("title", "")
+    plain, rich = ([c for c in tag.children if isinstance(c, _Tag) and c.name == kind] for kind in ("ac:plain-text-body", "ac:rich-text-body"))
+    if name in _ONLY_ABOUT_THE_PAGE:
+        return ""
+    if name == "status":
+        return title
+    if name == "jira" and given.get("key"):
+        return given["key"]
+    if plain:  # also a diagram as code: `mermaid`, `plantuml`
+        body = _code("".join(p.raw() for p in plain), given.get("language", "") if name in ("code", "noformat") else name)
+    elif rich:
+        body = "\n\n".join(filter(None, map(_blocks_in, rich)))
+    else:
+        return _mark(name or "macro", given.values())
+    return f"**{title}**\n\n{body}" if title else body
+
+
+def _render_page_link(tag: _Tag) -> str:
+    """A link to a page or a file that has no address here, only a name."""
+    target = next(filter(None, (_render(c) for c in tag.children if isinstance(c, _Tag) and c.name.startswith("ri:"))), "")
+    said = " ".join(" ".join(_blocks_in(c) for c in tag.all("ac:link-body", "ac:plain-text-link-body")).split())
+    if target == "@user":
+        return said or target
+    return f"[{said + ': ' if said not in ('', target) else ''}{target}]()" if target else said
+
+
+# ---------------------------------------------------------------------------
+# Files
+# ---------------------------------------------------------------------------
+
+_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
+
+
+def read_file(path: Path) -> str:
+    """The text of a file that is Markdown, plain text, HTML or a Word file, whatever its name says."""
+    raw = path.read_bytes()
+    if raw.lstrip()[:5] == b"%PDF-":
+        raise Unreadable("a PDF cannot be read here; save it as text or as a Word file, and pass that with `--doc`")
+    if raw.startswith(_PICTURES) and b"\x00" in raw[:8192]:
+        raise Unreadable("it is a picture; describe in a text what it shows, and pass that with `--doc`")
+    if raw.startswith(b"PK\x03\x04") and path.suffix.lower() == ".docx":
+        return _read_word_file(path)
+    text = decode(raw)
+    if not text.strip():
+        raise Unreadable("the file is empty")
+    is_html = path.suffix.lower() in (".html", ".htm", ".xhtml") or re.match(r"\s*(?:<\?xml[^>]*>\s*)?<(?:!doctype\s+)?html\b", text[:500], re.IGNORECASE)
+    return html_to_markdown(text) if is_html else text
+
+
+def decode(raw: bytes) -> str:
+    """The text in some bytes, also when a Japanese Windows wrote them."""
+    if raw.startswith((b"\xff\xfe", b"\xfe\xff")):
+        return raw.decode("utf-16", errors="replace")
+    if b"\x00" in raw[:8192] or raw.startswith((b"PK\x03\x04", b"\xd0\xcf\x11\xe0")):
+        raise Unreadable("it has no text that can be read here; save it as text, Word or Excel (.docx, .xlsx), and pass that with `--doc`")
+    for encoding in ("utf-8-sig", "cp932"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1")
+
+
+def _read_word_file(path: Path) -> str:
+    try:
+        with zipfile.ZipFile(path) as file:
+            given = set(file.namelist())
+            parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes") if f"word/{name}.xml" in given}
+        body = parts["document"].find(f"{_W}body")
+    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
+        raise Unreadable(f"the Word file is broken: {exc}") from exc
+
+    def every(part: str, tag: str) -> Iterable[ET.Element]:
+        return parts[part].iter(f"{_W}{tag}") if part in parts else ()
+
+    styles = {str(style.get(f"{_W}styleId")): str(name.get(f"{_W}val")).lower() for style in every("styles", "style") for name in style.findall(f"{_W}name")}
+    blocks = list(_word_blocks(body if body is not None else [], styles))
+    comments = [f"[{c.get(f'{_W}author') or 'comment'}] " + "\n".join(_word_blocks(c, styles)) for c in every("comments", "comment")]
+    notes = ["\n".join(_word_blocks(note, styles)) for note in [*every("footnotes", "footnote"), *every("endnotes", "endnote")]]
+    for heading, items in (("## Comments", comments), ("## Notes", [note for note in notes if note])):
+        blocks += [heading, "\n".join(_item("-", item) for item in items)] if items else []
+    return re.sub(r"(?m)^((?: {3})*- .*)\n\n(?=(?: {3})*- )", r"\1\n", "\n\n".join(blocks))
+
+
+def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterator[str]:
+    """The paragraphs and tables of a Word file. Content controls and the like only wrap them."""
+    for element in parent:
+        if element.tag == f"{_W}p":
+            yield from _word_paragraph(element, styles)
+        elif element.tag == f"{_W}tbl":
+            yield _table([_word_cell(cell, styles) for cell in row.iter(f"{_W}tc")] for row in element.findall(f"{_W}tr"))
+        elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}Fallback")):
+            yield from _word_blocks(element, styles)
+
+
+def _word_cell(cell: ET.Element, styles: Dict[str, str]) -> Cell:
+    merged = cell.find(f"{_W}tcPr/{_W}gridSpan")
+    return "\n".join(_word_blocks(cell, styles)), None if merged is None else merged.get(f"{_W}val"), None
+
+
+def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[str]:
+    words: List[str] = []
+    boxes: List[str] = []
+
+    def read(element: ET.Element) -> None:
+        for child in element:
+            kind = child.tag.rpartition("}")[2]
+            if kind == "t":
+                words.append(child.text or "")
+            elif kind in ("br", "cr", "tab"):
+                words.append("\t" if kind == "tab" else "\n")
+            elif kind in ("docPr", "imagedata"):
+                words.append(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture"))
+            elif kind == "txbxContent":
+                boxes.extend(_word_blocks(child, styles))
+            elif kind not in ("del", "Fallback", "pPr", "rPr"):
+                read(child)
+
+    read(paragraph)
+    text = "".join(words).strip()
+    style = paragraph.find(f"{_W}pPr/{_W}pStyle")
+    style_id = str(style.get(f"{_W}val")) if style is not None else ""
+    level = re.fullmatch(r"(?:heading)?\s*([1-6])", styles.get(style_id, style_id).lower())
+    number = paragraph.find(f"{_W}pPr/{_W}numPr")
+    if text and level:
+        yield f"{'#' * int(level[1])} {' '.join(text.split())}"
+    elif text and number is not None:
+        depth = number.find(f"{_W}ilvl")
+        yield "   " * int(depth.get(f"{_W}val") or 0 if depth is not None else 0) + _item("-", text)
+    elif text:
+        yield text
+    yield from boxes
+
+
+def sheet_line(cells: Sequence[str]) -> str:
+    """A row of a spreadsheet as a row of a table. Empty cells keep their place, except the last ones."""
+    filled = [" ".join(cell.split()).replace("|", "\\|") for cell in cells]
+    while filled and not filled[-1]:
+        filled.pop()
+    return "| " + " | ".join(filled) + " |" if filled else ""

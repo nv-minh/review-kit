@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+"""Every kind of document becomes text. What cannot become text keeps a mark in its place, or a reason why it was not read."""
+
+from __future__ import annotations
+
+import json
+import sys
+import tempfile
+import time
+import unittest
+import zipfile
+from pathlib import Path
+from typing import Any, Dict, List
+
+KIT_ROOT = Path(__file__).resolve().parent.parent
+if str(KIT_ROOT) not in sys.path:
+    sys.path.insert(0, str(KIT_ROOT))
+
+from core import document_text as dt  # noqa: E402
+
+PAGE = "https://acme.atlassian.net/wiki/spaces/PAY/pages/900/x"
+
+
+def words(value: str, *marks: str, href: str = "") -> Dict[str, Any]:
+    linked = [{"type": "link", "attrs": {"href": href}}] if href else []
+    return {"type": "text", "text": value, "marks": [*({"type": mark} for mark in marks), *linked]}
+
+
+def block(kind: str, *content: Any, **attrs: Any) -> Dict[str, Any]:
+    return {"type": kind, "attrs": attrs, "content": [words(c) if isinstance(c, str) else c for c in content]}
+
+
+def par(*content: Any) -> Dict[str, Any]:
+    return block("paragraph", *content)
+
+
+class AtlassianFormatTests(unittest.TestCase):
+    def test_every_block_and_every_mark_keeps_its_text(self) -> None:
+        for node, expected in (
+            (par("Reads ", words("preview.csv", "code"), " and ", words("full.csv", "strike")), "Reads `preview.csv` and ~~full.csv~~"),
+            (par(words("Acceptance ", "strong"), words("Criteria", "strong", "em")), "**Acceptance Criteria**"),
+            (par("At most ", words("100", "strong"), " rows"), "At most 100 rows"),
+            (par(words("the design", href=PAGE), " or ", words(PAGE, href=PAGE)), f"[the design]({PAGE}) or {PAGE}"),
+            (par("Who: ", block("mention", text="@Ann"), " on ", block("date", timestamp="1767225600000"), ", ", block("status", text="Open")), "Who: @Ann on 2026-01-01, Open"),
+            (par("A", {"type": "hardBreak"}, "B ", block("emoji", shortName=":ok:")), "A\nB :ok:"),
+            (par(block("inlineCard", url=PAGE)), PAGE),
+            (block("blockCard", url=PAGE), PAGE),
+            (block("embedCard", url=PAGE), PAGE),
+            (block("inlineCard", data={"url": PAGE, "name": "Design"}), PAGE),
+            (block("panel", par("Never delete rows"), panelType="warning"), "Never delete rows"),
+            (block("blockquote", par("As the bank says")), "As the bank says"),
+            (block("expand", par("Rows of last year"), title="Old rows"), "**Old rows**\n\nRows of last year"),
+            (block("nestedExpand", par("a"), title=""), "a"),
+            (block("codeBlock", "SELECT 1", language="sql"), "```sql\nSELECT 1\n```"),
+            (block("decisionList", block("decisionItem", "Use UTC", state="DECIDED")), "- Use UTC"),
+            (block("layoutSection", block("layoutColumn", par("left")), block("layoutColumn", par("right"))), "left\n\nright"),
+            (block("bodiedExtension", par("inside"), extensionKey="excerpt"), "inside"),
+            (block("someNewBlock", par("text of a new block")), "text of a new block"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(dt.adf_to_markdown({"type": "doc", "content": [node]}).strip(), expected)
+
+    def test_what_is_no_text_leaves_a_mark(self) -> None:
+        macro = {"macroParams": {"diagramName": {"value": "refund flow"}, "simple": {"value": "0"}}}
+        for node, expected in (
+            (block("mediaSingle", block("media", type="file", id="1", alt="flow.png"), block("caption", "How a refund goes")), "![flow.png]()\n\nHow a refund goes"),
+            (block("mediaGroup", block("media", type="file", id="1"), block("media", type="external", url="https://acme.io/a.png")), "![file]()\n\n![file](https://acme.io/a.png)"),
+            (block("extension", extensionKey="drawio", parameters=macro), "![drawio: refund flow, 0]()"),
+            (block("syncBlock", resourceId="1"), "![syncBlock]()"),
+            (block("extension", extensionKey="toc", parameters={}), ""),
+            (block("rule", localId="1"), ""),
+            (block("taskList", block("taskItem", localId="1", state="TODO"), localId="2"), ""),
+            (block("panel", block("paragraph", localId="1"), panelType="info"), ""),
+        ):
+            with self.subTest(expected):
+                text = dt.adf_to_markdown(node).strip()
+                self.assertEqual(text, expected)
+                self.assertEqual(dt.count_pictures(text), expected.count("!["))
+
+    def test_a_table_keeps_what_its_cells_hold(self) -> None:
+        def row(kind: str, *cells: Any) -> Dict[str, Any]:
+            return block("tableRow", *(block(kind, *cell) for cell in cells))
+
+        items = block("bulletList", block("listItem", par("csv")), block("listItem", par("tsv")))
+        table = block("table", row("tableHeader", [par("Format")], [par("Rows")]), row("tableCell", [items], [par("a|b"), block("panel", par("max 100"))]))
+        self.assertEqual(dt.adf_to_markdown(table), "| Format | Rows |\n|---|---|\n| - csv - tsv | a\\|b max 100 |")
+
+    def test_a_list_keeps_its_numbers_and_the_lists_inside(self) -> None:
+        inner = block("bulletList", block("listItem", par("two")))
+        steps = block("orderedList", block("listItem", par("one"), inner), block("listItem", par("three")), order=3)
+        self.assertEqual(dt.adf_to_markdown(steps), "3. one\n   - two\n4. three")
+
+    def test_a_task_keeps_its_words_together(self) -> None:
+        task = block("taskItem", "pre", words("view.csv", "code"), state="DONE")
+        longer = block("blockTaskItem", par("one"), par("two"), state="TODO")
+        self.assertEqual(dt.adf_to_markdown(block("taskList", task, block("taskList", longer))), "- [x] pre`view.csv`\n  - [ ] one two")
+
+    def test_a_text_that_is_no_document_stays_as_it_is(self) -> None:
+        self.assertEqual([dt.adf_to_markdown(value) for value in ("plain", None, 7, [])], ["plain", "", "7", ""])
+
+
+class PageFormatTests(unittest.TestCase):
+    """Confluence's storage format, and any other HTML."""
+
+    def folder(self) -> str:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        return folder.name
+
+    def test_every_block_keeps_its_text(self) -> None:
+        def macro(name: str, body: str, **parameters: str) -> str:
+            given = "".join(f'<ac:parameter ac:name="{key}">{value}</ac:parameter>' for key, value in parameters.items())
+            return f'<ac:structured-macro ac:name="{name}">{given}{body}</ac:structured-macro>'
+
+        def rich(body: str) -> str:
+            return f"<ac:rich-text-body>{body}</ac:rich-text-body>"
+
+        for markup, expected in (
+            ("<p>Rows &lt; 100 &amp; <code>preview.csv</code>, not <del>full.csv</del></p>", "Rows < 100 & `preview.csv`, not ~~full.csv~~"),
+            ("<h2>Files <em>now</em></h2><p>One<br/>two</p>", "## Files now\n\nOne\ntwo"),
+            ("<p><strong>Acceptance</strong> <strong>Criteria</strong></p>", "**Acceptance Criteria**"),
+            ("<ul><li>a<ol><li>b</li><li>c</li></ol></li><li><p>d</p></li></ul>", "- a\n   1. b\n   2. c\n- d"),
+            ("<table><tbody><tr><th>State</th><th><p>Text</p></th></tr><tr><td>Open</td><td><ul><li>a|b</li><li>c</li></ul></td></tr></tbody></table>",
+             "| State | Text |\n|---|---|\n| Open | - a\\|b - c |"),
+            (macro("code", "<ac:plain-text-body><![CDATA[if a > b && c:\n  SELECT]]></ac:plain-text-body>", language="sql"), "```sql\nif a > b && c:\n  SELECT\n```"),
+            (macro("info", rich("<p>Never delete rows</p>")), "Never delete rows"),
+            (macro("expand", rich("<p>Rows of last year</p>"), title="Old rows"), "**Old rows**\n\nRows of last year"),
+            ("<p>It is " + macro("status", "", colour="Green", title="OPEN") + "</p>", "It is OPEN"),
+            ("<p>See " + macro("jira", "", server="System Jira", key="PAY-7") + "</p>", "See PAY-7"),
+            ('<p><a href="https://acme.io/a?b=1&amp;c=2">the sheet</a></p>', "[the sheet](https://acme.io/a?b=1&c=2)"),
+            ('<p><ac:link><ri:page ri:content-title="Refunds"/></ac:link></p>', "[Refunds]()"),
+            ('<p><ac:link><ri:page ri:content-title="Refunds"/><ac:plain-text-link-body><![CDATA[here]]></ac:plain-text-link-body></ac:link></p>', "[here: Refunds]()"),
+            ('<p>Until <time datetime="2026-01-02"/></p>', "Until 2026-01-02"),
+            ("<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body><span>Ask the bank</span></ac:task-body></ac:task>"
+             "<ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>Write it</ac:task-body></ac:task></ac:task-list>", "- [x] Ask the bank\n- [ ] Write it"),
+            ('<ac:adf-extension><ac:adf-node type="panel"><ac:adf-attribute key="panel-type">note</ac:adf-attribute><ac:adf-content><p>Once</p></ac:adf-content></ac:adf-node>'
+             "<ac:adf-fallback><p>Once</p></ac:adf-fallback></ac:adf-extension>", "Once"),
+            ('<ac:structured-macro ac:name="toc"/><p>what a table of contents repeats</p>', "what a table of contents repeats"),
+            ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
+            ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(dt.html_to_markdown(markup), expected)
+
+    def test_a_merged_cell_fills_each_place_that_it_covers(self) -> None:
+        markup = (
+            '<table><tr><th>State</th><th colspan="2">Text</th></tr><tr><td rowspan="2">Open</td><td>a</td><td rowspan="3">b</td></tr>'
+            "<tr><td>c</td></tr><tr><td>Done</td><td>d</td></tr></table>"
+        )
+        self.assertEqual(dt.html_to_markdown(markup).splitlines()[2:], ["| Open | a | b |", "| Open | c | b |", "| Done | d | b |"])
+        self.assertEqual(dt.html_to_markdown(markup).splitlines()[:2], ["| State | Text | Text |", "|---|---|---|"])
+
+    def test_what_is_no_text_leaves_a_mark(self) -> None:
+        for markup, expected in (
+            ('<ac:image><ri:attachment ri:filename="flow.png"/></ac:image>', "![flow.png]()"),
+            ('<p><img src="https://acme.io/a.png" alt="flow"/></p>', "![flow](https://acme.io/a.png)"),
+            ('<ac:structured-macro ac:name="drawio"><ac:parameter ac:name="diagramName">refund flow</ac:parameter></ac:structured-macro>', "![drawio: refund flow]()"),
+        ):
+            with self.subTest(expected):
+                text = dt.html_to_markdown(markup)
+                self.assertEqual((text, dt.count_pictures(text)), (expected, 1))
+
+    def test_a_page_is_read_in_each_form_that_a_tool_returns(self) -> None:
+        storage, adf = "<h2>Files</h2><p>one</p>", {"type": "doc", "content": [block("heading", "Files", level=2), par("one")]}
+        saved = Path(self.folder()) / "page.md"
+        saved.write_text("## Files\n\none", encoding="utf-8")
+        for page in (
+            {"markdown": "## Files\n\none"},
+            {"body": "## Files\n\none"},
+            {"body": {"value": "## Files\n\none", "representation": "markdown"}},
+            {"body": {"outputFile": str(saved)}},
+            {"body": storage},
+            {"markdown": storage},  # a saved copy of an older version
+            {"body": {"storage": {"value": storage, "representation": "storage"}}},
+            {"body": {"view": {"value": storage}}},
+            {"body": {"atlas_doc_format": {"value": json.dumps(adf)}}},
+            {"body": adf},
+            {"body": json.dumps(adf)},
+        ):
+            with self.subTest(page):
+                self.assertEqual(dt.page_to_markdown(page), "## Files\n\none")
+        self.assertEqual(dt.page_to_markdown({"body": None}), "")
+        self.assertIn("new_format", dt.page_to_markdown({"body": {"new_format": {"text": "one"}}}), "an unknown form is shown as it is")
+
+    def test_a_tag_in_a_text_does_not_make_it_html(self) -> None:
+        for text in ("Use `<p>` here.\n\n- one\n- two", "<details>\n\n## Files\n\n- one\n</details>", "a < b", "<100 rows>\n- one"):
+            with self.subTest(text):
+                self.assertEqual(dt.page_to_markdown({"markdown": text}), text)
+
+    def test_a_large_page_is_read_quickly(self) -> None:
+        for name, markup in {
+            "tables": "<table><tr><td><p>a</p></td></tr></table>" * 5000,
+            "open tags": "<table><tr><td><ul><li>" * 3000,
+            "a code block": "<pre>" + "a < b\n" * 20000,
+            "open data": "<![CDATA[" * 20000,
+        }.items():
+            with self.subTest(name):
+                start = time.process_time()
+                dt.html_to_markdown(markup)
+                self.assertLess(time.process_time() - start, 3)
+
+
+class FileTests(unittest.TestCase):
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = Path(folder.name)
+
+    def file(self, name: str, content: bytes) -> Path:
+        path = self.folder / name
+        path.write_bytes(content)
+        return path
+
+    def word_file(self, body: str, **parts: str) -> Path:
+        ns = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+        path = self.folder / "spec.docx"
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/document.xml", f"<w:document {ns}><w:body>{body}</w:body></w:document>")
+            for name, content in parts.items():
+                z.writestr(f"word/{name}.xml", f"<w:{name} {ns}>{content}</w:{name}>")
+        return path
+
+    def test_a_word_file_keeps_headings_lists_tables_and_comments(self) -> None:
+        def p(text: str, style: str = "", extra: str = "") -> str:
+            named = f'<w:pStyle w:val="{style}"/>' if style else ""
+            return f"<w:p><w:pPr>{named}{extra}</w:pPr><w:r><w:t>{text}</w:t></w:r></w:p>"
+
+        cells = "".join(f"<w:tr>{''.join(f'<w:tc>{p(c)}</w:tc>' for c in row)}</w:tr>" for row in (("File", "Rows"), ("a|b", "100")))
+        changed = "<w:p><w:r><w:t>At most </w:t></w:r><w:del><w:r><w:delText>50</w:delText></w:r></w:del><w:ins><w:r><w:t>100</w:t></w:r></w:ins><w:r><w:br/><w:t>rows</w:t><w:tab/><w:t>a day</w:t></w:r></w:p>"
+        box = "<mc:AlternateContent><mc:Choice><w:txbxContent>{0}</w:txbxContent></mc:Choice><mc:Fallback><w:txbxContent>{0}</w:txbxContent></mc:Fallback></mc:AlternateContent>".format(p("In a box"))
+        picture = '<w:p><w:r><w:drawing><wp:docPr id="1" name="Picture 1" descr="refund flow"/></w:drawing></w:r></w:p>'
+        path = self.word_file(
+            p("Refunds", "Heading1") + p("Files", "2") + changed + p("one", extra="<w:numPr/>") + f"<w:tbl>{cells}</w:tbl>" + f"<w:p><w:r>{box}</w:r></w:p>" + picture,
+            comments=f'<w:comment w:author="Ann">{p("Ask the bank")}</w:comment>', endnotes=f'<w:endnote>{p("Until June")}</w:endnote>', footnotes=f'<w:footnote w:type="separator">{p("")}</w:footnote><w:footnote>{p("Since May")}</w:footnote>',
+        )
+        self.assertEqual(
+            dt.read_file(path),
+            "# Refunds\n\n## Files\n\nAt most 100\nrows\ta day\n\n- one\n\n| File | Rows |\n|---|---|\n| a\\|b | 100 |\n\nIn a box\n\n![refund flow]()\n\n## Comments\n\n- [Ann] Ask the bank\n\n## Notes\n\n- Since May\n- Until June",
+        )
+
+    def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
+        text = "# 払い戻し\n\n上限は100件です。\n"
+        for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp932"):
+            with self.subTest(encoding):
+                self.assertEqual(dt.read_file(self.file("spec.md", text.encode(encoding))), text)
+        self.assertEqual(dt.read_file(self.file("spec.txt", "naïve café".encode("latin-1"))), "naïve café")
+
+    def test_a_text_that_begins_like_a_picture_is_a_text(self) -> None:
+        self.assertEqual(dt.read_file(self.file("spec.md", b"BM25 ranks the rows")), "BM25 ranks the rows")
+
+    def test_an_html_file_is_no_source_code(self) -> None:
+        self.assertEqual(dt.read_file(self.file("spec.html", b"<html><head><title>Refunds</title></head><body><h1>Refunds</h1><p>100 rows</p></body></html>")), "# Refunds\n\n100 rows")
+
+    def test_a_file_without_text_says_why(self) -> None:
+        for name, content, reason in (
+            ("spec.pdf", b"%PDF-1.7\n1 0 obj", "PDF"),
+            ("spec.md", b"%PDF-1.7\n1 0 obj", "PDF"),
+            ("flow.png", b"\x89PNG\r\n\x1a\n\x00\x00", "picture"),
+            ("spec.pptx", b"PK\x03\x04\x14\x00\x00\x00", "no text"),
+            ("spec.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", "no text"),
+            ("spec.docx", b"PK\x03\x04 broken", "Word"),
+            ("empty.md", b" \n", "empty"),
+        ):
+            with self.subTest(name=name, reason=reason), self.assertRaises(dt.Unreadable) as caught:
+                dt.read_file(self.file(name, content))
+            self.assertIn(reason, str(caught.exception))
+
+
+class LineTests(unittest.TestCase):
+    """The lines of a document as a lens reads them: each with its place, and none so long that a tool cuts it."""
+
+    def lines(self, text: str, **kw: Any) -> List[str]:
+        return [f"{place} {line}" for place, line in dt.numbered_lines(text, **kw)]
+
+    def test_empty_lines_are_left_out_and_the_others_keep_their_number(self) -> None:
+        self.assertEqual(self.lines("# A\n\n  - b\n\n\nc  \n"), ["L1 # A", "L3   - b", "L6 c"])
+
+    def test_a_long_line_goes_on_in_the_next(self) -> None:
+        long = "One sentence. " * 30
+        shown = dt.numbered_lines(f"a\n{long}\n{'漢' * 250}", longest=100)
+        self.assertEqual({place for place, _ in shown}, {"L1", "L2", "L3"})
+        self.assertLessEqual(max(len(line) for _, line in shown), 100)
+        self.assertEqual(" ".join(line for place, line in shown if place == "L2").split(), long.split())
+        self.assertEqual("".join(line for place, line in shown if place == "L3"), "漢" * 250)
+        self.assertTrue(all(line.endswith("sentence.") for place, line in shown if place == "L2"), "a line ends with a word")
+
+    def test_markdown_signs_of_a_converter_are_undone_outside_of_code(self) -> None:
+        self.assertEqual(self.lines("file\\_name \\| a\n```\nre\\_name\n```"), ["L1 file_name | a", "L2 ```", "L3 re\\_name", "L4 ```"])
+
+
+if __name__ == "__main__":
+    unittest.main()

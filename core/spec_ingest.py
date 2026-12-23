@@ -39,6 +39,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
+from core.document_text import adf_to_markdown, page_to_markdown
 
 
 XML_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -234,7 +235,7 @@ def _parse_cell_ref(ref: str) -> Tuple[int, int]:
 
 
 def _norm_header(text: str) -> str:
-    return re.sub(r"\s+", " ", str(text or "").strip().lower())
+    return re.sub(r"\s+", " ", str(text or "").strip(" \t\n*").lower())
 
 
 def _match_col_role(header_text: str) -> Optional[str]:
@@ -298,78 +299,6 @@ def _mcp_hint_for_url(url_type: str, url: str) -> str:
     if url_type in ("google_sheets", "google_drive"):
         return f"Export workbook as .xlsx locally and pass via `--doc <file.xlsx>` (per reading-sheets.md): {url}"
     return f"Remote reference discovered (not fetched automatically): {url}"
-
-
-def adf_to_markdown(node: Any) -> str:
-    """Recursively convert Atlassian Document Format (ADF) JSON into clean Markdown with links."""
-    if node is None:
-        return ""
-    if isinstance(node, str):
-        return node
-    if isinstance(node, list):
-        return "\n\n".join(x for x in (adf_to_markdown(c) for c in node) if x)
-    if not isinstance(node, dict):
-        return str(node)
-
-    ntype = str(node.get("type", ""))
-    content = node.get("content") or []
-
-    if ntype == "text":
-        txt = str(node.get("text", ""))
-        for mk in node.get("marks") or []:
-            if isinstance(mk, dict) and mk.get("type") == "link":
-                href = (mk.get("attrs") or {}).get("href", "")
-                if href:
-                    return f"[{txt}]({href})"
-        return txt
-    if ntype == "inlineCard":
-        url = (node.get("attrs") or {}).get("url", "")
-        return url
-    if ntype == "hardBreak":
-        return "\n"
-    if ntype == "heading":
-        lvl = int((node.get("attrs") or {}).get("level", 2))
-        inner = "".join(adf_to_markdown(c) for c in content).strip()
-        return f"\n{'#' * max(1, min(6, lvl))} {inner}\n"
-    if ntype == "paragraph":
-        return "".join(adf_to_markdown(c) for c in content).strip()
-    if ntype in ("bulletList", "orderedList"):
-        items = []
-        for idx, child in enumerate(content, start=1):
-            body = adf_to_markdown(child).strip()
-            if body:
-                prefix = f"{idx}. " if ntype == "orderedList" else "- "
-                items.append(prefix + body.replace("\n", "\n   "))
-        return "\n".join(items)
-    if ntype == "taskList":
-        items = []
-        for child in content:
-            if not isinstance(child, dict):
-                continue
-            if child.get("type") == "taskList":
-                items.append("  " + adf_to_markdown(child).replace("\n", "\n  "))
-                continue
-            done = str((child.get("attrs") or {}).get("state", "")).upper() == "DONE"
-            body = "".join(adf_to_markdown(c) for c in (child.get("content") or [])).strip()
-            if body:
-                items.append(f"- [{'x' if done else ' '}] " + body.replace("\n", " "))
-        return "\n".join(items)
-    if ntype == "listItem":
-        return "\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
-    if ntype == "codeBlock":
-        inner = "".join(adf_to_markdown(c) for c in content)
-        return f"```\n{inner}\n```"
-    if ntype == "table":
-        rows_md: List[str] = []
-        for r_idx, rnode in enumerate(content):
-            cells = [" ".join(adf_to_markdown(c).split()).replace("|", "\\|") for c in (rnode.get("content") or [])]
-            if not cells:
-                continue
-            rows_md.append("| " + " | ".join(cells) + " |")
-            if r_idx == 0:
-                rows_md.append("|" + "|".join(["---"] * len(cells)) + "|")
-        return "\n".join(rows_md)
-    return "\n\n".join(x for x in (adf_to_markdown(c) for c in content) if x)
 
 
 def _words(text: str) -> Set[str]:
@@ -1903,67 +1832,15 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
     return True
 
 
-def _storage_html_to_markdown(markup: str) -> str:
-    """Convert Confluence storage-format / HTML into the Markdown subset `parse_markdown_text` understands."""
-    import html as html_lib
-
-    t = re.sub(r"(?is)<ac:structured-macro[^>]*ac:name=\"code\".*?</ac:structured-macro>", "\n", markup)
-
-    def _task(m: "re.Match[str]") -> str:
-        done = m.group(1).strip().lower() == "complete"
-        return f"\n- [{'x' if done else ' '}] {m.group(2).strip()}\n"
-
-    t = re.sub(
-        r"(?is)<ac:task>.*?<ac:task-status>(.*?)</ac:task-status>.*?<ac:task-body>(.*?)</ac:task-body>.*?</ac:task>",
-        _task,
-        t,
-    )
-
-    def _table(m: "re.Match[str]") -> str:
-        rows = []
-        for ridx, row in enumerate(re.findall(r"(?is)<tr[^>]*>(.*?)</tr>", m.group(0))):
-            cells = [
-                re.sub(r"\s+", " ", re.sub(r"(?s)<[^>]+>", " ", c)).strip().replace("|", "/")
-                for c in re.findall(r"(?is)<t[hd][^>]*>(.*?)</t[hd]>", row)
-            ]
-            if not cells:
-                continue
-            rows.append("| " + " | ".join(cells) + " |")
-            if ridx == 0:
-                rows.append("|" + "|".join(["---"] * len(cells)) + "|")
-        return "\n" + "\n".join(rows) + "\n"
-
-    t = re.sub(r"(?is)<table[^>]*>.*?</table>", _table, t)
-    t = re.sub(r"(?is)<h([1-6])[^>]*>(.*?)</h\1>", lambda m: f"\n{'#' * int(m.group(1))} {re.sub(r'<[^>]+>', '', m.group(2)).strip()}\n", t)
-    t = re.sub(r"(?i)<li[^>]*>", "\n- ", t)
-    t = re.sub(r"(?i)</p>|<br\s*/?>|</div>|</ul>|</ol>|</li>", "\n", t)
-    t = re.sub(r"(?s)<[^>]+>", "", t)
-    t = html_lib.unescape(t)
-    t = re.sub(r"[ \t]+\n", "\n", t)
-    return re.sub(r"\n{3,}", "\n\n", t).strip()
-
-
 def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_name: str) -> bool:
     """Ingest a Confluence page from twg CLI, Atlassian MCP, or REST JSON."""
     pid = str(page.get("pageId") or page.get("id") or "").strip()
     if not pid or ("body" not in page and "markdown" not in page):
         return False
     title = str(page.get("title") or fallback_name)
-    body = page.get("markdown") if page.get("markdown") is not None else page.get("body")
-    if isinstance(body, dict):
-        if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
-            body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
-        else:
-            body = str(
-                (body.get("storage") or {}).get("value")
-                or body.get("value")
-                or json.dumps(body, ensure_ascii=False)
-            )
-    if isinstance(body, str) and re.search(r"<(?:h[1-6]|p|li|ul|ol|table|ac:)\b", body, re.IGNORECASE):
-        body = _storage_html_to_markdown(body)
     parse_markdown_text(
         acc,
-        f"# {title}\n\n{body or ''}",
+        f"# {title}\n\n{page_to_markdown(page)}",
         src_type="confluence",
         title=f"{title} ({pid})",
         ref=f"confluence:{pid}",

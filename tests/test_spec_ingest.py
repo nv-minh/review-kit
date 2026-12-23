@@ -211,6 +211,15 @@ Feature: Checkout
         self.assertEqual(len(acc.requirements), 2)
         self.assertEqual(acc.sources[-1]["status"], "parsed")
 
+    def test_a_bold_header_names_the_same_column(self):
+        rows = "|---|---|---|---|---|---|\n| 1 | Order number | I | yes | orders | order_no |"
+        plain, bold = (
+            ingest(f"| {' | '.join(mark + name + mark for name in ('No', 'Item', 'IO', 'Required', 'Table', 'Column'))} |\n{rows}")["field_mappings"]
+            for mark in ("", "**")
+        )
+        self.assertEqual([(m["io"], m["db_path"]) for m in plain], [("I", "orders.order_no")])
+        self.assertEqual(bold, plain)
+
     def test_confluence_storage_task_list(self):
         html = (
             "<h2>Acceptance criteria</h2><ac:task-list>"
