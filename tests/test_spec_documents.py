@@ -145,6 +145,10 @@ class WholeTextTests(DocumentTestCase):
         contract = self.compile(self.file("pages.json", {"results": pages}))
         self.assertEqual([(d["title"], d["text"][-1]) for d in contract["documents"]], [("Rules (9)", "L3 About Rules"), ("Files (10)", "L3 About Files")])
 
+    def test_a_file_with_tickets_and_pages_has_both(self) -> None:
+        export = {"issues": [{"key": "PAY-7", "summary": "Limit"}], "pages": [{"id": "9", "title": "Rules", "body": "One mail"}, {"id": "10", "body": "no title"}]}
+        self.assertEqual([d["title"] for d in self.compile(self.file("export.json", export))["documents"]], ["Jira PAY-7: Limit", "Rules (9)"])
+
     def test_other_rows_with_a_body_stay_one_text(self) -> None:
         text = " ".join(self.text_of(self.file("mails.json", {"messages": [{"id": 1, "body": "One mail"}, {"id": 2, "body": "Two mails"}]})))
         self.assertTrue("One mail" in text and "Two mails" in text, text)
@@ -153,6 +157,14 @@ class WholeTextTests(DocumentTestCase):
         first = self.compile(pages=[self.PAGE])
         second = self.compile(self.file("spec-contract.json", first))
         self.assertEqual([(d["title"], d["src"], d["text"]) for d in second["documents"]], [(d["title"], d["src"], d["text"]) for d in first["documents"]])
+
+    def test_a_contract_that_is_given_keeps_its_gaps(self) -> None:
+        first = self.compile(texts=[f"See {WIKI}/pages/900, [Export]({WIKI}/pages/901) and ![a flow](flow.png)"], pages=["Two mails."])
+        first["unavailable_sources"][0]["reason"] = "HTTP 403"
+        first["unavailable_sources"].append({"type": "jira", "ref": "https://acme.atlassian.net/browse/PAY-8", "reason": "over the limit", "from": "background"})
+        second = self.compile(self.file("spec-contract.json", first))
+        self.assertEqual(second["unavailable_sources"], first["unavailable_sources"])
+        self.assertEqual([s["missing"] for s in second["sources"] if s.get("missing")], [["1 picture"]])
 
     def test_a_credential_in_a_document_is_masked(self) -> None:
         text = self.text_of(self.file("notes.md", "Log in with\n\nPASSWORD=Tr0ub4dor-and-3x\n\nat the test system."))
@@ -211,6 +223,81 @@ class MissingPartTests(DocumentTestCase):
         self.assertEqual([(s["title"], s["status"], s["note"]) for s in contract["sources"]], [
             ("Inline Spec #1", "parsed", "1 line(s)"), ("Inline Spec #2", "parsed", "the same text as `Inline Spec #1`"),
         ])
+
+
+class DamagedFileTests(DocumentTestCase):
+    """What is wrong with one file, or with one part of it, stays there: the rest and the other documents are read."""
+
+    def pack(self, name: str, parts: Dict[str, bytes]) -> Path:
+        """Save a zip file with these parts, or replace them in the one that is there."""
+        path = self.folder / name
+        given: Dict[str, bytes] = {}
+        if path.exists():
+            with zipfile.ZipFile(path) as old:
+                given = {part: old.read(part) for part in old.namelist()}
+        with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as new:
+            for part, data in {**given, **parts}.items():
+                new.writestr(part, data)
+        return path
+
+    def workbook(self, name: str, parts: Dict[str, bytes]) -> Path:
+        rows = [["Item", "Remarks"], ["Name", "Shown in the list"]]
+        write_workbook(self.folder / name, {"One": rows, "Two": rows}, comments={"One": {"B2": "Since May"}, "Two": {"B2": "Since June"}})
+        return self.pack(name, parts)
+
+    def with_a_damaged_block(self, path: Path, part: str) -> Path:
+        raw = path.read_bytes()
+        at = raw.index(part.encode()) + len(part)
+        path.write_bytes(raw[:at] + b"\xff\xff\xff" + raw[at + 3:])
+        return path
+
+    def test_a_damaged_part_of_a_workbook_is_named_and_the_rest_is_read(self) -> None:
+        one = ["One!R1 | Item | Remarks |", "One!R2 | Name | Shown in the list |"]
+        two = [line.replace("One!", "Two!") for line in one]
+        may, june = "One!R2 [comment on B2] Since May", "Two!R2 [comment on B2] Since June"
+        for name, part, text in (
+            ("the sheet `Two`", "worksheets/sheet2.xml", [*one, may]),
+            ("the comments of the sheet `One`", "comments1.xml", [*one, *two, june]),
+            ("the drawing of the sheet `One`", "drawings/drawing1.xml", [*one, may, *two, june]),
+            ("what the sheet `One` refers to", "worksheets/_rels/sheet1.xml.rels", [*one, *two, june]),
+        ):
+            with self.subTest(name):
+                contract = self.compile(self.workbook("rules.xlsx", {f"xl/{part}": b"<broken"}), self.file("mail.txt", "One mail"))
+                self.assertEqual([d["text"] for d in contract["documents"]], [text, ["L1 One mail"]])
+                (missing,) = contract["sources"][0]["missing"]
+                self.assertTrue(missing.startswith(f"{name}, because it is damaged"), missing)
+                self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_what_a_workbook_has_no_words_for_is_counted(self) -> None:
+        relations = b'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="worksheet1" Target="worksheets/sheet1.xml"/></Relationships>'
+        path = self.workbook("rules.xlsx", {"xl/_rels/workbook.xml.rels": relations, "xl/charts/chart1.xml": b"<c/>", "xl/diagrams/data1.xml": b"<d/>"})
+        self.assertEqual(self.compile(path)["sources"][0]["missing"], ["the sheet `Two`, because the file has no data of it", "1 chart", "1 diagram"])
+
+    def test_a_file_that_nobody_can_open_is_one_unread_document(self) -> None:
+        body = b"<w:document/>" * 50
+        design = {"screen": "Pay", "source": "figma://abc/1:2", "status": "ok", "items": 5}
+        for path in (
+            self.workbook("rules.xlsx", {"xl/workbook.xml": b"<broken"}), self.pack("other.xlsx", {"a.xml": b"<a/>"}), self.file("text.xlsx", "One mail"),
+            self.with_a_damaged_block(self.workbook("block.xlsx", {}), "xl/workbook.xml"), self.with_a_damaged_block(self.pack("block.docx", {"word/document.xml": body}), "word/document.xml"),
+            self.pack("broken.docx", {"word/document.xml": b"<w:broken"}), self.file("figma-items.json", design), self.folder / "gone.md",
+        ):
+            with self.subTest(path.name):
+                contract = self.compile(path, self.file("mail.txt", "One mail"))
+                self.assertEqual([(s["title"], s["status"]) for s in contract["sources"]], [("mail.txt", "parsed_empty")])
+                self.assertEqual([d["text"] for d in contract["documents"]], [["L1 One mail"]], "nothing of the other file is in here")
+                self.assertEqual([(u["type"], u["ref"], bool(u["reason"]), "from" in u) for u in contract["unavailable_sources"]], [("file", str(path), True, False)])
+
+    def test_what_was_read_until_a_file_broke_stays(self) -> None:
+        design = {"screen": "Pay", "source": "figma://abc/1:2", "status": "ok", "items": [{"label": "Amount", "node": "1:3"}], "states": 5}
+        contract = self.compile(self.file("figma-items.json", design), self.file("mail.txt", "One mail"))
+        self.assertEqual([d["text"] for d in contract["documents"]], [["1:3 [text] Amount"], ["L1 One mail"]])
+        self.assertTrue(contract["sources"][0]["missing"][0].startswith("the rest of it: "), contract["sources"][0])
+        self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_a_saved_answer_that_nobody_can_read_has_the_address_of_its_document(self) -> None:
+        with mock.patch.object(si, "page_to_markdown", side_effect=TypeError("a new form")):
+            (row,) = self.compile(pages=["One mail"])["unavailable_sources"]
+        self.assertEqual((row["type"], row["ref"], "a new form" in row["reason"]), ("confluence", f"{WIKI}/pages/900", True))
 
 
 class UnreadDocumentTests(DocumentTestCase):
@@ -316,12 +403,12 @@ class IsThereASpecTests(DocumentTestCase):
 class SpecFolderTests(DocumentTestCase):
     """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
 
-    def discover(self, files: Dict[str, Any], *, body: str = "", **ssot: Any) -> Dict[str, Any]:
+    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", **ssot: Any) -> Dict[str, Any]:
         for name, content in files.items():
             (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
             self.file(name, content)
         rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}}
-        change = {"prs": [{"id": "shop#5", "title": "PAY-7 Preview", "body": body}]}
+        change = {"prs": [{"id": "shop#5", "title": title, "body": body}]}
         return si.ingest_specs(spec_id="t", doc_paths=[], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
 
     def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
@@ -361,6 +448,10 @@ class SpecFolderTests(DocumentTestCase):
             with self.subTest(name):
                 (row,) = self.discover({}, **ssot)["unavailable_sources"]
                 self.assertEqual((name in row["reason"], row.get("from")), (True, None))
+
+    def test_a_folder_where_nobody_looked_is_said(self) -> None:
+        contract = self.discover({"specs/orders.md": "The bank sends a file."}, title="Read the preview rows")
+        self.assertEqual([(u["ref"], u["reason"], u["from"]) for u in contract["unavailable_sources"]], [(str(self.folder.resolve() / "specs"), "nobody looked in it: the change names no ticket", "background")])
 
     def test_every_link_in_the_list_of_the_project_is_a_document(self) -> None:
         contract = self.discover({"docs/sources.md": "## PAY-7 Preview\n\n- [Old tool](https://tool.acme.io/orders)\n\n## PAY-70\n\n- https://tool.acme.io/other\n"}, external_sources="docs/sources.md")

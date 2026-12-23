@@ -45,7 +45,7 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
-    Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
+    DAMAGED, Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, pages_in, read_file, sheet_line, split_line, ticket_to_markdown,
     tickets_in, unescape,
 )
 from core.secret_patterns import redact
@@ -712,7 +712,25 @@ class SpecAccumulator:
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
-        self._text.missing += filter(None, what)
+        self._text.missing += [part for part in what if part and part not in self._text.missing]
+
+    def add_broken(self, path: Path, why: str) -> None:
+        """The file of the document that is read now cannot be read to its end. What there is of it stays, and the rest is named as missing."""
+        ref = self._url or str(path)
+        link = read_link(ref, self._owners)
+        kind = link.kind if link.host else "file"
+        if self._text.lines:
+            self.note_missing(f"the rest of it: {why}")
+            self.add_source(kind, path.name, ref)
+            self.mark_read(self._name_of(kind, ref))
+        else:
+            self._text = _Text()
+            self.add_unavailable(kind, ref, why)
+
+    def add_gaps(self, rows: Iterable[Dict[str, Any]]) -> None:
+        """Take over the unread documents that an investigation or another contract lists."""
+        for row in rows:
+            self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=row.get("from") == "background")
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
         """Remember a part of a document for its names and limits, also when it states no requirement."""
@@ -1215,33 +1233,49 @@ def _xlsx_text(node: Optional[ET.Element]) -> str:
     return "".join(t.text or "" for path in (f"{ns}t", f"{ns}r/{ns}t") for t in node.findall(path))
 
 
-def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> List[str]:
-    if "xl/sharedStrings.xml" not in zf.namelist():
-        return []
-    root = ET.fromstring(zf.read("xl/sharedStrings.xml"))
-    return [_xlsx_text(si) for si in root.findall(f"{{{XML_MAIN_NS}}}si")]
+class _Workbook:
+    """The parts of an `.xlsx` file. One that is damaged is named as missing, and the others are read."""
+
+    def __init__(self, file: zipfile.ZipFile, acc: SpecAccumulator) -> None:
+        self.file, self.acc, self.names = file, acc, file.namelist()
+
+    def part(self, name: str, what: str) -> Optional[ET.Element]:
+        """The content of a part. None when there is no such part, or when it is damaged."""
+        if name not in self.names:
+            return None
+        try:
+            return ET.fromstring(self.file.read(name))
+        except DAMAGED as exc:
+            self.acc.note_missing(f"{what}, because it is damaged ({exc})")
+            return None
 
 
-def _xlsx_relations(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[str, str, str]]:
+class _Sheet(NamedTuple):
+    book: _Workbook
+    name: str
+    path: str
+
+
+def _xlsx_relations(sheet: _Sheet) -> Iterator[Tuple[str, str, str]]:
     """What a sheet refers to: the number, the kind (`comments`, `drawing`, `hyperlink`) and the target."""
-    base = PurePosixPath(sheet_path)
-    relations = f"{base.parent}/_rels/{base.name}.rels"
-    if relations in zf.namelist():
-        for relation in ET.fromstring(zf.read(relations)).iter(f"{{{XML_PKG_REL_NS}}}Relationship"):
-            yield relation.attrib.get("Id", ""), relation.attrib.get("Type", "").rpartition("/")[2], relation.attrib.get("Target", "")
+    base = PurePosixPath(sheet.path)
+    root = sheet.book.part(f"{base.parent}/_rels/{base.name}.rels", f"what the sheet `{sheet.name}` refers to")
+    for relation in root.iter(f"{{{XML_PKG_REL_NS}}}Relationship") if root is not None else ():
+        yield relation.attrib.get("Id", ""), relation.attrib.get("Type", "").rpartition("/")[2], relation.attrib.get("Target", "")
 
 
-def _read_xlsx_parts(zf: zipfile.ZipFile, sheet_path: str, wanted: str) -> Iterator[ET.Element]:
+def _read_xlsx_parts(sheet: _Sheet, wanted: str) -> Iterator[ET.Element]:
     """The parts of a workbook that belong to a sheet, such as its `comments` or its `drawing`."""
-    for _, kind, target in _xlsx_relations(zf, sheet_path):
-        name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else f"{PurePosixPath(sheet_path).parent}/{target}")
-        if kind == wanted and name in zf.namelist():
-            yield ET.fromstring(zf.read(name))
+    for _, kind, target in _xlsx_relations(sheet):
+        name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else f"{PurePosixPath(sheet.path).parent}/{target}")
+        root = sheet.book.part(name, f"the {wanted} of the sheet `{sheet.name}`") if kind == wanted else None
+        if root is not None:
+            yield root
 
 
-def _read_xlsx_links(zf: zipfile.ZipFile, sheet_path: str, root: ET.Element) -> Iterator[Tuple[str, str]]:
+def _read_xlsx_links(sheet: _Sheet, root: ET.Element) -> Iterator[Tuple[str, str]]:
     """The cells of a sheet that lead somewhere, and their addresses. The cells themselves only show some words."""
-    addresses = {key: target for key, kind, target in _xlsx_relations(zf, sheet_path) if kind == "hyperlink"}
+    addresses = {key: target for key, kind, target in _xlsx_relations(sheet) if kind == "hyperlink"}
     for link in root.iter(f"{{{XML_MAIN_NS}}}hyperlink"):
         address = addresses.get(link.attrib.get(f"{{{XML_REL_NS}}}id", ""), "")
         if address:
@@ -1251,10 +1285,10 @@ def _read_xlsx_links(zf: zipfile.ZipFile, sheet_path: str, root: ET.Element) -> 
             yield cell.attrib.get("r", ""), address
 
 
-def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], Tuple[str, str]]:
+def _read_xlsx_comments(sheet: _Sheet) -> Dict[Tuple[int, int], Tuple[str, str]]:
     """The comments of a sheet: by row and column, the name of the cell and the text."""
     comments: Dict[Tuple[int, int], Tuple[str, str]] = {}
-    for part in _read_xlsx_parts(zf, sheet_path, "comments"):
+    for part in _read_xlsx_parts(sheet, "comments"):
         for comment in part.iter(f"{{{XML_MAIN_NS}}}comment"):
             ref, text = comment.attrib.get("ref", ""), _xlsx_text(comment.find(f"{{{XML_MAIN_NS}}}text")).strip()
             if ref and text:
@@ -1262,9 +1296,9 @@ def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int,
     return comments
 
 
-def _read_xlsx_shapes(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[int, str]]:
+def _read_xlsx_shapes(sheet: _Sheet) -> Iterator[Tuple[int, str]]:
     """The texts in the shapes of a sheet, such as the boxes of a flow chart: the row where each begins, and its words."""
-    for part in _read_xlsx_parts(zf, sheet_path, "drawing"):
+    for part in _read_xlsx_parts(sheet, "drawing"):
         for anchor in part:
             row = anchor.find(f"{XML_DRAWING_NS}from/{XML_DRAWING_NS}row")
             for box in anchor.iter(f"{XML_DRAWING_NS}txBody"):
@@ -1273,42 +1307,31 @@ def _read_xlsx_shapes(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[in
                     yield int(row.text or 0) + 1 if row is not None else 1, " ".join(words.split())
 
 
-def _xlsx_lines(
-    zf: zipfile.ZipFile, sheet: str, path: str, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]]
-) -> Iterator[Tuple[str, str]]:
+def _xlsx_lines(sheet: _Sheet, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]]) -> Iterator[Tuple[str, str]]:
     """Every row of a sheet, and next to it what stands around the cells: texts in shapes, comments, addresses, lists of allowed values."""
     columns = sorted({column for _, column in grid})
     rows: List[Tuple[int, int, str]] = [(row, 0, sheet_line(grid.get((row, column), "") for column in columns)) for row in {row for row, _ in grid}]
-    rows += [(row, 1, f"[text box] {words}") for row, words in _read_xlsx_shapes(zf, path)]
+    rows += [(row, 1, f"[text box] {words}") for row, words in _read_xlsx_shapes(sheet)]
     rows += [(row, 2, f"[comment on {ref}] {words}") for (row, _), (ref, words) in comments.items()]
-    rows += [(_parse_cell_ref(ref.partition(":")[0])[0], 2, f"[link on {ref}] {address}") for ref, address in _read_xlsx_links(zf, path, root)]
+    rows += [(_parse_cell_ref(ref.partition(":")[0])[0], 2, f"[link on {ref}] {address}") for ref, address in _read_xlsx_links(sheet, root)]
     for rule in root.iter(f"{{{XML_MAIN_NS}}}dataValidation"):
         values, cells = (rule.findtext(f"{{{XML_MAIN_NS}}}formula1") or "").strip('"'), rule.attrib.get("sqref", "")
         if rule.attrib.get("type") == "list" and values and cells:
             rows.append((_parse_cell_ref(re.split(r"[ :]", cells)[0])[0], 3, f"[allowed in {cells}] {values}"))
     for row, _, words in sorted(rows, key=lambda r: r[:2]):
-        yield from ((f"{sheet}!R{row}", part) for part in split_line(words))
+        yield from ((f"{sheet.name}!R{row}", part) for part in split_line(words))
 
 
 def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     """Parse all tabs of an OOXML `.xlsx` file with merged-cell expansion."""
-    try:
-        zf = zipfile.ZipFile(path, "r")
-    except Exception as exc:
-        acc.add_source("xlsx", name, str(path), status="unavailable", note=f"invalid xlsx: {exc}")
-        acc.add_unavailable("xlsx", str(path), f"failed to open xlsx: {exc}")
-        return
-
-    with zf:
-        if "xl/workbook.xml" not in zf.namelist():
-            acc.add_source("xlsx", name, str(path), status="unavailable", note="missing xl/workbook.xml")
-            acc.add_unavailable("xlsx", str(path), "not an Excel workbook: xl/workbook.xml is missing")
-            return
-        shared_strings = _read_xlsx_shared_strings(zf)
+    with zipfile.ZipFile(path) as zf:
+        book = _Workbook(zf, acc)
+        shared = book.part("xl/sharedStrings.xml", "the texts of many cells")
+        shared_strings = [_xlsx_text(si) for si in shared.findall(f"{{{XML_MAIN_NS}}}si")] if shared is not None else []
 
         # Map rId -> target path
         rel_map: Dict[str, str] = {}
-        if "xl/_rels/workbook.xml.rels" in zf.namelist():
+        if "xl/_rels/workbook.xml.rels" in book.names:
             rroot = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
             for rel in rroot.findall(f"{{{XML_PKG_REL_NS}}}Relationship"):
                 rid = rel.attrib.get("Id", "")
@@ -1323,14 +1346,18 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
             sname = snode.attrib.get("name", "Sheet")
             rid = snode.attrib.get(f"{{{XML_REL_NS}}}id", "")
             spath = rel_map.get(rid, "")
-            if spath and spath in zf.namelist():
+            if spath in book.names:
                 sheets_meta.append((sname, spath))
+            else:
+                acc.note_missing(f"the sheet `{sname}`, because the file has no data of it")
 
         before = acc.stated
         total_rows = 0
         for sname, spath in sheets_meta:
-            sroot = ET.fromstring(zf.read(spath))
-            comments = _read_xlsx_comments(zf, spath)
+            sheet, sroot = _Sheet(book, sname, spath), book.part(spath, f"the sheet `{sname}`")
+            if sroot is None:
+                continue
+            comments = _read_xlsx_comments(sheet)
             grid: Dict[Tuple[int, int], str] = {}
             max_row = 0
             max_col = 0
@@ -1370,7 +1397,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
-            acc.add_lines(f"xlsx:{name}:", _xlsx_lines(zf, sname, spath, sroot, grid, comments))
+            acc.add_lines(f"xlsx:{name}:", _xlsx_lines(sheet, sroot, grid, comments))
             for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
                 acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{name}:{sname}!R{r_num}", sname)
 
@@ -1426,7 +1453,8 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                             source_ref=f"xlsx:{name}:{sname}!R{r_num}",
                         )
 
-        acc.note_missing(_counted(sum(part.startswith("xl/media/") for part in zf.namelist()), "picture"))
+        for folder, what in (("xl/media/", "picture"), ("xl/charts/chart", "chart"), ("xl/diagrams/data", "diagram")):
+            acc.note_missing(_counted(sum(part.startswith(folder) for part in book.names), what))
         acc.add_parsed_source("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
@@ -1759,8 +1787,7 @@ def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type
     parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}")
 
 
-def parse_json_file(acc: SpecAccumulator, path: Path, name: str = "") -> None:
-    name = name or path.name
+def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     text = decode(path.read_bytes())
     try:
         data = json.loads(text)
@@ -1814,16 +1841,20 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str = "") -> None:
                 source_ref=br.get("source_ref", f"json:{name}"),
             )
         acc.add_source("spec_json", name, str(path), status="parsed", note="merged contract")
+        sources = data.get("sources") or []
         for document in data.get("documents") or []:
+            source = sources[document["source"]]
             acc.add_lines(str(document.get("src") or ""), (tuple(line.split(" ", 1)) for line in document.get("text") or [] if " " in line))
-            acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document.get('source')}", note="from a merged contract")
+            acc.note_missing(*source.get("missing") or ())
+            acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document['source']}", note="from a merged contract")
+            acc.mark_read(acc._name_of(str(source.get("type")), str(source.get("url") or source.get("ref"))))
+        acc.add_gaps(data.get("unavailable_sources") or [])
         return
 
     # 2. figma-items.json (Figma MCP / REST extraction schema)
     if isinstance(data, dict) and ("screen" in data or "items" in data or "states" in data) and ("figma" in str(data.get("source", "")).lower() or "states" in data):
         screen = str(data.get("screen", path.stem))
         if data.get("status") == "unavailable":
-            acc.add_source("figma", f"Figma {screen}", str(path), status="unavailable", note=str(data.get("reason", "unavailable")))
             acc.add_unavailable("figma", str(data.get("figma_url") or data.get("source") or path), str(data.get("reason", "Figma MCP unavailable")))
             return
 
@@ -1980,12 +2011,12 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
 
 def _ingest_json_data(acc: SpecAccumulator, data: Any, *, name: str, ref: str) -> bool:
     """Read the Jira tickets or the Confluence pages in an answer of `twg`, of an MCP or of the REST API. False when it is something else."""
-    tickets, pages = tickets_in(data), pages_in(data)
-    if tickets:
-        return all([_ingest_jira_obj(acc, ticket, ref) for ticket in tickets])
-    if not all(page.get("title") and (page.get("pageId") or page.get("id")) for page in pages):
+    tickets, found = tickets_in(data), pages_in(data)
+    pages = [page for page in found if page.get("title") and (page.get("pageId") or page.get("id"))]
+    if not tickets and len(pages) < len(found):
         return False
-    return bool(pages) and all([_ingest_confluence_obj(acc, page, name) for page in pages])
+    read = [*(_ingest_jira_obj(acc, ticket, ref) for ticket in tickets), *(_ingest_confluence_obj(acc, page, name) for page in pages)]
+    return bool(read) and all(read)
 
 
 def fetch_atlassian_via_cli(
@@ -2069,10 +2100,13 @@ def discover_external_sources(
                     acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys)
 
     background = int((rules.get("discovery_limits") or {}).get("max_reqs_per_background_doc", 15))
-    for rel_dir in (ssot.get("local_spec_dirs") or []) if acc.jira_keys else ():
+    for rel_dir in ssot.get("local_spec_dirs") or []:
         folder = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
         if not folder.is_dir():
-            acc.add_unavailable("file", str(folder), "`ssot.local_spec_dirs` in the profile names this folder, and there is none")
+            acc.add_unavailable("file", str(folder), "`ssot.local_spec_dirs` in the profile names this folder, and there is none", background=not own_keys)
+        elif not acc.jira_keys:
+            acc.add_unavailable("file", str(folder), "nobody looked in it: the change names no ticket", background=True)
+            continue
         no_words: List[str] = []
         for path in _files_below(folder):
             name = path.relative_to(folder).as_posix()
@@ -2101,7 +2135,7 @@ def _files_below(folder: Path) -> List[Path]:
 
 def _words_in_file(path: Path) -> str:
     """The words in a file, to see which tickets it names. Empty when they cannot be read here."""
-    with contextlib.suppress(OSError, zipfile.BadZipFile, Unreadable):
+    with contextlib.suppress(Unreadable, *DAMAGED):
         if not zipfile.is_zipfile(path):
             return read_file(path)
         with zipfile.ZipFile(path) as file:
@@ -2166,8 +2200,7 @@ def ingest_investigation_data(
     acc.mcp_handoff_queries = list(inv_data.get("mcp_handoff_queries") or [])
     acc.site = acc.site or str(inv_data.get("site") or "")
     acc.old_copies = {acc._name_of(str(e.get("source")), str(e.get("target"))): str(e.get("note")) for e in inv_data.get("discovery_log") or [] if e.get("status") == "stale"}
-    for u in inv_data.get("unavailable_sources") or []:
-        acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")), title=str(u.get("title") or ""), background=u.get("from") == "background")
+    acc.add_gaps(inv_data.get("unavailable_sources") or [])
 
     seen_cached: Set[str] = set()
 
@@ -2231,7 +2264,7 @@ def ingest_investigation_data(
             elif cp not in seen_cached:
                 seen_cached.add(cp)
                 with acc.reading(str(iss.get("url") or iss.get("key") or ""), limit):
-                    parse_json_file(acc, Path(cp))
+                    parse_file(acc, Path(cp))
 
     def read_pages(cf_pages: Sequence[Dict[str, Any]]) -> None:
         for cp_obj in cf_pages:
@@ -2253,7 +2286,7 @@ def ingest_investigation_data(
             if fetched and cached not in seen_cached:
                 seen_cached.add(cached)
                 with acc.reading(str(cp_obj.get("url") or f"confluence:{pid}"), None if rel_score >= 100 else primary if rel_score >= 80 else background):
-                    parse_json_file(acc, Path(cached))
+                    parse_file(acc, Path(cached))
             elif not fetched and pid:
                 reason = f"found ({cp_obj.get('how_found') or 'by a search'}), but not fetched; {HOW_TO_READ['confluence']}"
                 acc.add_unavailable("confluence", str(cp_obj.get("url") or f"confluence:{pid}"), reason, title=str(cp_obj.get("title") or ""), background=rel_score < 100)
@@ -2293,7 +2326,7 @@ def ingest_investigation_data(
         if parsed_ok and ip not in seen_cached:
             seen_cached.add(ip)
             with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
-                parse_json_file(acc, Path(ip))
+                parse_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
             acc.add_unavailable("figma", str(ft["url"]), str(ft.get("reason") or HOW_TO_READ["figma"]), title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
 
@@ -2317,7 +2350,7 @@ def ingest_investigation_data(
 
 
 def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: str = "markdown") -> None:
-    """Read a file with the reader for its kind. A file that nobody can read here is listed with the reason."""
+    """Read a file with the reader for its kind. Whatever is wrong with one file, the others are read, and this one is listed with the reason."""
     readers = {
         ".xlsx": parse_xlsx_file, ".xlsm": parse_xlsx_file, ".csv": parse_csv_file, ".tsv": parse_csv_file,
         ".json": parse_json_file, ".xml": parse_figma_metadata_xml,
@@ -2329,9 +2362,10 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
             reader(acc, path, name)
         else:
             _parse_text(acc, path, read_file(path), name, src_type)
-    except (Unreadable, OSError) as exc:
-        acc.add_source("file", name, str(path), status="unavailable", note=str(exc))
-        acc.add_unavailable("file", str(path), str(exc))
+    except Unreadable as exc:
+        acc.add_broken(path, str(exc))
+    except Exception as exc:
+        acc.add_broken(path, f"it cannot be read here ({type(exc).__name__}: {exc})")
 
 
 def ingest_specs(
@@ -2374,11 +2408,10 @@ def ingest_specs(
         acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
 
     for p in doc_paths:
-        if not p.is_file():
-            acc.add_source("file", p.name, str(p), status="unavailable", note="file not found")
-            acc.add_unavailable("file", str(p), "input document path does not exist")
-            continue
-        parse_file(acc, p)
+        if p.is_file():
+            parse_file(acc, p)
+        else:
+            acc.add_unavailable("file", str(p), "there is no such file")
 
     for idx, txt in enumerate(inline_texts, start=1):
         if txt.strip():

@@ -13,6 +13,7 @@ import json
 import re
 import xml.etree.ElementTree as ET
 import zipfile
+import zlib
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Tuple, Union
@@ -32,6 +33,10 @@ _HEADING_RE = re.compile(r"#{1,6}\s|\*\*[^*]+\*\*[:：]?$")
 
 class Unreadable(Exception):
     """Why a file has no text that this kit can read."""
+
+
+# What goes wrong with a damaged or locked file that is a zip of XML parts, such as a workbook or a Word file.
+DAMAGED = (zipfile.BadZipFile, zlib.error, ET.ParseError, LookupError, ValueError, EOFError, RuntimeError, OSError)
 
 
 def count_pictures(text: str) -> int:
@@ -695,7 +700,7 @@ def _read_word_file(path: Path) -> str:
             if "word/_rels/document.xml.rels" in given:
                 _put_addresses_in(parts["document"], ET.fromstring(file.read("word/_rels/document.xml.rels")))
         body = parts["document"].find(f"{_W}body")
-    except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
+    except DAMAGED as exc:
         raise Unreadable(f"the Word file is broken: {exc}") from exc
 
     def every(part: str, tag: str) -> Iterable[ET.Element]:
