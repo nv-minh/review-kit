@@ -1054,7 +1054,7 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertIn("export.csv", [q["topic"] for q in self.asked(found=[about_another])])
         brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Source", "question_vi": "Sao không đọc `export.csv`?"}]}
         self.assertEqual([q["topic"] for q in self.asked(brief=brief)], ["Source"])
-        for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。"):
+        for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。", "It has to read export.csv."):
             with self.subTest(why):
                 self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[{**about_it, "why": why}])])
 

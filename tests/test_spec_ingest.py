@@ -446,6 +446,7 @@ class NothingIsLostTests(unittest.TestCase):
             "a large background": f"```gherkin\nBackground:\n{steps}{scenario * 3000}```\n",
             "criteria": "AC1:\n- a\n\n" * 6000,
             "code blocks": "```\nGiven a\nWhen b\n```\n" * 3000,
+            "spaces after a label": "Note:" + " " * 40000 + "x",
         }.items():
             with self.subTest(text=name):
                 start = time.process_time()
@@ -659,7 +660,8 @@ class NamesNotInDiffTests(unittest.TestCase):
             ("Fix login", "cmd/main.go", "func main() {", "main func_list login", ["login.csv"]),
             ("Fix login", "app/api/user_service.py", "class UserService:", "api_keys users user", ["user.csv"]),
             ("Add new button", "web/src/pages/index.tsx", "export default function Page() {", "export report_new index page web", []),
-            ("Export of all orders", "src/export/index.ts", "export class ExportJob {", "export class jobs orders", ["export.csv", "orders.csv"]),
+            ("Export of all orders", "src/export/index.ts", "export class ExportJob {", "export class all jobs orders", ["export.csv", "orders.csv"]),
+            ("Check each order", "src/order.ts", "export class Order {", "check each order", ["order.csv"]),
         ):
             with self.subTest(title):
                 change = {"prs": [{"id": "svc#7", "title": title}], "logic_files": [{"filename": path, "patch": f'@@ -1,2 +1,3 @@ {context}\n+read("a.json")'}]}
@@ -722,6 +724,7 @@ class LimitsInProseTests(unittest.TestCase):
         for text in (
             "- Batch timeout: 30 minutes\n- Job time limit: 2h\n- Retention: 30 days", "The ETA is updated every 2 hours.", "An estimate expires after 30 days.", "The estimated delivery time of an order is at most 5 days.",
             "見積書の有効期限は30日です。", "Estimated time of the batch: 2 hours", "Estimated upload: 2 GB per user", "バッチ処理の見積時間は2時間です。", "Thời gian chạy ước tính là 2 giờ.", "- Access token: 1h\n- Refresh token: 24h",
+            "- Exports: 30 days\n- Links: 7 days", "- Batch timeout: 1 minute\n- Job time limit: 2h",
         ):
             with self.subTest(text):
                 lines = [line.removeprefix("- ") for line in text.splitlines()]
@@ -822,11 +825,13 @@ class PagesAroundThePullRequestTests(unittest.TestCase):
             "@@ -10,2 +10,7 @@ export class InvoiceService {\n+  public async remind(id: string): Promise<void> {\n+    const message = new Message(invoice.status, total);\n"
             "+    await this.repo.update(id, { date: new Date() });\n+    return message;\n+  }"
         )
-        change = {"prs": [{"id": "shop#5", "title": "Add a new mail for an unpaid invoice"}], "logic_files": [{"filename": "src/pages/invoice.service.ts", "patch": code}]}
+        title = "SHOP-12 Add a new mail after all 100 reminders of an unpaid invoice (データの追加)"
+        change = {"prs": [{"id": "shop#5", "title": title}], "logic_files": [{"filename": "src/pages/invoice.service.ts", "patch": code}]}
         about_it = "An unpaid invoice is sent again after 30 days."
         page = (
             "A new `stock_update.csv` arrives each 15 minutes.\n\nThe export service must return within 300 seconds.\n\nThe status page of a class reads `status.json`.\n\n"
-            f"A public message has 4 KB.\n\nThe total of a shelf is at most 100,000 items.\n\n{about_it}\n"
+            "A public message has 4 KB.\n\nThe total of a shelf is at most 100,000 items.\n\nAfter 30 days, all logs are deleted.\n\nSHOP-3 stays open for 14 days.\n\n"
+            f"At most 100 users work at the same time.\n\nデータの追加は1日1回です。\n\n{about_it}\n"
         )
         with mock.patch.object(self, "CHANGE", change):
             p = self.read(page)

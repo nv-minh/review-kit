@@ -114,8 +114,17 @@ MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is cl
 SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
 COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
-# Words that say nothing about what a change is about: names for kinds of code and of commits, and around the name of a function those of its language.
-CODE_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset("new fix feat find service services controller repository handler module api lib pkg cmd internal web core".split())
+# Words of a title or a path that say nothing about what a change is about.
+EMPTY_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset(
+    (
+        "about after again all also before between both during each every first into last more most new next now old one only other out over own per same some than "
+        "then their them they two under until via "
+        "allow change changes chore docs enable feat find fix implement improve make move refactor rename show support "
+        "api cmd controller core handler internal lib module pkg repository service services web "
+        "一覧 作成 修正 処理 削除 変更 実装 対応 更新 機能 表示 追加 エラー ファイル データ"
+    ).split()
+)
+# The words of a programming language around the name of a function.
 KEYWORD_RE = re.compile(
     r"\b(?:abstract|async|await|class|const|def|enum|export|extends|final|fn|func|function|impl|implements|import|interface|internal|let|override|package|private|promise|protected"
     r"|pub|readonly|return|self|static|string|struct|throws?|var|void)\b", re.IGNORECASE
@@ -424,7 +433,7 @@ class _Change:
     """What the pull requests change, as far as a text can be compared with it."""
 
     def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
-        about = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
+        about = [rk.JIRA_KEY_RE.sub(" ", str(pr.get("title") or "")) for pr in (slice_data or {}).get("prs") or []]
         new_code: List[str] = []
         old_code: List[str] = []
         self.names_data_files = False
@@ -437,7 +446,7 @@ class _Change:
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
                 self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
         text = "\n".join(new_code)
-        self.subject = _words("\n".join(about)) - CODE_WORDS
+        self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS if not word.isdigit()}
         self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
