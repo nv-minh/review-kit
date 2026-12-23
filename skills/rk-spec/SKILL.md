@@ -15,34 +15,34 @@ rk investigate --slice "$RUN/slice.json" --cache-dir "$RUN/specs" --out "$RUN/in
 ```
 
 Auto-hydrates (within profile budgets):
-- **Hop 1a:** Linked **GitHub Issues** (`#123`, `Fixes #123`, issue URLs) via `gh-axi`/`gh`.
-- **Hop 1b:** **Jira** ticket + Parent Epic + linked sibling tickets (when Atlassian tracker enabled or `atlassian.net` URL found).
-- **Hop 2–3:** **Confluence** search & tree expansion + embedded link chasing (Confluence, Figma, Google Drive).
+- **Hop 1a:** Linked **GitHub Issues** (`#123`, `Fixes #123`, issue URLs, the sidebar) via `gh-axi`/`gh`.
+- **Hop 1b:** **Jira** ticket + Parent Epic + sub-tasks and linked tickets, with their comments (when Atlassian tracker enabled or `atlassian.net` URL found).
+- **Hop 2–3:** **Confluence** search & tree expansion + embedded link chasing (Confluence, Figma, Google Drive), with the comments of the pages.
 - **Hop 4:** **Figma** targets with token-budgeted MCP call plans (`max_figma_design_context_nodes=2` default).
 
 ## Step 2 — Budgeted MCP Handoffs (Only When Pending)
 
-Inspect `investigation.json -> figma_targets[]` (`status == "pending_mcp"`) and `mcp_handoff_queries[]`:
+`investigation.json -> mcp_handoff_queries[]` lists every call that `rk` cannot make itself: tickets, their comments, pages, searches and designs. For each query:
 
-1. **Figma MCP (`figma_figma` / `mcp__figma__*`):**
-   - **Mandatory prerequisite:** Load `figma-design-to-code/SKILL.md` before any `get_design_context` call.
-   - Execute ONLY the exact calls listed in `target.mcp_calls[]`:
-     - Top-2 primary nodes: `get_design_context` + `get_comments` + `get_screenshot` *(do NOT call `get_variable_defs` unless CSS/token drift is specifically suspected)*.
-     - 3rd+ secondary nodes: lightweight `get_metadata` XML + `get_comments` + `get_screenshot`.
-   - Save extracted data per node into `$RUN/specs/figma-items-<safe_id>.json` (`{"status":"ok","screen":...,"source":"figma://<fileKey>/<nodeId>","figma_url":...,"screenshot":"<local-png>","items":[...],"states":[...],"comments":[...]}`).
-2. **Atlassian MCP (only if `twg` unavailable & `mcp_handoff_queries[]` has `atlassian` items):**
-   - Execute the queries that have a `save_as` (one ticket or page each), then up to 4 searches. Save each JSON answer unchanged to its `save_as` path.
-   - A search has no `save_as`: read the pages you pick from its results and save each one as `$RUN/specs/twg-confluence-<pageId>.json`.
-3. **Re-run `rk investigate` once** if new Figma/Atlassian snapshots were saved (it reads them from `--cache-dir`), then compile:
+1. **Call `tool` with its `arguments`.** The queries are the budget: make these calls and no others.
+   - Your Atlassian server can have another name than `mcp__atlassian__`. When it has no such tool, make the call in `older_server`.
+   - A Figma query has `requires_skill`: load that skill first (`figma-design-to-code/SKILL.md` before any `get_design_context` call).
+2. **Save the answer unchanged to `save_as`.** `rk` reads JSON, HTML, Markdown, the code of a design and its outline. What you shorten or extract is lost for the review.
+   - The call failed: save its error message. The review then names the reason.
+   - A design is too large for one answer: call the tool for each part of it, and save each answer as `<save_as without .json>-<nodeId>.json`.
+   - `get_screenshot`: save the picture itself.
+3. **Run `rk investigate` again** (the command of Step 1). It reads what you saved, and may ask for the documents that these answers link. Repeat until every query that is left has `"asked_before": true`, at most three times.
+
+## Step 3 — Compile
 
 ```sh
-rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --discover-external \
-  [--doc "$RUN/specs/figma-items-*.json"] [--doc <local-spec.xlsx|.md|.csv>] \
-  --out "$RUN/spec-contract.json"
+rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --discover-external --out "$RUN/spec-contract.json"
 ```
+
+It knows the files that `rk prepare --doc` was given. Add `--doc <file>` for another one.
 
 ## Hard Rules
 
 - **Say which spec is missing.** `rk investigate` lists what it could not read in `unavailable_sources[]`; the board names it instead of claiming that no spec is linked.
-- **Never fabricate specs.** If an external doc/Figma/Google Sheet cannot be read, keep it in `unavailable_sources[]` with an honest reason.
+- **Never fabricate specs.** If an external doc/Figma/Google Sheet cannot be read, keep it in `unavailable_sources[]` with an honest reason. Never write what you think a document says into a file that `rk` reads.
 - Never pass raw Figma JSX or raw Confluence dumps to downstream lenses — always compile through `rk spec` → `rk pack`.

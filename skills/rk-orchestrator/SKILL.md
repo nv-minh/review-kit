@@ -18,7 +18,7 @@ Coordinate high-precision, token-efficient reviews for **any GitHub repository**
 
 ## Transports (MCP · AXI · CLI)
 
-- **GitHub:** `gh-axi` → `gh` CLI. **Issues/Specs:** GitHub Issues (built-in) · Atlassian (`twg` CLI → Atlassian MCP) · local `.md`/`.xlsx`/`.csv`/`.json`. **Figma:** Figma MCP (`figma_figma` / `mcp__figma__*`) → REST API (`FIGMA_ACCESS_TOKEN`) → local `figma-items.json`. **Code Graph:** `codebase-memory-mcp` → `git -C` grep. **Board:** `lavish-axi` → portable HTML.
+- **GitHub:** `gh-axi` → `gh` CLI. **Issues/Specs:** GitHub Issues (built-in) · Atlassian (`twg` CLI → Atlassian MCP) · local files (`.md`/`.html`/`.docx`/`.xlsx`/`.csv`/`.json`/...). **Figma:** REST API (`FIGMA_ACCESS_TOKEN`) → Figma MCP (`figma_figma` / `mcp__figma__*`) → what somebody saved in `$RUN/specs/figma-*.json`. **Code Graph:** `codebase-memory-mcp` → `git -C` grep. **Board:** `lavish-axi` → portable HTML.
 
 ## 4-Stage Pipeline
 
@@ -34,10 +34,10 @@ RUN="${REVIEW_KIT_STATE_DIR:-$HOME/.local/state/review-kit}/runs/<review-id>"
 rk prepare --prs <pr-url-1> [<pr-url-2> ...] --out-dir "$RUN" --auto-since
 ```
 
-- **MCP Handoff Check:** If `rk prepare` reports `pending MCP handoffs` (`figma > 0` or `atlassian > 0`), execute only the budgeted MCP calls per `rk-spec`, saving each answer to its `save_as` path, then refresh `investigation.json` + `spec-contract.json` + `llm-pack.json`:
+- **MCP Handoff Check:** If `rk prepare` reports `pending MCP handoffs` (`figma > 0` or `atlassian > 0`), make the calls in `investigation.json -> mcp_handoff_queries[]` per `rk-spec`, save each answer unchanged to its `save_as` path, then refresh `investigation.json` + `spec-contract.json` + `llm-pack.json`. What was read may link more documents: repeat until every query that is left has `"asked_before": true`, at most three times.
   ```sh
   rk investigate --slice "$RUN/slice.json" --cache-dir "$RUN/specs" --out "$RUN/investigation.json"
-  rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --discover-external [--doc "$RUN/specs/figma-items-*.json"] --out "$RUN/spec-contract.json"
+  rk spec --slice "$RUN/slice.json" --investigation "$RUN/investigation.json" --discover-external --out "$RUN/spec-contract.json"
   rk pack --slice "$RUN/slice.json" --probe "$RUN/probe.json" --quality "$RUN/quality.json" --security "$RUN/security.json" --spec "$RUN/spec-contract.json" --out "$RUN/llm-pack.json"
   ```
 - **Early-Stop Check:** If `llm-pack.routing.stale_base_early_stop` is `true` (`BLOCKER` `RK-STALE-BASE` / `MINT-STALE-BASE`), surface it immediately so the reviewer avoids wasting time on un-rebased commits.

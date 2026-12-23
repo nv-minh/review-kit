@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import re
+import shlex
 import unittest
 import zipfile
 from base64 import b64encode
@@ -220,16 +221,13 @@ class NothingIsLostTests(PipelineTestCase):
             self.prepare(run, prs=[self.pr], profile="acme", docs=self.docs, workspace_root=self.tmp)
 
     def compile(self, run: str) -> None:
-        """The commands of skills/rk-orchestrator for an agent that has saved the answers of its MCP. They repeat nothing that `rk prepare` was given."""
-
-        def file(name: str) -> str:
-            return str(self.tmp / run / name)
-
+        """Run the commands that skills/rk-orchestrator has for an agent that saved the answers of its MCP. They repeat nothing that `rk prepare` was given."""
+        skill = (rk.KIT_ROOT / "skills/rk-orchestrator/SKILL.md").read_text(encoding="utf-8")
+        commands = skill.partition("**MCP Handoff Check:**")[2].partition("```sh\n")[2].partition("```")[0].replace("$RUN", str(self.tmp / run))
+        steps = {"investigate": context_investigator.main, "spec": spec_ingest.main, "pack": context_pack.main}
         with contextlib.redirect_stdout(io.StringIO()), self.github.installed():
-            context_investigator.main(["--slice", file("slice.json"), "--cache-dir", file("specs"), "--out", file("investigation.json")])
-            spec_ingest.main(["--slice", file("slice.json"), "--investigation", file("investigation.json"), "--discover-external", "--out", file("spec-contract.json")])
-            reports = [part for name in ("probe", "quality", "security") for part in (f"--{name}", file(f"{name}.json"))]
-            context_pack.main(["--slice", file("slice.json"), *reports, "--spec", file("spec-contract.json"), "--out", file("llm-pack.json")])
+            for _, step, *arguments in map(shlex.split, filter(str.strip, commands.splitlines())):
+                steps[step](arguments)
 
     @staticmethod
     def about(document: str, rows: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
