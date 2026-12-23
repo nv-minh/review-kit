@@ -77,6 +77,8 @@ A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disprove
 
 `rk verify` prints a warning when a lens left out its required answer: `data_sources` of `rk-biz`, or `input_limits` of `rk-audit`. The verdict does not depend on it.
 
+Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff` when its own name fits the change, such as `preview.csv` for a pull request about the preview, and no finding, difference or question mentions it.
+
 `rk probe --emit-review` sends its findings through the same gates as `rk verify`, but without a lens or a spec.
 
 ## Triage

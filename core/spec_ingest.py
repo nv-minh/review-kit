@@ -120,6 +120,8 @@ DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx
 DATA_FILE_RE = re.compile(
     rf"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{{0,100}}[A-Za-z0-9_-]\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])", re.IGNORECASE
 )
+# `"%s_error.csv"` or `name + "_error.csv"`: the end of many names.
+FILE_ENDING_RE = re.compile(rf"""(?:(?<=%[a-z])|(?<=[}}"'`]))[_-][A-Za-z0-9_.-]{{0,100}}\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])""", re.IGNORECASE)
 PATH_RE = re.compile(r"(?<![^\s`|])[^\s`|/]*/[^\s`|]*[._{}:]\w[^\s`|]*")  # `s3://exports/{order_id}/preview.csv`, but not "and/or"
 _NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
 # `order_id`, `loadOrder` or `FindOpenOrder`, but no name of a product, such as GitHub or BigQuery.
@@ -418,6 +420,7 @@ class _Change:
         about = [str(pr.get("title") or "") for pr in (slice_data or {}).get("prs") or []]
         new_code: List[str] = []
         old_code: List[str] = []
+        self.names_data_files = False
         for changed in (slice_data or {}).get("logic_files") or []:
             hunks = rk.get_file_hunks(changed)
             where = [str(changed.get("filename") or ""), *(str(hunk.get("context") or "") for hunk in hunks)]  # the file and its functions
@@ -425,11 +428,13 @@ class _Change:
             new_code += where
             for raw in (line for hunk in hunks for line in hunk.get("raw_lines", [])[1:]):
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
+                self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
         text = "\n".join(new_code)
         self.subject = _words("\n".join(about))
         self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
+        self._file_endings = tuple({ending.lower() for ending in FILE_ENDING_RE.findall(text)})
         self._identifiers = " ".join({_flat(name) for name in IDENTIFIER_RE.findall(text)})
         self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text)}
 
@@ -438,11 +443,25 @@ class _Change:
 
     def has(self, kind: str, name: str) -> bool:
         """Whether the new code names this data file or table."""
-        return name.lower() in self._files if kind == "file" else _table_stem(name) in self._identifiers
+        if kind == "file":
+            return name.lower() in self._files or name.lower().endswith(self._file_endings)
+        return _table_stem(name) in self._identifiers
 
     def code_names_in(self, text: str) -> Set[str]:
         """The names of columns, functions and the like that a text and the new code share."""
         return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names
+
+
+def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
+    """The data files that seem to be for this change by their own name: `preview.csv`, when the title or a function says "preview".
+
+    There are none when the change has nothing to do with data files: no new line names one, and none of the `sources` that it reads or writes.
+    """
+    change = _Change(slice_data)
+    if not change.names_data_files and not any(map(DATA_FILE_RE.search, sources)):
+        return []
+    subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
+    return [n for n in names_not_in_diff if n.get("kind") == "file" and _words(str(n.get("name") or "")) & subject]
 
 
 def _in_turns(groups: Sequence[Tuple[float, Sequence[Dict[str, Any]]]]) -> List[Dict[str, Any]]:

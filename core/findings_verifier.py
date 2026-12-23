@@ -39,6 +39,7 @@ from core import context_pack as cp
 from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
 from core import secret_patterns
+from core import spec_ingest
 from core.file_changes import FileChange, change_at, index_changes
 from core.source_refs import Sources
 
@@ -1507,6 +1508,9 @@ LIMIT_QUESTIONS = {
 }
 
 
+FILES_PER_QUESTION = 3
+
+
 def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """What to ask the author when no source tells whether the largest input finishes in time.
 
@@ -1536,6 +1540,34 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
             "source_ref": ", ".join(filter(None, codes)),
         })
     return questions
+
+
+def _questions_about_files(
+    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", said: Sequence[Dict[str, Any]]
+) -> List[Dict[str, Any]]:
+    """What to ask the author when a document names a file for this change, and the review does not say that the new code has another one.
+
+    `rk-biz` can see both and still write `MATCH`, because a second document agrees with the code. Only the author knows which document is right.
+    """
+    named = (spec_data or {}).get("names_not_in_diff") or []
+    if not named or not results.has_business_lens:
+        return []
+    sources = [str(row.get("source") or "") for row in results.data_sources]
+    names = spec_ingest.files_for_the_change(slice_data, named, sources)
+    tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
+    differences = [row for table in tables for row in table if str(row.get("status") or "").upper() != "MATCH"]
+    review = json.dumps([sources, differences, *said], ensure_ascii=False)
+    open_names = [n for n in names if not re.search(rf"(?<![\w.-]){re.escape(n['name'])}(?!\w)", review, re.IGNORECASE)][:FILES_PER_QUESTION]
+    if not open_names:
+        return []
+    quotes = " ".join(f"`{n['name']}`: “{n.get('text')}”" for n in open_names)
+    return [{
+        "priority": "HIGH",
+        "topic": ", ".join(n["name"] for n in open_names),
+        "question_vi": f"Thay đổi này có phải dùng file mà tài liệu nêu không? Code mới không nhắc tới {quotes}",
+        "draft_en": f"Should this change use the file that the design names? The new code does not mention {quotes}",
+        "source_ref": ", ".join(str(n.get("source_ref") or "") for n in open_names),
+    }]
 
 
 # What lenses call the fields of a row, and what the board calls them. `rk-biz` prescribes no names for these two tables.
@@ -1577,6 +1609,7 @@ class _LensResults:
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
+        self.has_business_lens = any("biz" in _lens_names(_lens_name(output, n)) for n, output in enumerate(lens_outputs, 1))
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
         self.tour_patches: Dict[str, Dict[str, Any]] = {}
         self.must_check: List[str] = []
@@ -1954,7 +1987,8 @@ def verify_and_assemble(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
-    brief["reviewer_questions"] = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
+    brief["reviewer_questions"] += _questions_about_limits(results.input_limits)
+    brief["reviewer_questions"] += _questions_about_files(slice_data, spec_data, results, [*shown, *brief["reviewer_questions"]])
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
     unread = [

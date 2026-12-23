@@ -632,6 +632,15 @@ class NamesNotInDiffTests(unittest.TestCase):
         self.assertEqual([preview["text"], *(m["text"] for m in preview["more"])], ["To load a preview, the service opens `preview.csv`.", *parts[:2]])
         self.assertEqual([m["src"] for m in preview["more"]], ["inline:1#L1", "inline:1#L3"])
 
+    def test_a_name_that_the_code_builds_is_in_the_diff(self):
+        design = "The job writes `users_error.csv`, `users.csv` and `terror.csv`."
+        for code in ('fmt.Sprintf("%s_error.csv", name)', 'f"{name}_error.csv"', 'name + "_error.csv"', "`${name}_error.csv`"):
+            with self.subTest(code):
+                self.assertEqual([n["name"] for n in self.listed(design, patch=f"@@ -0,0 +1,1 @@\n+open({code})")], ["users.csv", "terror.csv"])
+        for code in ('f"{name}.csv"', '"error.csv"'):
+            with self.subTest(code):
+                self.assertEqual(len(self.listed(design, patch=f"@@ -0,0 +1,1 @@\n+open({code})")), 3)
+
     def test_a_sentence_may_start_with_a_name(self):
         for text in ("The customer sends `full.csv`. `preview.csv` has 100 rows. `full.csv` stays.", "All is kept. `preview.csv` has 100 rows."):
             self.assertEqual(self.listed(text)[0]["text"], "`preview.csv` has 100 rows.")
