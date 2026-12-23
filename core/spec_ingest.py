@@ -1880,6 +1880,7 @@ def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type
 
 
 FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
+_LINKED_RE = re.compile(r"\[([^\[\]]+)\]\(https?://[^\s()]*(?:\([^\s()]*\)[^\s()]*)*\)")
 
 
 MOST_LAYERS = 100  # of a design are states of the interface. All of them are lines of its text.
@@ -1906,11 +1907,22 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     def say(node: Any, words: str) -> None:
         acc.add_lines(f"figma:{screen}:", ((str(node or "root"), part) for part in split_line(" ".join(words.split()))))
 
+    def shown(words: Any) -> str:
+        """A label as the screen has it: without what is struck out, and without the address of a link."""
+        return " ".join(_LINKED_RE.sub(r"\1", still_valid(str(words or ""))).split())
+
+    def add_rule(what: str, said: str, node: str, author: str = "") -> None:
+        by = f" ({author})" if author else ""
+        acc.add_business_rule(rule_name=f"Figma {what} [{screen}]{by}", condition=f"Figma node {node}", expected_outcome=said, source_ref=f"figma:{screen}:{node}")
+
     for item in design["items"] or []:
         label, kind, node = str(item.get("label") or ""), str(item.get("type") or ""), str(item.get("node") or "")
         required = item.get("required")
         source_ref = f"figma:{screen}:{node or 'root'}"
         say(node, f"[{kind or 'text'}{', required' if required else ''}] {label}")
+        label = shown(label)
+        if not label:
+            continue
         acc.add_ui_state(
             screen=screen, label=label, element_type=kind, required=required, state_name="label",
             expected_behavior=f"Exact label '{label}'" + (" (required)" if required else ""), figma_node=node, source_ref=source_ref,
@@ -1922,21 +1934,26 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         title, note, node = str(state.get("name") or "state"), str(state.get("note") or ""), str(state.get("node") or "")
         source_ref = f"figma:{screen}:{node or 'root'}"
         say(node, f"[state {title}] {note}")
+        note = shown(note)
         acc.add_ui_state(screen=screen, label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
         acc.add_requirement(title=f"UI state [{screen}] {title}", statement=f"Screen {screen} handles '{title}' state: {note}", category="ui_state", source_ref=source_ref)
     for comment in design["comments"] or []:
         said, author, node = str(comment["message"]).strip(), str(comment.get("author") or ""), str(comment.get("node") or "root")
-        say(node, f"[comment{f' by {author}' if author else ''}] {said}")
-        acc.add_business_rule(
-            rule_name=f"Figma comment [{screen}]" + (f" ({author})" if author else ""), condition=f"Figma node {node}", expected_outcome=said, source_ref=f"figma:{screen}:{node}",
-        )
+        what = str(comment.get("kind") or "comment")
+        say(node, f"[{what}{f' by {author}' if author else ''}] {said}")
+        add_rule(what, said, node, author)
+    layers: List[Tuple[str, str, str]] = []
     for node, words in design["lines"]:
         say(node, words)
-    layers = [(node, layer) for node, layer in ((node, re.match(r"\[(\w+)\] (.+)", words)) for node, words in design["lines"]) if layer and layer[1] in FIGMA_XML_TAGS]
-    for node, layer in layers[:MOST_LAYERS]:
+        row = re.match(r"\[(\w+)\] (.+)", words)
+        if row and row[1] == "annotation":
+            add_rule(row[1], row[2], node)
+        elif row and row[1] in FIGMA_XML_TAGS and shown(row[2]):
+            layers.append((node, row[1], shown(row[2])))
+    for node, kind, name in layers[:MOST_LAYERS]:
         acc.add_ui_state(
-            screen=screen, label=layer[2][:140], element_type=layer[1], state_name="structure",
-            expected_behavior=f"Figma {layer[1]} `{layer[2]}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
+            screen=screen, label=name[:140], element_type=kind, state_name="structure",
+            expected_behavior=f"Figma {kind} `{name}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
         )
     acc.note_missing(*(missing or design["missing"]))
     for link in (read_link(address) for address in (design["figma_url"], design["source"], acc._url)):

@@ -346,16 +346,18 @@ class FakeMcp:
         return len(new)
 
     def show(self, tool: str, given: Dict[str, Any]) -> Any:
-        """What the MCP of Figma answers: the code of a design, or only an outline of it. Its comments are an answer of their own."""
+        """What the MCP of Figma answers: the code of a design with its annotations, or only an outline of it. Its comments are an answer of their own."""
         design = self.designs[given["nodeId"].replace("-", ":")]
         if tool == "get_comments":
-            return {"comments": [{"message": c["message"], "user": {"handle": c["author"]}, "client_meta": {"node_id": c["node"]}} for c in design["comments"]]}
+            said = [c for c in design["comments"] if not c.get("kind")]
+            return {"comments": [{"message": c["message"], "user": {"handle": c["author"]}, "client_meta": {"node_id": c["node"]}} for c in said]}
         layers = [("text", row["node"], row["label"]) for row in design["items"]] + [("frame", row["node"], row["note"].split("`")[1]) for row in design["states"]]
         if tool == "get_metadata":
             rows = "\n".join(f'  <{kind} id="{node}" name="{name}" x="0" y="0" width="1" height="1" />' for kind, node, name in layers)
             return f'<frame id="1:1" name="Orders" x="0" y="0" width="1" height="1">\n{rows}\n</frame>\nIMPORTANT: After you call this tool, you MUST call get_design_context.'
         code = {"text": '<p className="flex" data-node-id="{}">{}</p>', "frame": '<div className="flex" data-node-id="{}" data-name="{}" />'}
-        rows = "\n".join(f"      {code[kind].format(node, name)}" for kind, node, name in layers)
+        notes = {c["node"]: f'data-node-id="{c["node"]}" data-annotations="{c["message"]}"' for c in design["comments"] if c.get("kind")}
+        rows = "\n".join("      " + code[kind].format(node, name).replace(f'data-node-id="{node}"', notes.get(node, f'data-node-id="{node}"')) for kind, node, name in layers)
         return f'export default function Orders() {{\n  return (\n    <div className="flex" data-node-id="1:1">\n{rows}\n    </div>\n  );\n}}'
 
     def answer(self, tool: str, given: Dict[str, Any]) -> Dict[str, Any]:

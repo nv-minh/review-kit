@@ -53,7 +53,7 @@ OUTLINE = '''<section id="1:2" name="Checkout" x="0" y="0" width="100" height="2
 AFTER_AN_OUTLINE = "IMPORTANT: After you call this tool, you MUST call get_design_context if trying to implement the design, since this tool only returns metadata."
 TOO_LARGE = "IMPORTANT: The design was too large to fit into context with get_design_context. Call get_design_context on the IDs of the sublayers."
 
-ONLY_NAMES = "the texts that are not the names of their layers"
+ONLY_NAMES = "the annotations, and the texts that are not the names of their layers"
 NO_LAYER = "its layers: the answer that was saved names none"
 NO_COMMENTS = "the comments: nobody saved them"
 CUT = "a part of it may be missing: what was saved is no valid JSON"
@@ -177,10 +177,53 @@ class FormTests(SavedDesignTestCase):
     def test_code_shows_its_words_and_names_and_not_how_it_looks(self) -> None:
         self.save(self.FILE, CODE)
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "root export default function Checkout() {", "1:2 [div] Checkout", '1:3 <p data-annotations="Only for guests">', "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
+            "root export default function Checkout() {", "1:2 [div] Checkout", "1:3 [annotation] Only for guests", "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
         ])
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
+
+    def test_what_is_struck_out_in_a_design_no_longer_holds(self) -> None:
+        code = '''<div data-node-id="1:2">
+          <div className="flex line-through" data-node-id="1:3"><p className="leading-[20px]">{`Old rule`}</p><br /></div>
+          <p data-node-id="1:4">At most <span className="decoration-solid line-through">50</span> 100 rows</p>
+          <p style={{ textDecorationLine: "line-through" }} data-node-id="1:5">Fax</p>
+          <p data-node-id="1:6"><del>No</del> <br>Yes</p>
+          <p data-node-id="1:7">See <a className="underline" href="https://acme.io/rules">the rules</a></p>
+        </div>'''
+        labels = [
+            {"label": "~~Fax~~", "node": "1:5", "required": True}, {"label": "At most ~~50~~ 100 rows", "node": "1:4", "required": True},
+            {"label": "See [the rules](https://acme.io/rules)", "node": "1:7"}, {"label": "[New] Name (kana)", "node": "1:8"},
+        ]
+        states = [{"name": "error", "note": "~~Try again~~ Call us", "node": "1:9"}]
+        for form, answer, lines, shown, stated in (
+            ("code", code, [
+                "1:3 [text] ~~Old rule~~", "1:4 [text] At most", "1:4 [text] ~~50~~ 100 rows", "1:5 [text] ~~Fax~~", "1:6 [text] ~~No~~", "1:6 [text] Yes", "1:7 [text] See", '1:7 <a href="https://acme.io/rules">', "1:7 [text] the rules",
+            ], ["At most", "100 rows", "Yes", "See", "the rules"], []),
+            ("the form of the kit", {**GOOD, "items": labels, "states": states}, [
+                "1:5 [text, required] ~~Fax~~", "1:4 [text, required] At most ~~50~~ 100 rows", "1:7 [text] See [the rules](https://acme.io/rules)", "1:8 [text] [New] Name (kana)", "1:9 [state error] ~~Try again~~ Call us",
+            ], ["At most 100 rows", "See the rules", "[New] Name (kana)", "error"], [
+                "Screen Checkout renders required field labeled 'At most 100 rows' (Figma node 1:4).", "Screen Checkout handles 'error' state: Call us",
+            ]),
+        ):
+            with self.subTest(form):
+                self.save(self.FILE, answer)
+                contract = self.read(link("1:2"))
+                self.assertEqual(texts(contract)[link("1:2")], lines)
+                self.assertEqual([row["label"] for row in contract["ui_states"]], shown)
+                self.assertEqual([row["statement"] for row in contract["requirements"]], stated)
+
+    def test_what_a_designer_writes_for_developers_is_a_rule(self) -> None:
+        code = '''<p data-node-id="1:3" data-development-annotations={`Only "gold" members`} data-annotations="At most 5 &amp; 6">Pay</p>'''
+        note = {"kind": "annotation", "message": "Only for guests", "node": "1:3"}
+        for form, answer, rules in (
+            ("code", code, ['Only "gold" members', "At most 5 & 6"]), ("the form of the kit", {**GOOD, "comments": [note]}, ["Only for guests"]),
+        ):
+            with self.subTest(form):
+                self.save(self.FILE, answer)
+                contract = self.read(link("1:2"))
+                self.assertEqual([(r["rule_name"].split(" [")[0], r["condition"], r["expected_outcome"]) for r in contract["business_rules"]], [("Figma annotation", "Figma node 1:3", rule) for rule in rules])
+                for rule in rules:
+                    self.assertIn(f"1:3 [annotation] {rule}", texts(contract)[link("1:2")])
 
     def test_an_outline_shows_the_names_of_its_layers(self) -> None:
         self.save(self.FILE, OUTLINE)
@@ -268,6 +311,7 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
         for form, answer, lines in (
             ("the API of Figma", {"comments": [told, done]}, ["1:3 [comment by ux] Use the red one"]), ("a list", [told], ["1:3 [comment by ux] Use the red one"]),
             ("blocks", in_blocks(json.dumps({"comments": [told]})), ["1:3 [comment by ux] Use the red one"]),
+            ("replies as rows", {"comments": [{"message": "Since when?", "user": {"name": "dev"}, "id": "2", "parent_id": "1", "client_meta": None}, told, {**done, "id": "3"}, {"message": "Yes", "id": "4", "parent_id": "3"}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
             ("replies", {"comments": [{**told, "replies": [{"message": "Since when?", "user": {"name": "dev"}}]}, {**done, "replies": [told]}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
             ("other names", {"threads": [{"who": "ux", "said": "Use the red one"}]}, ["L1 [comment] who: ux", "L2 [comment] said: Use the red one"]),
             ("other names in a list", {"comments": [{"who": "ux", "said": "Use the red one"}]}, ["root [comment] who: ux; said: Use the red one"]),

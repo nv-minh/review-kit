@@ -234,6 +234,22 @@ def _mark(name: str, details: Iterable[str] = (), url: str = "") -> str:
     return f"![{name}{': ' + said if said else ''}]({re.split('[;,]', url, maxsplit=1)[0] if url.startswith('data:') else url})"
 
 
+def figma_text(layer: Dict[str, Any]) -> str:
+    """The words of a layer in one line, as the REST API of Figma returns them, with what their look says: struck out, a power, a link, or the points of a list."""
+    looks, numbers = layer.get("styleOverrideTable") or {}, iter(layer.get("characterStyleOverrides") or ())
+    letters = [([next(numbers, 0) for _ in range(2 if letter > "\uffff" else 1)][0], letter) for letter in str(layer.get("characters") or "")]  # Figma counts 😀 twice
+    runs: List[Run] = []
+    for number, group in itertools.groupby(letters, key=lambda row: row[0]):
+        look, text = {**(layer.get("style") or {}), **(looks.get(str(number)) or {})}, "".join(letter for _, letter in group)
+        url = str((look.get("hyperlink") or {}).get("url") or "")
+        text = raised(text) if look.get("fontVariantPosition") == "SUPER" else text
+        words = text.strip()
+        runs.append(Run(text.replace(words, _link(words, url), 1) if words and url else text, look.get("textDecoration") == "STRIKETHROUGH"))
+    kinds = [*(layer.get("lineTypes") or ())]
+    lines = [f"- {line}" if line.strip() and kinds[n:n + 1] not in ([], ["NONE"]) else line for n, line in enumerate(join_runs(runs).split("\n"))]
+    return " ".join(" ".join(lines).split())
+
+
 # ---------------------------------------------------------------------------
 # Jira and Confluence: Atlassian Document Format (JSON)
 # ---------------------------------------------------------------------------

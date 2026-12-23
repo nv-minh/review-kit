@@ -14,7 +14,7 @@ from html import unescape
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from core.document_text import Unreadable, counted, decode, numbered_lines, pages_in, rich_text, spoken_in, tickets_in
+from core.document_text import Unreadable, counted, decode, numbered_lines, pages_in, rich_text, spoken_in, struck_out, tickets_in
 
 MOST_WORDS = 300  # characters of a reason that are shown
 
@@ -229,12 +229,12 @@ def read_comments(path: Path) -> Any:
 # What an agent saved of a design. The MCP of Figma gives the code of a page, or an outline in XML
 # ---------------------------------------------------------------------------
 
-ONLY_NAMES = "the texts that are not the names of their layers"
+ONLY_NAMES = "the annotations, and the texts that are not the names of their layers"
 NO_LAYER = "its layers: the answer that was saved names none"
 _ABOUT = ("status", "reason", "screen", "source", "figma_url", "screenshot")
 _FINE = {"", "ok", "success", "done", "complete", "completed", "parsed", "true", "200"}
 _LISTS = {  # the rows of a design in the form of the kit: what has their words, and what else is known of them
-    "items": (("label",), ("type", "required", "node")), "states": (("name", "note"), ("node",)), "comments": (("message",), ("author", "node")),
+    "items": (("label",), ("type", "required", "node")), "states": (("name", "note"), ("node",)), "comments": (("message",), ("author", "node", "kind")),
 }
 _REMARKS = {"figma-comments": "comment", "figma-variables": "variable"}  # the answers that have something else than the design, by the names of their files
 _NOT_SAID = {"id", "uuid", "file_key", "parent_id", "order_id", "created_at", "resolved_at", "reactions", "user", "client_meta"}  # what else Figma has of a comment
@@ -246,12 +246,15 @@ _TAG_RE = re.compile(rf"<([\w.-]+)(?:\s+[\w:.-]+(?:={_VALUE})?)*\s*/?>")
 _NODE_RE = re.compile(r"""\s(?:data-node-id|id)=["']([\w:;-]+)["']""")
 _FIGMA_NODE_RE = re.compile(r"""<[\w.-]+\s[^<>]*?\b(?:data-node-)?id=["']I?\d+:\d""")
 _NAMED_RE = re.compile(r"""<([\w.-]+)\s+(?:data-)?name=(["'])(.*?)\2\s*/?>""", re.DOTALL)
-_BARE_RE = re.compile(r"<(?:a|b|br|button|div|em|h\d|i|img|input|label|li|ol|p|path|section|span|strong|svg|table|tbody|td|th|thead|tr|u|ul|g|defs)\s*/?>")
+_BARE_RE = re.compile(r"<(?:a|b|br|button|del|div|em|h\d|i|img|input|label|li|ol|p|path|s|section|span|strike|strong|svg|table|tbody|td|th|thead|tr|u|ul|g|defs)\s*/?>")
 # How a layer looks and where it is. Its node stands before its words.
 _LOOKS_RE = re.compile(rf"\s(?:className|class|style|src|x|y|width|height|data-node-id|id|d|viewBox|xmlns|points|transform|preserveAspectRatio|(?:fill|stroke)[\w-]*)={_VALUE}|\salt=\"\"")
 _PICTURE_RE = re.compile(r"""\bimport [^;"'<>]* from (["'])\.[^"']*\1;?|\bconst (?:img|image|svg)\w* = (["'])(?:https?:|\.?/)[^"']*\2;?""")
 _QUOTED_RE = re.compile(r"""\{(["'`])((?:(?!\1)[^{}])*)\1\}""")  # a text in the code: {`Pay now`}
+_WORDS = r"\2"  # of such a text
 _CLOSED_RE = re.compile(r"</[\w.-]*>|<>|^\s*return \($", re.MULTILINE)
+_ANNOTATION_RE = re.compile(rf"\sdata-(?:[\w-]+-)?annotations?=({_VALUE})")  # what a designer wrote there for developers
+_STRUCK_TAGS = ("s", "del", "strike")
 _BRACKETS = " \t{}()[]<>;,=/"
 _END_OF_CODE_RE = re.compile(r"^\}[ \t]*$", re.MULTILINE)
 _TOOL_SAYS_RE = re.compile(  # what the agent is to do next, with the steps of it, and how the answer is made
@@ -266,12 +269,31 @@ def shows_layers(text: str) -> bool:
     return bool(_FIGMA_NODE_RE.search(text))
 
 
+def _with_struck_out(code: str) -> str:
+    """The code of a design with the marks of Markdown around words that are struck out. That is only a look there, and looks are left out."""
+    if not re.search(r"line-through|<(?:s|del|strike)\b", code):
+        return code
+    parts: List[str] = []
+    around: List[Tuple[str, bool]] = []  # the tags around the words, and whether what is in there is struck out
+    for part in re.split(r"(?=</?[A-Za-z])", code):
+        closed, opened = re.match(r"</([\w.-]+)>", part), _TAG_RE.match(part)
+        tag, names = closed or opened, [name for name, _ in around]
+        if closed and closed[1] in names:
+            del around[len(names) - 1 - names[::-1].index(closed[1]):]
+        elif opened and not opened[0].endswith("/>"):
+            is_struck = opened[1] in _STRUCK_TAGS or any("line-through" in look for look in _LOOKS_RE.findall(opened[0]))
+            around.append((opened[1], is_struck or bool(around and around[-1][1])))
+        start = tag.end() if tag else 0
+        parts.append(part[:start] + struck_out(_QUOTED_RE.sub(_WORDS, part[start:])) if around and around[-1][1] else part)
+    return "".join(parts)
+
+
 def _layers_in(text: str) -> List[Tuple[str, str]]:
     """The words and the names in an answer about a design, each with its node. A tag that nobody here knows stays as it is."""
     text = _PICTURE_RE.sub("", text)
     ends = [end.end() for end in _END_OF_CODE_RE.finditer(text)] if "data-node-id" in text else []
     end = ends[-1] if ends else text.rfind(">") + 1  # behind it is only what the tool says about the design
-    layers = _LAYER_RE.split(text[:end]) if re.search(r"</|/>", text) else []
+    layers = _LAYER_RE.split(_with_struck_out(text[:end])) if re.search(r"</|/>", text) else []
     if len(layers) < 2:
         return numbered_lines(_TOOL_SAYS_RE.sub("", text))
     rows, node = [("root", line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
@@ -280,8 +302,9 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
         head, words = (tag[0], part[tag.end():]) if tag else ("", part)
         layer = _NODE_RE.search(head or part)
         node = layer[1] if layer else node
-        rows.append((node, _BARE_RE.sub("", _NAMED_RE.sub(r"[\1] \3", _LOOKS_RE.sub("", head)))))
-        lines = _CLOSED_RE.sub("", _QUOTED_RE.sub(r"\2", words)).splitlines()
+        rows.append((node, _BARE_RE.sub("", _NAMED_RE.sub(r"[\1] \3", _LOOKS_RE.sub("", _ANNOTATION_RE.sub("", head))))))
+        rows += [(node, f"[annotation] {_QUOTED_RE.sub(_WORDS, note) if note[0] == '{' else note[1:-1]}") for note in _ANNOTATION_RE.findall(head)]
+        lines = _CLOSED_RE.sub("", _QUOTED_RE.sub(_WORDS, words)).splitlines()
         rows += [(node, f"[text] {line}" if node and tag else line) for line in lines if line.strip(_BRACKETS)]
     rows += [("root", line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
     return [(place or "root", " ".join(unescape(words).split())) for place, words in rows if words.strip(_BRACKETS)]
@@ -294,17 +317,23 @@ def _is_outline(text: str) -> Optional[bool]:
     return "data-node-id" not in text and bool(_NODE_RE.search(text)) and not re.search(r">[^<>]*\w[^<>]*</", text)
 
 
-def _threads(rows: List[Any], place: Any = None) -> Iterator[Any]:
-    """The comments of a design that nobody has resolved, each followed by its replies. A reply stands where its comment does."""
+def threads(rows: Sequence[Any], place: Any = None) -> Iterator[Any]:
+    """The comments of a design that nobody has resolved, each followed by its replies. A reply stands where its comment does.
+
+    Replies are in their comment, or they are rows of their own with its `parent_id`.
+    """
+    below: Dict[str, List[Any]] = {str(row["id"]): [] for row in rows if isinstance(row, dict) and row.get("id")}
+    for row in sorted((row for row in rows if isinstance(row, dict)), key=lambda row: str(row.get("created_at") or "")):
+        below.get(str(row.get("parent_id") or ""), []).append(row)
     for row in rows:
         if not isinstance(row, dict):
             yield row
-        elif not row.get("resolved_at"):
-            replies = {name: value for name, value in row.items() if isinstance(value, list) and any(isinstance(part, dict) and part.get("message") for part in value)}
-            comment = {"client_meta": place, **{name: value for name, value in row.items() if name not in replies}}
+        elif not row.get("resolved_at") and str(row.get("parent_id") or "") not in below:
+            inside = {name: value for name, value in row.items() if isinstance(value, list) and any(isinstance(part, dict) and part.get("message") for part in value)}
+            comment = {**{name: value for name, value in row.items() if name not in inside}, "client_meta": row.get("client_meta") or place}
             yield comment
-            for part in replies.values():
-                yield from _threads(part, comment["client_meta"])
+            for replies in (*inside.values(), below.get(str(row.get("id") or ""), [])):
+                yield from threads(replies, comment["client_meta"])
 
 
 def _row(row: Any, words: Sequence[str], more: Sequence[str]) -> Tuple[Dict[str, Any], List[str]]:
@@ -333,7 +362,7 @@ def _design_in(answer: Any) -> Tuple[Dict[str, Any], str]:
     design.update(lines=[], missing=[str(what) for what in (missing if isinstance(missing, list) else [missing]) if what], is_outline=None if missing is None else False)
     for name, (words, more) in _LISTS.items():
         found = rest.pop(name) if isinstance(rest.get(name), list) else None
-        rows = None if found is None else [_row(row, words, more) for row in (_threads(found) if name == "comments" else found)]
+        rows = None if found is None else [_row(row, words, more) for row in (threads(found) if name == "comments" else found)]
         design[name] = None if rows is None else [known for known, _ in rows if any(map(known.get, words))]
         design["lines"] += [(str(known.get("node") or "root"), text) for known, others in rows or [] for text in others]
     return design, answer if isinstance(answer, str) else "\n".join(_spelled_out(rest if isinstance(answer, dict) else answer, read=str))

@@ -55,6 +55,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **Documents that got lost without a word:**
   - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
+  - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, and the arrows of a board.
   - A damaged workbook, or a saved answer in an unknown form, stopped the whole review.
   - A workbook that was saved as "Strict Open XML", and one with only pictures, counted as read. A formula that no program had calculated was an empty cell.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.

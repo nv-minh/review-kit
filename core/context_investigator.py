@@ -39,8 +39,8 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
-from core.document_text import Unreadable, fields_of, related_tickets, ticket_to_markdown, unheard_in
-from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, words_in
+from core.document_text import Unreadable, fields_of, figma_text, related_tickets, still_valid, ticket_to_markdown, unheard_in
+from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -246,14 +246,25 @@ def extract_figma_tree_to_items(
     screen: str,
     figma_url: str = "",
     comments: Sequence[Dict[str, Any]] = (),
+    links: Sequence[Dict[str, Any]] = (),
     screenshot_path: str = "",
     missing: Sequence[str] = (),
 ) -> Dict[str, Any]:
-    """Deterministically convert a Figma REST `/nodes` or `/files` JSON tree into `figma-items.json`. `missing` names what was not read."""
+    """Deterministically convert a Figma REST `/nodes` or `/files` JSON tree into `figma-items.json`. `missing` names what was not read.
+
+    `comments` and `links` are those of its file. What designers write at a layer for developers becomes a comment too, with its `kind`.
+    `notes` say what a component is for, and where a layer leads to.
+    """
     items: List[Dict[str, Any]] = []
     states: List[Dict[str, Any]] = []
     seen_labels: Set[Tuple[str, str]] = set()
     seen_states: Set[Tuple[str, str]] = set()
+
+    answers = [figma_payload, *(entry for entry in (figma_payload.get("nodes") or {}).values() if isinstance(entry, dict))]
+    parts = [part for answer in answers for kind in ("components", "componentSets") for part in (answer.get(kind) or {}).values()]
+    about: Dict[str, List[str]] = {}  # the words about a component or a layer
+    for part in parts:
+        about[f"component {part.get('name')}"] = [str(part.get("description") or ""), *(str(link.get("uri") or "") for link in part.get("documentationLinks") or [])]
 
     roots: List[Dict[str, Any]] = []
     if isinstance(figma_payload.get("nodes"), dict):
@@ -281,6 +292,10 @@ def extract_figma_tree_to_items(
             return "modal"
         return "text" if ntype == "TEXT" else ntype.lower()
 
+    remarks: List[Dict[str, str]] = []
+    arrows: List[Tuple[Dict[str, Any], List[str], str]] = []  # each with the nodes at its ends
+    leads: Dict[str, List[str]] = {}  # the nodes and addresses that a click leads to
+    said: Dict[str, str] = {}
     # A list instead of a function that calls itself: a design may have any depth. The next node to read is the last one.
     waiting: List[Tuple[Dict[str, Any], str]] = [(root, "") for root in reversed(roots)]
     while waiting:
@@ -298,13 +313,20 @@ def extract_figma_tree_to_items(
             if state_key and (state_key, name) not in seen_states:
                 seen_states.add((state_key, name))
                 # A short preview; the texts themselves are in `items`
-                child_texts = list(dict.fromkeys(filter(None, (str(ch.get("characters") or "").strip() for ch in children))))
+                child_texts = list(dict.fromkeys(filter(None, (still_valid(figma_text(ch)).strip() for ch in children if ch.get("visible") is not False))))
                 note = f"Figma frame/variant `{name}`" + (f" — copy: {' / '.join(child_texts[:3])}" if child_texts else "")
                 states.append({"name": state_key, "note": note, "node": nid or node_id})
 
         # A text, but also a sticky note, a shape or a table cell of a FigJam board
-        clean = " ".join(str(node.get("characters") or "").split())
-        if clean and (clean, nid) not in seen_labels:
+        clean = figma_text(node) or (name if ntype in ("LINK_UNFURL", "EMBED", "WIDGET") else "")
+        said[nid] = clean or name
+        status = node.get("devStatus") or {}
+        notes = [("annotation", note.get("label")) for note in node.get("annotations") or []] + [(str(status.get("type")).replace("_", " ").lower(), status.get("description"))]
+        remarks += [{"kind": kind, "author": "", "message": " ".join(words.split()), "node": nid} for kind, words in notes if words]
+        actions = [action for what in node.get("interactions") or [] for action in what.get("actions") or [] if action and action.get("type") in ("NODE", "URL")]
+        leads[nid] = [str(action.get("url") or action.get("destinationId") or "") for action in actions if action.get("navigation") != "CHANGE_TO"]  # that is only another look
+        ends = [str((node.get(end) or {}).get("endpointNodeId") or "") for end in ("connectorStart", "connectorEnd")]
+        if (clean or any(ends)) and (clean, nid) not in seen_labels:
             seen_labels.add((clean, nid))
             is_req = ("*" in clean) or ("必須" in clean) or ("required" in f"{parent_name} {name}".lower())
             items.append(
@@ -315,14 +337,23 @@ def extract_figma_tree_to_items(
                     "node": nid or node_id,
                 }
             )
+            if any(ends):
+                has_head = tuple(node.get(cap, "NONE") != "NONE" for cap in ("connectorStartStrokeCap", "connectorEndStrokeCap"))
+                arrows.append((items[-1], ends, {(False, True): "→", (True, False): "←", (True, True): "↔"}.get(has_head, "—")))
 
         waiting.extend((child, name or parent_name) for child in reversed(children))
 
-    parsed_comments: List[Dict[str, str]] = []
-    for c in comments or []:
+    for arrow, ends, sign in arrows:  # a flow on a board: what leads to what
+        arrow["label"] = f" {sign} ".join(said.get(end) or "?" for end in ends) + (f": {arrow['label']}" if arrow["label"] else "")
+    for nid, targets in leads.items():
+        about[f"{said[nid]} ({nid}) leads to"] = [said.get(target) or (target if "://" in target else f"node {target}") for target in targets if target]
+    for link in links:
+        if link.get("node_id") in said:
+            about.setdefault(f"{said[link['node_id']]} ({link['node_id']}) is linked to", []).append(f"[{link.get('name') or link.get('url')}]({link.get('url')})")
+
+    parsed_comments: List[Dict[str, str]] = remarks
+    for c in threads(comments):
         if not isinstance(c, dict):
-            continue
-        if c.get("resolved_at"):
             continue
         msg = str(c.get("message") or "").strip()
         if not msg:
@@ -344,6 +375,8 @@ def extract_figma_tree_to_items(
     }
     if screenshot_path:
         out["screenshot"] = screenshot_path
+    if any(map(any, about.values())):
+        out["notes"] = {name: ", ".join(" ".join(part.split()) for part in words if part) for name, words in about.items() if any(words)}
     return out
 
 
@@ -1301,7 +1334,7 @@ class _DesignReader:
         self.inv, self.token, self.fetch, self.download = inv, token, fetch, download
         self.include_variables = include_variables
         self.full_plans_left = inv.limit("max_figma_design_context_nodes", 2)
-        self.comments: Dict[str, Tuple[List[Dict[str, Any]], str]] = {}  # by file, because its designs share them; and why there are none
+        self.of_files: Dict[Tuple[str, str], Tuple[List[Dict[str, Any]], str]] = {}  # the comments and links that the designs of a file share; and why there are none
         self.comments_planned: Set[str] = set()
         in_folder = inv.cache_dir.glob("figma-*.json") if inv.cache_dir else ()
         self.saved = [_saved_design(path) for path in sorted(in_folder)]
@@ -1415,10 +1448,8 @@ class _DesignReader:
         data, error = self.fetch(f"{file_path}/nodes?ids={urllib.parse.quote(node)}" if node else f"{file_path}?depth=3", self.token)
         if data is None:
             return None, str(error)
-        if file_key not in self.comments:
-            answer, why = self.fetch(f"{file_path}/comments", self.token)
-            self.comments[file_key] = ((answer or {}).get("comments") or [], "" if answer is not None else f"the comments ({why})")
-        comments, no_comments = self.comments[file_key]
+        comments, no_comments = self._of_the_file(file_key, "comments")
+        links, no_links = self._of_the_file(target["root_file_key"], "dev_resources")
         too_deep = "" if node else "what is deeper than three levels in the file (link a frame of it)"
         items = extract_figma_tree_to_items(
             data,
@@ -1427,8 +1458,9 @@ class _DesignReader:
             screen=target["screen_hint"],
             figma_url=target["url"],
             comments=comments,
+            links=links,
             screenshot_path=self._download_picture(file_key, node, cache_dir / _figma_answer_file("get_screenshot", file_key, node)) if node else "",
-            missing=[what for what in (too_deep, no_comments) if what],
+            missing=[what for what in (too_deep, no_comments and f"the comments ({no_comments})", no_links and f"the links that Dev Mode shows ({no_links})") if what],
         )
         cache_dir.mkdir(parents=True, exist_ok=True)
         copy = cache_dir / _figma_answer_file("", file_key, node)
@@ -1436,6 +1468,12 @@ class _DesignReader:
         target["reason"] = f"Fetched via Figma REST API ({len(items['items'])} labels, {len(items['states'])} states)"
         self.inv.log_query(4, "figma.rest_api", f"{file_key}/{node or 'root'}", len(items["items"]), [node or file_key], target["reason"])
         return copy, ""
+
+    def _of_the_file(self, file_key: str, rows: str) -> Tuple[List[Dict[str, Any]], str]:
+        if (file_key, rows) not in self.of_files:
+            answer, why = self.fetch(f"files/{urllib.parse.quote(file_key)}/{rows}", self.token)
+            self.of_files[file_key, rows] = ((answer or {}).get(rows) or [], "" if answer is not None else str(why))
+        return self.of_files[file_key, rows]
 
     def _download_picture(self, file_key: str, node: str, path: Path) -> str:
         endpoint = f"images/{urllib.parse.quote(file_key)}?ids={urllib.parse.quote(node)}&format=png&scale=1"

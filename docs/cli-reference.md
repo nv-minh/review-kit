@@ -134,4 +134,4 @@ Two documents can name two files for one step, and `rk-biz` can then write `MATC
 | `REVIEW_KIT_GH_TRANSPORT` | `auto` | Force `axi` (`gh-axi`) or `cli` (`gh`) for GitHub API calls |
 | `REVIEW_KIT_AUDIT_LOG` | `1` | Set to `0`/`false`/`off` to disable local append-only monthly audit logging |
 | `REVIEW_KIT_AUDIT_DIR` | `$REVIEW_KIT_STATE_DIR/audit` | Override directory storing `events-YYYY-MM.jsonl` monthly ledgers |
-| `FIGMA_ACCESS_TOKEN` | *(unset)* | Optional headless REST API fallback when Figma MCP is unavailable |
+| `FIGMA_ACCESS_TOKEN` | *(unset)* | Optional. With it the kit reads designs itself, through the REST API, and no agent has to ask the Figma MCP. The token needs the scopes `file_content:read`, `file_comments:read` and `file_dev_resources:read`. Without one of them the design is read, and the page says what is missing |

@@ -140,7 +140,7 @@ class NothingIsLostTests(PipelineTestCase):
                 {"author": {"displayName": "Ann"}, "inlineOriginalSelection": self.word(page), "body": {"value": self.say(page)}, "replies": [{"author": {"displayName": "Bo"}, "body": {"value": self.say(page)}}]},
                 {"author": {"displayName": "Bo"}, "resolutionStatus": "resolved", "body": {"value": self.say(page)}},
             ]
-        self.on_pages = set(self.words) - before  # what people wrote on the pages
+        self.not_in_an_mcp = set(self.words) - before  # no tool gives what people wrote on the pages
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
         self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
         self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
@@ -167,6 +167,10 @@ class NothingIsLostTests(PipelineTestCase):
         for node in (2, 3, 4):
             texts = [{"id": f"{node}:{n}", "type": "TEXT", "name": "t", "characters": f"Label {self.word(f'node-id=1-{node}')}"} for n in range(3)]
             state = {"id": f"{node}:9", "type": "FRAME", "name": f"Empty {self.word(f'node-id=1-{node}')}", "children": []}
+            before = set(self.words)
+            texts[0]["annotations"] = [{"label": self.say(f"node-id=1-{node}")}]
+            if node == 4:  # of the third design an agent gets only an outline
+                self.not_in_an_mcp |= set(self.words) - before
             tree = {"nodes": {f"1:{node}": {"document": {"id": f"1:{node}", "type": "FRAME", "name": "Orders", "children": [*texts, state]}}}}
             said = [{"message": f"{'Please note this. ' * 30}{self.word(f'node-id=1-{node}')}", "user": {"handle": "ux"}}]
             items = context_investigator.extract_figma_tree_to_items(tree, file_key=FIGMA, node_id=f"1:{node}", screen="Orders", figma_url=design_url(node), comments=said)
@@ -293,7 +297,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.assertEqual([(row["type"], row["ref"].partition(" Confluence")[0]) for row in unread], [("search", "pages below")], "nothing else is unread")
 
     def test_an_agent_with_an_mcp_brings_the_same_documents(self) -> None:
-        self.words = {word: document for word, document in self.words.items() if word not in self.on_pages}
+        self.words = {word: document for word, document in self.words.items() if word not in self.not_in_an_mcp}
         (self.tmp / "home/.gemini/antigravity/mcp/figma_figma").mkdir(parents=True)
         for run in ("newer", "older"):
             with self.subTest(f"{run} server"):

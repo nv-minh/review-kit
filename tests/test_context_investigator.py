@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import unittest
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 from pipeline_support import FakeTwg, PipelineTestCase
@@ -601,14 +602,17 @@ class DesignTests(InvestigationTestCase):
         self.assertEqual([t["status"] for t in inv["figma_targets"]], ["parsed", "parsed"])
         self.assertEqual(asked.count("files/KEY/comments"), 1, "the comments of a file are read once")
 
-    def read_with_a_token(self, url: str, root: Dict[str, Any], comments: Any) -> Dict[str, Any]:
-        """What is saved of a design. `comments` are the comments of its file, or why Figma does not give them."""
+    def read_with_a_token(self, url: str, root: Dict[str, Any], comments: Any = (), links: Any = (), **more: Any) -> Dict[str, Any]:
+        """What is saved of a design. `comments` and `links` are those of its file, or why Figma does not give them. `more` is what it says about components."""
 
         def fetch(endpoint: str, token: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
-            if endpoint.endswith("/comments"):
-                return (None, comments) if isinstance(comments, str) else ({"comments": comments}, None)
-            return {"nodes": {"1:2": {"document": root}}} if "/nodes" in endpoint else {"document": root}, None
+            for name, rows in (("comments", comments), ("dev_resources", links)):
+                if endpoint.endswith(f"/{name}"):
+                    return (None, rows) if isinstance(rows, str) else ({name: list(rows)}, None)
+            return {"nodes": {"1:2": {"document": root, **more}}} if "/nodes" in endpoint else {"document": root, **more}, None
 
+        for old in (self.tmp / "specs").glob("figma-*"):
+            old.unlink()
         inv = self.investigate(options={"figma_token": "t", "figma_fetcher": fetch, "image_downloader": lambda *_: False}, explicit_urls=[url])
         saved: Dict[str, Any] = json.loads(Path(inv["figma_targets"][0]["items_json_path"]).read_text(encoding="utf-8"))
         return saved
@@ -625,6 +629,79 @@ class DesignTests(InvestigationTestCase):
         said = [i["label"] for i in design["items"]]
         self.assertEqual((len(said), said[300:]), (303, ["Ask the bank", ("w " * 400).strip(), "Deep label"]))
         self.assertEqual((len(design["states"]), design["comments"][0]["message"], design["missing"]), (60, "y" * 900, []))
+
+    def test_what_designers_write_for_developers_is_kept(self) -> None:
+        pay = {"id": "1:3", "type": "FRAME", "name": "Pay", "devStatus": {"type": "READY_FOR_DEV", "description": "The button is new"}, "annotations": [{"label": "Only for\nguests", "properties": [{"type": "width"}]}]}
+        old = {"id": "1:4", "type": "FRAME", "name": "Old", "devStatus": {"type": "COMPLETED"}, "annotations": [{"properties": [{"type": "fills"}]}]}
+        parts = {"7:1": {"name": "Card", "description": "Only one\non each screen", "documentationLinks": [{"uri": "https://acme.io/card"}]}, "7:2": {"name": "Icon", "description": ""}}
+        for url in (design_url("1-2"), design_url()):
+            design = self.read_with_a_token(url, {"id": "1:2", "type": "FRAME", "name": "Checkout", "children": [pay, old]}, components=parts, componentSets={"8:1": {"name": "Buttons", "description": "Red ones delete"}})
+            self.assertEqual([(c["kind"], c["message"], c["node"]) for c in design["comments"]], [("annotation", "Only for guests", "1:3"), ("ready for dev", "The button is new", "1:3")])
+            self.assertEqual(design["notes"], {"component Card": "Only one on each screen, https://acme.io/card", "component Buttons": "Red ones delete"})
+        self.assertNotIn("notes", self.read_with_a_token(design_url("1-2"), old))
+
+    def test_a_text_of_a_design_says_what_is_struck_out_and_where_it_leads(self) -> None:
+        def text(words: str, looks: Sequence[int] = (), lines: Sequence[str] = (), **style: Any) -> Dict[str, Any]:
+            table = {"1": {"textDecoration": "STRIKETHROUGH"}, "2": {"hyperlink": {"type": "URL", "url": "https://acme.io/rules"}}, "3": {"fontVariantPosition": "SUPER"}, "4": {"hyperlink": {"type": "NODE", "nodeID": "1:9"}}}
+            return {"id": "1:3", "type": "TEXT", "characters": words, "style": style, "characterStyleOverrides": list(looks), "styleOverrideTable": table, "lineTypes": list(lines)}
+
+        for node, label in (
+            (text("At most 50 100 rows", [0] * 8 + [1, 1]), "At most ~~50~~ 100 rows"), (text("Old rule\nNo files", textDecoration="STRIKETHROUGH"), "~~Old rule~~ ~~No files~~"),
+            (text("😀 See the rules, or the next page", [0] * 7 + [2] * 9 + [0] * 5 + [4] * 13), "😀 See [the rules](https://acme.io/rules), or the next page"),
+            (text("106 rows", [0, 0, 3]), "10^6 rows"), (text("Rules\nOnly CSV\n\nAt most 50 rows\n", lines=["NONE", "UNORDERED", "UNORDERED", "ORDERED"]), "Rules - Only CSV - At most 50 rows"),
+            ({"id": "1:3", "type": "STICKY", "characters": "Ask the bank"}, "Ask the bank"),
+        ):
+            with self.subTest(label):
+                self.assertEqual([item["label"] for item in self.read_with_a_token(design_url("1-2"), node)["items"]], [label])
+
+    def test_a_board_says_what_leads_to_what(self) -> None:
+        numbers = itertools.count(1)
+
+        def line(start: Any, end: Any, words: str = "", caps: Tuple[str, str] = ("NONE", "LINE_ARROW")) -> Dict[str, Any]:
+            ends = {"connectorStart": start, "connectorEnd": end, "connectorStartStrokeCap": caps[0], "connectorEndStrokeCap": caps[1]}
+            return {"id": f"9:{next(numbers)}", "type": "CONNECTOR", "name": "Connector line", "characters": words, **ends}
+
+        order, mail, refunds = ({"endpointNodeId": f"1:{n}"} for n in (3, 4, 5))
+        boxes = [{"id": "1:3", "type": "STICKY", "characters": "Order saved"}, {"id": "1:4", "type": "SHAPE_WITH_TEXT", "characters": "Mail sent"}, {"id": "1:5", "type": "SECTION", "name": "Refunds", "children": []}]
+        lines = [
+            line(order, mail, "paid"), line(mail, refunds), line({"position": {"x": 1}}, mail), line(None, None),
+            line(order, mail, "undo", ("TRIANGLE_ARROW", "NONE")), line(order, refunds, "", ("LINE_ARROW", "LINE_ARROW")), line(mail, order, "", ("NONE", "NONE")),
+        ]
+        cards = [{"id": "1:6", "type": "LINK_UNFURL", "name": "PAY-7: Refunds"}, {"id": "1:7", "type": "EMBED", "name": "Demo film"}]
+        design = self.read_with_a_token(design_url("1-2"), {"id": "1:2", "type": "SECTION", "name": "Flow", "children": [*lines, *boxes, *cards]})
+        self.assertEqual([i["label"] for i in design["items"] if i["type"] == "connector"], [
+            "Order saved → Mail sent: paid", "Mail sent → Refunds", "? → Mail sent", "Order saved ← Mail sent: undo", "Order saved ↔ Refunds", "Mail sent — Order saved",
+        ])
+        self.assertEqual([(i["type"], i["label"]) for i in design["items"] if i["type"] != "connector"], [("sticky", "Order saved"), ("shape_with_text", "Mail sent"), ("link_unfurl", "PAY-7: Refunds"), ("embed", "Demo film")])
+
+    def test_where_a_design_leads_to_is_kept(self) -> None:
+        def on_click(**action: Any) -> List[Dict[str, Any]]:
+            return [{"trigger": {"type": "ON_CLICK"}, "actions": [action, None]}, {"trigger": None}]
+
+        buttons = [
+            {"id": "1:3", "type": "TEXT", "name": "t", "characters": "Cancel", "interactions": on_click(type="NODE", destinationId="1:7", navigation="NAVIGATE")},
+            {"id": "1:4", "type": "FRAME", "name": "Help", "interactions": on_click(type="NODE", destinationId="5:6", navigation="OVERLAY") + on_click(type="URL", url="https://acme.io/help")},
+            {"id": "1:5", "type": "FRAME", "name": "Pay", "interactions": on_click(type="NODE", destinationId="1:6", navigation="CHANGE_TO") + on_click(type="BACK")},
+            {"id": "1:7", "type": "FRAME", "name": "Cart"},
+        ]
+        links = [{"name": "Rules of the cart", "url": "https://acme.io/cart", "node_id": "1:7"}, {"name": "Another screen", "url": "https://acme.io/other", "node_id": "8:8"}]
+        root = {"id": "1:2", "type": "FRAME", "name": "Checkout", "children": buttons}
+        design = self.read_with_a_token(design_url("1-2"), root, links=links)
+        self.assertEqual(design["notes"], {"Cancel (1:3) leads to": "Cart", "Help (1:4) leads to": "node 5:6, https://acme.io/help", "Cart (1:7) is linked to": "[Rules of the cart](https://acme.io/cart)"})
+        self.assertEqual(self.read_with_a_token(design_url("1-2"), root, links="Figma REST HTTP 403")["missing"], ["the links that Dev Mode shows (Figma REST HTTP 403)"])
+
+    def test_a_state_shows_only_words_that_hold(self) -> None:
+        words = [{"id": "1:4", "type": "TEXT", "characters": "Old", "style": {"textDecoration": "STRIKETHROUGH"}}, {"id": "1:5", "type": "TEXT", "characters": "Hidden", "visible": False}, {"id": "1:6", "type": "TEXT", "characters": "Declined"}]
+        design = self.read_with_a_token(design_url("1-2"), {"id": "1:2", "type": "FRAME", "name": "Error", "children": words})
+        self.assertEqual([state["note"] for state in design["states"]], ["Figma frame/variant `Error` — copy: Declined"])
+
+    def test_a_reply_stands_where_its_comment_does(self) -> None:
+        def said(number: str, message: str, below: str = "", **more: Any) -> Dict[str, Any]:
+            return {"id": number, "message": message, "parent_id": below, "client_meta": None if below else {"node_id": "1:3"}, "created_at": f"2026-01-0{number}", "resolved_at": None, "user": {"handle": "ux"}, **more}
+
+        comments = [said("5", "No, 100", "1"), said("4", "Really 50?", "1"), said("3", "Fixed", "2"), said("2", "Too small", resolved_at="2026-01-04"), said("1", "At most 50"), said("6", "Lost", "9")]
+        design = self.read_with_a_token(design_url("1-2"), {"id": "1:2", "type": "FRAME", "name": "Checkout"}, comments)
+        self.assertEqual([(c["message"], c["node"]) for c in design["comments"]], [("At most 50", "1:3"), ("Really 50?", "1:3"), ("No, 100", "1:3"), ("Lost", "1:2")])
 
     def test_what_was_not_read_of_a_design_is_said(self) -> None:
         design = self.read_with_a_token(design_url(), {"type": "DOCUMENT"}, "Figma REST HTTP 403")
