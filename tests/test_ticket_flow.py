@@ -159,14 +159,14 @@ class JiraTicketTests(TicketTestCase):
 class McpHandoffTests(TicketTestCase):
     """The flow in skills/rk-spec: save what the Atlassian MCP answers, run `rk investigate` again, then `rk spec`."""
 
-    def save_and_compile(self, answers: Dict[str, Dict[str, Any]]) -> None:
+    def save_and_compile(self, answers: Dict[str, Dict[str, Any]], *more: str) -> None:
         run = self.tmp / "run"
         for name, answer in answers.items():
             (run / "specs" / name).write_text(json.dumps(answer), encoding="utf-8")
         common = ["--slice", str(run / "slice.json"), "--profile", "acme"]
         with contextlib.redirect_stdout(io.StringIO()):
             context_investigator.main([*common, "--cache-dir", str(run / "specs"), "--out", str(run / "investigation.json")])
-            spec_ingest.main([*common, "--investigation", str(run / "investigation.json"), "--out", str(run / "spec-contract.json")])
+            spec_ingest.main([*common, "--investigation", str(run / "investigation.json"), "--out", str(run / "spec-contract.json"), *more])
 
     def test_a_saved_ticket_is_used(self) -> None:
         self.review(title="PAY-7 Limit payments")
@@ -176,6 +176,17 @@ class McpHandoffTests(TicketTestCase):
         self.assertIn("above 500 USD", self.requirements())
         self.assertIn("Not for refunds", " ".join(self.texts().values()))
         self.assertEqual((self.handoffs(), self.unread()), ([], {}))
+
+    def test_what_rk_prepare_was_given_stays_when_the_spec_is_compiled_again(self) -> None:
+        document, folder = self.write("given.md", "# Limits\n\n- AC-1: one mail"), self.write("work/specs/PAY-7.md", "- AC-2: two mails").parent
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, ssot={"local_spec_dirs": ["specs"]})
+        self.review(title="PAY-7 Limit payments", docs=[document], workspace_root=folder.parent)
+        titles = [d["title"] for d in self.contract()["documents"]]
+        self.assertEqual(titles, ["given.md", "PAY-7.md"])
+        for more in ([], ["--doc", str(document)]):
+            with self.subTest(more):
+                self.save_and_compile({}, "--discover-external", *more)
+                self.assertEqual([d["title"] for d in self.contract()["documents"]], titles)
 
     def test_a_saved_linked_page_is_used(self) -> None:
         self.review(body=f"Spec: https://{SITE}/wiki/spaces/PAY/pages/123/Limits")

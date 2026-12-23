@@ -2526,9 +2526,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         spec_id = keys[0] if keys else str(slice_data.get("review_id", "spec"))
     spec_id = spec_id or "spec-contract"
 
+    given = (slice_data or {}).get("given") or {}  # what `rk prepare` was given for this review
+    docs = {Path(doc).expanduser().resolve(): Path(doc) for doc in [*(given.get("docs") or []), *rk.expand_files(args.doc)]}
+    workspace = args.workspace or given.get("workspace")
     payload = ingest_specs(
         spec_id=spec_id,
-        doc_paths=[Path(d) for d in rk.expand_files(args.doc)],
+        doc_paths=list(docs.values()),
         inline_texts=args.text,
         slice_data=slice_data,
         rules=rules,
@@ -2540,7 +2543,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         confluence_ids=args.confluence_id,
         jira_keys=args.jira_key,
         cache_dir=Path(args.cache_dir) if args.cache_dir else Path(args.out).parent / "specs" if args.out else None,
-        workspace_root=Path(args.workspace) if args.workspace else None,
+        workspace_root=Path(workspace) if workspace else None,
     )
     out_text = json.dumps(payload, ensure_ascii=False, indent=2)
     if args.out:

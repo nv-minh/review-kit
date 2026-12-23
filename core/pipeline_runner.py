@@ -160,6 +160,10 @@ def run_prepare_pipeline(
             enable_remote_compare=not is_offline,
         )
 
+    # An agent that has saved the answers of its MCP runs `rk investigate` and `rk spec` again. They take from here what this run was given.
+    given = {"docs": [str(Path(doc).expanduser().resolve()) for doc in docs], "workspace": str(workspace_root.expanduser().resolve()) if workspace_root else ""}
+    slice_data["given"] = {name: value for name, value in given.items() if value}
+
     slice_path = out_dir / "slice.json"
     slice_path.write_text(json.dumps(slice_data, ensure_ascii=False, separators=(",", ":")) + "\n", encoding="utf-8")
     timings_ms["slice"] = int((time.monotonic() - t0) * 1000)
