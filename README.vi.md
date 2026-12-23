@@ -4,7 +4,7 @@
 
 **Hệ sinh thái Review Code, Onboarding Peer-PR & Kiểm chứng Business Accuracy — Di động, Đa dự án, Tối ưu Token**
 
-[![Version](https://img.shields.io/badge/version-3.5.0-0ea5e9?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-3.6.0-0ea5e9?style=flat-square)](CHANGELOG.md)
 [![Python](https://img.shields.io/badge/python-3.9%2B-3b82f6?style=flat-square)](pyproject.toml)
 [![Dependencies](https://img.shields.io/badge/dependencies-stdlib%20only-10b981?style=flat-square)](pyproject.toml)
 [![Golden Evals](https://img.shields.io/badge/golden%20evals-100%25%20F1-10b981?style=flat-square)](#kiểm-thử--golden-evals)
