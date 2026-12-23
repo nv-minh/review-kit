@@ -1102,6 +1102,7 @@ class _Firewall:
         self.min_dismissals = int(thresholds.get("dismiss_auto_suppress_min_count", 2))
         self.downgrade_noisy = bool(thresholds.get("auto_downgrade_noisy_rules", False))
         self.suppressed: List[Dict[str, Any]] = []
+        self.disproved: Dict[Tuple[str, str], str] = {}  # why the judge dropped a finding, by its lens and its id there
         self.warnings: List[str] = []  # findings of a lens that do not fit the diff: the lens may have named the wrong place
 
     def change_of(self, f: Dict[str, Any]) -> Optional[FileChange]:
@@ -1290,8 +1291,9 @@ class _Firewall:
         confidence = rk.percent(verdict.get("confidence"))
         if confidence is not None:
             f["confidence"] = max(self.min_confidence, min(f["confidence"], confidence)) if locked else confidence
-        if verdict.get("challenge_note"):
-            f["challenge_note"] = str(verdict["challenge_note"])
+        reason = str(verdict.get("challenge_note") or "").strip()
+        if reason:
+            f["challenge_note"] = reason
         severity = verdict.get("new_severity") or verdict.get("adjusted_severity")
         if not locked and severity in rk.SEVERITY_ORDER and rk.SEVERITY_RANK[severity] >= rk.SEVERITY_RANK[f["severity"]]:
             f["severity"] = severity
@@ -1302,14 +1304,14 @@ class _Firewall:
         decision, status = str(verdict.get("decision", "KEEP")).upper(), verdict.get("verification_status")
         if decision == "DROP" or status == "DROPPED":
             if not locked:
-                note = str(verdict.get("challenge_note") or "Disproved by adversarial judge.")
+                note = reason or "Disproved by adversarial judge."
+                self.disproved[(str(f["source"]), str(f.get("id")))] = note
                 return str(verdict.get("drop_reason") or "disproved_by_judge"), note
             f["verification_status"] = "NEEDS_HUMAN_CHECK"
-            if verdict.get("challenge_note") and f.get("custom_rule") and not protected:
+            if reason and f.get("custom_rule") and not protected:
                 f["disproved"] = True
                 return None
-            reason = verdict.get("challenge_note") or "no reason given"
-            f["challenge_note"] = f"Judge proposed DROP (not applied to tool-origin/protected findings): {reason}"
+            f["challenge_note"] = f"Judge proposed DROP (not applied to tool-origin/protected findings): {reason or 'no reason given'}"
             return None
         if f["confidence"] < self.min_confidence:
             return "low_confidence", f"Confidence {f['confidence']}% below drop threshold ({self.min_confidence}%)."

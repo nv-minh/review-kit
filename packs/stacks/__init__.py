@@ -415,6 +415,27 @@ def _import_matches_spec(imp: str, spec: str) -> bool:
     return imp == s or imp.startswith(s + "/") or (f"/{s}/" in imp) or imp.endswith(f"/{s}") or (s in imp)
 
 
+# What a rule about security says in its texts; `author` is no such word.
+SECURITY_WORDS_RE = re.compile(
+    r"\b(?:secur\w*|auth|auth[nz]|authenticat\w*|authori[sz]\w*|unauth\w*|permissions?|privileges?|access control|rbac|tenants?|credentials?|passwords?|secrets?"
+    r"|tokens?|sessions?|cookies?|csrf|cors|xss|ssrf|idor|injections?|encrypt\w*|vulnerab\w*|personal data|pii"
+    r"|bảo mật|phân quyền|xác thực|quyền (?:truy cập|hạn)|mật khẩu)\b|セキュリティ|認証|認可|権限|脆弱|個人情報|暗号",
+    re.IGNORECASE,
+)
+
+
+def _may_be_disproved(rule: Dict[str, Any]) -> bool:
+    """Whether the judge may disprove what a rule of the profile finds.
+
+    A rule can say it with its `category`. Without one, a rule that seems to be about security or business stays locked.
+    """
+    if str(rule.get("category") or "").upper() in rk.FINDING_CATEGORIES:
+        return True
+    guess = rk.infer_finding_category({"rule_id": rule.get("id"), "pass_name": rule.get("pass_name")})
+    texts = " ".join(str(rule.get(field) or "") for field in ("id", "title", "why", "action"))
+    return not (guess in ("SECURITY", "BIZ") or rule.get("cwe") or rule.get("owasp") or SECURITY_WORDS_RE.search(texts))
+
+
 def _add_custom_finding(
     ctx: ProbeContext, rule: Dict[str, Any], fentry: Dict[str, Any], line_no: int, snippet: str, captured: str
 ) -> None:
@@ -438,7 +459,7 @@ def _add_custom_finding(
         action=action,
         snippet=snippet,
         draft_comment=draft,
-        custom_rule=True,
+        custom_rule=_may_be_disproved(rule),
     )
 
 

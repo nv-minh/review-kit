@@ -313,9 +313,22 @@ class DisprovedProfileRuleTests(unittest.TestCase):
         self.assertIn(f"Disproved: {self.REASON}", rows[0])
 
     def test_a_verdict_without_a_reason_changes_nothing(self):
-        board = self.board(decision="DROP")
-        self.assertNotIn("disproved", self.the_card(board))
-        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+        for reason in ({}, {"challenge_note": " \n"}):
+            board = self.board(decision="DROP", **reason)
+            self.assertNotIn("disproved", self.the_card(board), reason)
+            self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+
+    def test_a_rule_about_security_or_business_is_locked_also_when_it_does_not_say_so(self):
+        for fields in (
+            {"pass_name": "Business rules"}, {"title": "Check the permission first", "category": "SECURTY"},
+            {"title": "Mutating handler without authz check"}, {"title": "Check the permission first"}, {"why": "A tenant could read the data of another one"},
+            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
+        ):
+            board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
+            self.assertNotIn("disproved", self.the_card(board), fields)
+            self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES", fields)
+        for fields in ({"title": "Name the author of the change"}, {"title": "Close the session", "category": "QUALITY"}):
+            self.assertIn("disproved", self.the_card(self.board(rule=fields, decision="DROP", challenge_note=self.REASON)), fields)
 
     def test_security_business_and_blocker_findings_stay_locked(self):
         for fields in ({"category": "SECURITY"}, {"category": "BIZ"}, {"severity": "BLOCKER"}):
