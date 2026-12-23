@@ -267,6 +267,18 @@ def expand_files(names: Iterable[str]) -> List[str]:
     return [path for paths in found for path in paths]
 
 
+def first_of(texts: Sequence[str], most: int) -> List[str]:
+    """The first ones, and at the end how many more there are: a list that just stops looks complete."""
+    more = len(texts) - most
+    return [*texts[:most], *([f"+{more}"] if more > 0 else [])]
+
+
+def shorten(text: Any, limit: int) -> str:
+    """`text`, with a sign at its end when it is cut."""
+    said = str(text or "")
+    return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
+
+
 def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The documents of the change itself that nobody could read. What only a document around it links is no gap in its spec."""
     return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
@@ -274,9 +286,7 @@ def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
     """The specs of the change itself that nobody could read and why, on one line. Empty when there are none."""
-    unread = unread_specs(spec_data)
-    shown = [f"{u.get('ref')} ({u.get('reason')})" for u in unread[:limit]]
-    return "; ".join(shown) + (f"; and {len(unread) - limit} more" if len(unread) > limit else "")
+    return "; ".join(first_of([f"{u.get('ref')} ({u.get('reason')})" for u in unread_specs(spec_data)], limit))
 
 
 def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:

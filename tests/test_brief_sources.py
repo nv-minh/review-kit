@@ -202,6 +202,24 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(scope(None), ["Refund a part", "Limit", "Says the author"])
         self.assertEqual(scope(None, spec=None), [])
 
+    def test_the_first_ones_of_a_list_do_not_look_like_all_of_it(self) -> None:
+        rules = [{"rule_name": f"Rule {n}", "expected_outcome": "yes", "source_ref": f"confluence:7#L{n}"} for n in range(1, 10)]
+        requirements = [{**SPEC["requirements"][0], "id": f"REQ-{n}", "title": f"Part {n}"} for n in range(1, 8)]
+        sliced = diff_slicer.slice_diff_texts([(pr(1, body="It is faster. " * 30), DIFF)], RULES)
+        sliced["signals"].update(db_tables=[f"t{n}" for n in range(9)], services=["Orders"], screen_ids=[f"S-{n}" for n in range(14)])
+
+        def brief(**spec: object) -> dict:
+            return fv.build_baseline_ticket_brief(slice_data=sliced, probe_data={}, spec_data={**SPEC, "requirements": requirements, **spec}, findings=[], perspective="self", rules=RULES)
+
+        shown = brief(business_rules=rules)
+        self.assertEqual([(r["rule"], r["source_ref"]) for r in shown["biz_summary"]["key_business_rules"][-2:]], [("Rule 6: yes", "confluence:7#L6"), ("+3", "confluence:7#L7")])
+        self.assertEqual([r["rule"] for r in brief(business_rules=[])["biz_summary"]["key_business_rules"][-2:]], ["Part 5", "+2"])
+        self.assertEqual(shown["biz_summary"]["in_scope"][-2:], ["Part 5", "+2"])
+        surfaces = {surface["kind"]: surface["detail"] for surface in shown["tech_summary"]["key_surfaces"]}
+        self.assertEqual((surfaces["DB Tables"], surfaces["Backend Service"]), ("`t0`, `t1`, `t2`, `t3`, `t4`, `t5`, +3", "`Orders`"))
+        self.assertLessEqual({f"S-{n}" for n in range(14)}, set(shown["screens"]))
+        self.assertTrue(shown["tech_summary"]["author_intent_vs_diff"]["pr_claimed"].endswith("…"))
+
 
 class ImpactTests(unittest.TestCase):
     """`rk-impact` reads the repositories, so it can name places that the diff does not have."""

@@ -105,6 +105,17 @@ class MarkdownTableTests(unittest.TestCase):
         page = exporters.export_markdown({**_board([]), "resolved_findings": [_f(title="First\n\n# second")]})
         self.assertIn("First # second", page)
 
+    def test_a_list_that_goes_on_says_so(self):
+        def page(count):
+            stops = [{"stop_no": n, "layer_id": "L1", "title": f"Stop {n}"} for n in range(count)]
+            return exporters.export_markdown({
+                **_board([]), "verdict": {"human_must_check": [f"Check {n}" for n in range(count)]}, "reading_tour": stops,
+                "resolved_findings": [_f(title=f"Gone {n}") for n in range(count)],
+                "security_posture": {"total_security_findings": count, "cwe_counts": {f"CWE-{n}": 1 for n in range(count)}},
+            })
+
+        self.assertEqual(re.findall(r"\+\d+", page(17)), ["+12", "+12", "+2", "+9"], "weaknesses, checks, resolved findings and stops")
+        self.assertEqual(re.findall(r"\+\d+", page(5)), [])
 
 
 if __name__ == "__main__":

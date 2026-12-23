@@ -407,7 +407,6 @@ def _score_confluence_candidate(
     hop: int,
     signals: Dict[str, Any],
     explicit: bool = False,
-    from_tree: bool = False,
 ) -> int:
     """Deterministic 0..100 relevance score so noise pages are never fetched."""
     if explicit:
@@ -462,9 +461,6 @@ def _score_confluence_candidate(
         score += 12
     elif folder_kind == "db_erds":
         score += 20
-    if from_tree:
-        # Explicit Confluence child page of an already high-relevance parent
-        score = max(score, 65)
 
     return max(0, min(100, score))
 
@@ -490,8 +486,7 @@ def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
 
 
 def _some(names: Sequence[str]) -> str:
-    """The first names, and how many more there are."""
-    return ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
+    return ", ".join(rk.first_of(names, 20))
 
 
 class _Investigation:
@@ -597,7 +592,7 @@ class _Investigation:
         how_found: str = "",
         excerpt: str = "",
         explicit: bool = False,
-        from_tree: bool = False,
+        at_least: int = 0,
         score_override: Optional[int] = None,
     ) -> None:
         """Add a Confluence page, or raise the score of one that is already known."""
@@ -607,15 +602,7 @@ class _Investigation:
         score = (
             score_override
             if score_override is not None
-            else _score_confluence_candidate(
-                title=title,
-                excerpt=excerpt,
-                folder_kind=folder_kind,
-                hop=hop,
-                signals=self.signals,
-                explicit=explicit,
-                from_tree=from_tree,
-            )
+            else max(at_least, _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit))
         )
         full_url = url or f"https://{self.site}/wiki/spaces/{self.space_key}/pages/{pid}"
         if full_url.startswith("/"):
@@ -1075,11 +1062,13 @@ class _Investigation:
                     self.register_page(page_id, how_found="Page saved in the run folder", score_override=80)
 
     def add_child_pages(self) -> None:
-        """The pages below the best ones."""
-        most = self.limit("max_tree_expansions", 2)
-        if not self.has_twg or most <= 0:
-            return
-        parents = [p for p in self._best_pages() if p["folder_kind"] in ("api_docs", "fe_prds", "") or p["relevance_score"] >= 80][:most]
+        """The pages below the best ones: worth reading, after all that name something of the change."""
+        most = max(0, self.limit("max_tree_expansions", AT_ONCE)) if self.has_twg else 0
+        best = [p for p in self._best_pages() if self.has_twg or self.saved_copy(f"twg-confluence-{p['page_id']}.json")]
+        parents, others = best[:most], [p["title"] for p in best[most:]]
+        if others:
+            why = f"over the limit max_tree_expansions={most}" if self.has_twg else self.no_twg
+            self.log_lookup("search", f"pages below {_some(others)}", "unavailable", f"not looked for: {why}", hop=3, background=True)
 
         def fetch_tree(parent: Dict[str, Any]) -> TwgAnswer:
             return self.run_twg(["confluence", "tree", "--target", parent["page_id"], "--depth", "2", "--site", self.site, "-o", "json"])
@@ -1101,8 +1090,7 @@ class _Investigation:
                         folder_kind=parent["folder_kind"],
                         hop=3,
                         how_found=f"Child page under `{parent['title']}` ({parent['page_id']})",
-                        from_tree=True,
-                        score_override=max(65, parent["relevance_score"] - 12),
+                        at_least=self.min_score,
                     )
                     added.append(child_id)
             self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")

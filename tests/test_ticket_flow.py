@@ -326,6 +326,10 @@ class GitHubIssueTests(TicketTestCase):
         self.review(body="Fixes #70", ci_mode=True)
         self.assertIn("acme/shop#70", " ".join(self.artifact("review.json")["verdict"]["human_must_check"]))
         self.assertTrue(any("acme/shop#70" in w for w in self.warnings()), self.warnings())
+        for n in range(71, 75):
+            self.gh.add_issue("acme/shop", n, f"Crash {n}", "It crashes when I click Pay.")
+        self.review(body=" ".join(f"Fixes #{n}." for n in range(70, 75)), ci_mode=True)
+        self.assertRegex(self.artifact("review.json")["scorecards"]["business_accuracy"]["summary"], r"#72: Crash 72, \+2\.")
 
     def test_criteria_pasted_into_the_pr_still_come_from_the_issue(self) -> None:
         self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500))

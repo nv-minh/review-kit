@@ -529,7 +529,7 @@ def _why_no_spec(slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]]
     if rk.unread_specs(spec_data):
         return _say_unread(spec_data, is_en)
     if empty:
-        names = ", ".join(empty[:3])
+        names = ", ".join(rk.first_of(empty, 3))
         return (
             f"No requirement was found in {names}. Check its acceptance criteria, or pass the spec with `--doc`."
             if is_en
@@ -606,7 +606,7 @@ def build_baseline_ticket_brief(
         sc_raw = str(us.get("screen") or "").strip()
         sc_ids = rk.extract_screen_ids(sc_raw, profile=prof)
         sc_name = sc_ids[0] if sc_ids else sc_raw
-        if sc_name and sc_name not in screens and len(screens) < 10:
+        if sc_name and sc_name not in screens:
             screens.append(sc_name)
 
     prod_loc = int(stats.get("prod_loc", stats.get("real_loc", 0)))
@@ -622,15 +622,13 @@ def build_baseline_ticket_brief(
         else (ticket_title or f"Thay đổi trên {', '.join(repos)} ({prod_loc:,} prod LOC)")
     )
 
-    # Key business rules seeded from spec_data
-    key_rules: List[Dict[str, str]] = []
-    for br in ((spec_data or {}).get("business_rules") or [])[:6]:
-        txt = f"{br.get('rule_name', '')}: {br.get('expected_outcome', '')}".strip(": ")
-        if txt:
-            key_rules.append({"rule": txt[:200], "source_ref": str(br.get("source_ref") or "")})
-    if not key_rules:
-        for rq in ((spec_data or {}).get("requirements") or [])[:5]:
-            key_rules.append({"rule": str(rq.get("title") or rq.get("statement") or "")[:200], "source_ref": str(rq.get("source_ref") or "")})
+    requirements = [(str(rq.get("title") or rq.get("statement") or ""), rq) for rq in (spec_data or {}).get("requirements") or []]
+    rules_of_spec = [(f"{br.get('rule_name', '')}: {br.get('expected_outcome', '')}".strip(": "), br) for br in (spec_data or {}).get("business_rules") or []]
+    stated = [{"rule": rk.shorten(said, 200), "source_ref": str(row.get("source_ref") or "")} for said, row in rules_of_spec if said]
+    most = 6 if stated else 5
+    stated = stated or [{"rule": rk.shorten(said, 200), "source_ref": str(row.get("source_ref") or "")} for said, row in requirements]
+    # The last row says how many more there are, and where the next one stands.
+    key_rules = [*stated[:most], *({"rule": f"+{len(stated) - most}", "source_ref": row["source_ref"]} for row in stated[most : most + 1])]
 
     # Figma highlights seeded from figma_targets + ui_states
     ui_states = (spec_data or {}).get("ui_states") or []
@@ -659,20 +657,13 @@ def build_baseline_ticket_brief(
             }
         )
 
-    key_surfaces: List[Dict[str, str]] = []
-    if ops:
-        key_surfaces.append({"kind": "API / Contract", "detail": ", ".join(f"`{o}`" for o in ops[:6])})
-    if services:
-        key_surfaces.append({"kind": "Backend Service", "detail": ", ".join(f"`{s}`" for s in services[:4])})
-    if signals.get("db_tables"):
-        key_surfaces.append({"kind": "DB Tables", "detail": ", ".join(f"`{t}`" for t in signals["db_tables"][:6])})
-    if signals.get("routes"):
-        key_surfaces.append({"kind": "FE Routes / Modules", "detail": ", ".join(f"`{r}`" for r in signals["routes"][:6])})
+    surfaces = {"API / Contract": ops, "Backend Service": services, "DB Tables": signals.get("db_tables"), "FE Routes / Modules": signals.get("routes")}
+    key_surfaces = [{"kind": kind, "detail": ", ".join(rk.first_of([f"`{name}`" for name in names], 6))} for kind, names in surfaces.items() if names]
     if not key_surfaces:
         key_surfaces.append({"kind": "Diff Scope", "detail": f"{stats.get('logic_files', 0)} logic file(s), {prod_loc:,} prod LOC, {test_loc:,} test LOC"})
 
     pr_body = str(p0.get("body") or "").strip()
-    pr_claimed = re.sub(r"\s+", " ", pr_body)[:220] if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
+    pr_claimed = rk.shorten(re.sub(r"\s+", " ", pr_body), 220) if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
     biz_drifts = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
     if biz_drifts:
         intent_status = "DRIFT_DETECTED"
@@ -682,11 +673,8 @@ def build_baseline_ticket_brief(
         # Only `rk-brief` compares the description with the diff.
         intent_status = "NOT_COMPARED"
 
-    risk_callouts = [
-        f"[{f['severity']}] {f['title']} (`{f['file']}:{f.get('line', 1)}`)"
-        for f in findings
-        if f.get("severity") in ("BLOCKER", "CRITICAL")
-    ][:4]
+    severe = [f"[{f['severity']}] {f['title']} (`{f['file']}:{f.get('line', 1)}`)" for f in findings if f.get("severity") in ("BLOCKER", "CRITICAL")]
+    risk_callouts = rk.first_of(severe, 4)
 
     reviewer_questions: List[Dict[str, Any]] = []
     for f in findings:
@@ -722,7 +710,7 @@ def build_baseline_ticket_brief(
             )
 
     layers = sum(1 for node in probe_data.get("architecture_flow") or [] if node.get("touched"))
-    in_scope = [str(r.get("title") or "")[:120] for r in ((spec_data or {}).get("requirements") or [])[:5] if r.get("title")]
+    in_scope = rk.first_of([rk.shorten(row["title"], 120) for _, row in requirements if row.get("title")], 5)
 
     return {
         "schema": "review-kit.brief.v1",
@@ -1510,7 +1498,7 @@ LIMIT_QUESTIONS = {
 }
 
 
-FILES_PER_QUESTION = 3
+QUOTES_PER_QUESTION = 3
 MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
 # The part of an entry point that is the same in every language: "GET /orders", "gRPC OrderService.Export", "job nightly-mails" or "loadOrders".
@@ -1593,10 +1581,10 @@ def _questions_about_files(
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
     differences = [row for table in tables for row in table if not str(row.get("status") or "").strip().upper().startswith(MATCHED)]
     words = {word.strip(".-").lower() for text in _texts([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
-    open_names = [n for n in names if n["name"].strip(".-").lower() not in words][:FILES_PER_QUESTION]
+    open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
         return []
-    quotes = " ".join(f"`{n['name']}`: “{n.get('text')}”" for n in open_names)
+    quotes = " ".join(f"`{n['name']}`" + (f": “{n.get('text')}”" if at < QUOTES_PER_QUESTION else "") for at, n in enumerate(open_names))
     return [{
         "priority": "HIGH",
         "topic": ", ".join(n["name"] for n in open_names),
@@ -1807,8 +1795,8 @@ def _decide_verdict(
     if unchecked:
         return say(
             "APPROVE_WITH_NOTES",
-            f"Nothing found, but not everything was checked — {'; '.join(unchecked[:2])}",
-            f"Không thấy lỗi, nhưng chưa kiểm tra hết — {'; '.join(unchecked[:2])}",
+            f"Nothing found, but not everything was checked — {'; '.join(rk.first_of(unchecked, 2))}",
+            f"Không thấy lỗi, nhưng chưa kiểm tra hết — {'; '.join(rk.first_of(unchecked, 2))}",
         )
     open_points = sum(biz_card.get(name, 0) for name in ("drift_reqs", "partial_reqs", "unverified_reqs", "scope_creep_count", "failed_checks"))
     if biz_card.get("score") is not None and open_points:
@@ -2011,8 +1999,8 @@ def verify_and_assemble(
         item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
         if item not in must_check:
             must_check.append(item)
-    if not results.spec_coverage and biz_card["score"] is None and biz_card["summary"] not in must_check and len(must_check) < 4:
-        must_check.append(biz_card["summary"])
+    if not results.spec_coverage and biz_card["score"] is None and biz_card["summary"] not in must_check:
+        must_check.insert(4, biz_card["summary"])  # the page and the summary begin with five of them
     if not must_check:
         must_check.append(
             "Read the files in the order of the list: contracts and core logic come first."
@@ -2058,7 +2046,7 @@ def verify_and_assemble(
             "status": status,
             "highest_severity": rk.severity_max([f["severity"] for f in counted]) if counted else "CLEAN",
             "headline": headline,
-            "human_must_check": must_check[:5],
+            "human_must_check": must_check,
         },
         "scorecards": scorecards,
         "security_posture": _security_posture(findings, surface, security_data or {}, lens_outputs, bool(judge_data)),

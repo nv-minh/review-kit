@@ -344,6 +344,13 @@ class OverviewTests(CockpitTestCase):
         advice = "API hoàn tiền không kiểm tra quyền: thử bằng tài khoản của khách"  # names the finding, and says what to do
         self.assertIn(advice, self.play([], board={**self.full, "verdict": {**self.full["verdict"], "human_must_check": [advice]}})[0]["home"])
 
+    def test_a_long_list_begins_with_a_few(self) -> None:
+        checks, screens = [f"Check {n}." for n in range(1, 9)], [f"S-{n}" for n in range(1, 16)]
+        page = self.play([], board={**self.board, "verdict": {**self.board["verdict"], "human_must_check": checks}, "ticket_brief": {"screens": screens}})[0]
+        self.assertIn("Bạn cần tự kiểm tra" + "".join(checks[:5]), page["home"])
+        self.assertIn("Cần tự kiểm tra thêm 3 mục" + "".join(checks[5:]), page["home"])
+        self.assertIn("S-12, +3", page["home"])
+
     def test_the_reason_of_the_verdict_is_whole(self) -> None:
         def home(status: str, headline: str) -> str:
             return self.play([], board={**self.board, "verdict": {**self.board["verdict"], "status": status, "headline": headline}})[0]["home"]

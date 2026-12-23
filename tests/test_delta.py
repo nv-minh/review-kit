@@ -130,6 +130,16 @@ class ReconcileTests(unittest.TestCase):
             ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
         self.assertEqual(([f["id"] for f in ctx["prior_open_findings"]], ctx["prior_findings_count"]), (["F-1"], 1))
 
+    def test_every_earlier_finding_and_commit_counts(self):
+        old, new = "a" * 40, "b" * 40
+        pr = {"owner": "acme", "repo": "api", "number": 12, "id": "api#12", "sha": new}
+        findings = [{"id": f"F-{n}", "repo": "api", "file": "a.py", "line": n, "title": f"Problem {n}"} for n in range(1, 61)]
+        answer = {"status": "ahead", "ahead_by": 300, "commits": [f"Step {n}" for n in range(250)], "files": []}
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rk, "gh_api_json", lambda *_: answer):
+            path = Path(tmp) / "review.json"
+            path.write_text(json.dumps({"review_id": "r1", "prs": [dict(pr, sha=old)], "findings": findings}), encoding="utf-8")
+            ctx = dtm.build_delta_context(path, [pr])
+        self.assertEqual((len(ctx["prior_open_findings"]), ctx["new_commit_count"]), (60, 300))  # `rk pack` cuts, and says how many
 
     def test_a_finding_with_the_same_words_goes_before_one_that_only_looks_like_it(self):
         earlier = {"id": "P-1", "rule_id": "QLT-LOG", "origin": "tool", "source": "quality", "severity": "LOW", "repo": "api", "file": "x.go", "line": 39, "title": "`user` is written to the log"}

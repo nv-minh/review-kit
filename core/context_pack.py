@@ -172,12 +172,6 @@ def _prune_empty(obj: Any) -> Any:
     return obj
 
 
-def _shorten(text: Any, limit: int) -> str:
-    """`text`, with a sign at its end when it is cut."""
-    said = str(text or "")
-    return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
-
-
 def _first(name: str, rows: Sequence[Any], most: int) -> Dict[str, Any]:
     """The first `most` of `rows`, and how many are left out. Whoever reads a list must see that it goes on."""
     return {name: list(rows[:most]), **({f"{name}_omitted": len(rows) - most} if len(rows) > most else {})} if rows else {}
@@ -192,7 +186,7 @@ def _extract_test_index_entry(lf: Dict[str, Any], most: int) -> Dict[str, Any]:
             txt = str(a.get("text") or "")
             m = TEST_FN_RE.match(txt)
             if m and (m[1] or m[2] or m[3] or m[4] or "").strip():
-                tests[_shorten((m[1] or m[2] or m[3] or m[4]).strip(), 90)] = None
+                tests[rk.shorten((m[1] or m[2] or m[3] or m[4]).strip(), 90)] = None
             ac_tags.update(dict.fromkeys(AC_TAG_RE.findall(txt)))
     return {
         "pr": lf.get("pr_id", ""),
@@ -429,10 +423,10 @@ def filter_project_conventions(
             _prune_empty(
                 {
                     "id": str(conv.get("id") or ""),
-                    "title": _shorten(conv.get("title"), 200),
+                    "title": rk.shorten(conv.get("title"), 200),
                     "severity": str(conv.get("severity") or "MEDIUM").upper(),
-                    "good_pattern": _shorten(conv.get("good_pattern"), 600),
-                    "anti_pattern": _shorten(conv.get("anti_pattern"), 400),
+                    "good_pattern": rk.shorten(conv.get("good_pattern"), 600),
+                    "anti_pattern": rk.shorten(conv.get("anti_pattern"), 400),
                     "exemplars": [str(e) for e in (conv.get("exemplars") or [])[:2]],
                 }
             )
@@ -645,7 +639,7 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
                     "file": f.get("file"),
                     "line": f.get("line"),
                     "title": f.get("title"),
-                    "why": _shorten(f.get("why"), 400),
+                    "why": rk.shorten(f.get("why"), 400),
                 }
             )
         )
@@ -724,7 +718,7 @@ def _list_unread(unread: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     for u in unread:
         ref = str(u.get("ref") or "")
         link = read_link(ref)
-        name = _shorten(ref if link.kind in ("", "document", "github") else link.key, 200)
+        name = rk.shorten(ref if link.kind in ("", "document", "github") else link.key, 200)
         by_reason.setdefault((u.get("from"), str(u.get("reason") or "")), []).append(f"{name} {u['title']}" if u.get("title") else name)
     return [{"reason": reason, "from": origin, "documents": names} for (origin, reason), names in by_reason.items()]
 
@@ -905,7 +899,7 @@ def build_llm_pack(
             "from": str(e.get("from") or ""),
             "to": str(e.get("to") or ""),
             "kind": str(e.get("kind") or "other"),
-            "mechanism": _shorten(e.get("mechanism"), 200),
+            "mechanism": rk.shorten(e.get("mechanism"), 200),
             "trigger_layers": list(e.get("trigger_layers") or []),
         }
         for e in raw_topo_edges

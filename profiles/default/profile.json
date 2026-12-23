@@ -114,7 +114,7 @@
     "max_jira_issues": 10,
     "max_github_issues": 8,
     "max_search_queries": 12,
-    "max_tree_expansions": 2,
+    "max_tree_expansions": 4,
     "max_confluence_pages": 15,
     "max_figma_nodes": 6,
     "max_figma_design_context_nodes": 2,

@@ -240,7 +240,7 @@ def compute_local_git_delta(
         if letter != "R100":
             files.append({"filename": paths[-1], "status": status})
     commits = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()] if log_proc.returncode == 0 else []
-    return {"status": "local", "ahead_by": len(commits), "commits": commits[:30], "files": files, "renamed": renamed}
+    return {"status": "local", "ahead_by": len(commits), "commits": commits, "files": files, "renamed": renamed}
 
 
 def build_delta_context(
@@ -292,8 +292,8 @@ def build_delta_context(
             for item in (comp.get("files") or [])
             if isinstance(item, dict) and item.get("filename")
         ]
-        commits = [str(c)[:140] for c in (comp.get("commits") or [])[:25]]
-        total_new_commits += len(commits)
+        commits = [str(c)[:140] for c in comp.get("commits") or []]
+        total_new_commits += int(comp.get("ahead_by") or len(commits))  # GitHub names 250 at most
         for fn in d_files:
             q = f"{repo}:{fn}" if repo else fn
             if q not in delta_files_qualified:
@@ -308,7 +308,7 @@ def build_delta_context(
                 "prev_sha": prev_sha[:12],
                 "curr_sha": curr_sha[:12],
                 "compare_status": str(comp.get("status") or ("same_sha" if prev_sha and prev_sha == curr_sha else "unknown")),
-                "new_commits": commits,
+                "new_commits": rk.first_of(commits, 25),
                 "delta_files": d_files,
                 "renamed": dict(comp.get("renamed") or {}),
             }
@@ -339,7 +339,7 @@ def build_delta_context(
         "delta_file_paths": delta_file_paths,
         "new_commit_count": total_new_commits,
         "prior_findings_count": len(prior_open),
-        "prior_open_findings": prior_open[:40],
+        "prior_open_findings": prior_open,
     }
 
 

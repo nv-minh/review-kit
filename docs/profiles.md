@@ -247,7 +247,7 @@ These are the defaults. A profile only needs the ones that it changes.
 | `max_jira_issues` | 4 | Jira tickets: those of the pull request, then the epic, then linked tickets |
 | `max_github_issues` | 4 | GitHub issues |
 | `max_search_queries` | 6 | searches for pages |
-| `max_tree_expansions` | 2 | pages whose child pages are looked up |
+| `max_tree_expansions` | 4 | pages whose child pages are looked up |
 | `max_confluence_pages` | 8 | Confluence pages that are read |
 | `max_figma_nodes` | 6 | Figma designs |
 | `max_figma_design_context_nodes` | 2 | Figma designs of which the agent also gets the layout |

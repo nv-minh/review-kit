@@ -288,6 +288,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "label.fix": "Hướng dẫn sửa",
       "optional": "Không bắt buộc",
       "must_check": "Bạn cần tự kiểm tra",
+      "must_check.more": "Cần tự kiểm tra thêm {0} mục",
       "copy_question": "Copy bản tiếng Anh",
       "copied": "Đã copy",
       "not_copied": "Trình duyệt chặn copy",
@@ -512,6 +513,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "label.fix": "How to fix it",
       "optional": "Optional",
       "must_check": "Check these yourself",
+      "must_check.more": "{0} more to check yourself",
       "copy_question": "Copy",
       "copied": "Copied",
       "not_copied": "The browser blocked it",
@@ -667,6 +669,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const colourOf = (f) => (f.disproved ? "ink-2" : f.severity);
   const base = (path) => String(path || "").split("/").pop();
   const list = (items) => (Array.isArray(items) ? items : []);
+  const firstOf = (items, most) => { const all = list(items); return [...all.slice(0, most), ...(all.length > most ? [`+${all.length - most}`] : [])]; };
 
   // What the three lists hold. Every item has a `key`. The findings are in the groups of their list: what `rk-judge` disproved comes last.
   const GROUPS = [...SEVERITIES.map((severity) => ({ name: nameOf(severity), sev: severity, has: (f) => !f.disproved && f.severity === severity })), { name: t("disproved"), sev: "ink-2", has: (f) => f.disproved }];
@@ -1075,7 +1078,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   function flowSection() {
     const biz = brief.biz_summary || {}, epic = brief.epic || {}, steps = list(biz.user_flow), rules = list(biz.key_business_rules), ruleOf = (rule) => [rule.rule || rule];
     return section(counted(t("flow"), [...steps, ...rules].filter(isDoubtful)),
-      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
+      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), firstOf(brief.screens, 12).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
       claims(t("flow.steps"), steps, stepOf, "ol"),
       claims(t("flow.rules"), rules.filter((rule) => !isDoubtful(rule)), ruleOf),
       claims(t("flow.unconfirmed"), rules.filter(isDoubtful), ruleOf, "ul", "no_spec"),
@@ -1176,10 +1179,10 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       h("div", { className: "home__grid" },
         h("div", {},
           h("div", {}, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)), para(biz.problem_and_goal)),
-          block(t("must_check"), bullets(toCheck)),
+          block(t("must_check"), bullets(toCheck.slice(0, 5))),
           block(t("ask"), asked.map(ask))),
         side()),
-      h("div", { className: "more" }, flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
+      h("div", { className: "more" }, section(t("must_check.more", toCheck.length - 5), bullets(toCheck.slice(5))), flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
   }
 
   /* ---- The panel that says what will be sent */

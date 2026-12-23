@@ -1052,9 +1052,9 @@ class AnotherFileQuestionTests(unittest.TestCase):
     def test_several_files_share_one_question(self):
         names = [{"name": f"{part}_export.csv", "text": f"Part {part}.", "source_ref": f"confluence:9#L{n}"} for n, part in enumerate(("first", "second", "third", "fourth"), 1)]
         (question,) = self.asked(*names)
-        self.assertEqual(question["topic"], "first_export.csv, second_export.csv, third_export.csv")
-        self.assertEqual(question["source_ref"], "confluence:9#L1, confluence:9#L2, confluence:9#L3")
-        self.assertTrue(question["draft_en"].endswith("`first_export.csv`: “Part first.” `second_export.csv`: “Part second.” `third_export.csv`: “Part third.”"))
+        self.assertEqual(question["topic"], "first_export.csv, second_export.csv, third_export.csv, fourth_export.csv")
+        self.assertEqual(question["source_ref"], "confluence:9#L1, confluence:9#L2, confluence:9#L3, confluence:9#L4")
+        self.assertTrue(question["draft_en"].endswith("`first_export.csv`: “Part first.” `second_export.csv`: “Part second.” `third_export.csv`: “Part third.” `fourth_export.csv`"))
 
     def test_nobody_is_asked_about_what_the_review_already_says(self):
         self.assertEqual(self.asked(row={"source": "`Export.csv` (bucket)"}), [], "the change uses it")
@@ -1106,6 +1106,13 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
         self.assertEqual((board["variant_matrix"], [row["case_label"] for row in board["business_truth_table"]]), ([{"variant": "f", "doubt": "guess"}], ["c"]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_nothing_that_a_person_must_check_is_dropped(self):
+        checks = [f"check {n}" for n in range(8)]
+        board = verify(self.s, self.p, lens_outputs=[lens(human_must_check=checks)])
+        to_check = board["verdict"]["human_must_check"]
+        self.assertEqual([item for item in to_check if item in checks], checks)
+        self.assertIn(board["scorecards"]["business_accuracy"]["summary"], to_check[:5], "that no document says what the change should do")
 
     def test_the_board_has_its_own_names_for_the_fields_of_a_row(self):
         """`rk-biz` prescribes no names, and the page showed a row without a title for the ones that lenses like to use."""

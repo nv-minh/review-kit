@@ -981,9 +981,8 @@ class SpecAccumulator:
         requirements = self._keep_requirements()
         warnings = self._report_cuts(requirements)
         if self._without_requirement:
-            names = ", ".join(f"`{title}`" for title in self._without_requirement[:5])
-            more = f" and {len(self._without_requirement) - 5} more" if len(self._without_requirement) > 5 else ""
-            warnings.insert(0, f"no requirement was recognised in {names}{more} (parsed_empty): the lenses read the text, but the RTM has no row for it")
+            names = ", ".join(rk.first_of([f"`{title}`" for title in self._without_requirement], 5))
+            warnings.insert(0, f"no requirement was recognised in {names} (parsed_empty): the lenses read the text, but the RTM has no row for it")
         compared = _Comparison(self._passages, self._change)
         return {
             "schema": "review-kit.spec.v1",
@@ -2084,8 +2083,7 @@ def discover_external_sources(
             elif not text and DOCUMENT_FILE_RE.search(name) and not rk.extract_jira_keys(name):
                 no_words.append(name)
         if no_words:
-            reason = f"nobody can see here whether they are about this change: {', '.join(no_words[:10])}" + (f" and {len(no_words) - 10} more" if len(no_words) > 10 else "")
-            acc.add_unavailable("file", str(folder), reason, background=True)
+            acc.add_unavailable("file", str(folder), f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}", background=True)
 
 
 FIRST_CHARS = 400  # A file that names a ticket here, or in its path, is about this ticket.

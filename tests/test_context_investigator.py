@@ -176,7 +176,7 @@ class FindPagesTests(InvestigationTestCase):
 
         self.write("specs/twg-confluence-11.json", json.dumps({"id": "11", "title": "SCR-012 checkout", "body": "text"}))
         inv = investigate()
-        self.assertEqual((read_pages(inv), inv["mcp_handoff_queries"], list(unread_around(inv))), (["11"], [], ["Holiday calendar"]))
+        self.assertEqual((read_pages(inv), inv["mcp_handoff_queries"], list(unread_around(inv))), (["11"], [], ["pages below SCR-012 checkout", "Holiday calendar"]))
 
 
 class TicketTests(InvestigationTestCase):
@@ -252,6 +252,25 @@ class ReadPagesTests(InvestigationTestCase):
             self.assertEqual(sorted(read_pages(inv)), pages, "what names nothing of the change has the last place")
             self.assertEqual((unread(inv), list(unread_around(inv))), ({}, ["Flow", *missed]))
             self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
+
+    def test_pages_below_that_nobody_looked_for_are_said(self) -> None:
+        for n in (41, 42, 43):
+            self.add_page(n, f"Checkout {n}")
+        links = [page_url(n) for n in (41, 42, 43)]
+        self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Checkout 41", "body": "text"}))
+        inv = self.investigate(twg=False, explicit_urls=links)
+        self.assertEqual(unread_around(inv), {"pages below Confluence 41": "not looked for: `twg` is not installed"}, "the other pages are gaps themselves")
+        inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
+        self.assertEqual(unread_around(inv), {"pages below Confluence 42, Confluence 43": "not looked for: over the limit max_tree_expansions=1"})
+        self.assertEqual(unread_around(self.investigate(explicit_urls=links)), {})
+
+    def test_a_page_comes_before_the_pages_below_it(self) -> None:
+        for n in range(51, 60):
+            self.add_page(n, f"Part {n}")
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(n), "title": f"Part {n}", "snippet": "for PAY-7"} for n in (51, 52)]
+        self.twg.children["51"] = [{"type": "page", "id": str(n), "title": f"Part {n}"} for n in range(53, 59)] + [{"type": "page", "id": "59", "title": "SCR-012 rules"}]
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_confluence_pages": 4})
+        self.assertEqual(read_pages(inv), ["59", "51", "52", "53"], "only one of the seven names something of the change")
 
     def test_a_list_of_the_pages_below_that_failed_is_said(self) -> None:
         self.add_page(41, "Checkout")
