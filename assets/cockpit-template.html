@@ -340,6 +340,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "tech.untouched": "Tầng không đổi",
       "impact": "Ảnh hưởng ngoài PR",
       "impact.consumers": "Nơi khác đang dùng",
+      "impact.not_searched": "Chưa tìm được nơi dùng",
       "impact.platform": "Repo khác cần xem",
       "impact.traces": "Lời gọi liên quan",
       "impact.stubs": "Stub và fixture",
@@ -565,6 +566,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "tech.untouched": "Layers without changes",
       "impact": "Impact outside the pull request",
       "impact.consumers": "Used elsewhere",
+      "impact.not_searched": "Not searched for uses",
       "impact.platform": "Other repos to look at",
       "impact.traces": "Related calls",
       "impact.stubs": "Stubs and fixtures",
@@ -669,7 +671,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const colourOf = (f) => (f.disproved ? "ink-2" : f.severity);
   const base = (path) => String(path || "").split("/").pop();
   const list = (items) => (Array.isArray(items) ? items : []);
-  const firstOf = (items, most) => { const all = list(items); return [...all.slice(0, most), ...(all.length > most ? [`+${all.length - most}`] : [])]; };
+  const others = (count) => (count > 0 ? [`+${count}`] : []);
+  const firstOf = (items, most) => [...list(items).slice(0, most), ...others(list(items).length - most)];
 
   // What the three lists hold. Every item has a `key`. The findings are in the groups of their list: what `rk-judge` disproved comes last.
   const GROUPS = [...SEVERITIES.map((severity) => ({ name: nameOf(severity), sev: severity, has: (f) => !f.disproved && f.severity === severity })), { name: t("disproved"), sev: "ink-2", has: (f) => f.disproved }];
@@ -1108,9 +1111,11 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const tipped = (rows) => list(rows).map((row) => ({ ...row, tip: !row.doubt && t("impact.outside") }));
     const variants = tipped(data.variant_matrix), known = list(impact.safety_facts), rollout = tipped(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
     const isOpen = (check) => isDoubtful(check) || !/^(pass|checked_additive)$/i.test(check.status || check.parity_status);
-    return section(counted(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
+    const gaps = list(impact.consumers_not_searched), linesOf = (use) => [...list(use.sample_hits), ...others(use.hit_count - list(use.sample_hits).length)].join(", ");
+    return section(counted(t("impact"), [...gaps, ...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
       block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
-      block(t("impact.consumers"), bullets(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${list(use.sample_hits).join(", ")}`))),
+      block(t("impact.consumers"), bullets(firstOf(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${linesOf(use)}`), 20))),
+      block(t("impact.not_searched"), bullets(gaps.map((gap) => `${gap.repo && `${gap.repo}: `}${list(gap.names).join(", ")}. ${gap.reason}`))),
       block(t("impact.traces"), bullets(list(impact.codebase_memory_traces).map((trace) => `${code(trace.symbol)} (${trace.direction || "callers"}): ${list(trace.paths).join(", ")}`))),
       block(t("impact.stubs"), bullets(list(impact.sql_stub_pairs).map((pair) => `${pair.sql_or_repo_file}: ${outcome(pair.parity_status)}. ${list(pair.stubs).join(", ")}`))),
       claims(t("impact.variants"), [...variants.filter(isOpen), ...variants.filter((row) => !isOpen(row))], (row) => [`${row.variant}${row.scope ? ` (${row.scope})` : ""}: ${outcome(row.status)}. ${row.check || ""}`]),

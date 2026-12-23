@@ -43,12 +43,13 @@ def run_impact_probes(ctx: ProbeContext) -> None:
         hunks = ctx.get_file_hunks(f)
         if not hunks:
             continue
-        all_added = "\n".join(a["text"] for h in hunks for a in h.get("added", []))
+        all_added, all_removed = ("\n".join(row["text"] for h in hunks for row in h.get(side, [])) for side in ("added", "removed"))
 
         if fname.endswith((".graphqls", ".graphql")):
-            for op in sorted(set(GQL_OP_RE.findall(all_added))):
-                if op not in ("type", "input", "enum", "scalar", "union", "interface"):
-                    ctx.changed_symbols.append(("graphql", op, repo, fname))
+            added, removed = (set(GQL_OP_RE.findall(text)) - {"type", "input", "enum", "scalar", "union", "interface"} for text in (all_added, all_removed))
+            # A removed or renamed operation breaks its callers, so these come first.
+            for op in sorted(removed - added) + sorted(added):
+                ctx.changed_symbols.append(("graphql", op, repo, fname))
 
         if fname.lower().endswith((".ts", ".tsx", ".js", ".jsx")):
             if FE_MUTATION_RE.search(all_added) and not FE_ERR_HANDLING_RE.search(all_added):

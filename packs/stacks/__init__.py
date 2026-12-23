@@ -89,33 +89,6 @@ def read_only_grep(
     return []
 
 
-def batch_read_only_grep(
-    root: Path,
-    symbols: Sequence[str],
-    *,
-    max_hits_per_sym: int = 5,
-) -> Dict[str, List[str]]:
-    """Batch multiple fixed-string symbols into one `git grep` subprocess per target repo."""
-    valid = [s for s in dict.fromkeys(symbols) if len(s) >= 4]
-    out: Dict[str, List[str]] = {s: [] for s in valid}
-    if not valid or not root.is_dir() or not (root / ".git").exists():
-        return out
-    cmd = ["git", "-C", str(root.resolve()), "grep", "-n", "-I", "-F"]
-    for s in valid:
-        cmd.extend(["-e", s])
-    proc = rk.run_cmd(cmd, check=False, timeout=30)
-    if proc.returncode not in (0, 1):
-        return out
-    for raw_ln in proc.stdout.splitlines():
-        ln = raw_ln.strip()
-        if not ln:
-            continue
-        for s in valid:
-            if s in ln and len(out[s]) < max_hits_per_sym:
-                out[s].append(ln)
-    return out
-
-
 class ProbeContext:
     """Shared execution context passed to stack packs and project-specific probe plugins."""
 
@@ -150,6 +123,7 @@ class ProbeContext:
         self.sql_stub_pairs: List[Dict[str, Any]] = []
         self.platform_checks: List[Dict[str, Any]] = []
         self.cross_repo_consumers: List[Dict[str, Any]] = []
+        self.consumers_not_searched: List[Dict[str, Any]] = []
         self.changed_symbols: List[Tuple[str, str, str, str]] = []  # (kind, sym, repo, file)
         self.observed_proto_pins: List[Dict[str, Any]] = []
         self.extra_signals: Dict[str, Any] = {}
@@ -196,6 +170,41 @@ class ProbeContext:
         if not self.enable_local_repo_grep:
             return []
         return read_only_grep(root, symbol, max_hits=max_hits, globs=globs)
+
+    def search_repo(self, repo_name: str, names: Sequence[str]) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+        """The lines of a local clone for each of `names`; and the names that nobody could look up, for each reason.
+
+        No line at all reads as "nobody uses it", so the two are never mixed up.
+        """
+        found: Dict[str, List[str]] = {name: [] for name in names if len(name) >= 4}
+        lines, why_not = self._lines_with(repo_name, list(found))
+        if why_not:
+            return {}, {why_not: list(names)}
+        for line in lines:
+            for name in found:
+                if name in line:
+                    found[name].append(rk.shorten(line.strip(), 200))
+        short = [name for name in names if name not in found]
+        return found, {"a name of less than four characters is not searched for": short} if short else {}
+
+    def _lines_with(self, repo_name: str, names: Sequence[str]) -> Tuple[List[str], str]:
+        """What `git grep` prints for `names` in a local clone, or why it could not look."""
+        path = self.resolve_repo_path(repo_name)
+        if not self.enable_local_repo_grep:
+            return [], "the search in local clones is switched off"
+        if path is None:
+            return [], "there is no clone of it on this machine"
+        if not (path / ".git").exists():
+            return [], "it is not a git clone"
+        if not names:
+            return [], ""
+        try:
+            proc = rk.run_cmd(["git", "-C", str(path), "grep", "-n", "-I", "-F", *(part for name in names for part in ("-e", name))], check=False, timeout=30)
+        except rk.ReviewKitError as exc:
+            return [], f"the search failed: {exc}"
+        if proc.returncode not in (0, 1):  # 1: no line has any of them
+            return [], f"the search failed: {rk.shorten(proc.stderr.strip(), 200)}"
+        return proc.stdout.splitlines(), ""
 
     def resolve_repo_path(self, repo_name: str) -> Optional[Path]:
         return pl.resolve_repo_local_path(self.profile, repo_name, workspace_root=self.workspace_root)

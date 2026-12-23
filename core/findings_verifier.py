@@ -1639,6 +1639,7 @@ class _LensResults:
         self.must_check: List[str] = []
         self.blast_radius: Dict[str, Any] = {
             "cross_repo_consumers": list(probe_data.get("cross_repo_consumers", [])),
+            "consumers_not_searched": list(probe_data.get("consumers_not_searched", [])),
             "platform_checks": list(probe_data.get("platform_checks", [])),
             "sql_stub_pairs": list(probe_data.get("sql_stub_pairs", [])),
             "codebase_memory_traces": [],

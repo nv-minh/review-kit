@@ -944,7 +944,8 @@ def build_llm_pack(
                 "variant_triggers": (probe_data or {}).get("variant_triggers", []),
                 "sql_stub_pairs": (probe_data or {}).get("sql_stub_pairs", []),
                 "platform_checks": (probe_data or {}).get("platform_checks", []),
-                "cross_repo_consumers": (probe_data or {}).get("cross_repo_consumers", []),
+                **_first("cross_repo_consumers", (probe_data or {}).get("cross_repo_consumers", []), 60),
+                "consumers_not_searched": (probe_data or {}).get("consumers_not_searched", []),
             }
         ),
         "spec_digest": spec_digest,

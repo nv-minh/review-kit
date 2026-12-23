@@ -24,7 +24,6 @@ from core import profile_loader as pl
 from core import rk_common as rk
 from packs.stacks import (
     ProbeContext,
-    batch_read_only_grep,
     detect_active_stacks,
     run_declarative_rules,
     run_project_probe_plugins,
@@ -52,29 +51,32 @@ STACK_MODULES = {
 }
 
 
+MOST_NAMES = 200  # `git grep` needs about 4 s for so many in 270 MB of code
+
+
 def _trace_cross_repo_consumers(ctx: ProbeContext) -> None:
-    if not ctx.changed_symbols:
-        return
-    seen_sym: Set[Tuple[str, str]] = set()
-    unique_syms: List[Tuple[str, str, str, str]] = []
-    for kind, sym, src_repo, src_file in ctx.changed_symbols[:16]:
-        if (kind, sym) in seen_sym:
-            continue
-        seen_sym.add((kind, sym))
-        unique_syms.append((kind, sym, src_repo, src_file))
+    """Who uses the operations and tables of the change, in the other files of this review and in the clones on this machine."""
+
+    def not_searched(repo: str, names: Sequence[str], reason: str) -> None:
+        ctx.consumers_not_searched.append({"repo": repo, "names": rk.first_of(names, 8), "reason": reason})
+
+    changed: Dict[Tuple[str, str], Tuple[str, str, str, str]] = {}
+    for symbol in ctx.changed_symbols:
+        changed.setdefault(symbol[:2], symbol)
+    unique_syms = list(changed.values())[:MOST_NAMES]
+    if len(changed) > MOST_NAMES:
+        not_searched("", [sym for _, sym in list(changed)[MOST_NAMES:]], f"over the limit of {MOST_NAMES} names")
 
     # 1. In-slice cross-repo / cross-PR links
+    texts = [
+        (lf, lf.get("patch") or lf.get("patch_preview") or "\n".join(a.get("text", "") for h in lf.get("hunks") or [] for a in h.get("added", [])))
+        for lf in ctx.logic_files
+        if lf.get("layer_id") != "L7"
+    ]
     for kind, sym, src_repo, src_file in unique_syms:
         in_slice_by_repo: Dict[str, List[str]] = defaultdict(list)
-        for lf in ctx.logic_files:
-            if lf.get("repo") == src_repo and lf.get("filename") == src_file:
-                continue
-            if lf.get("layer_id") == "L7":
-                continue
-            hay = lf.get("patch") or lf.get("patch_preview") or ""
-            if not hay and lf.get("hunks"):
-                hay = "\n".join(a.get("text", "") for h in lf["hunks"] for a in h.get("added", []))
-            if sym in hay:
+        for lf, text in texts:
+            if sym in text and (lf.get("repo"), lf.get("filename")) != (src_repo, src_file):
                 in_slice_by_repo[str(lf.get("repo") or "")].append(f"{lf.get('pr_id', '')}:{lf.get('filename', '')}")
         for crepo, hits in in_slice_by_repo.items():
             ctx.cross_repo_consumers.append(
@@ -87,9 +89,6 @@ def _trace_cross_repo_consumers(ctx: ProbeContext) -> None:
                     "sample_hits": hits[:4],
                 }
             )
-
-    if not ctx.enable_local_repo_grep:
-        return
 
     # 2. Batched local clone grep driven by profile `consumer_map` (or role inference)
     consumer_map = ctx.profile.get("consumer_map") or {}
@@ -125,43 +124,30 @@ def _trace_cross_repo_consumers(ctx: ProbeContext) -> None:
             targets = [src_repo]
         return list(dict.fromkeys(targets))
 
-    syms_by_target: Dict[str, List[Tuple[str, str, str]]] = defaultdict(list)
-    for kind, sym, src_repo, src_file in unique_syms:
-        for target_repo in _targets_for_kind(kind, src_repo):
-            syms_by_target[target_repo].append((kind, sym, src_file))
+    syms_by_target: Dict[str, List[Tuple[str, str, str, str]]] = defaultdict(list)
+    for symbol in unique_syms:
+        for target_repo in _targets_for_kind(symbol[0], symbol[2]):
+            syms_by_target[target_repo].append(symbol)
 
-    targets_to_grep: List[Tuple[str, Path, List[Tuple[str, str, str]]]] = []
-    for target_repo, entries in syms_by_target.items():
-        tpath = ctx.resolve_repo_path(target_repo)
-        if tpath is None or not tpath.is_dir():
-            continue
-        targets_to_grep.append((target_repo, tpath, entries))
+    def search(target_repo: str) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+        return ctx.search_repo(target_repo, [sym for _, sym, _, _ in syms_by_target[target_repo]])
 
-    def _run_grep_one(item: Tuple[str, Path, List[Tuple[str, str, str]]]) -> Tuple[str, List[Tuple[str, str, str]], Dict[str, List[str]]]:
-        t_repo, t_path, t_entries = item
-        hits = batch_read_only_grep(
-            t_path, [sym for _, sym, _ in t_entries], max_hits_per_sym=5
-        )
-        return t_repo, t_entries, hits
-
-    if len(targets_to_grep) <= 1:
-        grep_results = [_run_grep_one(it) for it in targets_to_grep]
-    else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, len(targets_to_grep))) as pool:
-            grep_results = list(pool.map(_run_grep_one, targets_to_grep))
-
-    for target_repo, entries, batch_hits in grep_results:
-        for kind, sym, src_file in entries:
-            hits = batch_hits.get(sym, [])
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        answers = list(pool.map(search, syms_by_target))
+    for (target_repo, entries), (found, gaps) in zip(syms_by_target.items(), answers):
+        for reason, names in gaps.items():
+            not_searched(target_repo, names, reason)
+        for kind, sym, src_repo, src_file in entries:
+            hits = [hit for hit in found.get(sym, []) if not (target_repo == src_repo and hit.startswith(f"{src_file}:"))]
             if hits:
                 ctx.cross_repo_consumers.append(
                     {
                         "symbol": sym,
                         "kind": kind,
                         "source_file": src_file,
-                        "consumer_repo": f"{target_repo} (main)",
+                        "consumer_repo": f"{target_repo} (local clone)",
                         "hit_count": len(hits),
-                        "sample_hits": hits[:4],
+                        "sample_hits": list({hit.split(":", 1)[0]: hit for hit in reversed(hits)}.values())[::-1][:4],
                     }
                 )
 
@@ -492,6 +478,7 @@ def run_probes(
         "sql_stub_pairs": ctx.sql_stub_pairs,
         "platform_checks": ctx.platform_checks,
         "cross_repo_consumers": ctx.cross_repo_consumers,
+        "consumers_not_searched": ctx.consumers_not_searched,
         "workspace_topology": workspace_topology,
     }
 

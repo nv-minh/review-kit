@@ -557,6 +557,13 @@ class SourceTests(CockpitTestCase):
         home = self.home(variants=[{"variant": "App", "status": "pass", "check": "ok"}, {"variant": "Old rows", "status": "impacted", "check": "NULL"}])
         self.check_order(home, "Old rows: bị ảnh hưởng. NULL", "App: đạt. ok")
 
+    def test_where_nobody_looked_for_uses_is_said(self) -> None:
+        use = {"consumer_repo": "web (local clone)", "kind": "graphql", "symbol": "listOrders", "hit_count": 9, "sample_hits": ["src/a.ts:1:a", "src/b.ts:4:b"]}
+        home = self.home(cross_repo_consumers=[use], consumers_not_searched=[{"repo": "app", "names": ["listOrders", "+3"], "reason": "there is no clone of it"}])
+        self.assertIn("src/b.ts:4:b, +7", home)
+        self.check_order(home, "Ảnh hưởng ngoài PR 1 mục cần kiểm tra", "Chưa tìm được nơi dùng", "app: listOrders, +3. there is no clone of it")
+        self.assertIn("+80", self.home(cross_repo_consumers=[use] * 100))
+
     def test_a_board_without_sources_has_no_marks(self) -> None:
         old, baseline = (self.play([], board=board)[0]["home"] for board in (self.old, self.board))
         for text in ("mục cần kiểm tra", "suy đoán", "Trước đây"):
