@@ -82,7 +82,7 @@ class ReadLinkTests(unittest.TestCase):
         for url in (
             "https://acme.io", "https://github.com/acme/shop/pull/5", "https://github.com/acme/shop/commit/ab12", "https://github.com/other/lib/blob/main/CHANGELOG.md", "https://github.com/acme",
             "https://pkg.go.dev/context", "https://notion.example.com/a", "https://acme.atlassian.net/", "https://acme.atlassian.net/jira/software/projects/PAY/boards/1", f"{WIKI}/spaces/PAY/overview",
-            "https://github.com/user-attachments/assets/1", "http://[broken", "not a link",
+            "https://github.com/user-attachments/assets/1", "http://[broken", "not a link", "https://www.figma.com/api/mcp/asset/1f2e3d4c-aa", "https://www.figma.com/blog/abc", "https://www.figma.com/community/file/1",
         ):
             with self.subTest(url):
                 self.assertEqual(doc_links.read_link(url, owners=("acme",)).kind, "")

@@ -487,7 +487,7 @@ class DesignTests(InvestigationTestCase):
     def test_what_an_outline_of_a_design_does_not_have_is_said(self) -> None:
         def missing(**more: Any) -> List[Any]:
             for node in ("1:2", "3:4"):
-                self.write(f"specs/figma-items-{node[0]}.json", json.dumps({"status": "ok", "source": f"figma://{FIGMA_KEY}/{node}", "items": [{"label": "Pay"}], **more}))
+                self.write(f"specs/figma-items-{FIGMA_KEY}_{node.replace(':', '_')}.json", json.dumps({"status": "ok", "items": [{"label": "Pay"}], "comments": [], **more}))
             inv = self.investigate(limits={"max_figma_design_context_nodes": 1}, explicit_urls=[design_url("1-2"), design_url("3-4")])
             return [t.get("missing") for t in inv["figma_targets"]]
 

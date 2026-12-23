@@ -276,11 +276,11 @@ class DamagedFileTests(DocumentTestCase):
 
     def test_a_file_that_nobody_can_open_is_one_unread_document(self) -> None:
         body = b"<w:document/>" * 50
-        design = {"screen": "Pay", "source": "figma://abc/1:2", "status": "ok", "items": 5}
+        contract = {"schema": "review-kit.spec.v1", "requirements": 5}
         for path in (
             self.workbook("rules.xlsx", {"xl/workbook.xml": b"<broken"}), self.pack("other.xlsx", {"a.xml": b"<a/>"}), self.file("text.xlsx", "One mail"),
             self.with_a_damaged_block(self.workbook("block.xlsx", {}), "xl/workbook.xml"), self.with_a_damaged_block(self.pack("block.docx", {"word/document.xml": body}), "word/document.xml"),
-            self.pack("broken.docx", {"word/document.xml": b"<w:broken"}), self.file("figma-items.json", design), self.folder / "gone.md",
+            self.pack("broken.docx", {"word/document.xml": b"<w:broken"}), self.file("contract.json", contract), self.folder / "gone.md",
         ):
             with self.subTest(path.name):
                 contract = self.compile(path, self.file("mail.txt", "One mail"))
@@ -289,9 +289,9 @@ class DamagedFileTests(DocumentTestCase):
                 self.assertEqual([(u["type"], u["ref"], bool(u["reason"]), "from" in u) for u in contract["unavailable_sources"]], [("file", str(path), True, False)])
 
     def test_what_was_read_until_a_file_broke_stays(self) -> None:
-        design = {"screen": "Pay", "source": "figma://abc/1:2", "status": "ok", "items": [{"label": "Amount", "node": "1:3"}], "states": 5}
-        contract = self.compile(self.file("figma-items.json", design), self.file("mail.txt", "One mail"))
-        self.assertEqual([d["text"] for d in contract["documents"]], [["1:3 [text] Amount"], ["L1 One mail"]])
+        with mock.patch.object(si.SpecAccumulator, "add_requirement", side_effect=TypeError("a new form")):
+            contract = self.compile(self.file("limit.md", "AC-1: One limit"), self.file("mail.txt", "One mail"))
+        self.assertEqual([d["text"] for d in contract["documents"]], [["L1 AC-1: One limit"], ["L1 One mail"]])
         self.assertTrue(contract["sources"][0]["missing"][0].startswith("the rest of it: "), contract["sources"][0])
         self.assertEqual(contract["unavailable_sources"], [])
 

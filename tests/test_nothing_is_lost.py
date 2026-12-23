@@ -168,7 +168,7 @@ class NothingIsLostTests(PipelineTestCase):
             tree = {"nodes": {f"1:{node}": {"document": {"id": f"1:{node}", "type": "FRAME", "name": "Orders", "children": [*texts, state]}}}}
             said = [{"message": f"{'Please note this. ' * 30}{self.word(f'node-id=1-{node}')}", "user": {"handle": "ux"}}]
             items = context_investigator.extract_figma_tree_to_items(tree, file_key=FIGMA, node_id=f"1:{node}", screen="Orders", figma_url=design_url(node), comments=said)
-            items.pop("missing", None)  # as the agent saves them
+            items.pop("missing", None)  # as a person writes them down
             self.design_items[f"figma-items-{FIGMA}_1_{node}.json"] = items
 
     def add_files(self) -> None:
@@ -204,10 +204,11 @@ class NothingIsLostTests(PipelineTestCase):
     # --- the review ---------------------------------------------------------
 
     def review(self, run: str = "run", has_twg: bool = True, **discovery_limits: int) -> None:
+        """`rk prepare`, for a person with `twg` who has saved the designs, or for an agent that can ask an MCP for both."""
         self.write_profile(
             "acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, ssot={"local_spec_dirs": ["specs"], "external_sources": "sources.md"}, discovery_limits=discovery_limits,
         )
-        for name, items in self.design_items.items():
+        for name, items in self.design_items.items() if has_twg else ():
             self.write(f"{run}/specs/{name}", json.dumps(items))
         with self.github.installed(), self.twg.installed() if has_twg else contextlib.nullcontext():
             self.prepare(run, prs=[self.pr], profile="acme", docs=self.docs, workspace_root=self.tmp)
@@ -289,9 +290,10 @@ class NothingIsLostTests(PipelineTestCase):
 
     def test_an_agent_with_an_mcp_brings_the_same_documents(self) -> None:
         self.words = {word: document for word, document in self.words.items() if word not in self.on_pages}
+        (self.tmp / "home/.gemini/antigravity/mcp/figma_figma").mkdir(parents=True)
         for run in ("newer", "older"):
             with self.subTest(f"{run} server"):
-                agent = FakeMcp(self.twg, is_old=run == "older")
+                agent = FakeMcp(self.twg, list(self.design_items.values()), is_old=run == "older")
                 self.review(run, has_twg=False)
                 self.check(run)
                 rounds = 0

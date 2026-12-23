@@ -40,7 +40,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
 from core.document_text import Unreadable, fields_of, related_tickets, ticket_to_markdown, unheard_in
-from core.tool_answers import MOST_WORDS, is_unknown, read_comments, read_page, read_rows, read_tickets, rows_in, words_in
+from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, words_in
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -345,6 +345,35 @@ def extract_figma_tree_to_items(
     if screenshot_path:
         out["screenshot"] = screenshot_path
     return out
+
+
+def _figma_key(address: str) -> Tuple[str, str]:
+    """The file and the node that an address leads to. Both are empty when it leads to no design."""
+    parsed = rk.parse_figma_url(address)
+    if parsed:
+        return parsed["file_key"], parsed["normalized_node_id"]
+    link = read_link(address)
+    file_key, _, node = link.name.partition("/")
+    return (file_key, node) if link.kind == "figma" else ("", "")
+
+
+def _figma_url(file_key: str, node: str) -> str:
+    return f"https://www.figma.com/design/{file_key}" + (f"?node-id={node.replace(':', '-')}" if node else "")
+
+
+# Where the agent saves what its Figma MCP answers, by the tool. All the others show the design itself.
+FIGMA_ANSWERS = {"get_comments": "figma-comments-{}.json", "get_variable_defs": "figma-variables-{}.json", "get_screenshot": "fig-{}.png"}
+
+
+_FIGMA_ANSWER_RE = re.compile(r"figma-[a-z]+-([0-9A-Za-z]{20,})_")  # with the key of the Figma file
+
+
+def _figma_answer_file(tool: str, file_key: str, node: str) -> str:
+    """The name of the file for an answer about one design. A long one ends with a digest, because the names of many nodes begin alike."""
+    name = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{file_key}_{node or 'root'}")
+    if len(name) > 60:
+        name = f"{name[:50]}_{hashlib.sha256(f'{file_key}/{node}'.encode('utf-8')).hexdigest()[:8]}"
+    return FIGMA_ANSWERS.get(tool, "figma-items-{}.json").format(name)
 
 
 def _default_figma_rest_fetch(
@@ -706,9 +735,13 @@ class _Investigation:
             self.designs[key].update(relevance=relevance, is_spec=relevance >= 100)
             return
         screens = rk.extract_screen_ids(screen_context) or self.signals["screen_ids"]
+        screen = screens[0] if screens else (parsed["file_name"] or parsed["file_key"])
+        self._add_design(key, parsed, screen_hint=screen, found_in=found_in, hop=hop, relevance=relevance)
+
+    def _add_design(self, key: Tuple[str, str], about: Dict[str, Any], *, screen_hint: str, found_in: str, hop: int, relevance: int) -> None:
         self.designs[key] = {
-            **parsed,
-            "screen_hint": screens[0] if screens else (parsed["file_name"] or parsed["file_key"]),
+            **about,
+            "screen_hint": screen_hint,
             "found_in": found_in,
             "relevance": relevance,
             "is_spec": relevance >= 100,
@@ -720,13 +753,24 @@ class _Investigation:
             "reason": "",
         }
 
+    def add_saved_design(self, path: Path, key: Tuple[str, str], design: Dict[str, Any]) -> None:
+        """A design that somebody saved is read too when no link leads to it. It counts like the other designs of its Figma file."""
+        near = [other["relevance"] for other in self.designs.values() if key[0] and other["file_key"] == key[0]]
+        about = rk.parse_figma_url(design["figma_url"] if _figma_key(design["figma_url"]) == key else _figma_url(*key))
+        if not about:  # nobody knows its address
+            key, about = ("", str(path)), dict.fromkeys(("url", "kind", "file_key", "node_id", "normalized_node_id"), "")
+            about["file_name"] = path.name
+        self._add_design(key, about, screen_hint=design["screen"] or about["file_name"] or key[0], found_in=f"the saved file {path.name}", hop=4, relevance=max(near, default=80))
+        self.designs[key]["items_json_path"] = str(path)
+
     def best_designs(self) -> List[Dict[str, Any]]:
-        """The designs to read: those of the change first. The ones over the limit are listed."""
+        """The designs to read: those of the change first. The ones over the limit are listed. What somebody has saved counts for no limit."""
         ranked = sorted(self.designs.values(), key=lambda d: -d["relevance"])
-        for design in ranked[self.max_figma:]:
+        too_many = [design for design in ranked if not design["items_json_path"]][self.max_figma:]
+        for design in too_many:
             reason = f"over the limit max_figma_nodes={self.max_figma}"
             self.log_lookup("figma", design["url"], "unavailable", reason, hop=design["hop"], title=design["file_name"], background=not design["is_spec"])
-        return ranked[: self.max_figma]
+        return [design for design in ranked if design not in too_many]
 
     def register_drive_file(self, url: str, *, title: str, found_in: str, note: str, is_spec: bool) -> bool:
         """False when the file is already known."""
@@ -1208,8 +1252,27 @@ class _Investigation:
             self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", **found)
 
 
+class _SavedDesign(NamedTuple):
+    """A file about a design that an agent or a person saved."""
+
+    path: Path
+    design: Dict[str, Any]  # empty when nothing can be read there
+    why_not: str  # why the design is not in there
+    key: Tuple[str, str]  # the file and the node of its address
+
+
+def _saved_design(path: Path) -> _SavedDesign:
+    try:
+        design = read_design(path)
+    except (Unreadable, OSError) as exc:
+        return _SavedDesign(path, {}, str(exc), ("", ""))
+    keys = [key for key in (_figma_key(design["figma_url"]), _figma_key(design["source"])) if key[0]]
+    key = next((key for key in keys if key[1]), keys[0] if keys else ("", ""))
+    return _SavedDesign(path, design if design["status"] == "ok" else {}, design["reason"] if design["status"] != "ok" else "", key)
+
+
 class _DesignReader:
-    """Hop 4: reads designs from a saved answer, with a Figma token, or plans the calls for the agent's Figma MCP."""
+    """Hop 4: reads designs from saved answers, with a Figma token, or plans the calls for the agent's Figma MCP."""
 
     def __init__(
         self,
@@ -1225,37 +1288,87 @@ class _DesignReader:
         self.full_plans_left = inv.limit("max_figma_design_context_nodes", 2)
         self.comments: Dict[str, Tuple[List[Dict[str, Any]], str]] = {}  # by file, because its designs share them; and why there are none
         self.comments_planned: Set[str] = set()
-        self.local: List[Tuple[Path, Dict[str, Any]]] = []
-        if inv.cache_dir and inv.cache_dir.is_dir():
-            for path in sorted(inv.cache_dir.glob("figma-items*.json")):
-                data = rk.read_json_file(path)
-                if isinstance(data, dict):
-                    self.local.append((path, data))
+        in_folder = inv.cache_dir.glob("figma-*.json") if inv.cache_dir else ()
+        self.saved = [_saved_design(path) for path in sorted(in_folder)]
+
+    @staticmethod
+    def _was_asked_for(saved: _SavedDesign, design: Dict[str, Any]) -> bool:
+        """Whether a file has the name that the kit gives to an answer about this design. The parts of a large design have their own node behind it."""
+        names = [_figma_answer_file(tool, design["file_key"], design["normalized_node_id"]) for tool in ("", *FIGMA_ANSWERS)]
+        return saved.path.name in names or saved.path.name.startswith(f"{Path(names[0]).stem}-")
+
+    def _is_about(self, saved: _SavedDesign, design: Dict[str, Any]) -> bool:
+        """A saved file is about a design when it has its address. When it has none, or only that of the Figma file, its name decides."""
+        key = design["file_key"], design["normalized_node_id"]
+        if str(saved.path) == design["items_json_path"] or (saved.key == key and key[0]):
+            return True
+        has_another = saved.key[1] or saved.key[0] not in ("", key[0])
+        return not has_another and self._was_asked_for(saved, design)
+
+    def add_saved_designs(self) -> None:
+        """What somebody saved about a design is read, also when no link leads to it. Only the answers of an earlier run may be about another change."""
+        linked = list(self.inv.designs.values())
+        files = {design["file_key"] for design in linked}
+        for saved in self.saved:
+            owners = [design for design in linked if self._is_about(saved, design)]
+            for design in owners:
+                if saved.design and not self._was_asked_for(saved, design):
+                    design["items_json_path"] = str(saved.path)
+            asked_for = _FIGMA_ANSWER_RE.match(saved.path.name)
+            is_old = bool(self.inv.refresh and asked_for and asked_for[1] not in files)
+            if saved.design and not owners and not is_old:
+                self.inv.add_saved_design(saved.path, saved.key, saved.design)
+            elif not owners:
+                reason = "an earlier run saved it, and nothing in this change links it" if is_old else saved.why_not
+                self.inv.log_lookup("figma", _figma_url(*saved.key) if saved.key[0] else str(saved.path), "unavailable", reason, hop=4, background=True)
 
     def read(self, target: Dict[str, Any]) -> None:
-        file_key, node = target["file_key"], target["normalized_node_id"]
-        safe_id = re.sub(r"[^A-Za-z0-9_-]+", "_", f"{file_key}_{node or 'root'}")[:60]
-        own_copy = f"figma-items-{safe_id}.json"  # written here, or by the agent as `save_as` says
         self._plan_calls(target)
-
+        files = [saved for saved in self.saved if self._is_about(saved, target)]
+        is_old = self.inv.refresh and any(saved.design and self._was_asked_for(saved, target) for saved in files)
         can_fetch = bool(self.token and not self.inv.offline and target["kind"] in ("design", "file", "proto", "board"))
-        copy = self._saved_answer(target)
-        is_old_copy = bool(self.inv.refresh and copy and copy[0].name == own_copy)
-        if copy and not (is_old_copy and can_fetch):
-            self._use_saved_answer(target, *copy)
-            if is_old_copy:
-                self.inv.log_lookup("figma", target["url"], "stale", "it can only be read through the Figma MCP", hop=4)
-            return
-        if can_fetch:
-            error = self._read_with_token(target, own_copy, safe_id)
-            if not error:
-                return
+        failed = ""
+        if can_fetch and (is_old or not any(saved.design.get("has_words") for saved in files)):
+            copy, failed = self._read_with_token(target)
             if copy:
-                self._use_saved_answer(target, *copy)
-                self.inv.log_lookup("figma", target["url"], "stale", error, hop=4)
-                return
-            target["reason"] = f"Figma REST API failed ({error}); fall back to Figma MCP"
-        self._hand_over(target, own_copy)
+                files, is_old = [_saved_design(copy), *(saved for saved in files if not self._was_asked_for(saved, target))], False
+        design = self._use(target, files, failed)
+        if design and is_old:
+            self.inv.log_lookup("figma", target["url"], "stale", failed or "it can only be read through the Figma MCP", hop=4)
+        self._hand_over(target, design)
+
+    def _use(self, target: Dict[str, Any], files: Sequence[_SavedDesign], failed: str) -> Optional[Dict[str, Any]]:
+        """What the saved files say about a design, and what is missing there. None when nobody can read any of them."""
+        usable = sorted((saved for saved in files if saved.design), key=lambda saved: not saved.design["has_words"])
+        comments = [saved for saved in files if saved.path.name.startswith("figma-comments")]
+        broken = [saved for saved in files if saved.why_not and saved not in comments]
+        why = broken[0].why_not if broken else f"Figma REST API failed ({failed}); fall back to Figma MCP" if failed else ""
+        if not usable:
+            target["reason"] = why
+            return None
+        design = joined([saved.design for saved in usable])
+        target.update(status="parsed", saved_files=[str(saved.path) for saved in usable], items_json_path=str(usable[0].path))
+        picture = self.inv.cache_dir / _figma_answer_file("get_screenshot", target["file_key"], target["normalized_node_id"]) if self.inv.cache_dir else None
+        target["screenshot_path"] = design["screenshot"] or (str(picture) if picture and picture.is_file() else "")
+        target["reason"] = target["reason"] or f"Read from what was saved ({how_much(design) or 'no words'})"
+
+        missing = design["missing"]
+        if not design["has_words"]:
+            why = why or ("only its comments were saved" if design["comments"] else "the answer that was saved has no words of it")
+            missing = [f"what it shows: {why}", *missing]
+        else:
+            is_whole_file = bool(target["file_key"] and not target["normalized_node_id"])
+            is_an_answer = all(self._was_asked_for(saved, target) for saved in usable if saved.design["has_words"])  # not what a person wrote down
+            if is_an_answer and design["is_outline"] is not False and (target["outline_only"] or is_whole_file):
+                limit = f"over the limit max_figma_design_context_nodes={self.inv.limit('max_figma_design_context_nodes', 2)}"
+                what = "what is in the pages of the file: only their names were asked for (link a frame of it)" if is_whole_file else f"{ONLY_NAMES}: only an outline of it was asked for ({limit})"
+                missing = [what, *(other for other in missing if other != ONLY_NAMES)]
+            missing = [*missing, *(f"what {saved.path.name} has: {saved.why_not}" for saved in broken)]
+        if design["comments"] is None and any(call["tool"] == "get_comments" for call in target["mcp_calls"]):
+            missing = [*missing, f"the comments: {next((saved.why_not for saved in comments if saved.why_not), 'nobody saved them')}"]
+        if missing:
+            target["missing"] = missing
+        return design
 
     def _plan_calls(self, target: Dict[str, Any]) -> None:
         """Only the first designs get the expensive `get_design_context`; the comments of a whole file are read once."""
@@ -1263,6 +1376,8 @@ class _DesignReader:
         in_full = bool(node and self.full_plans_left > 0)
         self.full_plans_left -= in_full
         target["outline_only"] = bool(node) and not in_full
+        if not file_key:
+            return  # nobody knows its address
         target["mcp_calls"] = build_figma_mcp_calls(
             target,
             include_design_context=in_full,
@@ -1271,37 +1386,20 @@ class _DesignReader:
             client_frameworks=str(self.inv.figma.get("client_frameworks") or "react"),
             client_languages=str(self.inv.figma.get("client_languages") or "typescript,css"),
         )
+        for call in target["mcp_calls"]:
+            call["save_as"] = self.inv.save_as(_figma_answer_file(call["tool"], file_key, node))
         if not node:
             self.comments_planned.add(file_key)
 
-    def _saved_answer(self, target: Dict[str, Any]) -> Optional[Tuple[Path, Dict[str, Any]]]:
-        file_key, node = target["file_key"], target["normalized_node_id"]
-        for path, data in self.local:
-            origin = f"{data.get('source') or ''} {data.get('figma_url') or ''}"
-            if file_key in origin and (not node or node in origin or target["node_id"] in origin):
-                return path, data
-        return None
-
-    def _use_saved_answer(self, target: Dict[str, Any], path: Path, data: Dict[str, Any]) -> None:
-        target["items_json_path"] = str(path)
-        target["screenshot_path"] = str(data.get("screenshot") or "")
-        if data.get("status") == "ok":
-            target["status"] = "parsed"
-            if target["outline_only"] and "missing" not in data:
-                most = self.inv.limit("max_figma_design_context_nodes", 2)
-                target["missing"] = [f"the texts that are not the names of their layers: only an outline of it was asked for (over the limit max_figma_design_context_nodes={most})"]
-            target["reason"] = f"Loaded pre-fetched Figma items ({len(data.get('items', []))} items, {len(data.get('states', []))} states)"
-        else:
-            target["status"] = "unavailable"
-            target["reason"] = str(data.get("reason") or "Marked unavailable in local figma-items.json")
-
-    def _read_with_token(self, target: Dict[str, Any], own_copy: str, safe_id: str) -> str:
-        """Read the design through the REST API and save it. Return the error, or nothing."""
+    def _read_with_token(self, target: Dict[str, Any]) -> Tuple[Optional[Path], str]:
+        """Read the design through the REST API and save it. Return the file, or why there is none."""
         file_key, node, cache_dir = target["file_key"], target["normalized_node_id"], self.inv.cache_dir
+        if cache_dir is None:
+            return None, "there is no `--cache-dir` to save it in"
         file_path = f"files/{urllib.parse.quote(file_key)}"
         data, error = self.fetch(f"{file_path}/nodes?ids={urllib.parse.quote(node)}" if node else f"{file_path}?depth=3", self.token)
         if data is None:
-            return str(error)
+            return None, str(error)
         if file_key not in self.comments:
             answer, why = self.fetch(f"{file_path}/comments", self.token)
             self.comments[file_key] = ((answer or {}).get("comments") or [], "" if answer is not None else f"the comments ({why})")
@@ -1314,18 +1412,15 @@ class _DesignReader:
             screen=target["screen_hint"],
             figma_url=target["url"],
             comments=comments,
-            screenshot_path=self._download_picture(file_key, node, cache_dir / f"fig-{safe_id}.png") if node and cache_dir else "",
+            screenshot_path=self._download_picture(file_key, node, cache_dir / _figma_answer_file("get_screenshot", file_key, node)) if node else "",
             missing=[what for what in (too_deep, no_comments) if what],
         )
-        if cache_dir:
-            cache_dir.mkdir(parents=True, exist_ok=True)
-            (cache_dir / own_copy).write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-            target["items_json_path"] = str(cache_dir / own_copy)
-        target["screenshot_path"] = items.get("screenshot", "")
-        target["status"] = "parsed"
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        copy = cache_dir / _figma_answer_file("", file_key, node)
+        copy.write_text(json.dumps(items, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         target["reason"] = f"Fetched via Figma REST API ({len(items['items'])} labels, {len(items['states'])} states)"
         self.inv.log_query(4, "figma.rest_api", f"{file_key}/{node or 'root'}", len(items["items"]), [node or file_key], target["reason"])
-        return ""
+        return copy, ""
 
     def _download_picture(self, file_key: str, node: str, path: Path) -> str:
         endpoint = f"images/{urllib.parse.quote(file_key)}?ids={urllib.parse.quote(node)}&format=png&scale=1"
@@ -1333,26 +1428,34 @@ class _DesignReader:
         url = str(((answer or {}).get("images") or {}).get(node) or "")
         return str(path) if url and self.download(url, path) else ""
 
-    def _hand_over(self, target: Dict[str, Any], own_copy: str) -> None:
-        """Nothing could be read here: ask the agent to call its Figma MCP, or say what is missing."""
+    def _hand_over(self, target: Dict[str, Any], design: Optional[Dict[str, Any]]) -> None:
+        """Ask the agent to call its Figma MCP for what nobody has saved yet, or say what is missing."""
         transport = self.inv.transports["figma"]
         by_mcp = transport["kind"] == "mcp"
+        is_there = bool(design and design["has_words"])
+        for call in target["mcp_calls"] if by_mcp else ():
+            was_saved = Path(call["save_as"]).is_file()
+            is_known = {"get_comments": bool(design and design["comments"] is not None), "get_variable_defs": was_saved, "get_screenshot": is_there or was_saved}
+            if is_known.get(call["tool"], bool(design and is_there and NO_LAYER not in design["missing"])):
+                continue
+            self.inv.handoffs.append(
+                {
+                    "hop": 4,
+                    "capability": "figma",
+                    "server": call["server"],
+                    "tool": call["tool"],
+                    "requires_skill": call.get("requires_skill", ""),
+                    "arguments": call["arguments"],
+                    **({"asked_before": True} if was_saved else {}),
+                    "save_as": call["save_as"],
+                    "reason": f"Figma link discovered in {target['found_in']}",
+                }
+            )
+        if design:
+            return
         if by_mcp:
             target["status"] = "pending_mcp"
-            hint = f"Ready for Figma MCP ({transport['active']}): execute mcp_calls[] and save {own_copy}"
-            for call in target["mcp_calls"]:
-                self.inv.handoffs.append(
-                    {
-                        "hop": 4,
-                        "capability": "figma",
-                        "server": call["server"],
-                        "tool": call["tool"],
-                        "requires_skill": call.get("requires_skill", ""),
-                        "arguments": call["arguments"],
-                        "save_as": self.inv.save_as(own_copy),
-                        "reason": f"Figma link discovered in {target['found_in']}",
-                    }
-                )
+            hint = f"Ready for Figma MCP ({transport['active']}): execute mcp_calls[] and save each answer in its save_as"
         else:
             target["status"] = "unavailable"
             hint = "Figma MCP not connected and FIGMA_ACCESS_TOKEN unset; install Figma plugin, set FIGMA_ACCESS_TOKEN, or provide figma-items.json"
@@ -1441,6 +1544,7 @@ def investigate_context(
         download=image_downloader or _default_download_binary,
         include_variables=include_figma_vars,
     )
+    reader.add_saved_designs()
     designs = inv.best_designs()
     for target in designs:
         reader.read(target)

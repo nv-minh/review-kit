@@ -637,7 +637,7 @@ def build_baseline_ticket_brief(
         nid = str(ft.get("normalized_node_id") or ft.get("node_id") or "")
         matched_ui = [
             u for u in ui_states
-            if not nid or nid in str(u.get("figma_node") or "") or str(ft.get("screen_hint") or "") == str(u.get("screen") or "")
+            if (not nid and ft.get("url")) or (nid and nid in str(u.get("figma_node") or "")) or str(ft.get("screen_hint") or "") == str(u.get("screen") or "")
         ]
         labels_cnt = sum(1 for u in matched_ui if u.get("state_name") in ("label", "default", "structure"))
         states_found = list(dict.fromkeys(

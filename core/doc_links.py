@@ -121,7 +121,7 @@ def _jira(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     return Link() if host.endswith(".atlassian.net") else None
 
 
-_DESIGN_RE = re.compile(r"^/(?!community/)[a-z]+/([0-9A-Za-z]+)(?:/branch/([0-9A-Za-z]+))?(?:/|$)")
+_DESIGN_RE = re.compile(r"^/(?!(?:api|blog|community|developers)/)[a-z]+/([0-9A-Za-z]+)(?:/branch/([0-9A-Za-z]+))?(?:/|$)")
 
 
 def _figma(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:

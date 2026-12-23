@@ -1,4 +1,4 @@
-"""What a tool answered: Atlassian's `twg`, an MCP server, or an agent that saved such an answer.
+"""What a tool answered: Atlassian's `twg`, an MCP server of Atlassian or Figma, or an agent that saved such an answer.
 
 An answer that is an error, or that says itself what it lacks, must not look like one that found nothing. And a document
 must not get lost because an agent saved it in another form than the last one did.
@@ -10,10 +10,11 @@ from __future__ import annotations
 
 import json
 import re
+from html import unescape
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from core.document_text import Unreadable, decode, pages_in, rich_text, spoken_in, tickets_in
+from core.document_text import Unreadable, counted, decode, numbered_lines, pages_in, rich_text, spoken_in, tickets_in
 
 MOST_WORDS = 300  # characters of a reason that are shown
 
@@ -88,6 +89,7 @@ def rows_in(answer: Any) -> Optional[List[Dict[str, Any]]]:
 # ---------------------------------------------------------------------------
 
 NO_TEXT = "the answer has no text of it"
+EMPTY = "the answer that was saved is empty"
 _RESULT = {"content", "structuredContent", "isError", "_meta"}  # the names in a result of the MCP protocol
 _BLOCKS = {"text": "text", "resource": "resource", "resource_link": "uri", "image": "data", "audio": "data"}  # and the parts of its content, with what each of them has
 _REFUSAL_RE = re.compile(
@@ -152,12 +154,14 @@ def _read(path: Path) -> Tuple[Any, str]:
     if error_in(answer):
         return answer, f"the answer that was saved is an error: {error_in(answer)}"
     if not isinstance(answer, str):
-        return answer, what_it_lacks(answer, "the MCP") if words_in(answer) else "the answer that was saved is empty"
+        return answer, what_it_lacks(answer, "the MCP") if words_in(answer) else EMPTY
+    if shows_layers(answer):
+        return answer, ""  # a design may be about an error, and an outline has its words in its tags
     words = " ".join(rich_text(answer).strip("# \n").split())
     if _ELSEWHERE_RE.match(words) or (len(words) <= MOST_CHARS_OF_A_REFUSAL and _REFUSAL_RE.match(words)):
         return None, f"the answer that was saved is an error: {words[:MOST_WORDS]}"
     broken = re.match(r'\s*(?:\{\s*"|\[\s*[\[{"])', answer)
-    return answer, "a part of it may be missing: what was saved is no valid JSON" if broken else "" if words else "the answer that was saved is empty"
+    return answer, "a part of it may be missing: what was saved is no valid JSON" if broken else "" if words else EMPTY
 
 
 def _names(answer: Any, name: str) -> bool:
@@ -167,12 +171,12 @@ def _names(answer: Any, name: str) -> bool:
     return isinstance(answer, list) and any(_names(row, name) for row in answer)
 
 
-def _spelled_out(value: Any, name: str = "") -> List[str]:
+def _spelled_out(value: Any, name: str = "", read: Callable[[str], str] = rich_text) -> List[str]:
     """Every word of an answer in a form that nobody here knows, below the name that it has there."""
     if isinstance(value, (dict, list)):
         rows = value.items() if isinstance(value, dict) else ((name, row) for row in value)
-        return [text for key, row in rows for text in _spelled_out(row, str(key))]
-    text = "" if value is None else rich_text(value) if isinstance(value, str) else str(value)
+        return [text for key, row in rows for text in _spelled_out(row, str(key), read)]
+    text = "" if value is None else read(value) if isinstance(value, str) else str(value)
     return [f"{name}:\n\n{text}" if "\n" in text else f"{name}: {text}" if name else text] if text else []
 
 
@@ -180,7 +184,7 @@ def _text_of(answer: Any, wrong: str, name: str) -> str:
     """All words of an answer in which no ticket and no page was recognised. `Unreadable` says why there are none."""
     text = answer if isinstance(answer, str) else "\n\n".join(_spelled_out(answer))
     if not words_in(answer) or error_in(answer):
-        raise Unreadable(wrong or "the answer that was saved is empty")
+        raise Unreadable(wrong or EMPTY)
     if _names(answer, name) and max(map(len, words_in(answer))) < MOST_CHARS_OF_AN_EXCERPT:
         raise Unreadable(NO_TEXT)
     return text
@@ -219,3 +223,176 @@ def read_comments(path: Path) -> Any:
         raise Unreadable(wrong or "the answer that was saved has no comments")
     known = answer if isinstance(answer, dict) else rows
     return known if spoken_in(known) or not rows else [{"body": "\n\n".join(_spelled_out(answer))}]
+
+
+# ---------------------------------------------------------------------------
+# What an agent saved of a design. The MCP of Figma gives the code of a page, or an outline in XML
+# ---------------------------------------------------------------------------
+
+ONLY_NAMES = "the texts that are not the names of their layers"
+NO_LAYER = "its layers: the answer that was saved names none"
+_ABOUT = ("status", "reason", "screen", "source", "figma_url", "screenshot")
+MOST_CHARS_OF_A_PATH = 1000
+_FINE = {"", "ok", "success", "done", "complete", "completed", "parsed", "true", "200"}
+_LISTS = {  # the rows of a design in the form of the kit: what has their words, and what else is known of them
+    "items": (("label",), ("type", "required", "node")), "states": (("name", "note"), ("node",)), "comments": (("message",), ("author", "node")),
+}
+_REMARKS = {"figma-comments": "comment", "figma-variables": "variable"}  # the answers that have something else than the design, by the names of their files
+_NOT_SAID = {"id", "uuid", "file_key", "parent_id", "order_id", "created_at", "resolved_at", "reactions", "user", "client_meta"}  # what else Figma has of a comment
+_REMARK_LINK_RE = re.compile(r"https://(?:www\.)?figma\.com/[^\s\"'<>)]+#\d+")  # the address of a comment, which is no other design
+
+_VALUE = r"""(?:"[^"]*"|'[^']*'|\{(?:[^{}]|\{[^{}]*\})*\})"""
+_LAYER_RE = re.compile(r"(?=<[A-Za-z][\w.-]*[\s/>])")
+_TAG_RE = re.compile(rf"<([\w.-]+)(?:\s+[\w:.-]+(?:={_VALUE})?)*\s*/?>")
+_NODE_RE = re.compile(r"""\s(?:data-node-id|id)=["']([\w:;-]+)["']""")
+_FIGMA_NODE_RE = re.compile(r"""<[\w.-]+\s[^<>]*?\b(?:data-node-)?id=["']I?\d+:\d""")
+_NAMED_RE = re.compile(r"""<([\w.-]+)\s+(?:data-)?name=(["'])(.*?)\2\s*/?>""", re.DOTALL)
+_BARE_RE = re.compile(r"<(?:a|b|br|button|div|em|h\d|i|img|input|label|li|ol|p|path|section|span|strong|svg|table|tbody|td|th|thead|tr|u|ul|g|defs)\s*/?>")
+# How a layer looks and where it is. Its node stands before its words.
+_LOOKS_RE = re.compile(rf"\s(?:className|class|style|src|x|y|width|height|data-node-id|id|d|viewBox|xmlns|points|transform|preserveAspectRatio|(?:fill|stroke)[\w-]*)={_VALUE}|\salt=\"\"")
+_PICTURE_RE = re.compile(r"""\bimport [^;"'<>]* from (["'])\.[^"']*\1;?|\bconst (?:img|image|svg)\w* = (["'])(?:https?:|\.?/)[^"']*\2;?""")
+_QUOTED_RE = re.compile(r"""\{(["'`])((?:(?!\1)[^{}])*)\1\}""")  # a text in the code: {`Pay now`}
+_CLOSED_RE = re.compile(r"</[\w.-]*>|<>|^\s*return \($", re.MULTILINE)
+_BRACKETS = " \t{}()[]<>;,=/"
+_END_OF_CODE_RE = re.compile(r"^\}[ \t]*$", re.MULTILINE)
+_TOOL_SAYS_RE = re.compile(  # what the agent is to do next, with the steps of it, and how the answer is made
+    r"^[ \t]*Node ids have been added to the code[^\n]*"
+    r"|^[ \t]*(?:SUPER CRITICAL|IMPORTANT): (?=[^\n]*(?:\bcode MUST be converted\b|\bget_(?:design_context|metadata|screenshot|figjam|code|image)\b))[^\n]*(?:\n[ \t]*(?:\d+\. |DO NOT )[^\n]*)*",
+    re.MULTILINE,
+)
+
+
+def shows_layers(text: str) -> bool:
+    """Whether a text is a design in the form that the MCP of Figma gives it."""
+    return bool(_FIGMA_NODE_RE.search(text))
+
+
+def _layers_in(text: str) -> List[Tuple[str, str]]:
+    """The words and the names in an answer about a design, each with its node. A tag that nobody here knows stays as it is."""
+    text = _PICTURE_RE.sub("", text)
+    ends = [end.end() for end in _END_OF_CODE_RE.finditer(text)] if "data-node-id" in text else []
+    end = ends[-1] if ends else text.rfind(">") + 1  # behind it is only what the tool says about the design
+    layers = _LAYER_RE.split(text[:end]) if re.search(r"</|/>", text) else []
+    if len(layers) < 2:
+        return numbered_lines(_TOOL_SAYS_RE.sub("", text))
+    rows, node = [("root", line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
+    for part in layers[1:]:
+        tag = _TAG_RE.match(part)
+        head, words = (tag[0], part[tag.end():]) if tag else ("", part)
+        layer = _NODE_RE.search(head or part)
+        node = layer[1] if layer else node
+        rows.append((node, _BARE_RE.sub("", _NAMED_RE.sub(r"[\1] \3", _LOOKS_RE.sub("", head)))))
+        lines = _CLOSED_RE.sub("", _QUOTED_RE.sub(r"\2", words)).splitlines()
+        rows += [(node, f"[text] {line}" if node and tag else line) for line in lines if line.strip(_BRACKETS)]
+    rows += [("root", line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
+    return [(place or "root", " ".join(unescape(words).split())) for place, words in rows if words.strip(_BRACKETS)]
+
+
+def _is_outline(text: str) -> Optional[bool]:
+    """Whether an answer about a design has only the names of its layers. None when it does not show that."""
+    if not re.search(r"</|/>", text) or not _LAYER_RE.search(text):
+        return None
+    return "data-node-id" not in text and bool(_NODE_RE.search(text)) and not re.search(r">[^<>]*\w[^<>]*</", text)
+
+
+def _threads(rows: List[Any], place: Any = None) -> Iterator[Any]:
+    """The comments of a design that nobody has resolved, each followed by its replies. A reply stands where its comment does."""
+    for row in rows:
+        if not isinstance(row, dict):
+            yield row
+        elif not row.get("resolved_at"):
+            replies = {name: value for name, value in row.items() if isinstance(value, list) and any(isinstance(part, dict) and part.get("message") for part in value)}
+            comment = {"client_meta": place, **{name: value for name, value in row.items() if name not in replies}}
+            yield comment
+            for part in replies.values():
+                yield from _threads(part, comment["client_meta"])
+
+
+def _row(row: Any, words: Sequence[str], more: Sequence[str]) -> Tuple[Dict[str, Any], List[str]]:
+    """A label, a state or a comment in the form of the kit, and what has no place there."""
+    if not isinstance(row, dict):
+        return {words[0]: "" if row is None else str(row)}, []
+    known = {name: row[name] for name in (*words, *more) if row.get(name) is not None and (isinstance(row[name], bool) if name == "required" else not isinstance(row[name], (dict, list)))}
+    rest = {name: value for name, value in row.items() if name not in known}
+    if "message" not in words:
+        return known, _spelled_out(rest, read=str)
+    user, place = (value if isinstance(value, dict) else {} for value in (row.get("user"), row.get("client_meta")))
+    others = _spelled_out({name: value for name, value in rest.items() if name not in _NOT_SAID}, read=lambda text: _REMARK_LINK_RE.sub("", text))
+    said = [" ".join(str(known.get("message") or "").split()), "; ".join(others)]
+    known = {"author": user.get("handle") or user.get("name") or "", "node": place.get("node_id") or "", **known}
+    return {**known, "message": f"{said[0]} ({said[1]})" if all(said) else "".join(said)}, []
+
+
+def _design_in(answer: Any) -> Tuple[Dict[str, Any], str]:
+    """An answer in the form that the kit gives to a design, and its text that has no place there."""
+    rest = dict(answer) if isinstance(answer, dict) else {}
+    missing = rest.pop("missing", None)
+    design: Dict[str, Any] = {name: "" for name in _ABOUT}
+    design.update({name: str(rest.pop(name)) for name in _ABOUT if rest.get(name) and not isinstance(rest[name], (dict, list))})
+    if len(design["screenshot"]) > MOST_CHARS_OF_A_PATH:
+        design["screenshot"] = ""  # it is the picture itself
+    design.update(lines=[], missing=[str(what) for what in (missing if isinstance(missing, list) else [missing]) if what], is_outline=None if missing is None else False)
+    for name, (words, more) in _LISTS.items():
+        found = rest.pop(name) if isinstance(rest.get(name), list) else None
+        rows = None if found is None else [_row(row, words, more) for row in (_threads(found) if name == "comments" else found)]
+        design[name] = None if rows is None else [known for known, _ in rows if any(map(known.get, words))]
+        design["lines"] += [(str(known.get("node") or "root"), text) for known, others in rows or [] for text in others]
+    return design, answer if isinstance(answer, str) else "\n".join(_spelled_out(rest if isinstance(answer, dict) else answer, read=str))
+
+
+def _read_remarks(answer: Any, wrong: str, what: str) -> Dict[str, Any]:
+    if error_in(answer) or not (isinstance(answer, (dict, list)) or answer):
+        raise Unreadable(wrong or EMPTY)
+    design, text = _design_in({"comments": answer} if isinstance(answer, list) else answer)
+    lines = [*design["lines"], *_layers_in(_REMARK_LINK_RE.sub("", text))]
+    design.update(lines=[(place, f"[{what}] {words}") for place, words in lines], has_words=False)
+    if what == "comment":
+        design["comments"] = design["comments"] or []
+    return {**design, "status": "ok", "missing": [f"the {what}s: {wrong}"] if wrong and wrong != EMPTY else design["missing"]}
+
+
+def read_design(path: Path) -> Dict[str, Any]:
+    """What an agent or a person saved of a design, in the form of the kit, or `Unreadable`. Words that have no place in it are its `lines`.
+
+    `status` is `ok` or `unavailable`; then the file only has its address and the `reason`. `has_words` is false when it does not show the design,
+    but at most its comments or variables. `comments` is None when the file says nothing about them. `is_outline` is None when nobody can see that.
+    """
+    answer, wrong = _read(path)
+    for start, what in _REMARKS.items():
+        if path.name.startswith(start):
+            return _read_remarks(answer, wrong, what)
+    design, text = _design_in(answer)
+    design["lines"] += _layers_in(text)
+    design["has_words"] = any(design[name] for name in ("items", "states", "lines"))
+    if error_in(answer) or not words_in(answer) or not (design["has_words"] or isinstance(answer, dict)):
+        raise Unreadable(wrong or NO_TEXT)
+    is_fine = design["status"].lower() in _FINE
+    reason = design["reason"] or ("" if is_fine else f"it is marked as {design['status']}")
+    if design["status"] == "unavailable" or (reason and not (design["has_words"] or design["comments"])):
+        return {**design, "status": "unavailable", "reason": reason}
+    if reason and is_fine:
+        design["lines"].append(("root", f"reason: {reason}"))
+    says_all = design["is_outline"] is not None  # it says itself what it lacks, so it may have no words
+    if not says_all:
+        design["is_outline"] = _is_outline(text)
+    form = ONLY_NAMES if design["is_outline"] else NO_LAYER if isinstance(answer, str) and design["is_outline"] is None and not wrong else ""
+    design["missing"] += [what for what in (form, "" if wrong == EMPTY else wrong, "" if is_fine else reason) if what]  # words that are only in tags look empty before
+    return {**design, "status": "ok", "has_words": design["has_words"] or says_all}
+
+
+def how_much(design: Dict[str, Any]) -> str:
+    """What there is of a design, in numbers."""
+    return ", ".join(filter(None, (counted(len(design[rows] or ()), what) for rows, what in (("items", "label"), ("states", "state"), ("comments", "comment"), ("lines", "other line")))))
+
+
+def joined(designs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """What several files say about one design, each thing once."""
+    shown = [design for design in designs if design["has_words"]]
+    whole: Dict[str, Any] = {name: next(filter(None, (design[name] for design in designs)), "") for name in _ABOUT}
+    for name in ("lines", *_LISTS):
+        rows = [design[name] for design in designs if design[name] is not None]
+        whole[name] = list({repr(row): row for part in rows for row in part}.values()) if rows else None
+    outlines = {design["is_outline"] for design in shown or designs}
+    # What one file lacks, another one may have
+    missing = [what for design in designs for what in design["missing"] if what not in (ONLY_NAMES, NO_LAYER) or all(what in other["missing"] for other in shown)]
+    return {**whole, "missing": list(dict.fromkeys(missing)), "is_outline": False if False in outlines else None if None in outlines else True, "has_words": bool(shown)}

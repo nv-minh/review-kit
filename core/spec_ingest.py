@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import csv
 import datetime as dt
+import functools
 import io
 import itertools
 import json
@@ -37,7 +38,7 @@ import zipfile
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -49,7 +50,7 @@ from core.document_text import (
     tickets_in, unescape, what_a_page_lacks,
 )
 from core.secret_patterns import redact
-from core.tool_answers import unwrapped
+from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -1792,9 +1793,78 @@ def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type
     parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}")
 
 
+FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
+
+
+MOST_LAYERS = 100  # of a design are states of the interface. All of them are lines of its text.
+
+
+def _shows_a_design(name: str, data: Any) -> bool:
+    """Whether a JSON file has a design: its name says so, or it has the form of the kit, or that of an answer of Figma."""
+    if name.lower().startswith("figma-"):
+        return True
+    if not isinstance(data, dict):
+        return isinstance(data, str) and shows_layers(data)
+    in_our_form = any(part in data for part in ("screen", "items", "states")) and ("states" in data or "figma" in str(data.get("source", "")).lower())
+    return in_our_form or ("figma" in name.lower() and isinstance(data.get("comments"), list))
+
+
+def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequence[Path] = (), screen: str = "", missing: Sequence[str] = ()) -> None:
+    """Read what was saved of a design in a file, and in the `others` about it. `missing` is what an investigation knows to be not in there."""
+    design = joined([read_design(file) for file in (path, *others)])
+    screen = design["screen"] or screen or path.stem
+    if design["status"] == "unavailable":
+        acc.add_unavailable("figma", design["figma_url"] or design["source"] or str(path), design["reason"])
+        return
+
+    def say(node: Any, words: str) -> None:
+        acc.add_lines(f"figma:{screen}:", ((str(node or "root"), part) for part in split_line(" ".join(words.split()))))
+
+    for item in design["items"] or []:
+        label, kind, node = str(item.get("label") or ""), str(item.get("type") or ""), str(item.get("node") or "")
+        required = item.get("required")
+        source_ref = f"figma:{screen}:{node or 'root'}"
+        say(node, f"[{kind or 'text'}{', required' if required else ''}] {label}")
+        acc.add_ui_state(
+            screen=screen, label=label, element_type=kind, required=required, state_name="label",
+            expected_behavior=f"Exact label '{label}'" + (" (required)" if required else ""), figma_node=node, source_ref=source_ref,
+        )
+        if required:
+            statement = f"Screen {screen} renders required {kind or 'field'} labeled '{label}' (Figma node {node})."
+            acc.add_requirement(title=f"UI item [{screen}]: {label}", statement=statement, category="ui_state", source_ref=source_ref)
+    for state in design["states"] or []:
+        title, note, node = str(state.get("name") or "state"), str(state.get("note") or ""), str(state.get("node") or "")
+        source_ref = f"figma:{screen}:{node or 'root'}"
+        say(node, f"[state {title}] {note}")
+        acc.add_ui_state(screen=screen, label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
+        acc.add_requirement(title=f"UI state [{screen}] {title}", statement=f"Screen {screen} handles '{title}' state: {note}", category="ui_state", source_ref=source_ref)
+    for comment in design["comments"] or []:
+        said, author, node = str(comment["message"]).strip(), str(comment.get("author") or ""), str(comment.get("node") or "root")
+        say(node, f"[comment{f' by {author}' if author else ''}] {said}")
+        acc.add_business_rule(
+            rule_name=f"Figma comment [{screen}]" + (f" ({author})" if author else ""), condition=f"Figma node {node}", expected_outcome=said, source_ref=f"figma:{screen}:{node}",
+        )
+    for node, words in design["lines"]:
+        say(node, words)
+    layers = [(node, layer) for node, layer in ((node, re.match(r"\[(\w+)\] (.+)", words)) for node, words in design["lines"]) if layer and layer[1] in FIGMA_XML_TAGS]
+    for node, layer in layers[:MOST_LAYERS]:
+        acc.add_ui_state(
+            screen=screen, label=layer[2][:140], element_type=layer[1], state_name="structure",
+            expected_behavior=f"Figma {layer[1]} `{layer[2]}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
+        )
+    acc.note_missing(*(missing or design["missing"]))
+    for link in (read_link(address) for address in (design["figma_url"], design["source"], acc._url)):
+        if link.kind == "figma":
+            acc.mark_read(link.key)  # the file and the node: another node of the file is another design
+    acc.add_source("figma", f"Figma {screen}", design["figma_url"] or str(path), note=how_much(design))
+
+
 def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     text = decode(path.read_bytes())
     data = unwrapped(text)
+    if _shows_a_design(name, data):
+        parse_design(acc, path, name)
+        return
     if isinstance(data, str):  # words, or JSON with comments
         _parse_text(acc, path, data, name)
         return
@@ -1854,117 +1924,12 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         acc.add_gaps(data.get("unavailable_sources") or [])
         return
 
-    # 2. figma-items.json (Figma MCP / REST extraction schema)
-    if isinstance(data, dict) and ("screen" in data or "items" in data or "states" in data) and ("figma" in str(data.get("source", "")).lower() or "states" in data):
-        screen = str(data.get("screen", path.stem))
-        if data.get("status") == "unavailable":
-            acc.add_unavailable("figma", str(data.get("figma_url") or data.get("source") or path), str(data.get("reason", "Figma MCP unavailable")))
-            return
-
-        def say(node: str, kind: str, words: str) -> None:
-            acc.add_lines(f"figma:{screen}:", ((node or "root", part) for part in split_line(f"[{kind}] {' '.join(words.split())}")))
-
-        for it in data.get("items", []):
-            node = str(it.get("node", ""))
-            label = str(it.get("label", ""))
-            req_flag = it.get("required")
-            say(node, f"{it.get('type') or 'text'}{', required' if req_flag else ''}", label)
-            acc.add_ui_state(
-                screen=screen,
-                label=label,
-                element_type=str(it.get("type", "")),
-                required=req_flag if isinstance(req_flag, bool) else None,
-                state_name="label",
-                expected_behavior=f"Exact label '{label}'" + (" (required)" if req_flag else ""),
-                figma_node=node,
-                source_ref=f"figma:{screen}:{node or 'root'}",
-            )
-            if req_flag:
-                acc.add_requirement(
-                    title=f"UI item [{screen}]: {label}",
-                    statement=f"Screen {screen} renders required {it.get('type', 'field')} labeled '{label}' (Figma node {node}).",
-                    category="ui_state",
-                    source_ref=f"figma:{screen}:{node or 'root'}",
-                )
-        for st in data.get("states", []):
-            node = str(st.get("node", ""))
-            sname = str(st.get("name", "state"))
-            note = str(st.get("note", ""))
-            say(node, f"state {sname}", note)
-            acc.add_ui_state(
-                screen=screen,
-                label=sname,
-                element_type="state",
-                state_name=sname,
-                expected_behavior=note,
-                figma_node=node,
-                source_ref=f"figma:{screen}:{node or 'root'}",
-            )
-            acc.add_requirement(
-                title=f"UI state [{screen}] {sname}",
-                statement=f"Screen {screen} handles '{sname}' state: {note}",
-                category="ui_state",
-                source_ref=f"figma:{screen}:{node or 'root'}",
-            )
-        for cm in data.get("comments", []):
-            if not isinstance(cm, dict):
-                continue
-            msg = str(cm.get("message") or "").strip()
-            if not msg:
-                continue
-            c_node = str(cm.get("node") or "root")
-            c_author = str(cm.get("author") or "designer")
-            say(c_node, f"comment by {c_author}", msg)
-            acc.add_business_rule(
-                rule_name=f"Figma comment [{screen}] ({c_author})",
-                condition=f"Figma node {c_node}",
-                expected_outcome=msg,
-                source_ref=f"figma:{screen}:{c_node}",
-            )
-        acc.note_missing(*(str(what) for what in data.get("missing") or []))
-        for address in (str(data.get(name) or "") for name in ("figma_url", "source")):
-            if read_link(address).kind == "figma":
-                acc.mark_read(read_link(address).key)  # the file and the node: another node of the file is another design
-        acc.add_source("figma", f"Figma {screen}", str(data.get("figma_url") or path), status="parsed", note=f"{len(data.get('items', []))} items, {len(data.get('states', []))} states")
-        return
-
-    # 2b. Raw Figma MCP get_comments JSON (`{"comments": [...]}`) or get_variable_defs JSON
-    if isinstance(data, dict) and isinstance(data.get("comments"), list) and "figma" in name.lower():
-        cnt = 0
-        for c in data["comments"]:
-            if not isinstance(c, dict) or c.get("resolved_at"):
-                continue
-            msg = str(c.get("message") or "").strip()
-            if not msg:
-                continue
-            author = str((c.get("user") or {}).get("handle") or (c.get("user") or {}).get("name") or "designer")
-            c_node = str((c.get("client_meta") or {}).get("node_id") or (c.get("position") or {}).get("nodeId") or "root")
-            acc.add_lines("figma-comment:", ((c_node, part) for part in split_line(f"[comment by {author}] {' '.join(msg.split())}")))
-            acc.add_ui_state(
-                screen=path.stem,
-                label=f"comment:{author}",
-                element_type="comment",
-                state_name="designer_comment",
-                expected_behavior=msg[:280],
-                figma_node=c_node,
-                source_ref=f"figma-comment:{c_node}",
-            )
-            acc.add_business_rule(
-                rule_name=f"Figma comment ({author})",
-                condition=f"Figma node {c_node}",
-                expected_outcome=msg[:280],
-                source_ref=f"figma-comment:{c_node}",
-            )
-            cnt += 1
-        acc.add_source("figma", f"Figma Comments ({name})", str(path), status="parsed", note=f"{cnt} unresolved comment(s)")
-        return
-
-    # 2c. investigation JSON passed directly via --doc
+    # 2. investigation JSON passed directly via --doc
     if isinstance(data, dict) and rk._schema_matches(data.get("schema"), "investigation"):
         ingest_investigation_data(acc, data)
         return
 
-    # 3 & 4. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export)
+    # 3. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export)
     if _parse_rest_or_twg_json(acc, data, path):
         return
 
@@ -2152,40 +2117,13 @@ def _words_in_file(path: Path) -> str:
     return ""
 
 
-FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
-
-
-def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path, name: str) -> None:
-    """Ingest raw Figma MCP `get_metadata` XML dump into ui_states[] (read-only structure). Another XML file is read as a text."""
-    text = decode(path.read_bytes())
-    try:
-        root = ET.fromstring(text.partition("?>")[2] if text.startswith("<?xml") else text)
-    except ET.ParseError:
-        root = ET.Element("")
-    if not any(node.tag.lower() in FIGMA_XML_TAGS and node.attrib.get("id") for node in root.iter()):
+def parse_markup_file(acc: SpecAccumulator, path: Path, name: str) -> None:
+    """The code or the outline that the MCP of Figma gives is a design. Any other file with tags is a text."""
+    text = read_file(path)
+    if shows_layers(text):
+        parse_design(acc, path, name)
+    else:
         _parse_text(acc, path, text, name)
-        return
-    screen = str(root.attrib.get("name") or path.stem)
-    count = 0
-    for node in root.iter():
-        tag = node.tag.lower()
-        label = str(node.attrib.get("name") or "").strip()
-        nid = str(node.attrib.get("id") or "")
-        if not label:
-            continue
-        acc.add_lines(f"figma-xml:{name}:", [(nid or "root", f"[{tag}] {' '.join(label.split())}")])
-        if tag in FIGMA_XML_TAGS and count < 100:
-            acc.add_ui_state(
-                screen=screen,
-                label=label[:140],
-                element_type=tag,
-                state_name="structure",
-                expected_behavior=f"Figma {tag} `{label}` (node {nid})",
-                figma_node=nid,
-                source_ref=f"figma-xml:{name}:{nid or 'root'}",
-            )
-            count += 1
-    acc.add_source("figma", f"Figma Metadata ({screen})", str(path), status="parsed", note=f"{count} XML node(s)")
 
 
 def ingest_investigation_data(
@@ -2193,8 +2131,12 @@ def ingest_investigation_data(
     inv_data: Dict[str, Any],
     *,
     rules: Optional[Dict[str, Any]] = None,
+    given: Container[Path] = (),
 ) -> None:
-    """Ingest all cached GitHub/Jira/Confluence/Figma artifacts and lineage from `review-kit.investigation.v1`."""
+    """Ingest all cached GitHub/Jira/Confluence/Figma artifacts and lineage from `review-kit.investigation.v1`.
+
+    `given` are files that somebody gave for this review, so a design in one of them is about the change.
+    """
     limits = (rules or {}).get("discovery_limits", {})
     primary = int(limits.get("max_reqs_per_primary_doc", 45))
     background = int(limits.get("max_reqs_per_background_doc", 15))
@@ -2318,26 +2260,30 @@ def ingest_investigation_data(
     for ft in acc.figma_targets:
         if not isinstance(ft, dict):
             continue
-        ip = str(ft.get("items_json_path") or "")
-        parsed_ok = ft.get("status") == "parsed" and bool(ip) and Path(ip).is_file()
+        files = [Path(file) for file in ft.get("saved_files") or [ft.get("items_json_path")] if file] if ft.get("status") == "parsed" else []
+        there = [file for file in files if file.is_file()]
+        gone = [str(file) for file in files if file not in there]
+        address = str(ft.get("url") or "")
         acc.discovery_lineage.append(
             {
                 "hop": int(ft.get("hop") or 4),
                 "source_type": "figma",
                 "title": f"{ft.get('screen_hint') or ft.get('file_name') or ft.get('file_key')} ({ft.get('normalized_node_id') or 'root'})",
-                "ref": str(ft.get("url") or ""),
+                "ref": address,
                 "how_found": f"Embedded in {ft.get('found_in', 'spec')}",
-                "status": "parsed" if parsed_ok else str(ft.get("status") or "unavailable"),
+                "status": "parsed" if there else "unavailable" if gone else str(ft.get("status") or "unavailable"),
                 "relevance": 95,
             }
         )
-        if parsed_ok and ip not in seen_cached:
-            seen_cached.add(ip)
-            with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
-                acc.note_missing(*ft.get("missing") or ())
-                parse_file(acc, Path(ip))
-        elif not parsed_ok and ft.get("url"):
-            acc.add_unavailable("figma", str(ft["url"]), str(ft.get("reason") or HOW_TO_READ["figma"]), title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
+        lost = f"what was saved of it is no longer there: {', '.join(gone)}" if gone else ""
+        if there:
+            is_spec = ft.get("is_spec") or any(file.resolve() in given for file in there)
+            with acc.reading(address, None if is_spec else primary):
+                missing = [*(ft.get("missing") or ()), *filter(None, [lost])]
+                parse_file(acc, there[0], reader=functools.partial(parse_design, others=there[1:], screen=str(ft.get("screen_hint") or ""), missing=missing))
+        elif address or gone:
+            reason = lost or str(ft.get("reason") or HOW_TO_READ["figma"])
+            acc.add_unavailable("figma", address or gone[0], reason, title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
 
     # 4. Google Drive / Sheets links
     for gd in acc.google_drive_links:
@@ -2358,14 +2304,17 @@ def ingest_investigation_data(
         acc.add_unavailable(kind, str(gd["url"]), str(gd.get("note") or HOW_TO_READ[kind]), title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
 
 
-def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: str = "markdown") -> None:
+_Reader = Callable[[SpecAccumulator, Path, str], None]
+
+
+def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: str = "markdown", reader: Optional[_Reader] = None) -> None:
     """Read a file with the reader for its kind. Whatever is wrong with one file, the others are read, and this one is listed with the reason."""
-    readers = {
+    readers: Dict[str, _Reader] = {
         ".xlsx": parse_xlsx_file, ".xlsm": parse_xlsx_file, ".csv": parse_csv_file, ".tsv": parse_csv_file,
-        ".json": parse_json_file, ".xml": parse_figma_metadata_xml,
+        ".json": parse_json_file, ".xml": parse_markup_file, ".tsx": parse_markup_file, ".jsx": parse_markup_file,
     }
     name = name or path.name
-    reader = readers.get(path.suffix.lower())
+    reader = reader or readers.get(path.suffix.lower())
     try:
         if reader:
             reader(acc, path, name)
@@ -2414,11 +2363,12 @@ def ingest_specs(
     acc.add_tickets(*ticket_keys)
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
+    of_designs = {Path(file).resolve() for ft in (investigation_data or {}).get("figma_targets") or [] if ft.get("status") == "parsed" for file in ft.get("saved_files") or ()}
     for p in doc_paths:
-        if p.is_file():
-            parse_file(acc, p)
-        else:
+        if not p.is_file():
             acc.add_unavailable("file", str(p), "there is no such file")
+        elif p.resolve() not in of_designs:  # these are read below, together with what else was saved about the same design
+            parse_file(acc, p)
 
     for idx, txt in enumerate(inline_texts, start=1):
         if txt.strip():
@@ -2441,7 +2391,7 @@ def ingest_specs(
             acc.add_unavailable("github-pr", f"{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')} {what}", str(why))
 
     if investigation_data is not None:
-        ingest_investigation_data(acc, investigation_data, rules=rules)
+        ingest_investigation_data(acc, investigation_data, rules=rules, given={p.resolve() for p in doc_paths})
     elif investigate:
         from core import context_investigator as inv_mod
         with contextlib.ExitStack() as stack:

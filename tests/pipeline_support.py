@@ -286,23 +286,39 @@ class FakeTwg:
 
 
 class FakeMcp:
-    """An agent that looks up what the kit asks for with its Atlassian MCP, and saves the answers. The site is that of `twg`."""
+    """An agent that looks up what the kit asks for with its MCP of Atlassian and of Figma, and saves the answers. The site is that of `twg`."""
 
-    def __init__(self, twg: FakeTwg, is_old: bool = False) -> None:
+    def __init__(self, twg: FakeTwg, designs: Sequence[Dict[str, Any]] = (), is_old: bool = False) -> None:
         self.twg = twg
-        self.is_old = is_old  # The servers before 2026 have other tools. And this agent saves an answer in the blocks of the protocol.
+        self.designs = {rk.parse_figma_url(design["figma_url"])["normalized_node_id"]: design for design in designs}  # in the form of the kit
+        self.is_old = is_old  # The servers of Atlassian before 2026 have other tools. And this agent saves an answer in the blocks of the protocol.
 
     def can_answer(self, request: Dict[str, Any]) -> bool:
-        return not self.is_old or "older_server" in request
+        return not self.is_old or "older_server" in request or request["capability"] == "figma"
 
     def save_answers(self, requests: Sequence[Dict[str, Any]]) -> int:
         """Save an answer for every request that has none yet. Return how many these were."""
         new = [request for request in requests if self.can_answer(request) and not Path(request["save_as"]).is_file()]
         for request in new:
-            call = request["older_server"] if self.is_old else request
-            answer = self.answer(call["tool"].rpartition("__")[2], call["arguments"])
-            Path(request["save_as"]).write_text(json.dumps([{"type": "text", "text": json.dumps(answer)}] if self.is_old else answer), encoding="utf-8")
+            call = request.get("older_server", request) if self.is_old else request
+            look_up = self.show if request["capability"] == "figma" else self.answer
+            answer = look_up(call["tool"].rpartition("__")[2], call["arguments"])
+            text = answer if isinstance(answer, str) else json.dumps(answer)
+            Path(request["save_as"]).write_text(json.dumps([{"type": "text", "text": text}]) if self.is_old else text, encoding="utf-8")
         return len(new)
+
+    def show(self, tool: str, given: Dict[str, Any]) -> Any:
+        """What the MCP of Figma answers: the code of a design, or only an outline of it. Its comments are an answer of their own."""
+        design = self.designs[given["nodeId"].replace("-", ":")]
+        if tool == "get_comments":
+            return {"comments": [{"message": c["message"], "user": {"handle": c["author"]}, "client_meta": {"node_id": c["node"]}} for c in design["comments"]]}
+        layers = [("text", row["node"], row["label"]) for row in design["items"]] + [("frame", row["node"], row["note"].split("`")[1]) for row in design["states"]]
+        if tool == "get_metadata":
+            rows = "\n".join(f'  <{kind} id="{node}" name="{name}" x="0" y="0" width="1" height="1" />' for kind, node, name in layers)
+            return f'<frame id="1:1" name="Orders" x="0" y="0" width="1" height="1">\n{rows}\n</frame>\nIMPORTANT: After you call this tool, you MUST call get_design_context.'
+        code = {"text": '<p className="flex" data-node-id="{}">{}</p>', "frame": '<div className="flex" data-node-id="{}" data-name="{}" />'}
+        rows = "\n".join(f"      {code[kind].format(node, name)}" for kind, node, name in layers)
+        return f'export default function Orders() {{\n  return (\n    <div className="flex" data-node-id="1:1">\n{rows}\n    </div>\n  );\n}}'
 
     def answer(self, tool: str, given: Dict[str, Any]) -> Dict[str, Any]:
         if "cql" in given:

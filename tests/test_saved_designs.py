@@ -1,0 +1,386 @@
+#!/usr/bin/env python3
+"""An agent saves what the MCP of Figma answered, or a person writes down what a design shows. Whatever form that has, its words are read, or a row says why not."""
+
+from __future__ import annotations
+
+import json
+import unittest
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence, Tuple
+
+from pipeline_support import PipelineTestCase
+from test_tool_answers import in_blocks
+
+from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+
+KEY = "AbCdEf1234567890AbCdEf"
+
+
+def link(node: str = "") -> str:
+    return f"https://www.figma.com/design/{KEY}/Shop" + (f"?node-id={node.replace(':', '-')}" if node else "")
+
+
+def design(node: str = "1:2", *labels: str, **more: Any) -> Dict[str, Any]:
+    """A design in the form of the kit."""
+    items = [{"label": label, "type": "text", "node": f"{node}{n}"} for n, label in enumerate(labels)]
+    return {"status": "ok", "screen": "Checkout", "source": f"figma://{KEY}/{node}", "items": items, "states": [], "comments": [], **more}
+
+
+WORDS = ("Pay now", "Card number")
+GOOD = design("1:2", *WORDS)
+CODE = '''import { imgArrow } from "./svg-80g63";
+const imgIcon = "https://www.figma.com/api/mcp/asset/1-2-3";
+
+export default function Checkout() {
+  return (
+    <div className="bg-white flex p-[8px]" data-name="Checkout" data-node-id="1:2">
+      <img alt="" className="size-full" src={imgIcon} />
+      <p className={`text-[14px] ${isBig ? "big" : ""}`} data-node-id="1:3" data-annotations="Only for guests">
+        {`Pay now `}
+      </p>
+      <input className="border" placeholder="Card number" style={{ color: "red", "--size": "1" } as React.CSSProperties} data-node-id="1:4" />
+    </div>
+  );
+}'''
+AFTER_THE_CODE = (
+    "SUPER CRITICAL: The generated React+Tailwind code MUST be converted to match the target project's technology stack and styling system.\n1. Analyze the target codebase",
+    'Node ids have been added to the code as data attributes, e.g. `data-node-id="1:2"`.', "IMPORTANT: After you call this tool, you MUST call get_screenshot to get a screenshot of the node for context.",
+)
+OUTLINE = '''<section id="1:2" name="Checkout" x="0" y="0" width="100" height="200">
+  <text id="1:3" name="Pay now" x="1" y="1" width="1" height="1" />
+  <instance id="1:4" name="Card number" x="0" y="0" width="1" height="1" />
+</section>'''
+AFTER_AN_OUTLINE = "IMPORTANT: After you call this tool, you MUST call get_design_context if trying to implement the design, since this tool only returns metadata."
+TOO_LARGE = "IMPORTANT: The design was too large to fit into context with get_design_context. Call get_design_context on the IDs of the sublayers."
+
+ONLY_NAMES = "the texts that are not the names of their layers"
+NO_LAYER = "its layers: the answer that was saved names none"
+NO_COMMENTS = "the comments: nobody saved them"
+CUT = "a part of it may be missing: what was saved is no valid JSON"
+
+# What the file has, and what its row has to say
+FORMS: Dict[str, Tuple[Any, List[str]]] = {
+    "the form of the kit": (GOOD, []),
+    "without a status": ({name: value for name, value in GOOD.items() if name != "status"}, []),
+    "another word for its status": ({**GOOD, "status": "success"}, []),
+    "without an address": ({name: value for name, value in GOOD.items() if name != "source"}, []),
+    "the address of its file": ({**GOOD, "source": f"figma://{KEY}"}, []),
+    "without its comments": ({name: value for name, value in GOOD.items() if name != "comments"}, [NO_COMMENTS]),
+    "a design that says what it lacks": ({**GOOD, "missing": ["the second page"]}, ["the second page"]),
+    "blocks": (in_blocks(json.dumps(GOOD)), []),
+    "a file that was cut": (json.dumps(GOOD)[:-12], [CUT, NO_COMMENTS]),
+    "labels without a node": ({"items": list(WORDS), "comments": []}, []),
+    "labels under another name": ({"items": [{"text": word} for word in WORDS], "comments": []}, []),
+    "labels by their nodes": ({"items": {"1:3": WORDS[0], "1:4": WORDS[1]}, "comments": []}, []),
+    "names that nobody knows": ({"checkout": {"button": WORDS[0], "fields": [WORDS[1]]}}, [NO_COMMENTS]),
+    "code": (CODE, [NO_COMMENTS]),
+    "code in blocks": (in_blocks(CODE, *AFTER_THE_CODE), [NO_COMMENTS]),
+    "code on one line": (" ".join(CODE.split()), [NO_COMMENTS]),
+    "code under a name": ({"code": CODE}, [NO_COMMENTS]),
+    "an outline": (OUTLINE, [ONLY_NAMES, NO_COMMENTS]),
+    "an outline in blocks": (in_blocks(OUTLINE, AFTER_AN_OUTLINE), [ONLY_NAMES, NO_COMMENTS]),
+    "an outline of a large design": (in_blocks(TOO_LARGE, OUTLINE), [ONLY_NAMES, NO_COMMENTS]),
+    "only words": ("Pay now\nCard number\n", [NO_LAYER, NO_COMMENTS]),
+}
+
+# What the file has, and why it is no design
+REFUSALS: Dict[str, Tuple[Any, str]] = {
+    "marked by the agent": ({**GOOD, "status": "unavailable", "reason": "no access"}, "no access"),
+    "another word for that": ({"status": "error", "source": f"figma://{KEY}/1:2", "reason": "no access"}, "no access"),
+    "an error of the protocol": (in_blocks("MCP error -32603: You have no access to this file"), "is an error: MCP error -32603: You have no access"),
+    "an answer that was stopped": ("Error: Aborted", "is an error: Error: Aborted"),
+    "only what the tool says about its answer": (AFTER_AN_OUTLINE, "has no text of it"),
+    "an empty file": ("", "is empty"),
+}
+
+
+class SavedDesignTestCase(PipelineTestCase):
+    """The agent has the MCP of Figma, and nobody has a token."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        (self.tmp / "home/.gemini/antigravity/mcp/figma_figma").mkdir(parents=True)
+        self.investigation: Dict[str, Any] = {}
+
+    def save(self, name: str, answer: Any) -> Path:
+        return self.write(f"specs/{name}", answer if isinstance(answer, str) else json.dumps(answer))
+
+    def read(self, *urls: str, docs: Sequence[Path] = (), limits: Optional[Dict[str, int]] = None, refresh: bool = False) -> Dict[str, Any]:
+        """The contract of a change that links these designs."""
+        rules = rk.load_rules(profile="default")
+        rules["discovery_limits"] = {**rules.get("discovery_limits", {}), **(limits or {})}
+        self.investigation = context_investigator.investigate_context(
+            slice_data=None, rules=rules, explicit_figma_urls=urls, cache_dir=self.tmp / "specs", figma_token="", refresh=refresh,
+        )
+        return spec_ingest.ingest_specs(spec_id="t", doc_paths=docs, slice_data=None, rules=rules, discover_external=False, investigation_data=self.investigation)
+
+    def forget(self) -> None:
+        for old in (self.tmp / "specs").glob("*"):
+            old.unlink()
+
+    def asked_for(self) -> Dict[str, Tuple[str, bool]]:
+        """What the agent still has to look up: the file for each answer, and whether what is in there did not help."""
+        return {call["tool"]: (Path(call["save_as"]).name, bool(call.get("asked_before"))) for call in self.investigation["mcp_handoff_queries"]}
+
+
+def texts(contract: Dict[str, Any]) -> Dict[str, List[str]]:
+    """The text of each document, by the address of the document."""
+    sources = contract["sources"]
+    return {sources[d["source"]].get("url") or sources[d["source"]]["ref"]: d["text"] for d in contract["documents"]}
+
+
+def unread(contract: Dict[str, Any]) -> Dict[str, str]:
+    return {row["ref"]: row["reason"] for row in contract["unavailable_sources"]}
+
+
+class FormTests(SavedDesignTestCase):
+    FILE = f"figma-items-{KEY}_1_2.json"
+
+    def test_a_design_is_read_in_whatever_form_it_was_saved(self) -> None:
+        for form, (answer, missing) in FORMS.items():
+            with self.subTest(form):
+                self.forget()
+                self.save(self.FILE, answer)
+                contract = self.read(link("1:2"))
+                self.assertEqual((list(texts(contract)), unread(contract)), ([link("1:2")], {}))
+                said = "\n".join(texts(contract)[link("1:2")])
+                self.assertEqual([word for word in WORDS if word not in said], [], said)
+                self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
+                self.assertEqual(contract["sources"][0].get("missing", []), missing)
+                self.assertEqual(self.read(link("1:2")), contract, "another run says the same")
+
+    def test_what_is_no_design_is_not_read_as_one(self) -> None:
+        for form, (answer, why) in REFUSALS.items():
+            with self.subTest(form):
+                self.forget()
+                self.save(self.FILE, answer)
+                contract = self.read(link("1:2"))
+                self.assertEqual((contract["documents"], list(unread(contract))), ([], [link("1:2")]))
+                self.assertIn(why, unread(contract)[link("1:2")])
+                self.assertEqual(self.asked_for()["get_design_context"], (self.FILE, True), "the agent can try again")
+
+    def test_a_design_that_a_person_gives_is_read_in_every_form_too(self) -> None:
+        for form, (answer, missing) in FORMS.items():
+            with self.subTest(form):
+                contract = self.read(docs=[self.write("figma-items.json", answer if isinstance(answer, str) else json.dumps(answer))])
+                (document,) = contract["documents"]
+                said = "\n".join(document["text"])
+                self.assertEqual([word for word in WORDS if word not in said], [], said)
+                self.assertEqual(contract["sources"][0].get("missing", []), [what for what in missing if what != NO_COMMENTS])
+                self.assertEqual(contract["requirements"], [], "what the tool says about its answer is no requirement")
+        for form, (answer, why) in REFUSALS.items():
+            with self.subTest(form):
+                contract = self.read(docs=[self.write("figma-items.json", answer if isinstance(answer, str) else json.dumps(answer))])
+                (reason,) = unread(contract).values()
+                self.assertEqual((contract["documents"], why in reason), ([], True), reason)
+
+    def test_code_shows_its_words_and_names_and_not_how_it_looks(self) -> None:
+        self.save(self.FILE, CODE)
+        self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
+            "root export default function Checkout() {", "1:2 [div] Checkout", '1:3 <p data-annotations="Only for guests">', "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
+        ])
+        labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
+        self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
+
+    def test_an_outline_shows_the_names_of_its_layers(self) -> None:
+        self.save(self.FILE, OUTLINE)
+        self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], ["1:2 [section] Checkout", "1:3 [text] Pay now", "1:4 [instance] Card number"])
+        self.save(self.FILE, '<sticky id="1:3" name="Sticky">Ask the bank</sticky>')
+        contract = self.read(link("1:2"))
+        self.assertEqual((texts(contract)[link("1:2")], contract["sources"][0]["missing"]), (["1:3 [sticky] Sticky", "1:3 [text] Ask the bank"], [NO_COMMENTS]), "a board has its texts")
+
+    def test_words_that_have_no_place_in_the_form_are_kept(self) -> None:
+        card = {"label": "Card", "type": "input", "node": "1:3", "required": True, "placeholder": "1234 5678", "options": ["Visa", "Amex"]}
+        error = {"name": "error", "note": "Declined", "node": "1:4", "color": "red"}
+        self.save(self.FILE, {**GOOD, "items": [card, 7], "states": [error], "notes": {"by": "Ann", "text": "Only for buyers in Japan"}})
+        self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
+            "1:3 [input, required] Card", "root [text] 7", "1:4 [state error] Declined",
+            "1:3 placeholder: 1234 5678", "1:3 options: Visa", "1:3 options: Amex", "1:4 color: red", "L1 by: Ann", "L2 text: Only for buyers in Japan",
+        ])
+
+    def test_a_field_with_another_kind_of_value_is_no_name(self) -> None:
+        self.save(self.FILE, {"status": "ok", "reason": "Read with the MCP", "screen": {"title": "Pay now", "fields": ["Card number"]}, "screenshot": "iVBORw0KGgo" * 200, "comments": []})
+        contract = self.read(link("1:2"))
+        self.assertEqual(texts(contract), {link("1:2"): ["L1 title: Pay now", "L2 fields: Card number", "root reason: Read with the MCP"]})
+        self.assertEqual((contract["sources"][0].get("missing"), contract["figma_targets"][0]["screenshot_path"]), (None, ""), "a picture is no path")
+
+    def test_the_pages_of_a_file_are_not_what_is_in_them(self) -> None:
+        for answer in (OUTLINE, design("", "Checkout")):
+            self.save(f"figma-items-{KEY}_root.json", answer)
+            contract = self.read(link())
+            self.assertEqual((list(texts(contract)), contract["sources"][0]["missing"][0]), ([link()], "what is in the pages of the file: only their names were asked for (link a frame of it)"))
+        self.forget()
+        self.save("figma-items-checkout.json", {**GOOD, "source": f"figma://{KEY}"})
+        self.assertEqual(self.read(link())["sources"][0].get("missing"), None, "a person wrote down what is in there")
+
+    def test_an_outline_that_was_asked_for_names_the_limit(self) -> None:
+        for form, answer in (("an outline", OUTLINE), ("the form of the kit", GOOD)):
+            with self.subTest(form):
+                self.save(self.FILE, answer)
+                (missing, *_) = self.read(link("1:2"), limits={"max_figma_design_context_nodes": 0})["sources"][0]["missing"]
+                self.assertEqual(missing, f"{ONLY_NAMES}: only an outline of it was asked for (over the limit max_figma_design_context_nodes=0)")
+        self.save(self.FILE, CODE)
+        self.assertEqual(self.read(link("1:2"), limits={"max_figma_design_context_nodes": 0})["sources"][0]["missing"], [NO_COMMENTS], "it is more than that")
+        self.forget()
+        self.save("figma-items-checkout.json", GOOD)
+        self.assertEqual(self.read(link("1:2"), limits={"max_figma_design_context_nodes": 0})["sources"][0].get("missing"), None, "a person wrote it down")
+
+    def test_a_design_without_words_does_not_look_like_a_whole_one(self) -> None:
+        self.save(self.FILE, design("1:2"))
+        contract = self.read(link("1:2"))
+        self.assertEqual((contract["sources"][0]["missing"], unread(contract)), (["what it shows: the answer that was saved has no words of it"], {}))
+        self.assertEqual(self.asked_for(), {"get_design_context": (self.FILE, True), "get_screenshot": (f"fig-{KEY}_1_2.png", False)})
+
+    def test_an_answer_of_an_earlier_review_may_be_old(self) -> None:
+        self.save(self.FILE, GOOD)
+        (missing,) = self.read(link("1:2"), refresh=True)["sources"][0]["missing"]
+        self.assertTrue(missing.startswith("what changed since an earlier run"), missing)
+
+
+class OneFileForEachAnswerTests(SavedDesignTestCase):
+    """An agent that saves each answer where the kit asks for it loses none of them."""
+
+    FILES = {"get_design_context": f"figma-items-{KEY}_1_2.json", "get_comments": f"figma-comments-{KEY}_1_2.json", "get_screenshot": f"fig-{KEY}_1_2.png"}
+
+    def outcome(self, comments: Any = None) -> Tuple[List[str], List[str]]:
+        """The lines about comments, and what is missing."""
+        self.forget()
+        self.save(self.FILES["get_design_context"], in_blocks(CODE, *AFTER_THE_CODE))
+        if comments is not None:
+            self.save(self.FILES["get_comments"], comments)
+        contract = self.read(link("1:2"))
+        return [line for line in texts(contract)[link("1:2")] if "[comment" in line], contract["sources"][0].get("missing", [])
+
+    def test_each_call_has_a_file_of_its_own(self) -> None:
+        self.read(link("1:2"))
+        self.assertEqual(self.asked_for(), {tool: (name, False) for tool, name in self.FILES.items()})
+        self.assertEqual([Path(call["save_as"]).name for call in self.investigation["figma_targets"][0]["mcp_calls"]], list(self.FILES.values()))
+        self.assertEqual(self.outcome({"comments": [{"message": "Use the red one", "user": {"handle": "ux"}}]}), (["root [comment by ux] Use the red one"], []))
+        self.save(self.FILES["get_screenshot"], "PNG")
+        contract = self.read(link("1:2"))
+        (target,) = contract["figma_targets"]
+        self.assertEqual((self.asked_for(), target["status"], Path(target["screenshot_path"]).name), ({}, "parsed", self.FILES["get_screenshot"]))
+        self.assertIn("1:3 [text] Pay now", texts(contract)[link("1:2")])
+
+    def test_comments_are_read_in_whatever_form_they_were_saved(self) -> None:
+        told = {"message": "Use the red one", "user": {"handle": "ux"}, "client_meta": {"node_id": "1:3"}, "id": "1", "created_at": "2026-01-01", "order_id": "1", "parent_id": "", "resolved_at": None}
+        done = {"message": "Old", "resolved_at": "2026-01-01"}
+        for form, answer, lines in (
+            ("the API of Figma", {"comments": [told, done]}, ["1:3 [comment by ux] Use the red one"]), ("a list", [told], ["1:3 [comment by ux] Use the red one"]),
+            ("blocks", in_blocks(json.dumps({"comments": [told]})), ["1:3 [comment by ux] Use the red one"]),
+            ("replies", {"comments": [{**told, "replies": [{"message": "Since when?", "user": {"name": "dev"}}]}, {**done, "replies": [told]}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
+            ("other names", {"threads": [{"who": "ux", "said": "Use the red one"}]}, ["L1 [comment] who: ux", "L2 [comment] said: Use the red one"]),
+            ("other names in a list", {"comments": [{"who": "ux", "said": "Use the red one"}]}, ["root [comment] who: ux; said: Use the red one"]),
+            ("words", "ux: Use the red one\n\ndev: Done", ["L1 [comment] ux: Use the red one", "L3 [comment] dev: Done"]), ("none", {"comments": []}, []), ("an empty list", [], []),
+        ):
+            with self.subTest(form):
+                self.assertEqual(self.outcome(answer), (lines, []))
+                self.assertEqual(self.asked_for(), {})
+
+    def test_a_large_design_in_several_answers_is_read_whole(self) -> None:
+        self.save(self.FILES["get_design_context"], in_blocks(OUTLINE, TOO_LARGE))
+        self.save(f"figma-items-{KEY}_1_2-1_3.json", '<p data-node-id="1:3">Pay now, or later</p>')
+        self.save(f"figma-items-{KEY}_1_2-1_4.json", "403 Forbidden")
+        self.save(self.FILES["get_comments"], [])
+        contract = self.read(link("1:2"))
+        self.assertEqual((list(texts(contract)), unread(contract), self.asked_for()), ([link("1:2")], {}, {}))
+        self.assertIn("1:3 [text] Pay now, or later", texts(contract)[link("1:2")])
+        self.assertEqual(contract["sources"][0]["missing"], [f"what figma-items-{KEY}_1_2-1_4.json has: the answer that was saved is an error: 403 Forbidden"])
+        (old, *_) = self.read(link("1:2"), refresh=True)["sources"][0]["missing"]
+        self.assertTrue(old.startswith("what changed since an earlier run"), old)
+
+    def test_comments_that_nobody_read_are_missing(self) -> None:
+        for form, answer, missing in (
+            ("nobody asked", None, NO_COMMENTS), ("an error", "403 Forbidden", "the comments: the answer that was saved is an error: 403 Forbidden"), ("nothing", "", "the comments: the answer that was saved is empty"),
+        ):
+            with self.subTest(form):
+                self.assertEqual(self.outcome(answer), ([], [missing]))
+                self.assertEqual(self.asked_for(), {"get_comments": (self.FILES["get_comments"], answer is not None)}, "the design itself is there")
+
+    def test_comments_without_the_design_are_not_the_design(self) -> None:
+        comments = {"comments": [{"message": "Use the red one"}]}
+        for name in ("get_comments", "get_design_context"):
+            with self.subTest(f"in the file for {name}"):
+                self.forget()
+                self.save(self.FILES[name], comments)
+                contract = self.read(link("1:2"))
+                self.assertEqual((texts(contract), unread(contract)), ({link("1:2"): ["root [comment] Use the red one"]}, {}))
+                self.assertEqual(contract["sources"][0]["missing"], ["what it shows: only its comments were saved"])
+                self.assertEqual(set(self.asked_for()), {"get_design_context", "get_screenshot"})
+
+    def test_two_designs_with_long_names_have_files_of_their_own(self) -> None:
+        nodes = [f"I{';'.join(['1234:56789'] * 6)};1:{n}" for n in (1, 2)]
+        self.read(*map(link, nodes))
+        files = [call["save_as"] for call in self.investigation["mcp_handoff_queries"]]
+        self.assertEqual((len(files), len(set(files))), (6, 6))
+
+
+class WhichDesignTests(SavedDesignTestCase):
+    """A saved design is the answer to its own link, and to no other one. When nobody links it, it is read as well."""
+
+    def test_a_design_answers_only_its_own_link(self) -> None:
+        self.save("figma-items-refund.json", design("1:23", "Refund"))
+        contract = self.read(link("1:2"), link("1:23"), link())
+        self.assertEqual((texts(contract), sorted(unread(contract))), ({link("1:23"): ["1:230 [text] Refund"]}, [link(), link("1:2")]))
+
+    def test_the_address_in_a_file_counts_more_than_its_name(self) -> None:
+        self.save(f"figma-items-{KEY}_1_2.json", design("1:5", "Refund"))
+        contract = self.read(link("1:2"))
+        self.assertEqual((list(texts(contract).values()), list(unread(contract))), ([["1:50 [text] Refund"]], [link("1:2")]))
+
+    def test_all_files_about_a_design_are_read(self) -> None:
+        self.save("figma-items-1.json", design("1:2", "Pay now"))
+        self.save("figma-items-2.json", {"figma_url": link("1:2"), "states": [{"name": "error", "note": "Declined", "node": "1:9"}], "comments": [{"author": "Ann", "message": "Red", "node": "1:9"}]})
+        self.save(f"figma-items-{KEY}_1_2.json", CODE)
+        said = texts(self.read(link("1:2")))
+        self.assertEqual(list(said), [link("1:2")])
+        for line in ("1:20 [text] Pay now", "1:9 [state error] Declined", "1:9 [comment by Ann] Red", '1:4 <input placeholder="Card number" />'):
+            self.assertIn(line, said[link("1:2")])
+
+    def test_a_design_that_nobody_links_is_read_too(self) -> None:
+        self.save("figma-items-checkout.json", design("1:2", "Pay now"))
+        contract = self.read()
+        self.assertEqual(texts(contract), {f"https://www.figma.com/design/{KEY}?node-id=1-2": ["1:20 [text] Pay now"]})
+        self.assertEqual(contract["sources"][0]["from"], "background", "nobody says that it is about this change")
+        contract = self.read(link())
+        self.assertEqual(("from" in contract["sources"][0], list(unread(contract))), (False, [link()]), "the change links its file")
+
+    def test_what_a_person_saved_counts_for_no_limit(self) -> None:
+        for name in ("1:2", "1:5"):
+            self.save(f"figma-items-{name[-1]}.json", design(name, "Pay now"))
+        contract = self.read(link("1:2"), link("3:4"), limits={"max_figma_nodes": 0})
+        self.assertEqual((len(texts(contract)), unread(contract)), (2, {link("3:4"): "over the limit max_figma_nodes=0"}), "there is nothing to ask for")
+
+    def test_the_design_of_an_earlier_review_is_not_about_this_change(self) -> None:
+        """Two pull requests were reviewed in the same folder."""
+        for name in (f"figma-items-{KEY}_1_2.json", f"figma-comments-{KEY}_1_2.json"):
+            self.save(name, design("1:2", "Pay now"))
+        why = "an earlier run saved it, and nothing in this change links it"
+        contract = self.read(refresh=True)
+        self.assertEqual((texts(contract), unread(contract)), ({}, {f"https://www.figma.com/design/{KEY}?node-id=1-2": why}))
+        self.assertEqual(list(texts(self.read(link(), refresh=True)).values()), [["1:20 [text] Pay now"]], "this change links its file")
+        self.assertEqual(list(texts(self.read()).values()), [["1:20 [text] Pay now"]], "the agent has saved it just now")
+
+    def test_a_file_that_does_not_say_which_design_it_has_is_read_too(self) -> None:
+        path = self.save("figma-items-checkout.json", {"screen": "Checkout", "items": ["Pay now"], "comments": []})
+        contract = self.read(link("1:2"))
+        self.assertEqual((texts(contract), list(unread(contract))), ({str(path): ["root [text] Pay now"]}, [link("1:2")]))
+        path = self.save("figma-items-checkout.json", "403 Forbidden")
+        self.assertEqual(unread(self.read()), {str(path): "the answer that was saved is an error: 403 Forbidden"})
+
+    def test_a_design_whose_file_is_gone_is_not_lost(self) -> None:
+        for urls in ([link("1:2")], []):
+            path = self.save("figma-items-checkout.json", design("1:2" if urls else "", "Pay now"))
+            self.read(*urls)
+            path.unlink()
+            contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=self.investigation)
+            self.assertEqual((contract["documents"], list(unread(contract).values())), ([], [f"what was saved of it is no longer there: {path}"]))
+
+    def test_a_design_that_is_given_too_is_read_once(self) -> None:
+        path = self.save("figma-items-checkout.json", design("1:2", "Pay now"))
+        self.assertEqual(texts(self.read(link("1:2"), docs=[path])), {link("1:2"): ["1:20 [text] Pay now"]})
+        self.assertEqual(list(texts(self.read(link("3:4"), docs=[path], limits={"max_figma_nodes": 1})).values()), [["1:20 [text] Pay now"]], "over a limit it is only read because it was given")
+
+
+if __name__ == "__main__":
+    unittest.main()

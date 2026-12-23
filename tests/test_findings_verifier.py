@@ -860,6 +860,14 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         self.assertIn("export only", md)
         self.assertIn("Why no test?", md)
 
+    def test_the_labels_of_a_design_are_its_own(self):
+        """A person can save a design without saying where it is."""
+        states = [{"screen": screen, "state_name": "label", "figma_node": node} for screen, node in (("Pay", "1:3"), ("Pay", ""), ("Refund", "1:9"))]
+        rest = {"file_name": "x", "status": "parsed", "reason": "", "screenshot_path": ""}
+        designs = [{**rest, "screen_hint": "Pay", "url": ""}, {**rest, "screen_hint": "All", "url": "https://www.figma.com/design/abc"}, {**rest, "screen_hint": "x", "url": "", "normalized_node_id": "1:9"}]
+        board = verify(self.s, self.p, spec_data={"figma_targets": designs, "ui_states": states})
+        self.assertEqual([row["labels_checked"] for row in board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]], [2, 3, 1])
+
     def test_a_brief_part_of_another_type_is_left_out(self):
         for brief in (
             {"biz_summary": {"ui_figma_highlights": ["Settings screen", None, {"screen": "Export"}]}},
