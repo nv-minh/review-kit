@@ -203,7 +203,7 @@ def detect_languages_and_ssot(
     rules: Optional[Dict[str, Any]] = None,
     workspace_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    """Detect touched production languages and return ONLY the relevant SSOT docs from profile/repo."""
+    """The languages of the change, and the documents with the rules of the team for them: those that a lens can open, and those that are not there."""
     langs: Set[str] = set()
     repos_touched: Set[str] = set()
     for lf in slice_data.get("logic_files", []):
@@ -235,36 +235,22 @@ def detect_languages_and_ssot(
 
     prof = rules or {}
     ssot = prof.get("ssot") or {}
-    ssot_docs: List[str] = []
+    by_language = ssot.get("by_language") or {}
+    named = [str(doc) for doc in [*(ssot.get("always") or []), *(doc for lang in sorted(langs) for doc in by_language.get(lang) or [])] if doc]
+    paths = {doc: rk.resolve_workspace_path(doc, prof, workspace_root=workspace_root) for doc in named}
+    docs = [str(path) for path in paths.values() if path.is_file()]  # whole paths: a lens can run in any folder
+    not_found = [doc for doc, path in paths.items() if not path.is_file()]
 
-    def _add_doc(d: str) -> None:
-        s = str(d or "").strip()
-        if s and s not in ssot_docs:
-            ssot_docs.append(s)
+    # Without a document of the profile, those that a repository has for everyone count.
+    auto_names, not_searched = list(ssot.get("auto_discover_repo_docs") or []), []
+    for repo in sorted(repos_touched) if auto_names and not docs else ():
+        clone = rk.resolve_repo_local_path(prof, repo, workspace_root=workspace_root)
+        if clone is None:
+            not_searched.append(f"{', '.join(auto_names)} of {repo}: there is no clone of it here")
+        else:
+            docs += [str(clone / name) for name in auto_names if (clone / name).is_file()]
 
-    for doc in ssot.get("always") or []:
-        _add_doc(doc)
-    by_lang = ssot.get("by_language") or {}
-    for lg in sorted(langs):
-        for doc in by_lang.get(lg) or []:
-            _add_doc(doc)
-
-    # Auto-discover standard repo docs (`REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md`) when cloned locally
-    auto_names = list(ssot.get("auto_discover_repo_docs") or [])
-    if auto_names and not ssot_docs:
-        for rname in sorted(repos_touched):
-            rpath = rk.resolve_repo_local_path(prof, rname, workspace_root=workspace_root)
-            if rpath is None:
-                continue
-            for doc_name in auto_names:
-                cand = rpath / doc_name
-                if cand.is_file():
-                    _add_doc(str(cand))
-
-    return {
-        "languages": sorted(langs),
-        "recommended_ssot_docs": ssot_docs,
-    }
+    return {"languages": sorted(langs), "recommended_ssot_docs": docs, "ssot_docs_not_found": not_found, "ssot_docs_not_searched": not_searched}
 
 
 def _recommend_routing(
@@ -875,7 +861,8 @@ def build_llm_pack(
     document_chars = int((rules.get("discovery_limits") or {}).get("max_document_chars", MAX_DOCUMENT_CHARS))
     spec_digest = _digest_spec(spec_data, document_chars) if spec_data else None
 
-    lang_info = detect_languages_and_ssot(slice_data, rules=rules)
+    workspace = (slice_data.get("given") or {}).get("workspace")  # what `rk prepare` was given for this review
+    lang_info = detect_languages_and_ssot(slice_data, rules=rules, workspace_root=Path(workspace) if workspace else None)
     security_surface = compute_security_surface(slice_data, probe_data, security_data)
     routing = _recommend_routing(
         slice_data,
@@ -953,6 +940,7 @@ def build_llm_pack(
         "test_index": diffs.test_index,
         "pack_budget": diffs.usage(),
     }
+    pack.update({name: lang_info[name] for name in ("ssot_docs_not_found", "ssot_docs_not_searched") if lang_info[name]})
     if static_findings_omitted:
         pack["static_findings_omitted"] = static_findings_omitted
     pack.update(_first("project_conventions", project_conventions, 20))

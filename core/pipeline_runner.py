@@ -373,6 +373,9 @@ def run_prepare_pipeline(
     if inv_warning:
         warnings_list.append(f"investigate degraded gracefully: {inv_warning}")
     warnings_list.extend(rk.spec_warnings(spec_data))
+    if pack.get("ssot_docs_not_found"):
+        names = ", ".join(f"`{doc}`" for doc in pack["ssot_docs_not_found"])
+        warnings_list.append(f"`ssot` in the profile names {names}, but there is no such file: the lenses review without these rules")
     for e in (inv_data or {}).get("discovery_log") or []:
         if e.get("status") == "stale":
             warnings_list.append(f"{e['target']} could not be read again ({e['note']}); using the copy saved by an earlier run")

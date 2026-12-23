@@ -9,7 +9,7 @@ import time
 import unittest
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pipeline_support import new_file
+from pipeline_support import PipelineTestCase, new_file
 
 from core import context_pack, diff_slicer, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
@@ -105,6 +105,37 @@ class DocumentTests(unittest.TestCase):
         shown = [name for row in digest["unavailable_sources"] for name in row["documents"]]
         self.assertEqual((len(shown) + digest["omitted"]["unavailable_sources"], digest["unavailable_count"]), (100, 100))
         self.assertGreaterEqual(len(shown), 40)
+
+
+class TeamRulesTests(PipelineTestCase):
+    """The documents with the rules of the team. A lens opens them itself, wherever it runs, so it needs a whole path."""
+
+    def pack(self, **ssot: Any) -> Dict[str, Any]:
+        given = {"docs": [], "workspace": str(self.tmp / "work")}
+        return build([new_file("src/a.py", "x = 1")], rules={**RULES, "ssot": {**RULES["ssot"], **ssot}}, sliced={"given": given})
+
+    def test_a_document_of_the_profile_has_a_path_that_a_lens_can_open(self) -> None:
+        python = self.write("work/docs/python.md", "Rules")
+        pack = self.pack(always=["REVIEW.md"], by_language={"python": ["docs/python.md"], "go": ["docs/go.md"]})
+        self.assertEqual(pack["recommended_ssot_docs"], [str(python.resolve())])
+        self.assertEqual(pack["ssot_docs_not_found"], ["REVIEW.md"])
+
+    def test_the_documents_of_the_repository_stand_in_for_those_that_are_not_there(self) -> None:
+        guide = self.write("work/shop/AGENTS.md", "Rules")
+        for always, lost in (([], None), (["docs/old.md"], ["docs/old.md"])):
+            with self.subTest(always):
+                pack = self.pack(always=always)
+                self.assertEqual((pack["recommended_ssot_docs"], pack.get("ssot_docs_not_found")), ([str(guide.resolve())], lost))
+
+    def test_without_a_clone_the_pack_says_that_nobody_looked(self) -> None:
+        self.assertEqual(self.pack()["ssot_docs_not_searched"], ["REVIEW.md, AGENTS.md, CLAUDE.md, CONTRIBUTING.md of shop: there is no clone of it here"])
+
+    def test_a_document_of_the_profile_that_is_not_there_is_a_warning(self) -> None:
+        change = self.write("change.diff", new_file("src/a.py", "x = 1"))
+        for always, said in ((["docs/old.md"], ["`docs/old.md`"]), ([], [])):
+            with self.subTest(always):
+                receipt, _ = self.prepare(local_diff=change, profile=self.write_profile(ssot={"always": always}), workspace_root=self.tmp)
+                self.assertEqual([re.findall(r"`docs/.*?`", w) for w in receipt.get("warnings") or []], [said] if said else [])
 
 
 class LayoutTests(unittest.TestCase):
