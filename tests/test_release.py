@@ -32,6 +32,11 @@ class ReleaseTests(unittest.TestCase):
         }
         self.assertEqual(found, {name: [core.__version__] for name in found})
 
+    def test_the_guide_names_the_limits_of_the_default_profile(self) -> None:
+        section = text("docs/profiles.md").partition("(`discovery_limits`)\n")[2].partition("\n## ")[0]
+        said = {name: int(number) for name, number in re.findall(r"`(\w+)`(?: \| | \()(\d+)\b", section)}
+        self.assertEqual(said, json.loads(text("profiles/default/profile.json"))["discovery_limits"])
+
     def test_every_stack_pack_and_skill_is_documented_and_shipped(self) -> None:
         packs = [f"`{name}`" for name in probe_runner.STACK_MODULES]
         skills = [path.name for path in sorted((ROOT / "skills").glob("rk-*"))]

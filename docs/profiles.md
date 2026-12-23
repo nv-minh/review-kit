@@ -244,19 +244,36 @@ These are the defaults. A profile only needs the ones that it changes.
 
 | Key | Default | At most so many |
 |---|---|---|
-| `max_jira_issues` | 4 | Jira tickets: those of the pull request, then the epic, then linked tickets |
-| `max_github_issues` | 4 | GitHub issues |
-| `max_search_queries` | 6 | searches for pages |
-| `max_tree_expansions` | 4 | pages whose child pages are looked up |
-| `max_confluence_pages` | 8 | Confluence pages that are read |
-| `max_figma_nodes` | 6 | Figma designs |
-| `max_figma_design_context_nodes` | 2 | Figma designs of which the agent also gets the layout |
+| `max_jira_issues` | 10 | Jira tickets: those of the pull request, then the epic, then the tickets that these name or link, and sub-tasks |
+| `max_github_issues` | 8 | GitHub issues: those that the pull request names, then the ones that its own issues name |
+| `max_search_queries` | 12 | searches for pages |
+| `max_tree_expansions` | 4 | pages whose child pages are looked up, two levels deep |
+| `max_confluence_pages` | 15 | Confluence pages that are read |
+| `max_figma_nodes` | 6 | Figma designs. One that somebody has saved does not count |
+| `max_figma_design_context_nodes` | 2 | Figma designs that the agent reads in full. Of the others it gets an outline |
+| `max_document_chars` | 80000 | characters of all documents together in `llm-pack.json`. Every lens reads them |
 | `max_total_spec_requirements` | 120 | requirements in `spec-contract.json` |
 | `max_reqs_per_primary_doc` | 45 | requirements of a page with a relevance of 80 to 99, or of a design that no document of the pull request links |
 | `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, an issue that is only mentioned, or any other page |
 
-`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read.
+`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read. A page with less is only read when another page links it, after all others.
+
+What is over a limit is not lost in silence: the page and `spec-contract.json` name each document with the limit that stopped it, so you know which one to raise.
 
 The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages and designs that the ticket or the description links, and the files of `--doc`.
-Together they get three of four places in `max_total_spec_requirements`, and more when the other documents need fewer.
-The [CLI Reference](cli-reference.md#tickets-and-documents) says which requirements stay when the places run out.
+Together they get three of four places in `max_total_spec_requirements` and in `max_document_chars`, and more when the other documents need fewer.
+The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when the places run out.
+
+## 10. Where Tickets, Documents and Team Rules Are (`signals`, `ssot`)
+
+| Key | Meaning |
+|---|---|
+| `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. |
+| `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too. |
+| `ssot.external_sources` | A Markdown file with a heading for each ticket, such as `## PAY-7`, and the links to its documents below that. |
+| `ssot.always`, `ssot.by_language` | Documents with the rules of the team. The lenses open them. |
+| `ssot.auto_discover_repo_docs` | What such documents are called in a repository: `REVIEW.md`, `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. They are used when there is no document of `always` or `by_language`. |
+
+- Paths are relative to `workspace_root`. `rk prepare` prints a warning for a path that does not exist.
+- A file in `local_spec_dirs` belongs to the change when its path or its first 400 characters name the ticket. One that names it further down is background, like an epic.
+- The page says so when no file of such a folder names the ticket, or when nobody can look into a file, for example a PDF without the ticket in its name.

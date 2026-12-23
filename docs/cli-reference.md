@@ -13,11 +13,11 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk triage` | Scan open PRs across profile or explicit repos, build stack DAG, detect conflicts & prioritize order | `--repos <owner/repo,...>`, `--prs <url...>`, `--author`, `--query`, `--limit`, `--check-conflicts`, `--no-files`, `--no-checks`, `--profile`, `--out` |
 | `rk slice` | Slice PR(s), read-only local git range/staged diff, or unified diff into `L0`–`L8`, Guided Reading Tour, and optional Round 2+ Delta context | `--prs <url...>`, `--local-diff <file>`, `--git-range <rev1..rev2>`, `--staged`, `--repo-path`, `--since-run`, `--auto-since`, `--perspective`, `--profile`, `--out` |
 | `rk investigate` | Run 4-hop GitHub Issues / Jira / Confluence / Drive / Figma discovery & build budgeted MCP plans | `--slice`, `--cache-dir`, `--site`, `--jira-key`, `--confluence-id`, `--figma-url`, `--no-cache`, `--offline`, `--include-figma-vars`, `--profile`, `--out` |
-| `rk spec` | Compile Markdown, `.xlsx`, `.csv`, GitHub Issues, Jira/Confluence/Figma into `review-kit.spec.v1` | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
-| `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
+| `rk spec` | Compile tickets, pages, designs and files into `review-kit.spec.v1`: their texts, their requirements, and what nobody could read | `--slice`, `--investigation`, `--doc <path>`, `--text <str>`, `--discover-external`, `--fetch-atlassian`, `--profile`, `--out` |
+| `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep; names the repos that have no clone here, because nobody searched them) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
 | `rk quality <slice.json>` | Run zero-token code quality, 4-mode declarative rules & cross-language AI-slop probes | `--profile`, `--workspace`, `--out` |
 | `rk security` | Run diff-scoped OSV.dev SCA, optional external scanners (`semgrep`/`gitleaks`/`trivy`/`osv-scanner`/`gosec`/`bandit`/`zizmor`), and universal SARIF 2.1.0 ingestion | `--slice`, `--sarif <file>`, `--scanners`, `--sca`, `--offline`, `--include-unchanged-sarif`, `--timeout`, `--profile`, `--out` |
-| `rk pack` | Compile compact, token-budgeted `review-kit.llm-pack.v1` JSON (Delta-prioritized + `security_surface` + filtered `project_conventions[]`) | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--investigation`, `--max-prod-lines`, `--max-total-lines`, `--profile`, `--out` |
+| `rk pack` | Compile compact, token-budgeted `review-kit.llm-pack.v1` JSON (Delta-prioritized + texts of the documents + `security_surface` + filtered `project_conventions[]`) | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--investigation`, `--max-prod-lines`, `--max-total-lines`, `--profile`, `--out` |
 | `rk verify` | Execute the 5-gate Verification Firewall, cross-scanner CWE dedup, Tricorder rule-health tagging, Round 2+ Delta reconciliation & Dual-Scorecard assembly | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--brief`, `--brief-md`, `--since-run`, `--metrics`, `--fail-on`, `--lens`, `--judge`, `--tier`, `--out` |
 | `rk render <board.json>` | Validate board JSON and render interactive HTML Cockpit/Triage, Markdown, or SARIF 2.1.0 | `--format html\|markdown\|sarif`, `--out <path>`, `--open`, `--reopen`, `--fail-on`, `--profile` |
 | `rk export <board.json>` | Export a verified review board to GitHub-Flavored Markdown or SARIF 2.1.0 with optional CI exit-code gate | `--format markdown\|sarif`, `--prefix-repo`, `--out <path>`, `--fail-on none\|blocker\|critical\|high\|medium\|low` |
@@ -44,17 +44,41 @@ Every command refuses an argument that it does not know, and names an input file
 
 ## Tickets and Documents
 
+### What is read
+
+- `rk prepare` looks for tickets, issues and links in everything that people wrote about a pull request: title, branch, description, comments, remarks next to the code, and commits. The ticket of the change is the one in the title or the branch. Without one there, it is the one in the description, then in a comment, then in a commit.
+- A ticket comes with its comments, its epic, its sub-tasks and the tickets that it names. A page comes with its comments, the pages that it links and the pages below it.
+- When a pull request names several GitHub issues, its spec is the one that it closes (`Fixes #70`), or else the one that it links, also in the sidebar. An issue that it only mentions is background, like an epic.
+- Files come from `--doc` and from [`ssot.local_spec_dirs`](profiles.md#10-where-tickets-documents-and-team-rules-are-signals-ssot). These are read: Markdown, HTML, plain text, JSON, YAML, `.xlsx`, `.csv`, `.docx`, SVG, saved mails (`.eml`, `.mht`) and pages that Confluence exports "to Word". PDF, RTF, PowerPoint, pictures, and the old `.doc` and `.xls` are only named.
 - `rk prepare` reads linked tickets, pages and designs again on every run. When one cannot be read again, it uses the copy an earlier run saved in `<out-dir>/specs/` and prints a warning.
-- `rk investigate` reads the copies in `--cache-dir` first, because an agent may have saved them there through an MCP. `--no-cache` ignores them.
+- `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
+
+### What the lenses get
+
+- **The text of every document that was read,** with the place of each line. When all documents together have more than 80,000 characters, the parts that are closest to the change stay, and a line such as `... (+12 lines)` stands for the others. The limits are in [`discovery_limits`](profiles.md#9-how-much-of-the-tickets-and-documents-is-read-discovery_limits).
+- **Every document that was found and not read,** with the reason (`unavailable_sources`). The page lists it too. When the pull request or its ticket links it, `rk prepare` prints a warning, and the review is not ready to approve.
+- **What a document lacks,** such as a picture, an attachment or a comment that could not be loaded (`missing`). The page says "read in part" next to it.
+- Words that people struck out have `~~` around them. They are no requirement.
+
+### What counts as a requirement
+
 - A line counts as a requirement when it starts with an ID such as `AC-1:` or `AC1:`. A list item counts when it has such an ID, or when it is below a heading such as Acceptance Criteria, Requirements, Validation or Business Rules, in English, Vietnamese or Japanese. A bold line and `Acceptance criteria:` above a list count as headings too, and sub-headings belong to the section above them. Given/When/Then scenarios and tables are read anywhere; scenarios also in a `gherkin` code block. Other code blocks are skipped.
 - What the author writes in the PR description is compared with the ticket, but it is never the only spec: it does not activate the business lens.
 - When the documents state more requirements than fit, the ticket of the pull request, and the pages and designs that it links, get three of four places. The epic, linked tickets and other pages share the rest. Within a document, what has an ID stays first, then lines with rare words of the diff or with a limit such as "2 GB". A criterion with an ID is never left out of `spec-contract.json`.
-- When a pull request names several GitHub issues, its spec is the one that it closes (`Fixes #70`), or else the one that it links. An issue that it only mentions is background, like an epic.
-- `rk prepare` prints a warning when it had to cut a document of the pull request itself. The page says "15 of 45 requirements kept" next to each document that was cut. The limits are in [`discovery_limits`](profiles.md#9-how-much-of-the-tickets-and-documents-is-read-discovery_limits).
+- `rk prepare` prints a warning when it had to leave out requirements of a document of the pull request itself. The page says "15 of 45 requirements kept" next to each such document.
+- `rk prepare` also names the documents in which it recognised no requirement. The lenses read their text, but the list of requirements has no row for them.
 - The whole text of every document that was read is searched for two more things: data files and tables that the diff does not name (`names_not_in_diff`), and sentences with a limit (`limits_in_prose`). Such a name starts the business lens, also when no document states a requirement. A limit alone does not.
 - An epic, or a page that only a search found, may be about something else. In both lists its sentences are marked with `"from": "background"`, and they count only when they have a word of the title, or of the path or the function that the change is in, or when the document has at least three names of the new code, such as `order_id`.
-- A linked ticket or page that cannot be read is named, with the reason, in the warnings, on the board and in `spec-contract.json` (`unavailable_sources`).
-- `rk prepare --offline` fetches no tickets, documents or designs and does not look up dependencies on OSV.dev. Local reviews never fetch tickets, but `--git-range` and `--staged` send package names and versions to OSV.dev unless you pass `--offline` or `--sca off`.
+
+### When an agent has to help
+
+Without `twg`, the command line tool of Atlassian, and for a Figma design without `FIGMA_ACCESS_TOKEN`, an agent reads the documents through an MCP. `investigation.json` lists what it has to ask (`mcp_handoff_queries`).
+
+1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When the server has no such tool, `older_server` has the call for a server of before 2026.
+2. `rk investigate`, `rk spec` and `rk pack` run again. They still know the files of `--doc` and the folder of `--workspace`.
+3. What was read now may link more, so `rk investigate` may ask again. Three rounds are enough for tickets, their pages and designs. A request with `"asked_before": true` has an answer already, and that answer does not help; the list of unread documents says why.
+
+`rk investigate` reads the copies in `--cache-dir` first. `--no-cache` ignores them.
 
 ## Review Rounds
 
@@ -70,12 +94,14 @@ Every command refuses an argument that it does not know, and names an input file
 |---|---|
 | `DO_NOT_MERGE` | A BLOCKER finding |
 | `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
-| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
+| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
 A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
 
 `rk verify` prints a warning when a lens left out its required answer: `data_sources` of `rk-biz`, or `input_limits` of `rk-audit`. The verdict does not depend on it.
+
+It also prints a warning when no result of `rk-biz` names a document of the pull request, and the page marks this document: maybe nobody compared the change with it.
 
 Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff` when its own name fits the change, such as `preview.csv` for a pull request about the preview, and no finding, difference or question mentions it.
 

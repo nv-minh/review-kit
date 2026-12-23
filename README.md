@@ -41,7 +41,8 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 |---|---|
 | **One Core, Any Repo** | Separates portable review engine (`core/`) from language packs (`packs/`) and thin project profiles (`profile.json`). Zero copy-pasting across projects. |
 | **Zero-Config Default** | Paste any GitHub PR URL and run immediately — auto-detects languages, `L0`–`L8` risk layers, GitHub Issues, `REVIEW.md`/`AGENTS.md`, and stack probes. |
-| **4-Hop Spec & Figma Onboarding** | Automatically resolves GitHub Issues, Jira tickets/epics, Confluence PRDs/whiteboards, and Figma screens (via budgeted MCP, REST, or local cache) into a zero-context **Ticket Onboarding Brief** + **Guided Reading Tour**. |
+| **4-Hop Spec & Figma Onboarding** | Automatically resolves GitHub Issues, Jira tickets/epics, Confluence pages, and Figma screens (via budgeted MCP, REST, or local cache) into a zero-context **Ticket Onboarding Brief** + **Guided Reading Tour**. |
+| **No Document Lost in Silence** | The AI reads the text of the tickets, pages, designs and files, and not only an extract. What nobody could read, or what had no room, is named with the reason: for the AI and on the review page. |
 | **Dual Independent Scorecards** | Grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)** independently using Bidirectional RTM and Truth Tables. |
 | **Up to 91%–96.5% Token Reduction** *(one-off measurement)* | One-shot `rk prepare` strips `L8` noise, runs `investigate`+`probe`+`quality` in parallel, indexes `L7` tests, and compiles one `llm-pack.json`. Round 2+ `--auto-since` Delta Re-Review cuts follow-up tokens another **60–85%**. The percentages come from two internal PRs and are not reproducible from this repository; your savings depend on diff size, generated-file share and spec volume. |
 | **Golden Patterns & 4 Rule Modes** | Mines linter configs & real repo `exemplars[]` into `coding_conventions[]` (~150 tok filtered by lang/layer) plus 4 ReDoS-guarded JSON rule modes (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
@@ -139,8 +140,8 @@ rk profile validate --profile acme
 
 1. **Stage 0 — Zero-Token Deterministic Engine (`0` LLM tokens):**
    - `rk slice` strips `L8` generated noise, classifies every file into semantic risk layers (`L0`–`L8`), builds a prioritized Guided Reading Tour, and extracts PR/issue/Figma signals.
-   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma, compiling normalized requirements into `review-kit.spec.v1`. When there are too many, the ticket of the PR, and the pages and designs it links, go first, and each document says how much of it was kept.
-   - `rk spec` also lists the data files and tables that the design names and the diff does not.
+   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma. They start from everything that people wrote about the PR, also comments and commits, and compile the texts of the documents and their requirements into `review-kit.spec.v1`. When there is too much, the ticket of the PR, and the pages and designs it links, go first, and each document says how much of it was kept.
+   - `rk spec` also lists the documents that nobody could read, and the data files and tables that the design names and the diff does not.
    - `rk probe` + `rk quality` run auto-activated Stack Packs, declarative JSON rules, and cross-repo caller checks (`git -C ... grep`).
    - `rk pack` compiles everything into one single-source, token-budgeted `llm-pack.json` with adaptive routing tier (`quick` / `standard` / `deep`).
 2. **Stage 1–2 — Adaptive Clean-Context Specialist Lenses:**
@@ -172,11 +173,12 @@ rk profile validate --profile acme
 > *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
 `llm-pack.json` holds up to 140 diff lines of a production file and 1,800 in total, starting with the files that have a serious finding.
+Of the documents it holds up to 80,000 characters of text, the parts closest to the change first (`max_document_chars` in the profile).
 Of tests it holds only the names, up to 20 per file; of the spec up to 80 requirements, 60 business rules, 60 field mappings, 40 UI states, 12 names of data that the diff does not have, and 8 sentences with a limit.
 `rk pack --max-prod-lines` and `--max-total-lines` change the first two limits.
 
 > The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
-> Treat them as an illustration, not a guarantee.
+> At that time the pack did not hold the texts of the documents yet. Treat them as an illustration, not a guarantee.
 
 | Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json`) | Improvement |
 |---|---:|---:|---:|
@@ -211,10 +213,12 @@ Activated automatically based on touched file extensions (or pinned via `profile
 
 | Adapter | Transport Cascade | Purpose |
 |---|---|---|
-| **GitHub Issues** | `gh-axi` → `gh` CLI | Default zero-config issue & linked PR hydration (`#123`, `Fixes #123`, URLs) |
-| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Parent Epic, sibling stories, CQL & recursive Confluence page/whiteboard discovery |
+| **GitHub Issues** | `gh-axi` → `gh` CLI | Default zero-config issue & linked PR hydration (`#123`, `Fixes #123`, URLs, the sidebar) |
+| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Parent Epic, sub-tasks, linked tickets, CQL & recursive Confluence page discovery, with comments. Whiteboards and databases are only named |
 | **Figma** | `figma_figma` MCP → REST API → local cache | Budgeted screen metadata, screenshots, and `get_design_context` (capped at top-2 primary nodes) |
-| **Local Docs** | Direct filesystem read | `.md`, `.xlsx`, `.csv`, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, local RFC folders |
+| **Local Docs** | Direct filesystem read | `.md`, `.html`, `.xlsx`, `.csv`, `.docx`, SVG, saved mails, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, local RFC folders. PDF and pictures are only named |
+
+A document that nobody can read is named with the reason, in the warnings and on the board.
 
 ---
 

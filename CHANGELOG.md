@@ -5,28 +5,42 @@ Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Sem
 
 ## [Unreleased]
 
-A review no longer loses the design of a pull request among older pages, and it answers two questions: does the change use the data that the spec names, and does the largest input finish in time.
+The AI reads the documents of a pull request, and not only an extract of them. Every document that was found is read, or it is named with the reason why not. And a review answers two questions: does the change use the data that the spec names, and does the largest input finish in time.
 
 ### Before you upgrade
 
+- **Reviews read more, so they need more tokens.** Every lens gets the texts of the documents, up to 80,000 characters together. That is about 20,000 tokens of English, and up to 80,000 of Japanese. `max_document_chars` in `discovery_limits` changes it.
+- **The limits for reading are higher:** 10 tickets (4 before), 8 issues (4), 15 pages (8), 12 searches (6), and 4 pages whose child pages are looked up (2). If your profile sets a limit, yours counts.
+- **A review with an unread document is not ready to approve.** When nobody could read a document that the pull request or its ticket links, the verdict is `APPROVE_WITH_NOTES` at most.
+- **Without `twg`, an agent has more to ask.** `mcp_handoff_queries` now also has the searches, the comments of the tickets, and each part of a design, each with a file name in `save_as`. Copies of the skills `rk-spec` and `rk-orchestrator` outside the kit need an update.
+- **`recommended_ssot_docs` in `llm-pack.json` are whole paths,** and only of files that exist. The names without a file are in `ssot_docs_not_found`.
 - **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of `custom_rules` or `custom_probes` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count, and so do those of a probe that passes `custom_rule=False`.
-- **`rk verify` prints a new warning** for a lens file without the list `data_sources` (`rk-biz`) or `input_limits` (`rk-audit`). Copies of these two skills outside the kit need an update.
+- **`rk verify` prints two new warnings:**
+  - when a lens file has no list `data_sources` (`rk-biz`) or `input_limits` (`rk-audit`). Copies of these two skills outside the kit need an update.
+  - when no result of `rk-biz` names a document of the pull request. Nobody knows then whether the lens compared the change with it, so an agent may run it once more.
 - **`max_reqs_per_primary_doc` has less effect.** It no longer cuts the ticket of the pull request, the pages and designs that the ticket links, and the files of `--doc`.
 - **An issue that the pull request only mentions counts less.** Of several GitHub issues, the spec is the one that the pull request closes, or else the one that it links. Each of the others keeps at most 15 requirements (`max_reqs_per_background_doc`).
 - **A difference from the spec is an open point, also without a finding.** A business case or a field with the status `DRIFT` or `MISSING` only cost points before. Now such a review ends with `APPROVE_WITH_NOTES`, and not with `LOOKS_GOOD`.
-- **The spec counts for more pull requests.** A design that is only prose, but names a data file or a table that the diff does not have, starts `rk-biz`, also when only a search found it. A small pull request with such a design gets the `standard` tier.
+- **The spec counts for more pull requests.** A ticket or a design that is only prose starts `rk-biz`, also when only a search found the design and it names the new code. A small pull request with such a document gets the `standard` tier. The ticket can also stand in the description, in a comment or in a commit.
 
 ### Added
 
+- **The lenses read the text of every document,** with the place of each line. Before, they got only the sentences in which a pattern recognised a requirement, and nothing said that there was more. When there is no room for everything, the parts closest to the change stay, and the pack counts the lines that are left out.
+- **What nobody could read is named with the reason:** on the page, in `spec-contract.json` and for the lenses, and in the terminal when the pull request or its ticket links it. That includes documents over a limit, searches that failed or were cut, and what is missing in a document that was read, such as a picture.
+- **Tickets, issues and links are looked for in everything that people wrote about a pull request:** also in comments, in remarks next to the code, in commits and in the sidebar of GitHub. A ticket comes with its comments, its sub-tasks and the tickets that it names, and a page with its comments.
+- **An agent with an MCP brings the same documents as `twg`.** `rk investigate` lists what to ask, also for servers of before 2026, and reads the answers in whatever form they were saved: blocks of the protocol, JSON, HTML, Markdown, the code or the outline of a design.
+- **More kinds of files:** Word (`.docx`), HTML, saved mails, pages that Confluence exports "to Word", SVG, YAML, CSV with tabs or semicolons, and Japanese text in Shift-JIS, EUC-JP or ISO-2022-JP. In a workbook, text boxes, comments and lists of allowed values are read too.
+- **Repositories that nobody searched are named.** When a repository has no clone on this machine, or a search failed, the page no longer looks as if nobody used the changed operation.
+- **A test guards all this.** It puts one word into every part of every kind of document, and runs the kit with each limit at its smallest value: with `twg`, and with an agent that uses an MCP.
 - **`rk-biz` compares each file, table and API that the change reads or writes with the spec.** Another source than the spec names is a finding, and costs 10 points of the business score.
 - **`rk-audit` compares the largest input of each entry point with the time limit.** When no document and no line of code states one of the two numbers, the overview has a question for the author. The lens does not guess.
 - **`rk spec` lists the data files and tables that the design names and the diff does not,** each with up to three sentences. It reads plain text, tables, spreadsheets, and the part of a page that was cut.
 - **Pages that only a search found count too,** because a ticket often does not link its design. Their sentences carry a mark. They count when the page has at least three names of the new code, or when the sentence has a word of the title, or of the path or the function that the change is in.
 - **The overview asks the author about a file that only the design names,** such as `preview.csv` for a pull request about the preview, when nothing else in the review mentions it. Two documents can name two files for one step, and a lens can then see no difference.
 - Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long people work on the ticket comes last.
-- The page says "15 of 45 requirements kept" next to a document that was cut. The lenses see the same about their own, shorter list.
+- The page says next to a document when it was read in part, when some of its requirements had no place ("15 of 45 requirements kept"), and when no result of the AI names it.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
-- The profiles guide describes `discovery_limits`, and how to state a time limit once for all reviews.
+- The profiles guide describes `discovery_limits`, where `ssot` looks for documents and team rules, the pattern for ticket keys, and how to state a time limit once for all reviews.
 
 ### Changed
 
@@ -38,6 +52,16 @@ A review no longer loses the design of a pull request among older pages, and it 
 
 ### Fixed
 
+- **Documents that got lost without a word:**
+  - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
+  - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
+  - A damaged workbook, or a saved answer in an unknown form, stopped the whole review.
+  - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
+  - The files of `--doc` were gone when an agent ran `rk spec` once more.
+  - The documents with the rules of the team were named with a path that a lens could not open.
+  - Links in tables were not followed.
+- **Ticket keys with digits, such as `P2P-34`, are recognised,** and so is a name such as `API-12` at the beginning of the title. A screen such as `SCR-012` no longer takes the place of the ticket.
+- **A value in a document stays what it is.** 10⁶ was read as `106`, and a date in a workbook as `46366`. Words that people struck out no longer become requirements.
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
 - The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end. Several pull requests share 8000 characters, and each has at least 1200.
 - The page names the Low findings over the limit. Before, it said only how many there are.

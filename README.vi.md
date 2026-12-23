@@ -41,7 +41,8 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 |---|---|
 | **Một Core, Mọi Dự án** | Tách biệt hoàn toàn Core Engine (`core/`), bộ luật theo ngôn ngữ (`packs/`) và cấu hình riêng từng dự án (`profile.json`). |
 | **Zero-Config ngay lập tức** | Dán bất kỳ GitHub PR URL nào là chạy được ngay — tự nhận diện ngôn ngữ, phân tầng rủi ro `L0`–`L8`, GitHub Issues, `REVIEW.md`/`AGENTS.md` và probes tương ứng. |
-| **Onboarding Peer-PR 4-Hop** | Tự động truy vết GitHub Issues, Jira ticket/epic, Confluence PRD/whiteboard và thiết kế Figma (MCP / REST / cache cục bộ) để xuất **Ticket Onboarding Brief** + **Guided Reading Tour**. |
+| **Onboarding Peer-PR 4-Hop** | Tự động truy vết GitHub Issues, Jira ticket/epic, trang Confluence và thiết kế Figma (MCP / REST / cache cục bộ) để xuất **Ticket Onboarding Brief** + **Guided Reading Tour**. |
+| **Không tài liệu nào mất mà không ai hay** | AI đọc nguyên văn ticket, trang, thiết kế và file, không chỉ đọc bản trích. Chỗ nào không đọc được hoặc không đủ chỗ đều được nêu tên kèm lý do, cho cả AI lẫn trang review. |
 | **Chấm điểm độc lập 2 trục (Dual Scorecards)** | Chấm riêng **Code Quality (`A`–`F`)** và **Business Accuracy (`A`–`F`, `NO_SPEC`, hoặc `PENDING_AUDIT`)** kèm bảng RTM 2 chiều và Truth Table. |
 | **Giảm tới 91%–96.5% Token LLM** *(đo một lần)* | Lệnh 1 bước `rk prepare` chạy song song `investigate`+`probe`+`quality`, cắt file generated (`L8`), lập chỉ mục test (`L7`), và chế độ **Delta Round 2+** (`--auto-since`) cắt tiếp **60–85%** token ở các vòng review sau. |
 | **Golden Patterns & 4 Chế độ Rule** | Tự quét linter config & file mẫu chuẩn (`exemplars[]`) thành `coding_conventions[]` (~150 tok lọc theo ngôn ngữ/layer) + 4 chế độ rule JSON có bảo vệ ReDoS (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
@@ -122,7 +123,7 @@ rk profile validate --profile acme
 
 > *File nguồn Excalidraw: [review-pipeline.excalidraw](docs/diagrams/review-pipeline.excalidraw) · [SVG](docs/diagrams/review-pipeline.svg)*
 
-1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma (quá nhiều yêu cầu thì ticket của PR, trang và design nó link tới được giữ trước, và mỗi tài liệu ghi rõ đã giữ bao nhiêu), rồi liệt kê file dữ liệu và bảng mà thiết kế nhắc nhưng diff không có; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
+1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma, bắt đầu từ mọi thứ mọi người đã viết về PR (cả comment và commit), rồi gom nguyên văn tài liệu và các yêu cầu (quá nhiều thì ticket của PR, trang và design nó link tới được giữ trước, và mỗi tài liệu ghi rõ đã giữ bao nhiêu), kèm danh sách tài liệu không ai đọc được, file dữ liệu và bảng mà thiết kế nhắc nhưng diff không có; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
 2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) chỉ đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec. Hai câu phải có trả lời: PR có đọc, ghi đúng nguồn dữ liệu mà spec nêu không (`rk-biz`, khi có spec), và input lớn nhất có xong trước giới hạn thời gian không (`rk-audit`). Số liệu nào không tài liệu nào ghi thì trang review soạn sẵn câu hỏi cho author.
 3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`); finding của `custom_rules` và `custom_probes` bị nó bác thì vẫn hiện kèm lý do, nhưng không tính vào điểm và kết luận; `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards). `rk verify` cũng tra nguồn của từng bước, từng quy tắc của `rk-brief`: nguồn không có thật thì cảnh báo, không có nguồn thì ghi là suy đoán. `rk-impact` còn dẫn cả code ngoài diff: những chỗ đó `rk verify` không tra được, và trang có ghi rõ.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit thành một file HTML, không tải gì từ mạng. Trang mở ở Tổng quan (PR làm gì, bạn cần tự kiểm tra gì, hỏi author gì), rồi hiện từng finding: dòng code, lý do và nút quyết định; quyết xong thì tự sang finding kế tiếp. Luồng nghiệp vụ, quy tắc, thay đổi kỹ thuật và ảnh hưởng đều ghi rõ lấy từ đâu: bấm vào là mở đúng dòng code (kể cả dòng đã bị xoá) hoặc đúng yêu cầu, và chỉ dòng cần kiểm tra mới mang dấu. Tải lại file không mất quyết định; trong Lavish trang không lưu được gì, và panel có báo. *Gửi review* liệt kê những gì sẽ gửi, rồi chuyển cho agent (Lavish) hoặc tải về thành file JSON. `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
@@ -141,11 +142,12 @@ rk profile validate --profile acme
 > *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
 `llm-pack.json` chứa tối đa 140 dòng diff cho mỗi file production và 1,800 dòng cho cả review, bắt đầu từ những file có finding nặng.
+Với tài liệu, nó giữ nguyên văn tới 80,000 ký tự, phần gần với thay đổi nhất được giữ trước (`max_document_chars` trong profile).
 Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với spec, tối đa 80 yêu cầu, 60 luật nghiệp vụ, 60 map field, 40 trạng thái UI, 12 tên dữ liệu mà diff không có và 8 câu có giới hạn.
 Đổi hai giới hạn đầu bằng `rk pack --max-prod-lines` và `--max-total-lines`.
 
 > Các số liệu benchmark bên dưới được đo một lần trên 2 PR nội bộ và không thể tái lập từ repo này.
-> Hãy xem chúng là ví dụ minh họa, không phải cam kết.
+> Khi đó file đóng gói chưa có nguyên văn tài liệu. Hãy xem chúng là ví dụ minh họa, không phải cam kết.
 
 | Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json`) | Mức cải thiện |
 |---|---:|---:|---:|
@@ -180,12 +182,12 @@ Tự kích hoạt theo loại file mà PR chạm tới (hoặc ghim qua `profile
 
 | Nguồn | Cách đọc | Dùng để |
 |---|---|---|
-| **GitHub Issues** | `gh-axi` → `gh` CLI | Mặc định, không cần cấu hình: issue và PR được nhắc tới (`#123`, `Fixes #123`, URL) |
-| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Epic cha, ticket liên quan, trang Confluence và whiteboard |
+| **GitHub Issues** | `gh-axi` → `gh` CLI | Mặc định, không cần cấu hình: issue và PR được nhắc tới (`#123`, `Fixes #123`, URL, thanh bên của PR) |
+| **Atlassian (Jira / Confluence)** | `twg` CLI / Rovo / MCP | Ticket, Epic cha, sub-task, ticket liên quan và trang Confluence, kèm comment. Whiteboard và database chỉ được nêu tên |
 | **Figma** | `figma_figma` MCP → REST API → cache cục bộ | Thông tin màn hình, ảnh chụp và `get_design_context` (tối đa 2 node chính) |
-| **Tài liệu cục bộ** | Đọc file trực tiếp | `.md`, `.xlsx`, `.csv`, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, thư mục RFC |
+| **Tài liệu cục bộ** | Đọc file trực tiếp | `.md`, `.html`, `.xlsx`, `.csv`, `.docx`, SVG, mail đã lưu, `REVIEW.md`, `AGENTS.md`, `CLAUDE.md`, thư mục RFC. PDF và ảnh chỉ được nêu tên |
 
-Ticket hoặc trang nào không đọc được sẽ được nêu tên kèm lý do, trong cảnh báo và trên board.
+Tài liệu nào không đọc được sẽ được nêu tên kèm lý do, trong cảnh báo và trên board.
 
 ---
 
