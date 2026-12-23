@@ -8,6 +8,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -962,12 +963,25 @@ class RequiredAnswerTests(unittest.TestCase):
         self.assertEqual(question["draft_en"], "What is the time limit? `GET /export`: Largest input: 2 GB (schema.graphqls:8).")
         for row, expected in (
             ({"entry_point": "Đọc file", "work": "Đọc từng dòng."}, "`src/billing/export.py:42`."),
-            ({"entry_point": "job gửi mail", "work": "Reads each row – twice."}, "`job`: Reads each row – twice."),
+            ({"entry_point": "job mails", "work": "Reads each row – twice."}, "`job mails`: Reads each row – twice."),
+            ({"entry_point": "Job sao lưu dữ liệu", "work": "Xoay file theo trang"}, "`src/billing/export.py:42`."),
+            ({"entry_point": "GET /orders theo trang", "work": "Đọc từng dòng"}, "`GET /orders`."),
+            ({"entry_point": "LoadPreview của khách", "work": None}, "`LoadPreview`."),
+            ({"entry_point": "jobs/mail.py gửi mail", "work": None}, "`jobs/mail.py`."),
             ({"work": None, "time_limit": "rất ngắn (CONV-01)"}, "`GET /export`."),
             ({"work": None, "time_limit": "tối đa 25 s theo quy ước"}, "`GET /export`: Time limit: 25 s."),
+            ({"work": None, "largest_input": "3 file, mỗi file tối đa 2 GB (upload.ts:12)"}, "`GET /export`."),
+            ({"work": None, "time_limit": "1 request bị dừng sau 25 s (CONV-01)"}, "`GET /export`."),
+            ({"work": None, "largest_input": "1ファイル 2 GB (upload.ts:12)"}, "`GET /export`."),
         ):
             with self.subTest(row):
                 self.assertTrue(self.asked(row)[0]["draft_en"].endswith("? " + expected), self.asked(row)[0]["draft_en"])
+
+    def test_a_strange_name_of_an_entry_point_is_read_in_time(self):
+        start = time.process_time()
+        for name in ("x" + "_" * 5000 + "é", "aB" * 5000 + "é", "a." * 5000 + "é", "/" * 5000 + "é"):
+            self.assertEqual(self.asked({"entry_point": name, "work": None})[0]["draft_en"].rsplit("? ", 1)[1], "`src/billing/export.py:42`.")
+        self.assertLess(time.process_time() - start, 1)
 
     def test_entry_points_without_the_same_number_share_one_question(self):
         limit, largest = self.asked(
@@ -1039,6 +1053,21 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertIn("export.csv", [q["topic"] for q in self.asked(found=[about_another])])
         brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Source", "question_vi": "Sao không đọc `export.csv`?"}]}
         self.assertEqual([q["topic"] for q in self.asked(brief=brief)], ["Source"])
+        for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。"):
+            with self.subTest(why):
+                self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[{**about_it, "why": why}])])
+
+    def test_a_row_that_calls_the_change_right_is_no_answer(self):
+        for status in ("MATCH", "match", "MATCH (see note)", "COVERED", "PASS"):
+            with self.subTest(status):
+                self.assertEqual(len(self.asked(row={"status": status})), 1)
+
+    def test_many_names_and_a_long_review_are_compared_in_time(self):
+        names = [{"name": f"export_{n}.csv"} for n in range(400)]
+        rows = [{"req_id": f"REQ-{n}", "status": "PARTIAL", "requirement": "The export has the columns of the page and the totals of each month. " * 4} for n in range(400)]
+        start = time.process_time()
+        self.assertEqual(len(self.asked(*names, spec_coverage=rows)), 1)
+        self.assertLess(time.process_time() - start, 0.6)
 
     def test_nobody_is_asked_about_what_has_nothing_to_do_with_the_change(self):
         self.assertEqual(self.asked({"name": "audit.csv"}), [], "the title says nothing about an audit")

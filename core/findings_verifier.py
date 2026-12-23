@@ -26,13 +26,12 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import functools
-import itertools
 import json
 import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -330,6 +329,7 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
 
 
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
+MATCHED = ("MATCH", "PASS", "COVERED")  # the status of a row in which the code does what the spec says
 
 
 def _business_card(
@@ -344,7 +344,7 @@ def _business_card(
     # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
     sources = [s for s in (spec_data or {}).get("sources", []) if s.get("status") == "parsed" and s.get("type") != "pr_body"]
     count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
-    matched = count["MATCH"] + count["PASS"] + count["COVERED"]
+    matched = sum(count[status] for status in MATCHED)
     missing = count["MISSING"] + count["GAP"]
     drift, partial, scope_creep, unverified = (count[s] for s in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"))
     checks_failed = sum(str(r.get("status", "")).upper() in ("DRIFT", "MISSING") for r in (*business_truth_table, *field_mapping_checks))
@@ -1517,16 +1517,25 @@ LIMIT_QUESTIONS = {
 FILES_PER_QUESTION = 3
 MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
+# The part of an entry point that is the same in every language: "GET /orders", "gRPC OrderService.Export", "job nightly-mails" or "loadOrders".
+ENTRY_NAME_RE = re.compile(
+    r"(?<!\S)(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|g?RPC|mutation|query|subscription|job) )?"
+    r"(?:/[A-Za-z0-9_.{}:/-]*|[A-Za-z][A-Za-z0-9]*(?:[./:_-]+[A-Za-z0-9]+)+|(?=[A-Za-z0-9]*?[a-z0-9][A-Z])[A-Za-z][A-Za-z0-9]*)(?![^\s,;(])"
+)
 
 
 def _number_in_english(text: str) -> str:
     """The number that a lens states, without its words in another language: "2 GB tổng dung lượng (schema.graphqls:8)" is "2 GB (schema.graphqls:8)"."""
     if not FOREIGN_LETTER_RE.search(text):
         return text
-    number = next((m for m in spec_ingest.QUANTITY_RE.finditer(text) if m["load"] or m["count"] or m["scale"]), None)
     place = re.search(r"\([^()]*\)$", text)
-    short = " ".join(m.group().strip() for m in (number, place) if m)
-    return "" if not number or FOREIGN_LETTER_RE.search(short) else short
+    stated = text[: place.start()] if place else text
+    quantity = next((m for m in spec_ingest.QUANTITY_RE.finditer(stated) if m["load"] or m["count"] or m["scale"]), None)
+    # Only the words between two numbers say which one is the limit: "3 file, mỗi file tối đa 2 GB".
+    if not quantity or len(re.findall(r"\d+(?:[.,]\d+)*", stated)) > 1:
+        return ""
+    short = " ".join(m.group().strip() for m in (quantity, place) if m)
+    return "" if FOREIGN_LETTER_RE.search(short) else short
 
 
 def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -1537,18 +1546,19 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     """
     gaps: Dict[Tuple[bool, bool], List[Tuple[str, str, str, str]]] = {}
     for row in rows:
-        place, work, code, largest, limit = (
-            str(row.get(name) or "").strip().rstrip(".") for name in ("entry_point", "work", "code_evidence", "largest_input", "time_limit")
-        )
+        texts = [str(row.get(name) or "").strip().rstrip(".") for name in ("entry_point", "work", "code_evidence", "largest_input", "time_limit")]
+        place, work, code, largest, limit = texts
         place = place.replace("`", "") or code
         if str(row.get("status")).upper() != "UNVERIFIABLE" or not place:
             continue
         numbers = [n for n in (("input lớn nhất", "Largest input", largest), ("giới hạn thời gian", "Time limit", limit)) if n[2]]
         vi = ", ".join([f"`{place}`", *(f"{name}: {number}" for name, _, number in numbers)])
-        facts = [] if FOREIGN_LETTER_RE.search(work) or not work else [f"{work}."]
+        place_en, facts = place, [f"{work}."] if work else []
+        if FOREIGN_LETTER_RE.search(" ".join(texts)):  # one text tells the language of all: "Xoay file theo trang" alone does not
+            name = ENTRY_NAME_RE.search(place)
+            place_en, facts = name.group() if name else code or place, []
         facts += [f"{name}: {_number_in_english(number)}." for _, name, number in numbers if _number_in_english(number)]
-        start = " ".join(itertools.takewhile(lambda word: not FOREIGN_LETTER_RE.search(word), place.split()))
-        en = f"`{start or code or place}`" + (f": {' '.join(facts)}" if facts else ".")
+        en = f"`{place_en}`" + (f": {' '.join(facts)}" if facts else ".")
         gaps.setdefault((not largest, not limit), []).append((place, code, f"{vi}.", en))
     questions = []
     for gap, asked in gaps.items():
@@ -1561,6 +1571,15 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
             "source_ref": ", ".join(filter(None, codes)),
         })
     return questions
+
+
+def _texts(value: Any) -> Iterator[str]:
+    """All texts in nested rows."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for part in value.values() if isinstance(value, dict) else value:
+            yield from _texts(part)
 
 
 def _questions_about_files(
@@ -1576,9 +1595,9 @@ def _questions_about_files(
     sources = [str(row.get("source") or "") for row in results.data_sources]
     names = spec_ingest.files_for_the_change(slice_data, named, sources)
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
-    differences = [row for table in tables for row in table if str(row.get("status") or "").upper() != "MATCH"]
-    review = json.dumps([sources, differences, *said], ensure_ascii=False)
-    open_names = [n for n in names if not re.search(rf"(?<![\w.-]){re.escape(n['name'])}(?!\w)", review, re.IGNORECASE)][:FILES_PER_QUESTION]
+    differences = [row for table in tables for row in table if not str(row.get("status") or "").strip().upper().startswith(MATCHED)]
+    words = {word.strip(".-").lower() for text in _texts([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+    open_names = [n for n in names if n["name"].strip(".-").lower() not in words][:FILES_PER_QUESTION]
     if not open_names:
         return []
     quotes = " ".join(f"`{n['name']}`: “{n.get('text')}”" for n in open_names)
