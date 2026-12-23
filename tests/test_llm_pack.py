@@ -81,9 +81,19 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual(len(kept) + 1 + int(re.findall(r"\d+", missing)[0]), len((line * 200).strip()))
         self.assertLessEqual(len(kept), 4000)
 
-    def test_many_descriptions_do_not_fill_the_pack(self) -> None:
-        lengths = [len(body) for body in self.descriptions(*["This line has forty characters, or so.\n" * 200] * 12)]
-        self.assertTrue(all(1100 < length < 1300 for length in lengths), lengths)
+    def test_a_long_paragraph_is_cut_between_two_words(self) -> None:
+        for paragraph, end in (("The export keeps the rows in memory. " * 200, r" \w+\.?\n"), ("書出しは全行をメモリに持つ。" * 400, r"\w。?\n")):
+            text = f"## Summary\n\n{paragraph}\n\nMerge #41 first."
+            (body,) = self.descriptions(text)
+            kept, missing = body.rsplit("\n", 1)
+            self.assertTrue(3950 < len(kept) <= 4000, len(kept))
+            self.assertRegex(body, end + r"\[\d+ more")
+            self.assertAlmostEqual(len(kept) + int(re.findall(r"\d+", missing)[0]), len(text), delta=1)
+
+    def test_several_descriptions_share_the_place(self) -> None:
+        for count, least, most in ((2, 3900, 4100), (4, 1900, 2100), (12, 1100, 1300)):
+            lengths = [len(body) for body in self.descriptions(*["This line has forty characters, or so.\n" * 200] * count)]
+            self.assertTrue(all(least < length < most for length in lengths), lengths)
 
 
 class DiffBudgetTests(unittest.TestCase):

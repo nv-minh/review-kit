@@ -661,14 +661,15 @@ def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -
 
 
 def _description(body: str, limit: int) -> str:
-    """What the author wrote, without the hidden hints of a template. When it is too long, it ends at the end of a line and says how much is missing."""
+    """What the author wrote, without the hidden hints of a template. When it is too long, it ends with a line or a word and says how much is missing."""
     *closed, rest = body.replace("\r\n", "\n").split("-->")
     visible = "".join(part.partition("<!--")[0] if "<!--" in part else f"{part}-->" for part in closed) + rest
     text = re.sub(r"\n{3,}", "\n\n", visible).strip()
     if len(text) <= limit:
         return text
-    kept = text[:limit].rpartition("\n")[0] or text[:limit]
-    return f"{kept}\n[{len(text) - len(kept) - 1} more characters in slice.json]"
+    ends = (text.rfind(space, limit // 2, limit) for space in "\n ")
+    kept = text[: next((end for end in ends if end > 0), limit)]
+    return f"{kept}\n[{len(text[len(kept):].lstrip())} more characters in slice.json]"
 
 
 def _sentence(row: Dict[str, Any]) -> Dict[str, Any]:
