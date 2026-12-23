@@ -45,7 +45,7 @@ class FindLinksTests(unittest.TestCase):
             ("https://www.figma.com/embed?embed_host=share&url=https%3A%2F%2Fwww.figma.com%2Fdesign%2Fabc%2FApp%3Fnode-id%3D1-2", ["https://www.figma.com/design/abc/App?node-id=1-2"]),
             ("https://embed.figma.com/design/abc/App?node-id=1-2", ["https://www.figma.com/design/abc/App?node-id=1-2"]),
             (f"https://id.acme.io/login?continue={quote(page, safe='')}", [f"https://id.acme.io/login?continue={quote(page, safe='')}", page]),
-            ("https://acme.io/search?q=orders", ["https://acme.io/search?q=orders"]),
+            ("https://acme.io/search?q=orders", ["https://acme.io/search?q=orders"]), ("https://www.google.com/url?q=orders", ["https://www.google.com/url?q=orders"]),
         ):
             with self.subTest(url):
                 self.assertEqual(doc_links.find_links(f"See [the rules]({url})."), expected)
@@ -117,6 +117,7 @@ class ReadLinkTests(unittest.TestCase):
         """Then it is a quiet row in the list of unread documents. Two of them are one row only when they lead to the same."""
         for url, name in (
             ("https://pkg.go.dev/context", "pkg.go.dev/context"), ("https://acme.slack.com/team/U1", "acme.slack.com/team/U1"), ("https://tool.acme.io/archives/7", "tool.acme.io/archives/7"),
+            ("https://docs.acme.io/orders", "docs.acme.io/orders"), ("https://acme.io/a", "acme.io/a"),
             ("https://tool.acme.io/orders?id=7&tab=2", "tool.acme.io/orders?id=7"), ("https://tool.acme.io/orders?pageId=8", "tool.acme.io/orders?pageId=8"), ("https://tool.acme.io/k/10/show#record=5", "tool.acme.io/k/10/show#record=5"),
             ("https://tool.acme.io/orders#rules", "tool.acme.io/orders"), ("https://tool.acme.io/#/orders/7", "tool.acme.io/#/orders/7"), ("https://tool.acme.io/app/#!/orders/8", "tool.acme.io/app#!/orders/8"),
             ("https://github.com/acme/shop/tree/main/docs/orders", "acme/shop/docs/orders"), ("https://github.com/other/lib/blob/main/docs/rules.md", "other/lib/docs/rules.md"),

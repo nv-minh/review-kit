@@ -25,7 +25,7 @@ def get_tickets(run: Run, site: str, keys: Sequence[str]) -> Tuple[List[Dict[str
     issues, said = tickets_in(data), errors_in(data)
     if len(issues) >= len(keys):  # what the answer lacks is a part of these tickets
         return [{**issue, "missing": [error]} for issue in issues] if error else issues, {}
-    read = {str(issue.get("key") or "").strip() for issue in issues}
+    read = {issue["key"] for issue in issues}
     return issues, {key: said.get(key) or error or NOT_RETURNED for key in keys if key not in read}
 
 
