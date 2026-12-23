@@ -152,7 +152,8 @@ A rule whose regex contains a loop that can match one text in several ways, such
 
 A finding always counts when it is a `BLOCKER`, is about security or business, or has one of the `protected_rule_prefixes`.
 The `category` of a rule says what it is about: `SECURITY`, `BIZ`, `CORRECTNESS`, `IMPACT`, `QUALITY` or `TEST`.
-Without a `category`, a rule counts as one about security when it has a `cwe` or `owasp`, or when its texts use a word such as "permission" or "token".
+Without a `category`, a rule counts as one about security when its texts use a word such as "permission" or "token".
+A rule with a `cwe` or `owasp` is always about security.
 
 ## 5. Project Golden Patterns (`coding_conventions[]`)
 
@@ -233,7 +234,7 @@ For cross-file or multi-line structural invariants (like tenant authorization ch
 
 When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
-The findings of a probe are treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes): one that `rk-judge` disproves with a reason stays on the page and no longer counts, unless it is about security or business. When a check is always right, pass `custom_rule=False` to `ctx.add_finding`.
+The findings of a probe are treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes): one that `rk-judge` disproves with a reason stays on the page and no longer counts, unless it is about security or business. In a probe, a word such as "permission" in the texts is enough for that, whatever the `category` says. The name of a source file does not count as such a word. To decide it yourself, pass `custom_rule` to `ctx.add_finding`: with `False`, the finding always counts.
 
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).
 

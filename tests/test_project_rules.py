@@ -14,6 +14,7 @@ from pipeline_support import PipelineTestCase, new_file
 from core import cli  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 RULE = {"id": "ACME-NO-PRINT", "severity": "HIGH", "title": "Use the logger", "pattern": r"\bprint\("}
+OWN_FINDING = {"severity": "HIGH", "pass_name": "Own", "rule_id": "ACME-OWN", "repo": "repo", "filename": "svc/find.py", "line": 2, "title": "Own rule", "why": "w", "action": "a"}
 FINDING = 'ctx.add_finding(severity="HIGH", pass_name="Own", rule_id="ACME-OWN", repo="repo", filename="svc/find.py", line=2, title="Own rule", why="w", action="a")'
 
 
@@ -76,19 +77,26 @@ class CustomProbeTests(ProjectRulesTestCase):
         self.assertEqual((board["verdict"]["highest_severity"], board["summary"]["disproved_count"]), ("CLEAN", 1))
 
     def test_which_findings_of_a_probe_the_judge_may_disprove(self) -> None:
-        """Like a rule in `custom_rules`: not when it is about security or business, and a path does not make it so."""
-        for change, marked in (
-            (("", ""), True),
-            (('why="w"', 'why="`internal/auth/session.go` changed, but internal/auth/session_stub.go did not."'), True),
-            (('why="w"', 'why="A caller without authn/authz can read it."'), None),
-            (('title="Own rule"', 'title="Check the permission first"'), None),
-            (('pass_name="Own"', 'pass_name="Business rules"'), None),
-            (('pass_name="Own"', 'pass_name="Own", cwe="CWE-862"'), None),
-            (("line=2", "line=2, custom_rule=False"), None),
-            (('title="Own rule"', 'title="Close the session", custom_rule=True'), True),
+        """Not when it seems to be about security or business. A path does not make it so, and a `category` from the template does not hide it."""
+        for more, marked in (
+            ({}, True),
+            ({"category": "IMPACT"}, True),
+            ({"why": "`internal/auth/session.go` changed, but internal/auth/session_stub.go did not."}, True),
+            ({"why": "The stub in internal/auth/session_stub.go."}, True),
+            ({"why": "Every route calls middleware/auth.RequireUser first."}, None),
+            ({"title": "Missing call of security/session.Verify"}, None),
+            ({"why": "A caller without authn/authz can read it."}, None),
+            ({"title": "Check the permission first"}, None),
+            ({"title": "Check the permission first", "category": "CORRECTNESS"}, None),
+            ({"pass_name": "Business rules"}, None),
+            ({"cwe": "CWE-862"}, None),
+            ({"cwe": "CWE-862", "category": "CORRECTNESS"}, None),
+            ({"owasp": "A01:2021", "category": "QUALITY"}, None),
+            ({"custom_rule": False}, None),
+            ({"title": "Close the session", "custom_rule": True}, True),
         ):
-            with self.subTest(change):
-                self.probe(FINDING.replace(*change))
+            with self.subTest(more):
+                self.probe(f"ctx.add_finding(**{ {**OWN_FINDING, **more} !r})")
                 (found,) = self.reported()
                 self.assertEqual(found.get("custom_rule"), marked)
 

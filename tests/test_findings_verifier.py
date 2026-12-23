@@ -323,7 +323,7 @@ class DisprovedProfileRuleTests(unittest.TestCase):
         for fields in (
             {"pass_name": "Business rules"}, {"title": "Check the permission first", "category": "SECURTY"},
             {"title": "Mutating handler without authz check"}, {"title": "Check the permission first"}, {"why": "A tenant could read the data of another one"},
-            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
+            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"cwe": "CWE-862", "category": "QUALITY"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
         ):
             board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
             self.assertNotIn("disproved", self.the_card(board), fields)
@@ -340,11 +340,12 @@ class DisprovedProfileRuleTests(unittest.TestCase):
             self.assertIn(board["verdict"]["status"], ("NEEDS_CHANGES", "DO_NOT_MERGE"), fields)
 
     def test_a_finding_of_a_rule_of_the_kit_stays_locked(self):
-        s, p = make_slice()
-        found = finding(id="Q-1", rule_id="QLT-ERR", category="QUALITY", severity="CRITICAL")
-        board = verify(s, p, quality_data={"findings": [found]}, judge_data=judge({"finding_id": "Q-1", "decision": "DROP", "challenge_note": self.REASON}))
-        self.assertNotIn("disproved", by_id(board, "Q-1"))
-        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+        s, p = make_slice(DIFF.replace("if total > LIMIT:", "except:"))
+        quality = pr_mod.run_quality_probes(s, RULES)
+        found = next(f for f in quality["findings"] if f["rule_id"] == "QUAL-PY-BARE-EXCEPT")
+        board = verify(s, p, quality_data=quality, judge_data=judge({"finding_id": found["id"], "lens": "quality.json", "decision": "DROP", "challenge_note": self.REASON}))
+        card = next(f for f in board["findings"] if f["rule_id"] == "QUAL-PY-BARE-EXCEPT")
+        self.assertEqual((card.get("disproved"), card["severity"]), (None, found["severity"]))
 
     def test_a_lens_cannot_say_that_its_finding_does_not_count(self):
         s, p = make_slice()

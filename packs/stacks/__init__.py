@@ -229,7 +229,7 @@ class ProbeContext:
     ) -> None:
         """Report a problem. `custom_rule` says whether the judge may disprove it.
 
-        By default that is so for a finding of a project probe, unless its texts are about security or business.
+        By default that is so for a finding of a project probe, unless it seems to be about security or business.
         """
         if self.is_rule_disabled(rule_id):
             return
@@ -265,8 +265,8 @@ class ProbeContext:
             rec["exploit_scenario"] = exploit_scenario
         if custom_rule is None and self.runs_project_probe:
             # The texts of a probe name files. The rule is not about security because a file is in `internal/auth/`.
-            texts = {name: SOURCE_PATH_RE.sub(" ", text) for name, text in (("title", title), ("why", why), ("action", action))}
-            custom_rule = _may_be_disproved({**texts, "id": rule_id, "pass_name": pass_name, "category": category, "cwe": cwe, "owasp": owasp})
+            texts = {name: PATH_RE.sub(_other_than_a_file, text) for name, text in (("title", title), ("why", why), ("action", action))}
+            custom_rule = not _seems_protected({**texts, "id": rule_id, "pass_name": pass_name, "cwe": cwe, "owasp": owasp})
         if custom_rule:
             rec["custom_rule"] = True
         rec["category"] = category or rk.infer_finding_category(rec)
@@ -433,19 +433,26 @@ SECURITY_WORDS_RE = re.compile(
 )
 
 
-SOURCE_PATH_RE = re.compile(r"[\w.@+-]*/[\w./@+-]*\.\w+")  # `internal/auth/session.go`, but not "authn/authz"
+PATH_RE = re.compile(r"(?<![A-Za-z0-9_./@+-])[A-Za-z0-9_.@+-]*/[A-Za-z0-9_./@+-]*[A-Za-z0-9_]")
+
+
+def _other_than_a_file(path: "re.Match[str]") -> str:
+    """Nothing for `internal/auth/session.go`, but "authn/authz" and the Go name `middleware/auth.RequireUser` stay."""
+    return " " if rk.is_source_file(path.group()) else path.group()
+
+
+def _seems_protected(rule: Dict[str, Any]) -> bool:
+    """Whether a rule of the profile seems to be about security or business: by its CWE, its id, its pass or its words."""
+    guess = rk.infer_finding_category({"rule_id": rule.get("id"), "pass_name": rule.get("pass_name")})
+    texts = " ".join(str(rule.get(field) or "") for field in ("id", "title", "why", "action"))
+    return bool(rule.get("cwe") or rule.get("owasp") or guess in ("SECURITY", "BIZ") or SECURITY_WORDS_RE.search(texts))
 
 
 def _may_be_disproved(rule: Dict[str, Any]) -> bool:
-    """Whether the judge may disprove what a rule of the profile finds.
-
-    A rule can say it with its `category`. Without one, a rule that seems to be about security or business stays locked.
-    """
+    """Whether the judge may disprove what a rule in `custom_rules` finds. Its `category` says it, unless it has a CWE."""
     if str(rule.get("category") or "").upper() in rk.FINDING_CATEGORIES:
-        return True
-    guess = rk.infer_finding_category({"rule_id": rule.get("id"), "pass_name": rule.get("pass_name")})
-    texts = " ".join(str(rule.get(field) or "") for field in ("id", "title", "why", "action"))
-    return not (guess in ("SECURITY", "BIZ") or rule.get("cwe") or rule.get("owasp") or SECURITY_WORDS_RE.search(texts))
+        return not (rule.get("cwe") or rule.get("owasp"))
+    return not _seems_protected(rule)
 
 
 def _add_custom_finding(
