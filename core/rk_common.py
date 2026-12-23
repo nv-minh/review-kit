@@ -1258,7 +1258,7 @@ def plain_req_id(value: Any) -> str:
 
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
-SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff", "limits_in_prose")
+SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
 
 # What a lens can report besides findings, and what the lists contain.
 LENS_LISTS = {

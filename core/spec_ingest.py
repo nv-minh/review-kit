@@ -82,15 +82,26 @@ GHERKIN_KEYWORD_RE = re.compile(r"^(feature|rule|background|scenario|scenario (?
 PR_BODY_MAX_REQS = 20
 # A word of a text or a part of a name: `LoadPreview` and `preview_rows` have the word "preview" in common.
 WORD_RE = re.compile(r"[A-Z\u00c0-\u00de]?[a-z\u00df-\u024f\u1e00-\u1eff]+|[A-Z]+(?![a-z])|\d+|[\u3005\u4e00-\u9fff]{2,}|[\u30a1-\u30fc]{2,}")
-# A number with a unit is a limit that the code has to keep: "2 GB", "25 seconds", "1,000 rows"; but not a date such as 12月23日.
-# The groups are the length of a text.
+# A number with a unit is a limit that the code has to keep: "2 GB", "25-second", "10 million rows", "10万件". A number in a name is none
+# (`S3 files`, `PAY-7 files`), nor one in a date (12月23日, 23 tháng 12) or in an order (第1回, 2行目).
+_WORD_END = r"(?![a-z\u00df-\u024f\u1e00-\u1eff])"
 QUANTITY_RE = re.compile(
-    r"(?<![\d.,年月時])\d[\d,.]*\s?(?:(?:[KMGT]i?B|bytes?|ms|s|secs?|seconds?|mins?|minutes?|h|hours?|days?|rows?|records?|lines?|items?|files?"
-    r"|requests?|USD|EUR|JPY|VND|yen|giây|phút|giờ|ngày|dòng|bản ghi|lần|đồng|(characters?|digits?|ký tự))(?![a-z\u00df-\u024f\u1e00-\u1eff])"
-    r"|%|秒|分|時間|日|件|行|回|円|(文字|桁))",
+    r"(?<![A-Za-z\d.,_$€£¥年月時第])(?<![A-Za-z]-)(?P<number>\d+(?:[.,]\d+)*(?:[KM](?=[\s-]))?)"
+    rf"(?P<scale>[\s-]?(?:thousand|million|billion|nghìn|ngàn|triệu|tỷ){_WORD_END}|[千万億]+)?"
+    rf"(?:[\s-]?(?:(?P<length>(?:characters?|digits?|ký tự){_WORD_END}|文字|桁)"
+    rf"|(?P<price>(?:USD|EUR|JPY|VND|yen|dollars?|đồng){_WORD_END}|円|%)"
+    rf"|(?P<load>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?|m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}"
+    r"|(?:キロ|メガ|ギガ|テラ)?バイト|(?:ミリ)?秒|分(?!の))"
+    r"|(?P<count>(?:h|hours?|days?|weeks?|months?|years?|rows?|records?|lines?|items?|files?|requests?|users?|times"
+    rf"|giờ|ngày|tuần|(?:tháng|năm)(?!\s?\d)|dòng|bản ghi|lần|người dùng){_WORD_END}"
+    r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人|名)(?!目))))?",
     re.IGNORECASE,
 )
+SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
+# The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
+HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
 QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
+MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that its 80 requirements state
 OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_RE = re.compile(
@@ -349,6 +360,20 @@ def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
         yield "table", next(filter(None, m.groups())), m.start()
 
 
+def _quantities(text: str) -> Iterator[Tuple[int, str]]:
+    """Where a text says how much or how long something is, and what: `length` of a text, `load`, or `other`.
+
+    A size, a short time and a large number are a load. The others may also be a price, a small count or a time of the day.
+    """
+    for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
+        if m["length"] or m["price"]:
+            yield m.start(), "length" if m["length"] else "other"
+        elif m["load"] or m["scale"]:
+            yield m.start(), "load"
+        elif m["count"]:
+            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+
+
 def _sentence_at(text: str, at: int) -> str:
     """The sentence around a place in a text, or the part that is nearest when it is very long."""
     before, after = text[max(0, at - 160):at], text[at:at + 160]
@@ -429,7 +454,7 @@ class SpecAccumulator:
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._assigned = 0  # so many requirements belong to a document that was read to its end
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
-        self._limits_in_prose: Dict[str, Tuple[int, str, str]] = {}
+        self._limits_in_prose: Dict[str, Tuple[bool, int, str]] = {}  # by sentence: is it a load, words of the change in it, its place
         self._explicit_ids: Set[str] = set()
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
@@ -507,11 +532,12 @@ class SpecAccumulator:
             sentence = (f"[{heading}] " if heading else "") + _sentence_at(text, at)
             return len(_words(sentence) & self._change.words), sentence
 
-        for m in QUANTITY_RE.finditer(text):
-            if m.lastindex:  # a table can state the length of every field, and that is not how much work there is
+        for at, kind in _quantities(text):
+            if kind == "length":  # a table can state the length of every field, and that is not how much work there is
                 continue
-            shared, sentence = sentence_at(m.start())
-            self._limits_in_prose.setdefault(sentence, (shared, sentence, source_ref))
+            shared, sentence = sentence_at(at)
+            is_load, _, place = self._limits_in_prose.get(sentence, (False, shared, source_ref))
+            self._limits_in_prose[sentence] = (is_load or kind == "load", shared, place)
         for kind, name, at in _data_names(text) if self._change else ():
             if self._change.has(kind, name):
                 continue
@@ -708,7 +734,7 @@ class SpecAccumulator:
         def value(r: Dict[str, Any]) -> Tuple[bool, float]:
             """What has an ID comes first, then rare words of the change and limits."""
             rare = sum(math.log(1 + len(in_change) / frequency[word]) for word in in_change[r["id"]])
-            return r["id"] not in self._explicit_ids, -rare - (QUANTITY_VALUE if QUANTITY_RE.search(unicodedata.normalize("NFKC", r["statement"])) else 0)
+            return r["id"] not in self._explicit_ids, -rare - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
 
         own: List[Tuple[float, List[Dict[str, Any]]]] = []
         others: List[Tuple[float, List[Dict[str, Any]]]] = []
@@ -725,12 +751,16 @@ class SpecAccumulator:
         return _in_turns([(OWN_SHARE, _in_turns(own)), (1, _in_turns(others))]) + last
 
     def _keep_requirements(self) -> List[Dict[str, Any]]:
-        """The requirements that fit into the limits, in reading order; `rank` 1 is the one to keep first."""
+        """The requirements that fit into the limits, in reading order.
+
+        `rank` 1 is the one to keep first, and `source` is the place of its document in `sources`.
+        """
         ranked = self._by_importance()
         rank = {r["id"]: n for n, r in enumerate(ranked, 1)}
         always = {r["id"] for r in ranked if r["id"] in self._explicit_ids and not r["source_ref"].startswith("pr:")}
+        source = {r["id"]: n for n, doc in enumerate(self._documents.values()) for r in doc.requirements}
         return [
-            {**r, "rank": rank[r["id"]]}
+            {**r, "rank": rank[r["id"]], "source": source.get(r["id"])}
             for r in self.requirements
             if r["id"] in rank and (rank[r["id"]] <= self.max_total_reqs or r["id"] in always)
         ]
@@ -755,8 +785,7 @@ class SpecAccumulator:
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
         cuts = self._report_cuts(requirements)
-        said = "\n".join(r["statement"] for r in requirements)
-        limits = [n for n in self._limits_in_prose.values() if n[1].rpartition("] ")[2] not in said]
+        limits = sorted(self._limits_in_prose.items(), key=lambda n: (not n[1][0], -n[1][1]))[:MAX_LIMITS_IN_PROSE]
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -779,7 +808,7 @@ class SpecAccumulator:
             "field_mappings": self.field_mappings,
             "ui_states": self.ui_states,
             "business_rules": self.business_rules,
-            "limits_in_prose": [{"text": text, "source_ref": ref} for _, text, ref in sorted(limits, key=lambda n: -n[0])],
+            "limits_in_prose": [{"text": text, "source_ref": ref} for text, (_, _, ref) in limits],
             "names_not_in_diff": [n for _, n in sorted(self._names_not_in_diff.values(), key=lambda n: (n[1]["kind"] != "file", -n[0]))],
             "discovery_lineage": self.discovery_lineage,
             "figma_targets": self.figma_targets,

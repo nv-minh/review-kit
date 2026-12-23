@@ -644,8 +644,38 @@ class LimitsInProseTests(unittest.TestCase):
         table = "# Upload\n\n| Field | Note |\n|---|---|\n| Name | 255 characters |\n| Code | 10桁の数字 |\n| Label | tối đa 20 ký tự |\n| File | 2 GB, its name has 80 characters |\n"
         self.assertEqual(self.limits(table), ["[Upload] | File | 2 GB, its name has 80 characters |"])
 
-    def test_a_limit_of_a_requirement_is_not_listed_twice(self):
-        self.assertEqual(self.limits("## Specification\n- The file may be as large as 2 GB\n"), [])
+    def test_a_limit_is_found_in_every_way_to_write_it(self):
+        for text in (
+            "The gateway has a 25-second timeout.", "A 2-GB file must work.", "A call takes 10-20 seconds.", "A customer sends up to 10 million rows.", "An export has 500K rows.",
+            "Up to 2 gigabytes per file.", "Exports are kept for 1 week.", "At most 100 users work at the same time.", "A survey has 2 million answers.",
+            "ファイルは最大２ＧＢです。", "件数は最大10万件です。", "件数は最大100,000件です。", "タイムアウトは２５秒です。", "保存期間は1週間です。", "保存期間は30日です。",
+            "File có tới 10 triệu dòng.", "Mỗi lần tải khoảng 500 nghìn bản ghi.", "Giữ file trong 1 tuần.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [text])
+
+    def test_a_number_in_a_name_a_date_or_an_order_is_no_limit(self):
+        for text in (
+            "The worker lists the S3 files of the tenant.", "OAuth2 requests use the token.", "See the V2 requests of the client.", "The PAY-7 files are in the bucket.",
+            "第1回レビューで決めた。", "2行目はヘッダーです。", "1回目の指摘を直す。", "23日までに直す。", "12月23日に直す。", "Họp ngày 23 tháng 12 năm 2026.",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [])
+
+    def test_a_size_a_time_and_a_large_number_come_first(self):
+        change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}
+        small = [f"The preview of phase {n} files comes later." for n in range(2, 6)] + ["In 2026 files get a preview."]
+        sure = ["An upload has up to 2 GB in 3 files.", "It stops after 25 seconds.", "A sheet has 100,000 rows.", "A survey has 2 million answers."]
+        self.assertEqual(self.limits("\n\n".join([*small, "An order over 1,000,000 VND is checked.", *sure]), slice_data=change), [*sure, *small, "An order over 1,000,000 VND is checked."])
+
+    def test_a_limit_of_a_requirement_is_not_told_twice(self):
+        contract = ingest("## Specification\n- The file may be as large as 2 GB\n\n## Notes\nIt stops after 25 seconds.\n")
+        digest = cp._digest_spec(contract)
+        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Notes] It stops after 25 seconds."])
+        self.assertNotIn("omitted", digest)
+
+    def test_the_contract_does_not_grow_with_every_number(self):
+        self.assertEqual(len(self.limits("\n\n".join(f"Part {n} has {n} files." for n in range(1, 400)))), 120)
 
     def test_the_description_of_the_pull_request_does_not_count(self):
         self.assertEqual(self.limits(slice_data={"prs": [{"id": "svc#7", "url": "u", "title": "t", "body": "Files up to 2 GB."}]}), [])

@@ -23,6 +23,7 @@ import datetime as dt
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
@@ -643,19 +644,35 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
     return listed, {rule: count - MAX_MINOR_FINDINGS_PER_RULE for rule, count in minor.items() if count > MAX_MINOR_FINDINGS_PER_RULE}
 
 
+def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The documents of the spec. When the pack has not all requirements of one, it says how many."""
+    here = Counter(r.get("source") for r in chosen)
+    in_contract = Counter(r.get("source") for r in spec_data.get("requirements") or [] if isinstance(r, dict))
+    listed = []
+    for n, source in enumerate(spec_data.get("sources") or []):
+        row = {k: source.get(k) for k in ("type", "title", "status", "requirements_kept", "requirements_stated")}
+        stated = source.get("requirements_stated") or in_contract[n]
+        if n in in_contract and here[n] < stated:
+            row.update(requirements_kept=here[n], requirements_stated=stated)
+        listed.append(row)
+    return listed
+
+
 def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
     """The spec without empty fields; `omitted` counts what is over the limit of each list."""
-    rows = {name: list(spec_data.get(name) or [])[:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
+    stated = {name: list(spec_data.get(name) or []) for name in SPEC_DIGEST_LIMITS}
+    rows = {name: stated[name][:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
     rows["requirements"] = _choose_requirements(spec_data.get("requirements"), SPEC_DIGEST_LIMITS["requirements"])
+    # A sentence that is one of these requirements is not told twice.
+    said = "\n".join(str(r.get("statement") or "") for r in rows["requirements"])
+    stated["limits_in_prose"] = [n for n in stated["limits_in_prose"] if re.sub(r"^\[.*?\] ", "", str(n.get("text") or "")) not in said]
+    rows["limits_in_prose"] = stated["limits_in_prose"][: SPEC_DIGEST_LIMITS["limits_in_prose"]]
     return _prune_empty(
         {
             "spec_id": spec_data.get("spec_id"),
             "jira_keys": spec_data.get("jira_keys", [])[:8],
             "jira_context": spec_data.get("jira_context"),
-            "sources": [
-                {k: s.get(k) for k in ("type", "title", "status", "requirements_kept", "requirements_stated")}
-                for s in spec_data.get("sources", [])
-            ],
+            "sources": _list_sources(spec_data, rows["requirements"]),
             "figma_targets": [
                 {
                     "screen": fg.get("screen_hint") or fg.get("file_name"),
@@ -715,7 +732,7 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
             "names_not_in_diff": [
                 {"name": n.get("name"), "kind": n.get("kind"), "text": n.get("text"), "src": n.get("source_ref")} for n in rows["names_not_in_diff"]
             ],
-            "omitted": {name: len(spec_data.get(name) or []) - len(kept) for name, kept in rows.items() if len(spec_data.get(name) or []) > len(kept)},
+            "omitted": {name: len(stated[name]) - len(kept) for name, kept in rows.items() if len(stated[name]) > len(kept)},
             "unavailable_count": len(spec_data.get("unavailable_sources", [])),
             "unavailable": rk.describe_unread_specs(spec_data),
         }

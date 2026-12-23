@@ -191,9 +191,9 @@ class TooMuchToReadTests(TicketTestCase):
         places = self.places()
         self.assertEqual({name: sum(count.values()) for name, count in places.items()}, {"contract": 120, "pack": 80})
         self.assertEqual({name: (count["jira:PAY-7"], count["confluence:900"]) for name, count in places.items()}, {"contract": (60, 23), "pack": (37, 23)})
-        pack = {s["title"]: s for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
-        self.assertEqual({k: v for k, v in pack["Jira PAY-8: Billing"].items() if k.startswith("requirements")}, {"requirements_kept": 5, "requirements_stated": 40})
-        self.assertNotIn("requirements_kept", pack["Preview design (900)"])
+        pack = {s["title"]: (s.get("requirements_kept"), s.get("requirements_stated")) for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
+        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((37, 60), (None, None)), "a lens sees what is missing from its own list")
+        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40))
         links = {s["title"]: s.get("url") for s in self.contract()["sources"]}
         self.assertEqual((links["Jira PAY-7: Preview"], links["Preview design (900)"]), (ticket_url("PAY-7"), page_url(900)))
         for line in self.DESIGN:
@@ -214,13 +214,22 @@ class TooMuchToReadTests(TicketTestCase):
     def test_a_design_in_prose_is_a_spec_too(self) -> None:
         """It states no requirement, but the business lens has to compare the files that the change reads with it."""
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
-        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer sends up to 2 GB.", True)):
+        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer told us 2 days ago.", False)):
             with self.subTest(text):
                 self.twg.add_page("900", "Preview design", text)
                 self.review(title="PAY-7 Preview", twg=True, ci_mode=True)
                 self.assertEqual(self.contract()["requirements"], [])
-                self.assertEqual("rk-biz" in self.receipt["routing"]["active_lenses"], lens_runs)
+                self.assertEqual(("rk-biz" in self.receipt["routing"]["active_lenses"], self.receipt["routing"]["tier"] == "quick"), (lens_runs, not lens_runs))
                 self.assertEqual(self.artifact("review.json")["review_tier"], self.receipt["routing"]["tier"])
+
+    def test_a_limit_reaches_the_lenses_when_its_requirement_does_not(self) -> None:
+        criteria = "".join(f"- AC-{n}: Step {n} keeps the order of the list\n" for n in range(1, 101))
+        self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
+        self.twg.add_page("900", "Preview design", f"## Specification\n\n{criteria}- The gateway stops a request after 25 seconds\n- An upload may have up to 2 GB\n")
+        self.review(title="PAY-7 Preview", twg=True)
+        digest = self.artifact("llm-pack.json")["spec_digest"]
+        self.assertEqual({r["id"][:3] for r in digest["requirements"]}, {"AC-"}, "criteria with an ID take all 80 places")
+        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Specification] The gateway stops a request after 25 seconds", "[Specification] An upload may have up to 2 GB"])
 
     def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
