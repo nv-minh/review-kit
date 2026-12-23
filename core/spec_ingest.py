@@ -38,6 +38,7 @@ from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
+from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 
 
 XML_MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -97,15 +98,13 @@ QUANTITY_RE = re.compile(
     r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人(?![日月時])|名)(?!目))))?",
     re.IGNORECASE,
 )
-# "ETA: 10h" says how long the work on the ticket takes. "Estimated time of the batch: 2 hours" is about the code.
 LONG_TIME_RE = re.compile(r"h|day|week|month|year|時間|日|週|.月|年|giờ|ngày|tuần|tháng|năm", re.IGNORECASE)
-EFFORT_RE = re.compile(r"\b(?:ETA|est\.|estimat\w+|efforts?)(?!\w)|工数|見積|ước (?:tính|lượng)|công sức", re.IGNORECASE)
-RUN_TIME_RE = re.compile(
-    r"\b(?:batch|jobs?|process\w*|run(?:s|ning|time)?|execut\w*|respon\w*|time-?outs?|latency)\b|処理|実行|応答|バッチ|ジョブ|タイムアウト|xử lý|chạy|phản hồi", re.IGNORECASE
+# "ETA: 10h" or "Preview: 6h (with tests)". Behind some labels, it is how long people work on the ticket.
+LABELED_TIME_RE = re.compile(
+    r"(?P<label>[^:：]{1,80})[:：]\s*(?:~\s*)?(?P<number>\d+(?:[.,]\d+)?)\s*(?P<unit>h|hours?|d|days?|w|weeks?|m|mins?|minutes?|時間|日|人日|giờ|ngày|phút)\s*(?:[(（,、-].*)?",
+    re.IGNORECASE,
 )
-PLAN_LINE_RE = re.compile(  # "Preview: 6h (with tests)"
-    r"[^:：]{1,80}[:：]\s*~?\s*\d+(?:[.,]\d+)?\s*(?:h|hours?|d|days?|w|weeks?|m|mins?|minutes?|時間|日|人日|giờ|ngày|phút)\s*(?:[(（,、-].*)?", re.IGNORECASE
-)
+EFFORT_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:ETA|est|estimate[sd]?(?: (?:time|effort))?|efforts?|工数|見積(?:も?り)?|ước (?:tính|lượng)|công sức)\W*$", re.IGNORECASE)
 SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
 # The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
 HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
@@ -114,6 +113,13 @@ MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that i
 MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is closest to the change
 SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
+COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
+# Words that say nothing about what a change is about: names for kinds of code and of commits, and around the name of a function those of its language.
+CODE_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset("new fix feat find service services controller repository handler module api lib pkg cmd internal web core".split())
+KEYWORD_RE = re.compile(
+    r"\b(?:abstract|async|await|class|const|def|enum|export|extends|final|fn|func|function|impl|implements|import|interface|internal|let|override|package|private|promise|protected"
+    r"|pub|readonly|return|self|static|string|struct|throws?|var|void)\b", re.IGNORECASE
+)
 OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
@@ -399,8 +405,9 @@ def _quantities(text: str) -> Iterator[Tuple[int, str]]:
 
 
 def _is_effort(text: str) -> bool:
-    """Whether a text says how long people work on something."""
-    return bool(EFFORT_RE.search(text)) and not RUN_TIME_RE.search(text)
+    """Whether a text only says how long people work on a ticket."""
+    time = LABELED_TIME_RE.fullmatch(text.strip(" .。"))
+    return bool(time and EFFORT_LABEL_RE.search(time["label"]))
 
 
 def _sentence_at(text: str, at: int) -> str:
@@ -423,14 +430,14 @@ class _Change:
         self.names_data_files = False
         for changed in (slice_data or {}).get("logic_files") or []:
             hunks = rk.get_file_hunks(changed)
-            where = [str(changed.get("filename") or ""), *(str(hunk.get("context") or "") for hunk in hunks)]  # the file and its functions
-            about += where
-            new_code += where
+            path, functions = str(changed.get("filename") or ""), [str(hunk.get("context") or "") for hunk in hunks]
+            about += [path, *(KEYWORD_RE.sub(" ", function) for function in functions)]
+            new_code += [path, *functions]
             for raw in (line for hunk in hunks for line in hunk.get("raw_lines", [])[1:]):
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
                 self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
         text = "\n".join(new_code)
-        self.subject = _words("\n".join(about))
+        self.subject = _words("\n".join(about)) - CODE_WORDS
         self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
@@ -449,7 +456,7 @@ class _Change:
 
     def code_names_in(self, text: str) -> Set[str]:
         """The names of columns, functions and the like that a text and the new code share."""
-        return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names
+        return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names - COMMON_COLUMNS
 
 
 def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
@@ -491,7 +498,7 @@ class _Comparison:
 
     Whole documents are read, also what states no requirement, such as prose. A document around the pull request, such as an epic or a
     page that a search found, may be about something else. It counts when it has some names of the new code, and else only
-    its sentences that have a word in common with the change.
+    its sentences with a word of the title, of a file or of a function that the change is in.
     """
 
     def __init__(self, passages: Sequence[_Passage], change: _Change) -> None:
@@ -515,7 +522,7 @@ class _Comparison:
         return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1)
 
     def _counts(self, passage: _Passage, sentence: str) -> bool:
-        return passage.is_own or passage.document in self._designs or self._closeness(sentence) > 0
+        return passage.is_own or passage.document in self._designs or not self._change.subject.isdisjoint(self._telling_words(sentence))
 
     def names_not_in_diff(self) -> List[Dict[str, Any]]:
         """The data files, and then the tables, that the new code does not name. The closest to the change come first."""
@@ -540,30 +547,39 @@ class _Comparison:
             rows.append(((kind != "file", distance - self._closeness(name)), not is_background, named))
         return _share_places(rows)
 
-    def _without_plans(self) -> Iterator[_Passage]:
-        """All but the lists that say how long people work on each part, such as "Preview: 6h" next to "ETA: 10h"."""
-        for (*_, is_plan_line), passages in itertools.groupby(self._passages, key=lambda p: (p.document, p.heading, bool(PLAN_LINE_RE.fullmatch(p.text)))):
-            lines = list(passages)
-            if not (is_plan_line and any(_is_effort(p.heading) or _is_effort(p.text) for p in lines)):
-                yield from lines
+    def _plans(self) -> Set[_Passage]:
+        """The lines that add up to the time for the whole work: "Preview: 6h" and "Mail: 4h" next to "ETA: 10h"."""
+        plans: Set[_Passage] = set()
+        times = [(p, LABELED_TIME_RE.fullmatch(p.text)) for p in self._passages]
+        for _, near in itertools.groupby(times, key=lambda time: (time[0].document, time[0].heading, bool(time[1]))):
+            lines = [(p, _is_effort(p.text), m["unit"][0].lower(), float(m["number"].replace(",", "."))) for p, m in near if m]
+            total = [number for _, is_total, _, number in lines if is_total]
+            parts = [number for _, is_total, _, number in lines if not is_total]
+            if len(total) == 1 and len({unit for _, _, unit, _ in lines}) == 1 and math.isclose(sum(parts), total[0]):
+                plans.update(p for p, *_ in lines)
+        return plans
 
     def limits(self) -> List[Dict[str, Any]]:
-        """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change."""
-        found: Dict[str, Tuple[bool, _Passage]] = {}
-        for p in self._without_plans():
+        """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change.
+
+        Last are the times that people seem to work on the ticket.
+        """
+        plans = self._plans()
+        found: Dict[str, Tuple[bool, bool, _Passage]] = {}
+        for p in self._passages:
             for at, kind in _quantities(p.text):
                 sentence = p.sentence_at(at)
                 # A table can state the length of every field, and that is not how much work there is.
-                if kind == "length" or kind == "long_time" and _is_effort(_sentence_at(p.text, at)):
+                if kind == "length" or not self._counts(p, sentence):
                     continue
-                if self._counts(p, sentence):
-                    is_load, first = found.get(sentence, (False, p))
-                    found[sentence] = (is_load or kind == "load", p if p.is_own and not first.is_own else first)
-        loads, small = (
-            [(-self._closeness(sentence), p.is_own, p.row(sentence)) for sentence, (is_load, p) in found.items() if is_load == wanted]
-            for wanted in (True, False)
+                is_work = p in plans or _is_effort(_sentence_at(p.text, at))
+                _, is_small, first = found.get(sentence, (is_work, True, p))
+                found[sentence] = (is_work, is_small and kind != "load", p if p.is_own and not first.is_own else first)
+        limits, work = (
+            [((is_small, -self._closeness(sentence)), p.is_own, p.row(sentence)) for sentence, (is_work, is_small, p) in found.items() if is_work == wanted]
+            for wanted in (False, True)
         )
-        return [*_share_places(loads), *_share_places(small)][:MAX_LIMITS_IN_PROSE]
+        return [*_share_places(limits), *_share_places(work)][:MAX_LIMITS_IN_PROSE]
 
 
 def _share_places(rows: Iterable[Tuple[Any, bool, Dict[str, Any]]]) -> List[Dict[str, Any]]:
