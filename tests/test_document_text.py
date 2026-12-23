@@ -263,6 +263,9 @@ class PageFormatTests(unittest.TestCase):
             ('<p><a href="https://acme.io/a?b=1&amp;c=2">the sheet</a></p>', "[the sheet](https://acme.io/a?b=1&c=2)"),
             ('<p><ac:link><ri:page ri:content-title="Refunds"/></ac:link></p>', "[Refunds]()"),
             ('<p><ac:link><ri:page ri:content-title="Refunds"/><ac:plain-text-link-body><![CDATA[here]]></ac:plain-text-link-body></ac:link></p>', "[here: Refunds]()"),
+            ('<p><ac:link>\n<ri:shortcut ri:key="jira" ri:parameter="PAY-7"/>\n</ac:link> in <ac:link><ri:space ri:space-key="PAY"/></ac:link></p>', "[jira PAY-7]() in [PAY]()"),
+            ('<ac:image ac:alt="flow"><ri:attachment ri:filename="1.png"/></ac:image>', "![flow]()"), ('<ac:image><ri:url ri:value="https://acme.io/1.png"/></ac:image>', "![ac:image](https://acme.io/1.png)"),
+            (macro("mermaid", "<ac:plain-text-body>A --> B</ac:plain-text-body>"), "```mermaid\nA --> B\n```"), (macro("chart", "", key="A1", title="Orders"), "![chart: A1, Orders]()"),
             ('<p>Until <time datetime="2026-01-02"/></p>', "Until 2026-01-02"),
             ("<ac:task-list><ac:task><ac:task-id>1</ac:task-id><ac:task-status>complete</ac:task-status><ac:task-body><span>Ask the bank</span></ac:task-body></ac:task>"
              "<ac:task><ac:task-status>incomplete</ac:task-status><ac:task-body>Write it</ac:task-body></ac:task></ac:task-list>", "- [x] Ask the bank\n- [ ] Write it"),
@@ -320,6 +323,7 @@ class PageFormatTests(unittest.TestCase):
             (macro("multi-bodied-extension", "native-tabs", '<div data-type="extension-frame"><p>100 rows</p></div><div data-type="extension-frame"><p>500 rows</p></div>', tabs=[{"title": "Test"}, {"title": "Live"}]),
              "**Test**\n\n100 rows\n\n**Live**\n\n500 rows"),
             ('<p>At <span data-type="inline-extension" data-extension-key="page-info" data-parameters="not json"></span></p>', "At ![page-info]()"),
+            ('<div data-type="extension"></div><div data-type="media"></div>', "![macro]()\n\n![file]()"), (f'<div data-type="embed-card" data-url="{PAGE}"></div>', PAGE),
         ):
             with self.subTest(expected):
                 self.assertEqual(dt.html_to_markdown(markup), expected)
@@ -695,7 +699,7 @@ class FileTests(unittest.TestCase):
             ("spec.pdf", b"%PDF-1.7\n1 0 obj", "PDF"),
             ("spec.md", b"%PDF-1.7\n1 0 obj", "PDF"),
             ("flow.png", b"\x89PNG\r\n\x1a\n\x00\x00", "picture"),
-            ("spec.pptx", b"PK\x03\x04\x14\x00\x00\x00", "no text"),
+            ("spec.pptx", b"PK\x03\x04\x14\x00\x00\x00", "no text"), ("orders.md", b"SQLite format 3\x00", "no text"),
             ("spec.doc", b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1\x00\x00", "password"),
             ("spec.docx", b"PK\x03\x04 broken", "Word"),
             ("empty.md", b" \n", "empty"),

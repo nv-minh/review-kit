@@ -833,8 +833,8 @@ def _render(tag: _Tag) -> str:
         return _extension(attrs.get("data-extension-key") or "macro", parameters, list(map(_blocks_in, frames)))
     if name == "ac:emoticon":
         return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or f":{attrs.get('ac:name', name)}:"
-    if name.startswith("ri:"):
-        return next((attrs[key] for key in ("ri:content-title", "ri:filename", "ri:value") if attrs.get(key)), "@user" if name == "ri:user" else "")
+    if name.startswith("ri:"):  # without a title it has the key of a space, the number of a page, or the name of another tool and a key in it
+        return next((attrs[key] for key in ("ri:content-title", "ri:filename", "ri:value") if attrs.get(key)), "@user" if name == "ri:user" else " ".join(attrs.values()))
 
     inside = _blocks_in(tag)
     line = " ".join(inside.split())
