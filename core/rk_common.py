@@ -267,12 +267,14 @@ def expand_files(names: Iterable[str]) -> List[str]:
     return [path for paths in found for path in paths]
 
 
-def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
-    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none.
+def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The documents of the change itself that nobody could read. What only a document around it links is no gap in its spec."""
+    return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
 
-    What only a document around the change links (`from: background`) is no gap in its spec.
-    """
-    unread = [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
+
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
+    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none."""
+    unread = unread_specs(spec_data)
     shown = [f"{u.get('ref')} ({u.get('reason')})" for u in unread[:limit]]
     return "; ".join(shown) + (f"; and {len(unread) - limit} more" if len(unread) > limit else "")
 

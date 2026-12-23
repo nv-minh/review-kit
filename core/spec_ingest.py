@@ -565,6 +565,7 @@ class SpecAccumulator:
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
         self.unread: Dict[str, Dict[str, Any]] = {}  # the documents that were found and not read, by what they are
+        self.old_copies: Dict[str, str] = {}  # why only the copy of an earlier run is there, by what the document is
         self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
         self.field_mappings: List[Dict[str, Any]] = []
         self.ui_states: List[Dict[str, Any]] = []
@@ -666,6 +667,8 @@ class SpecAccumulator:
         Without a limit (`None`, as everywhere else) a document counts as the spec of the pull request itself.
         """
         self._url, self._limit = url, limit
+        why = self.old_copies.get(self._name_of("", url))
+        self.note_missing(f"what changed since an earlier run, because it could not be read again: {why}" if why else "")
         try:
             yield
         finally:
@@ -678,6 +681,8 @@ class SpecAccumulator:
             source = {"type": src_type, "title": unescape(title), "ref": ref, "status": status, "note": note}
             if self._url:
                 source["url"] = self._url
+            if self._limit is not None:
+                source["from"] = "background"
             self.sources.append(source)
             self._documents[key] = _Document(source, self._limit)
         document = self._documents[key]
@@ -963,6 +968,15 @@ class SpecAccumulator:
             part["rank"] = rank
         return texts
 
+    def _how_found(self) -> List[Dict[str, Any]]:
+        """How each document was found, with the address and the state that it has in the lists of read and unread ones."""
+        rows = []
+        for row in self.discovery_lineage:
+            name = self._name_of(row["source_type"], row["ref"])
+            now = {"ref": self.unread[name]["ref"]} if name in self.unread else {"status": "parsed"} if name in self._read else {}
+            rows.append({**row, **now})
+        return rows
+
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
         warnings = self._report_cuts(requirements)
@@ -996,7 +1010,7 @@ class SpecAccumulator:
             "business_rules": self.business_rules,
             "limits_in_prose": compared.limits(),
             "names_not_in_diff": compared.names_not_in_diff(),
-            "discovery_lineage": self.discovery_lineage,
+            "discovery_lineage": self._how_found(),
             "figma_targets": self.figma_targets,
             "jira_context": self.jira_context,
             "github_issues": self.github_issues,
@@ -2152,6 +2166,7 @@ def ingest_investigation_data(
     acc.google_drive_links = list(inv_data.get("google_drive_links") or [])
     acc.mcp_handoff_queries = list(inv_data.get("mcp_handoff_queries") or [])
     acc.site = acc.site or str(inv_data.get("site") or "")
+    acc.old_copies = {acc._name_of(str(e.get("source")), str(e.get("target"))): str(e.get("note")) for e in inv_data.get("discovery_log") or [] if e.get("status") == "stale"}
     for u in inv_data.get("unavailable_sources") or []:
         acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")), title=str(u.get("title") or ""), background=u.get("from") == "background")
 

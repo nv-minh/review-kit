@@ -340,8 +340,7 @@ def _business_card(
 ) -> Dict[str, Any]:
     """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
     biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
-    # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
-    sources = [s for s in (spec_data or {}).get("sources", []) if s.get("status") == "parsed" and s.get("type") != "pr_body"]
+    documents = [s for s in (spec_data or {}).get("sources", []) if str(s.get("status")).startswith("parsed") and s.get("type") != "pr_body"]
     count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
     matched = sum(count[status] for status in MATCHED)
     missing = count["MISSING"] + count["GAP"]
@@ -355,7 +354,7 @@ def _business_card(
             "score": score,
             "status": status,
             "summary": summary,
-            "spec_sources_count": len(sources),
+            "spec_sources_count": len(documents),
             "total_reqs": total,
             "matched_reqs": matched,
             "drift_reqs": drift,
@@ -366,19 +365,13 @@ def _business_card(
             "failed_checks": checks_failed,
         }
 
-    if not (sources or spec_coverage or business_truth_table or field_mapping_checks or biz_findings):
-        total = 0  # what only the PR description asks for
-        return card("NO_SPEC", "Chưa nạp tài liệu spec đầu vào — chạy `rk spec` / `rk-spec` để đối chiếu nghiệp vụ.")
-    if not (spec_coverage or biz_findings or checks_failed):
-        return card(
-            "NO_SPEC",
-            "Không có spec độc lập hoặc dòng đối chiếu nào được đánh giá (mô tả PR không tính là spec) - chạy `rk spec` / `rk-biz`.",
-        )
-    if unverified and unverified == len(spec_coverage) and not biz_findings and not checks_failed:
-        return card(
-            "PENDING_AUDIT",
-            f"Đã nạp {len(sources)} spec nguồn ({total} REQ) — chạy `rk-biz` để đối chiếu độ chính xác nghiệp vụ.",
-        )
+    if unverified == len(spec_coverage) and not biz_findings and not checks_failed:
+        if spec_coverage or rk.has_spec(spec_data):
+            stated = f" ({total} REQ)" if total else ""
+            return card("PENDING_AUDIT", f"Đã đọc {len(documents)} tài liệu{stated}, chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`.")
+        # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
+        total = 0
+        return card("NO_SPEC", "Chưa có tài liệu nào nói thay đổi này phải làm gì.")
 
     compared = len(spec_coverage) - scope_creep - unverified
     # When nothing was compared, only the findings below can lower the score.
@@ -516,21 +509,25 @@ def compute_scorecards(
     }
 
 
+def _say_unread(spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
+    unread = rk.describe_unread_specs(spec_data)
+    return (
+        f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
+        if is_en
+        else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
+    )
+
+
 def _why_no_spec(slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
     """Tell "nobody linked a spec" apart from a spec that could not be read, or that states no requirement."""
-    unread = rk.describe_unread_specs(spec_data)
     empty = [
         str(s.get("title") or s.get("ref") or "")
         for s in (spec_data or {}).get("sources") or []
-        if s.get("status") == "parsed_empty" and s.get("type") != "pr_body"
+        if s.get("status") == "parsed_empty" and s.get("type") != "pr_body" and s.get("from") != "background"
     ]
     keys = (slice_data.get("signals") or {}).get("primary_jira_keys") or []
-    if unread:
-        return (
-            f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
-            if is_en
-            else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
-        )
+    if rk.unread_specs(spec_data):
+        return _say_unread(spec_data, is_en)
     if empty:
         names = ", ".join(empty[:3])
         return (
@@ -1810,8 +1807,8 @@ def _decide_verdict(
     if unchecked:
         return say(
             "APPROVE_WITH_NOTES",
-            f"Nothing found, but not everything was checked — {unchecked[0]}",
-            f"Không thấy lỗi, nhưng chưa kiểm tra hết — {unchecked[0]}",
+            f"Nothing found, but not everything was checked — {'; '.join(unchecked[:2])}",
+            f"Không thấy lỗi, nhưng chưa kiểm tra hết — {'; '.join(unchecked[:2])}",
         )
     open_points = sum(biz_card.get(name, 0) for name in ("drift_reqs", "partial_reqs", "unverified_reqs", "scope_creep_count", "failed_checks"))
     if biz_card.get("score") is not None and open_points:
@@ -1987,8 +1984,10 @@ def verify_and_assemble(
         counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources]
     )
     biz_card = scorecards["business_accuracy"]
-    if biz_card["status"] == "NO_SPEC" and not biz_card["spec_sources_count"]:
+    if biz_card["status"] == "NO_SPEC":
         biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
+    gaps = len(rk.unread_specs(spec_data))
+    unread_note = [f"{gaps} linked document(s) could not be read" if is_en else f"{gaps} tài liệu được liên kết chưa đọc được"] if gaps else []
 
     stats = slice_data.get("stats", {})
     counts = {s: sum(1 for f in counted if f["severity"] == s) for s in rk.SEVERITY_ORDER}
@@ -1999,20 +1998,21 @@ def verify_and_assemble(
         or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in counted),
         prod_loc=int(stats.get("prod_loc", stats.get("real_loc", 0))),
         lenses_ran=bool(lens_outputs),
-        unchecked=[str(x) for x in (security_data or {}).get("unchecked") or []],
+        unchecked=unread_note + [str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
     disproved = len(findings) - len(counted)
     if disproved:
         headline += f"; {disproved} disproved finding(s) not counted" if is_en else f"; {disproved} finding bị bác, không tính"
 
-    must_check = list(results.must_check)
+    # A document that nobody read comes first: what the lenses ask for is only about what they got.
+    must_check = [*([_say_unread(spec_data, is_en)] if gaps else []), *results.must_check]
     for f in [x for x in counted if x["severity"] in ("BLOCKER", "CRITICAL", "HIGH")][:3]:
         item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
         if item not in must_check:
             must_check.append(item)
-    if biz_card["status"] == "NO_SPEC" and len(must_check) < 4:
-        must_check.append(_why_no_spec(slice_data, spec_data, is_en))
+    if not results.spec_coverage and biz_card["score"] is None and biz_card["summary"] not in must_check and len(must_check) < 4:
+        must_check.append(biz_card["summary"])
     if not must_check:
         must_check.append(
             "Read the files in the order of the list: contracts and core logic come first."
@@ -2034,8 +2034,8 @@ def verify_and_assemble(
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
     unread = [
-        {"type": u.get("type", "link"), "title": u.get("ref", "")[:80], "ref": u.get("ref", ""), "status": "unavailable", "note": u.get("reason", "")}
-        for u in (spec_data or {}).get("unavailable_sources", [])
+        {"type": u.get("type"), "title": u.get("title") or u.get("ref"), "ref": u.get("ref"), "status": "unavailable", "note": u.get("reason"), **({"from": u["from"]} if u.get("from") else {})}
+        for u in (spec_data or {}).get("unavailable_sources") or []
     ]
     surface = cp.compute_security_surface(slice_data, probe_data, security_data)
     if not lens_outputs:

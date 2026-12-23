@@ -260,6 +260,16 @@ class UnreadDocumentTests(DocumentTestCase):
         })
         self.assertEqual([(Path(u["ref"]).name, u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [("PAY-7", None, None), ("PAY-8", "Mails", "background")])
 
+    def test_how_a_document_was_found_has_the_state_that_it_has_now(self) -> None:
+        self.file("page-900.json", {"id": "900", "title": "Orders", "markdown": "The rows."})
+        pages = [{"page_id": n, "url": f"{WIKI}/spaces/PAY/pages/{n}/x", "title": "Orders", "relevance_score": 55} for n in ("900", "901")]
+        contract = si.ingest_specs(
+            spec_id="t", doc_paths=[self.folder / "page-900.json"], inline_texts=[f"See {WIKI}/pages/901"], slice_data=None, rules=RULES, discover_external=False,
+            investigation_data={"site": "acme.atlassian.net", "confluence_pages": pages, "unavailable_sources": [{"type": "confluence", "ref": f"{WIKI}/pages/901", "reason": "HTTP 403"}]},
+        )
+        self.assertEqual([(row["ref"], row["status"]) for row in contract["discovery_lineage"]], [(pages[0]["url"], "parsed"), (f"{WIKI}/pages/901", "discovered")])
+        self.assertEqual([u["ref"] for u in contract["unavailable_sources"]], [f"{WIKI}/pages/901"])
+
     def test_an_issue_that_the_investigation_did_not_read_is_listed_once(self) -> None:
         contract = self.investigated("See https://github.com/acme/shop/issues/70.", unavailable_sources=[{"type": "github-issue", "ref": "Acme/shop#70", "reason": "HTTP 401"}])
         self.assertEqual([(u["ref"], u["reason"]) for u in contract["unavailable_sources"]], [("https://github.com/acme/shop/issues/70", "HTTP 401")])

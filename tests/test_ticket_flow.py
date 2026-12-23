@@ -15,7 +15,7 @@ from unittest import mock
 
 from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
 
-from core import cli, context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import cli, context_investigator, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 SITE = "acme.atlassian.net"
 PAY_PATCH = "@@ -0,0 +1,2 @@\n+def pay(amount):\n+    return amount"
@@ -505,6 +505,71 @@ class PullRequestTextTests(TicketTestCase):
         self.assertEqual((len([t for t in self.texts() if t.startswith("Page")]), len(self.unread())), (15, 45))
 
 
+class BoardTests(TicketTestCase):
+    """What the page can tell a person about the documents: which ones the review is made of, and what nobody read."""
+
+    PROSE = "When the buyer goes back to the list, the screen shows the last order again and keeps its filter. " * 4
+    MET = {"req_id": "REQ-01", "requirement": "The limit", "status": "MATCH", "source_ref": "jira:PAY-7#L3"}
+
+    def board(self, *rows: Dict[str, Any], **output: Any) -> Dict[str, Any]:
+        """The board after `rk-biz` reported these rows; without any, the lens did not run."""
+        lens = {"schema": "review-kit.lens.v1", "lens": "rk-biz", "findings": [], "spec_coverage": list(rows), "data_sources": [], "input_limits": [], **output}
+        return findings_verifier.verify_and_assemble(
+            slice_data=self.artifact("slice.json"), probe_data=self.artifact("probe.json"), rules=rk.load_rules(profile="acme"),
+            spec_data=self.contract(), lens_outputs=[lens] if rows or output else [],
+        )
+
+    def test_a_linked_document_that_nobody_read_is_the_first_thing_to_check(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.review(title="PAY-7 Limit payments", body=f"Design: {page_url(900)}", twg=True)
+        board = self.board(self.MET, human_must_check=[f"Check {n}" for n in range(9)])
+        self.assertEqual(board["scorecards"]["business_accuracy"]["status"], "PASS")
+        self.assertEqual((board["verdict"]["status"], "1 tài liệu" in board["verdict"]["headline"]), ("APPROVE_WITH_NOTES", True), board["verdict"])
+        self.assertIn(page_url(900), board["verdict"]["human_must_check"][0])
+        self.twg.add_page("900", "Design", limit_spec(500))
+        self.review(title="PAY-7 Limit payments", body=f"Design: {page_url(900)}", twg=True)
+        self.assertEqual(self.board(self.MET)["verdict"]["status"], "LOOKS_GOOD")
+
+    def test_a_document_in_prose_waits_for_the_comparison(self) -> None:
+        self.twg.add_issue("PAY-7", "Order list", self.PROSE)
+        self.review(title="PAY-7 Order list", twg=True)
+        for board in (self.board(), self.board(human_must_check=[])):
+            card = board["scorecards"]["business_accuracy"]
+            self.assertEqual((card["status"], card["score"], "`rk-biz`" in card["summary"]), ("PENDING_AUDIT", None, True), card)
+            self.assertIn(card["summary"], board["verdict"]["human_must_check"])
+        self.assertEqual(self.board(self.MET)["scorecards"]["business_accuracy"]["status"], "PASS")
+
+    def test_every_document_is_there_with_its_title_and_state(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\n[Order export]({page_url(901)}), [Old tool](https://tool.acme.io/orders)")
+        self.twg.add_page("902", "Orders of PAY-7", "The bank sends a file.")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(n), "title": f"Orders of PAY-7, part {n}", "snippet": "PAY-7"} for n in (902, 903)]
+        self.review(title="PAY-7 Limit payments", twg=True)
+        rows = {row["title"]: (row["status"], row.get("from")) for row in self.board()["spec_sources"] if row["type"] != "pr_body"}
+        self.assertEqual(rows, {
+            "Jira PAY-7: Payment limit": ("parsed", None), "Orders of PAY-7 (902)": ("parsed_empty", "background"),
+            "Order export": ("unavailable", None), "Orders of PAY-7, part 903": ("unavailable", "background"), "Old tool": ("unavailable", "background"),
+        })
+
+    def test_the_log_counts_only_the_gaps_in_the_spec_of_the_change(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\nSee {page_url(901)} and https://tool.acme.io/orders")
+        with mock.patch.dict(os.environ, {"REVIEW_KIT_AUDIT_LOG": "1"}):
+            self.review(title="PAY-7 Limit payments", twg=True, ci_mode=True, audit_log=True, audit_dir=self.tmp / "audit")
+        events = [json.loads(line)["payload"] for f in (self.tmp / "audit").rglob("*.jsonl") for line in f.read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([e["spec_sources_unavailable"] for e in events], [1, 1])
+        self.assertEqual([e["spec_sources_loaded"] for e in events if "spec_sources_loaded" in e], [1], "only the ticket was read")
+
+    def test_an_old_copy_of_a_document_is_marked(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(400))
+        for error in ("", "twg exited 1: not logged in"):
+            self.twg.error = error
+            self.gh.errors = {"/repos/acme/shop/issues/70": "Server Error (HTTP 502)"} if error else {}
+            self.review(title="PAY-7 Limit payments", body="Fixes #70", twg=True)
+        missing = {s["title"].split(":")[0]: " ".join(s.get("missing") or []) for s in self.board()["spec_sources"] if s["type"] != "pr_body"}
+        self.assertEqual({title: ("earlier run" in said, reason in said) for (title, said), reason in zip(sorted(missing.items()), ("HTTP 502", "not logged in"))},
+                         {"GitHub Issue acme/shop#70": (True, True), "Jira PAY-7": (True, True)})
+
+
 class SecondRunTests(TicketTestCase):
     """The README tells people to review a new push in the same run folder."""
 
@@ -595,14 +660,14 @@ class LocalReviewTests(TicketTestCase):
     def test_every_commit_is_looked_at_to_its_end(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})
         self.git(repo, "checkout", "-q", "-b", "limit")
-        for n in range(1, 13):
-            self.commit(repo, {"a.py": f"A = {n}\n"}, f"Step {n}" + ("\n\nFor PAY-7." if n == 1 else ""))
+        for n in range(1, 12):
+            self.git(repo, "commit", "-q", "--allow-empty", "-m", f"Step {n}" + ("\n\nFor PAY-7." if n == 1 else ""))
+        self.commit(repo, {"a.py": "A = 1\n"}, "Step 12")
         self.receipt, _ = self.prepare(git_range="main..HEAD", repo_path=repo, profile="acme", sca="off")
         self.assertEqual(list(self.unread()), [ticket_url("PAY-7")])
         (pr,) = self.artifact("llm-pack.json")["prs"]
         body = pr["body"] if isinstance(pr["body"], list) else pr["body"].split("\n")
         self.assertEqual((body[0], body[-1], len(body), pr["commit_count"]), ("- Step 12", "- and 2 more", 11, 12))
-
 
     def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})

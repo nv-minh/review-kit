@@ -128,6 +128,21 @@ class SourceTests(unittest.TestCase):
         steps = steps_of(flow(*({"action": "a", "source_ref": ref} for ref in refs), spec=spec))
         self.assertEqual({step["source_ref"]: step.get("doubt") for step in steps}, refs)
 
+    def test_each_line_of_a_document_is_a_source(self) -> None:
+        documents = [
+            {"src": "confluence:7#", "text": ["L1 A part can be refunded.", "L3 Never more than the total."]},
+            {"src": "xlsx:Rules, 2026.xlsx:", "text": ["Sheet (1)!R4 Hurry! R9 says that a manager decides"]},
+            {"src": "figma:Refund:", "text": ["12:480 [TEXT] Amount"]},
+            {"src": "pr:app#1#", "text": ["L1 It is faster."]},
+        ]
+        refs = {
+            **dict.fromkeys(("confluence:7#L3", "confluence:7#L1-L3", "confluence:7#L1, L3", "confluence:7", "confluence:7 (the limit)", "AC2, confluence:7#L3")),
+            **dict.fromkeys(("xlsx:Rules, 2026.xlsx:Sheet (1)!R4", "figma:Refund:12:480")),
+            "pr:app#1#L1": "no_spec", "confluence:70#L3": "not_found",
+        }
+        board = verify({"biz_summary": {"key_business_rules": [{"rule": ref, "source_ref": ref} for ref in refs]}}, spec={**SPEC, "documents": documents})
+        self.assertEqual({rule["rule"]: rule.get("doubt") for rule in board["ticket_brief"]["biz_summary"]["key_business_rules"]}, refs)
+
     def test_one_invented_source_among_others_is_enough(self) -> None:
         board = flow({"action": "a", "source_ref": "REQ-01, REQ-9"})
         self.assertEqual(steps_of(board)[0]["doubt"], "not_found")

@@ -117,6 +117,11 @@ class Sources:
                 kind = "pr" if str(record.get("source_ref") or "").startswith("pr:") else "spec"
                 ids_in_text = re.findall(r"\b[A-Z]{2,10}-\d+(?:\.\d+)*\b", f"{record.get('title')} {record.get('statement')}")
                 self._add(kind, record.get("id"), record.get("source_ref"), record.get("figma_node"), *ids_in_text)
+        for document in spec.get("documents") or []:
+            src = str(document.get("src") or "")  # `confluence:900#`, and each line of the text begins with its place there: `L12`
+            place = r".*?!R\d+" if src.startswith("xlsx:") else r"\S+"  # a sheet can have the name `Rules (1)`
+            places = (re.match(place, line) for line in document.get("text") or [])
+            self._add("pr" if src.startswith("pr:") else "spec", src[:-1], *(src + m[0] for m in places if m))
         for source in [*(spec.get("sources") or []), *(spec.get("discovery_lineage") or [])]:
             if str(source.get("status") or "").startswith("parsed"):
                 title = str(source.get("title") or "")

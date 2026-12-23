@@ -190,7 +190,7 @@ def record_prepare_event(
         "pending_mcp_figma": int(mcp.get("figma_mcp_calls") or 0),
         "pending_mcp_atlassian": int(mcp.get("atlassian_mcp_calls") or 0),
         "spec_sources_found": len((spec_data or {}).get("sources") or []),
-        "spec_sources_unavailable": len((spec_data or inv_data or {}).get("unavailable_sources") or []),
+        "spec_sources_unavailable": len(rk.unread_specs(spec_data or inv_data)),
         "investigate_degraded": bool((inv_data or {}).get("degraded_error")),
         "timings_ms": dict(receipt.get("timings_ms") or {}),
     }
@@ -260,7 +260,7 @@ def record_verify_event(
 
     delta_s = board["delta_summary"] if isinstance(board.get("delta_summary"), dict) else None
     spec_sources = [x for x in (board.get("spec_sources") or []) if isinstance(x, dict)]
-    unavail_specs = sum(1 for x in spec_sources if x.get("status") == "unavailable")
+    unread = [x for x in spec_sources if x.get("status") == "unavailable"]
     payload: Dict[str, Any] = {
         "title": redact_sensitive_text(board.get("title") or "", max_len=140),
         "prs": pr_ids[:10],
@@ -286,8 +286,8 @@ def record_verify_event(
         "suppressed": suppressed_compact[:120],
         "lenses_used": sorted({str(x) for x in lenses_used if str(x)}),
         "judge_used": bool(judge_used or board.get("mode") == "verified-ai-review"),
-        "spec_sources_loaded": len(spec_sources) - unavail_specs,
-        "spec_sources_unavailable": unavail_specs,
+        "spec_sources_loaded": len(spec_sources) - len(unread),
+        "spec_sources_unavailable": sum(x.get("from") != "background" for x in unread),
         "delta_active": bool(delta_s),
         "security_posture": {
             "total_security_findings": int((board.get("security_posture") or {}).get("total_security_findings") or 0),
