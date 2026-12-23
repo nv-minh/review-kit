@@ -278,7 +278,7 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_page("900", "Preview design", listed("Layout", 57))
         self.review(title="PAY-7 Preview", twg=True)
         self.assertEqual(self.places(), {name: {"confluence:900": 57} for name in ("contract", "pack")})
-        self.assertEqual(self.warnings(), ["`Jira PAY-7: Preview` (jira): no requirement was recognised in it (parsed_empty), so none of its lines has a row in the RTM. The lenses read its text."])
+        self.assertEqual(self.warnings(), ["no requirement was recognised in `Jira PAY-7: Preview` (parsed_empty): the lenses read the text, but the RTM has no row for it"])
 
     def test_of_an_epic_the_lines_that_are_about_the_change_stay(self) -> None:
         self.twg.add_issue("PAY-1", "Epic", listed("Epic", 40, "A pay link expires after its amount changes"))

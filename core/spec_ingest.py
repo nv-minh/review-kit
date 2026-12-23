@@ -568,7 +568,7 @@ class SpecAccumulator:
         self.github_issues: List[Dict[str, Any]] = []
         self.google_drive_links: List[Dict[str, Any]] = []
         self.mcp_handoff_queries: List[Dict[str, Any]] = []
-        self.warnings: List[str] = []
+        self._without_requirement: List[str] = []  # the titles of documents of the change that state none
         self._req_ids: Set[str] = set()
         self._plain_explicit_ids: Set[str] = set()
         self._rule_ids: Set[str] = set()
@@ -638,14 +638,14 @@ class SpecAccumulator:
         if not (self._limit is not None if background is None else background):
             row.pop("from", None)
 
-    def note_links(self, text: str) -> None:
+    def note_links(self, text: str, background: Optional[bool] = None) -> None:
         """List the documents that `text` links to as not read yet. Reading one takes it off the list."""
         links = find_links(text) if "://" in text else []
         titles = link_titles(text) if links else {}
         for url in links:
             kind = read_link(url, self._owners).kind
             if kind:
-                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""))
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=background)
 
     @contextlib.contextmanager
     def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
@@ -683,8 +683,9 @@ class SpecAccumulator:
         text.headers.update(headers)
         room = MOST_DOCUMENT_CHARS - sum(len(line) for _, line in text.lines)
         left_out: Set[str] = set()
+        is_page = src.startswith("confluence:") or None  # a page of a wiki links much that is not about the change, even when the ticket names the page
         for place, words in lines:
-            self.note_links(words)
+            self.note_links(words, background=is_page)
             room -= len(words)
             if room >= 0:
                 text.lines.append((place, words))
@@ -706,7 +707,7 @@ class SpecAccumulator:
         empty = self.stated == before
         self.add_source(src_type, title, ref, "parsed_empty" if empty else "parsed", note + (", 0 requirements/rules extracted" if empty else ""))
         if empty and src_type != "pr_body" and self._limit is None:  # what is only around the change need not state any
-            self.warnings.append(f"`{title}` ({src_type}): no requirement was recognised in it (parsed_empty), so none of its lines has a row in the RTM. The lenses read its text.")
+            self._without_requirement.append(title)
 
     def add_requirement(
         self,
@@ -953,7 +954,11 @@ class SpecAccumulator:
 
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
-        cuts = self._report_cuts(requirements)
+        warnings = self._report_cuts(requirements)
+        if self._without_requirement:
+            names = ", ".join(f"`{title}`" for title in self._without_requirement[:5])
+            more = f" and {len(self._without_requirement) - 5} more" if len(self._without_requirement) > 5 else ""
+            warnings.insert(0, f"no requirement was recognised in {names}{more} (parsed_empty): the lenses read the text, but the RTM has no row for it")
         compared = _Comparison(self._passages, self._change)
         return {
             "schema": "review-kit.spec.v1",
@@ -964,7 +969,7 @@ class SpecAccumulator:
             "sources": self.sources,
             "documents": self._whole_texts(compared),
             "unavailable_sources": list(self.unread.values()),
-            "warnings": self.warnings + cuts,
+            "warnings": warnings,
             "summary": {
                 "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
                 "sources_parsed_empty": sum(1 for s in self.sources if s["status"] == "parsed_empty"),

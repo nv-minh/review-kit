@@ -185,10 +185,10 @@ class MissingPartTests(DocumentTestCase):
         self.assertEqual(contract["sources"][0]["missing"], ["15 more lines"])
 
     def test_only_a_document_of_the_change_itself_has_to_state_requirements(self) -> None:
-        for relevance, warned in ((100, True), (55, False)):
+        for relevance, named in ((100, ["Inline Spec #1", "Page 900 (900)"]), (55, ["Inline Spec #1"])):
             with self.subTest(relevance):
-                warnings = self.compile(pages=["The bank sends a file."], relevance=relevance)["warnings"]
-                self.assertEqual(any("Page 900" in w for w in warnings), warned, warnings)
+                (warning,) = self.compile(texts=["The bank sends a file.", "- AC-1: one mail"], pages=["The bank sends a mail."], relevance=relevance)["warnings"]
+                self.assertTrue(warning.startswith(f"no requirement was recognised in {', '.join(f'`{name}`' for name in named)}"), warning)
 
     def test_the_same_text_in_two_documents_is_there_once_and_both_are_named(self) -> None:
         contract = self.compile(texts=["- AC-1: one mail", "- AC-1: one mail"])
@@ -226,9 +226,12 @@ class UnreadDocumentTests(DocumentTestCase):
     def test_a_row_says_the_title_and_whether_the_change_itself_links_it(self) -> None:
         page = f"{WIKI}/spaces/PAY/pages/950/Export"
         link = f"See [Order export]({page})."
-        for texts, pages, mark in (([link], [], None), ([], [link], "background"), ([link], [link], None)):
-            with self.subTest(mark):
-                contract = self.compile(texts=texts, pages=pages, relevance=55)
+        for name, texts, pages, relevance, mark in (
+            ("a given text links it", [link], [], 0, None), ("a page that a search found", [], [link], 55, "background"), ("both", [link], [link], 55, None),
+            ("the page of the ticket, which may link the whole wiki", [], [link], 100, "background"),
+        ):
+            with self.subTest(name):
+                contract = self.compile(texts=texts, pages=pages, relevance=relevance)
                 self.assertEqual([(u["ref"], u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [(page, "Order export", mark)])
                 self.assertEqual(any(page in line for line in rk.spec_warnings(contract)), mark is None)
 
