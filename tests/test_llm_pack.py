@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import re
+import time
 import unittest
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -47,6 +48,42 @@ def shown(patch: str) -> List[Tuple[int, str]]:
         elif line.startswith(" "):
             number += 1
     return out
+
+
+class DescriptionTests(unittest.TestCase):
+    """The description of a pull request often ends with what is not done yet."""
+
+    def descriptions(self, *bodies: str) -> List[str]:
+        meta = {"owner": "acme", "repo": "shop", "sha": "a" * 40, "title": "Change", "author": "dev"}
+        sliced = diff_slicer.slice_diff_texts([({**meta, "number": n, "id": f"shop#{n}", "body": body}, new_file("a.py", "x = 1")) for n, body in enumerate(bodies, 1)], RULES)
+        return [pr["body"] for pr in context_pack.build_llm_pack(slice_data=sliced, rules=RULES, probe_data={})["prs"]]
+
+    def test_a_description_of_usual_length_is_whole(self) -> None:
+        body = "\n".join([*(f"- Part {n} reads the rows of one export." for n in range(80)), "- [ ] The other pull request is merged"])
+        self.assertGreater(len(body), 3000)
+        self.assertEqual(self.descriptions(body), [body])
+
+    def test_a_hint_of_the_template_that_nobody_sees_is_left_out(self) -> None:
+        for body, expected in (
+            ("# Why\n<!-- Say why.\nTwo lines. -->\n\n\n\nA report is late.\n<!-- never closed", "# Why\n\nA report is late.\n<!-- never closed"),
+            ("job --> bucket\nbucket --> page <!-- a diagram -->\npage --> user", "job --> bucket\nbucket --> page \npage --> user"),
+        ):
+            self.assertEqual(self.descriptions(body), [expected])
+        start = time.monotonic()
+        self.descriptions("<!--" * 20_000)
+        self.assertLess(time.monotonic() - start, 1)
+
+    def test_a_long_description_says_how_much_is_missing(self) -> None:
+        line = "This line has forty characters, or so.\n"
+        (body,) = self.descriptions(line * 200)
+        self.assertRegex(body, r"or so\.\n\[\d+ more characters in slice\.json\]$")
+        kept, missing = body.rsplit("\n", 1)
+        self.assertEqual(len(kept) + 1 + int(re.findall(r"\d+", missing)[0]), len((line * 200).strip()))
+        self.assertLessEqual(len(kept), 4000)
+
+    def test_many_descriptions_do_not_fill_the_pack(self) -> None:
+        lengths = [len(body) for body in self.descriptions(*["This line has forty characters, or so.\n" * 200] * 12)]
+        self.assertTrue(all(1100 < length < 1300 for length in lengths), lengths)
 
 
 class DiffBudgetTests(unittest.TestCase):

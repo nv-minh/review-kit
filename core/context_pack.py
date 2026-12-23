@@ -50,6 +50,8 @@ MIN_EXCERPT_LINES = 9
 SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
 # A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
 MAX_MINOR_FINDINGS_PER_RULE = 5
+# Characters of a description. One or two pull requests get the first number, and each of many the last.
+MAX_DESCRIPTION_CHARS, MAX_DESCRIPTIONS_CHARS, MIN_DESCRIPTION_CHARS = 4000, 8000, 1200
 SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
 
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
@@ -658,6 +660,17 @@ def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -
     return listed
 
 
+def _description(body: str, limit: int) -> str:
+    """What the author wrote, without the hidden hints of a template. When it is too long, it ends at the end of a line and says how much is missing."""
+    *closed, rest = body.replace("\r\n", "\n").split("-->")
+    visible = "".join(part.partition("<!--")[0] if "<!--" in part else f"{part}-->" for part in closed) + rest
+    text = re.sub(r"\n{3,}", "\n\n", visible).strip()
+    if len(text) <= limit:
+        return text
+    kept = text[:limit].rpartition("\n")[0] or text[:limit]
+    return f"{kept}\n[{len(text) - len(kept) - 1} more characters in slice.json]"
+
+
 def _sentence(row: Dict[str, Any]) -> Dict[str, Any]:
     """A sentence of a document, where it stands, and whether the pull request does not link that document."""
     return {"text": row.get("text"), "src": row.get("source_ref"), "from": row.get("from")}
@@ -763,6 +776,7 @@ def build_llm_pack(
     diffs = _DiffSection(slice_data.get("logic_files", []), delta_ctx or {}, static, max_prod_lines_per_file, max_total_diff_lines)
     static_findings, static_findings_omitted = _list_findings(static)
 
+    prs = slice_data.get("prs") or []
     compact_prs = [
         _prune_empty(
             {
@@ -782,14 +796,14 @@ def build_llm_pack(
                 "foreign_commit_count": p.get("foreign_commit_count") or None,
                 "commit_count": p.get("commit_count") or None,
                 "foreign_jira_keys": p.get("foreign_jira_keys") or None,
-                "body": str(p.get("body") or "").strip()[:1200],
+                "body": _description(str(p.get("body") or ""), max(MIN_DESCRIPTION_CHARS, min(MAX_DESCRIPTION_CHARS, MAX_DESCRIPTIONS_CHARS // len(prs)))),
                 "comments": [
                     {"author": c.get("author", ""), "body": str(c.get("body", ""))[:300]}
                     for c in (p.get("comments") or [])[:5]
                 ],
             }
         )
-        for p in slice_data.get("prs", [])
+        for p in prs
     ]
 
     tour_outline = [
