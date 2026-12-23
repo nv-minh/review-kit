@@ -223,6 +223,12 @@ class ListTests(CockpitTestCase):
         self.assertIn("It reads every row.", limit["note"])
         self.assertEqual((source["hit"], limit["code"].startswith("svc/b.py")), ("k = 1", True))
 
+    def test_a_case_does_not_say_its_title_twice(self) -> None:
+        cases = [{"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "status": "DRIFT"}, {"rule_name": "Receipt", "status": "MATCH"}]
+        (result,) = self.play([("key", "2")], board={**self.board, "business_truth_table": cases})
+        self.assertIn("60 + 60 of 100Refund limitLệch", result["list"])
+        self.assertEqual(result["list"].count("Receipt"), 1)
+
     def test_a_field_opens_the_code_that_reads_it(self) -> None:
         fields = [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "b.py:11", "status": "DRIFT"}]
         (result,) = self.play([("key", "2"), ("key", "j")], board={**self.board, "field_mapping_checks": fields})
