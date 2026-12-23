@@ -731,6 +731,7 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
             ("Deleted orders are included in the monthly export total", "Deleted orders are not included in the monthly export total", {}),
             ("Đơn hàng đã xoá được tính vào tổng doanh thu", "Đơn hàng đã xoá không được tính vào tổng doanh thu", {}),
             ("The export stops after 100 rows of the customer orders", "The export stops after 30 rows of the customer orders", {}),
+            ("Deleted orders are still counted in the monthly revenue", "Deleted orders are still counted in the monthly revenue, and customers receive reminders twice", {}),
             ("Missing test", "Missing test", {}),
             ("Export has no limit", "Export has no limit for its size", {}),
             (self.AUDIT, self.BIZ, {}),

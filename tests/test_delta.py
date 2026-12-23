@@ -72,10 +72,24 @@ class ReconcileTests(unittest.TestCase):
 
     def test_same_rule_nearby_line_is_still_open(self):
         a = {"id": "P-01", "rule_id": "REV-SQL-DESTRUCTIVE", "severity": "HIGH", "repo": "api", "file": "m.sql",
-             "line": 3, "title": "Destructive statement DROP TABLE users"}
-        b = dict(a, line=10, title="Destructive SQL statement")
-        annotated, _, _ = dtm.reconcile_findings_delta([b], prev_board(a))
-        self.assertEqual(annotated[0]["delta_status"], "STILL_OPEN")
+             "title": "Destructive statement DROP TABLE users"}
+        b = dict(a, title="Destructive SQL statement")
+        for before, now in ((3, 10), (3, 17), (17, 3)):
+            with self.subTest(before=before, now=now):
+                annotated, _, _ = dtm.reconcile_findings_delta([dict(b, line=now)], prev_board(dict(a, line=before)))
+                self.assertEqual(annotated[0]["delta_status"], "STILL_OPEN")
+
+    def test_two_pull_requests_that_change_one_file_have_findings_of_their_own(self):
+        earlier = {"id": "P-1", "rule_id": "QLT-LOG", "origin": "tool", "source": "quality", "severity": "LOW", "repo": "api", "pr_id": "api#12", "file": "x.go", "line": 3, "title": "`user` is written to the log"}
+        both = {"pr_deltas": [{"repo": "api", "pr_id": "api#12"}, {"repo": "api", "pr_id": "api#13"}]}
+        annotated, resolved, _ = dtm.reconcile_findings_delta([dict(earlier, pr_id="api#13")], prev_board(earlier), delta_context=both)
+        self.assertEqual(([f["delta_status"] for f in annotated], [f["pr_id"] for f in resolved]), (["NEW"], ["api#12"]))
+
+    def test_the_worst_of_what_is_left_of_a_card_is_on_top(self):
+        first, small, bad = (llm_finding(id=n, rule_id=n, severity=severity, line=line, title=f"What {n} says") for n, severity, line in (("A-01", "HIGH", 2), ("Q-01", "LOW", 4), ("I-01", "MEDIUM", 6)))
+        card = dict(first, merged_from=[rk.merged_part(small), rk.merged_part(bad)])
+        annotated, resolved, _ = dtm.reconcile_findings_delta([], prev_board(card), is_rejected=lambda f: f["id"] == "A-01")
+        self.assertEqual(([(f["id"], f["severity"], f["line"], [part["id"] for part in f["merged_from"]]) for f in annotated], resolved), ([("I-01", "MEDIUM", 6, ["Q-01"])], []))
 
     def test_two_different_llm_findings_near_each_other_are_not_conflated(self):
         a = {"id": "F-01", "severity": "HIGH", "pass_name": "audit", "repo": "api", "file": "x.go", "line": 10,
@@ -323,6 +337,9 @@ class RoundTwoTests(unittest.TestCase):
 
     def test_a_dismissed_card_does_not_come_back_with_the_title_of_a_part(self):
         self.assertEqual(self.round_two(self.merged_card(), dismissed=self.IMPACT), ([], []))
+
+    def test_a_part_that_was_dismissed_leaves_the_rest_of_a_card_open(self):
+        self.assertEqual(self.round_two(self.merged_card(), dismissed=self.AUDIT), ([("I-01", "HIGH", "STILL_OPEN", [])], []))
 
     def test_a_lens_that_confirms_a_fix_names_the_card(self):
         lens = dict(self.LENS, resolved_prior_findings=["I-01"])
