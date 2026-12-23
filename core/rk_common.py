@@ -1220,19 +1220,27 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
-def same_statement(title_a: Any, title_b: Any, *, one_line: bool) -> bool:
-    """True when two titles say the same about the same things. This asks for more than `same_subject`: the findings share no rule.
+def merged_part(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """What a card keeps of a finding that was merged into it. The next round can need it as a finding again."""
+    texts = ("id", "rule_id", "scanner", "origin", "source", "pass_name", "severity", "category", "evidence_tier", "title", "why", "action")
+    return {**{k: str(finding.get(k) or "") for k in texts}, **{k: finding[k] for k in ("line", "confidence")}}
 
-    In the reviews that this was measured on, two problems in one file had at most 57% of the words of their titles in
-    common. Two reports of one problem had 79% or more, or they were about one line and named the same three things in the code.
+
+_EXACT_RE = re.compile(rf"{_CODE_NAME_RE.pattern}|\d+(?:[.,]\d+)*")
+_NEGATIONS = frozenset("no not never without không chưa chẳng".split())
+
+
+def same_statement(title_a: Any, title_b: Any) -> bool:
+    """True when one title says all that the other one says, and hardly more. The findings share no rule, so this asks for more than `same_subject`.
+
+    One other word can make another problem: "deleted orders are counted" and "cancelled orders are counted".
+    The names of the code and the numbers have to be the same, in the same order; `match_column` is also `matchColumn`.
     """
     titles = (str(title_a or ""), str(title_b or ""))
-    names_a, names_b = ({re.sub(r"[^a-z0-9]", "", (quoted or name).lower()) for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
-    if one_line and len(names_a) >= 3 and names_a == names_b:
-        return True
-    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - GENERAL_WORDS for t in titles)
-    common = len(words_a & words_b)
-    return (names_a <= names_b or names_b <= names_a) and common >= 4 and 2 * common >= 0.7 * (len(words_a) + len(words_b))
+    exact_a, exact_b = ([m.group().strip("`").replace("_", "").lower() for m in _EXACT_RE.finditer(t)] for t in titles)
+    less, more = sorted((set(re.findall(r"\w+", _EXACT_RE.sub(" ", t).lower())) for t in titles), key=len)
+    added = more - less
+    return exact_a == exact_b and less <= more and not added & _NEGATIONS and len(added - GENERAL_WORDS) <= 2 and len({*less, *exact_a} - GENERAL_WORDS) >= 4
 
 
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:

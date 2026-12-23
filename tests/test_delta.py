@@ -9,6 +9,7 @@ import json
 import os
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -114,6 +115,26 @@ class ReconcileTests(unittest.TestCase):
             path.write_text(json.dumps(board), encoding="utf-8")
             ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
         self.assertEqual(([f["id"] for f in ctx["prior_open_findings"]], ctx["prior_findings_count"]), (["F-1"], 1))
+
+
+    def test_a_finding_with_the_same_words_goes_before_one_that_only_looks_like_it(self):
+        earlier = {"id": "P-1", "rule_id": "QLT-LOG", "origin": "tool", "source": "quality", "severity": "LOW", "repo": "api", "file": "x.go", "line": 39, "title": "`user` is written to the log"}
+        another = dict(earlier, id="P-2", severity="HIGH", line=38, title="`token` is written to the log")
+        annotated, resolved, _ = dtm.reconcile_findings_delta([another, earlier], prev_board(earlier))
+        self.assertEqual(([(f["id"], f["delta_status"]) for f in annotated], resolved), ([("P-2", "NEW"), ("P-1", "STILL_OPEN")], []))
+
+    def test_a_rule_that_fires_on_every_line_is_compared_in_time(self):
+        """A rule for a file of translations can name hundreds of keys, each in a finding of its own or all in one card."""
+        rule = {"id": "P-1", "rule_id": "QLT-I18N", "origin": "tool", "source": "quality", "severity": "LOW", "repo": "api", "file": "i18n/ja.json"}
+        words = ["".join(chr(97 + n // 26 ** i % 26) for i in range(2)) for n in range(600)]
+        by_word = [dict(rule, line=n * 3, title=f"The key {word} has no text") for n, word in enumerate(words)]
+        by_number = [dict(rule, line=n * 3, title=f"The key {n} has no text") for n in range(600)]
+        cards = [dict(by_number[n], merged_from=by_number[n + 1:n + 60]) for n in range(0, 600, 60)]
+        for earlier in (by_word, cards):
+            start = time.process_time()
+            annotated, resolved, _ = dtm.reconcile_findings_delta([dict(f, line=f["line"] + 1) for f in earlier], prev_board(*earlier))
+            self.assertLess(time.process_time() - start, 1)
+            self.assertEqual(({f["delta_status"] for f in annotated}, resolved), ({"STILL_OPEN"}, []))
 
 
 class WhichFindingWasFixedTests(unittest.TestCase):
@@ -222,14 +243,91 @@ class RoundTwoTests(unittest.TestCase):
                 board = self.board(prior, lenses=[dict(self.LENS, findings=[other])], judge_data=drop)
                 self.assertIn(old, [f["title"] for f in board["findings"]], new)
 
-    def test_a_merged_problem_is_open_while_one_of_its_lenses_reports_it(self):
-        audit = llm_finding(rule_id="AUDIT-KEY", title="`matchColumn` is `ID` but the header of `rows.csv` is `id`")
-        biz = llm_finding(rule_id="BIZ-KEY", title="The design says `id` for the column in `rows.csv`; here `matchColumn` is `ID`", severity="MEDIUM", source="biz")
-        by_audit, by_biz = dict(self.LENS, findings=[audit]), dict(self.LENS, lens="biz", findings=[biz])
-        card, = [f for f in self.board(lenses=[by_audit, by_biz])["findings"] if f["file"] == "svc/user.go"]
-        for prior, lenses, title in ((card, [by_biz], biz["title"]), (biz, [by_audit, by_biz], audit["title"])):
-            board = self.board(prior, lenses=lenses)
-            self.assertEqual([(f["title"], f["delta_status"]) for f in board["findings"] if f["file"] == "svc/user.go"], [(title, "STILL_OPEN")])
+    # What two lenses say about one problem, so that it is one card.
+    AUDIT = llm_finding(id="A-01", rule_id="AUDIT-KEY", severity="MEDIUM", title="`matchColumn` is `ID` but the header of `rows.csv` is `id`, so the export is empty")
+    IMPACT = llm_finding(id="I-01", rule_id="IMPACT-KEY", source="impact", category="IMPACT", title="`match_column` is `ID` but the header of `rows.csv` is `id`, so the whole export is empty")
+    # The next problem of `rk-audit` gets the same rule name.
+    OTHER = dict(AUDIT, title="`rows.csv` has no header for the export of `matchColumn`", severity="LOW")
+    DROP = {"schema": "review-kit.judge.v1", "verdicts": [{"finding_id": "A-01", "decision": "DROP", "challenge_note": "The export maps it."}]}
+
+    def round_two(self, *priors, audit=(), impact=(), **kw):
+        """What became of findings: those on the board with what was merged into them, and those that are resolved."""
+        lenses = [dict(self.LENS, findings=list(audit)), dict(self.LENS, lens="impact", findings=list(impact))]
+        board = self.board(*priors, lenses=lenses, **kw)
+        found = [f for f in board["findings"] if f["file"] == "svc/user.go"]
+        self.assertEqual((board["delta_summary"]["still_open_count"], board["delta_summary"]["resolved_count"]),
+                         (sum(f["delta_status"] == "STILL_OPEN" for f in found), len(board["resolved_findings"])))
+        return [(f["id"], f["severity"], f["delta_status"], [part["id"] for part in f.get("merged_from", [])]) for f in found], [f["id"] for f in board["resolved_findings"]]
+
+    def merged_card(self):
+        card, = [f for f in self.board(lenses=[dict(self.LENS, findings=[self.AUDIT]), dict(self.LENS, lens="impact", findings=[self.IMPACT])])["findings"] if f["file"] == "svc/user.go"]
+        self.assertEqual((card["id"], card["delta_status"], [part["id"] for part in card["merged_from"]]), ("I-01", "NEW", ["A-01"]))
+        return card
+
+    def test_a_merged_problem_stays_one_card(self):
+        card, reworded = self.merged_card(), dict(self.AUDIT, title="The export is empty: `rows.csv` has the header `id`, not the `ID` of `matchColumn`")
+        for changed in ((), ["svc/user.go"]):
+            with self.subTest(changed=changed):
+                self.assertEqual(self.round_two(card, audit=[self.AUDIT], impact=[self.IMPACT], changed=changed), ([("I-01", "HIGH", "STILL_OPEN", ["A-01"])], []))
+                high = dict(reworded, severity="HIGH")
+                self.assertEqual(self.round_two(card, audit=[high], changed=changed), ([("A-01", "HIGH", "STILL_OPEN", [] if changed else ["I-01"])], []))
+        self.assertEqual(self.round_two(card), ([("I-01", "HIGH", "STILL_OPEN", ["A-01"])], []), "nobody looked again")
+        self.assertEqual(self.round_two(card, changed=["svc/user.go"]), ([], ["I-01"]), "it is fixed")
+
+    def test_what_was_two_cards_can_be_one_now(self):
+        """The previous board can come from a release that did not merge them."""
+        for changed in ((), ["svc/user.go"]):
+            with self.subTest(changed=changed):
+                found = self.round_two(self.AUDIT, self.IMPACT, audit=[self.AUDIT], impact=[self.IMPACT], changed=changed)
+                self.assertEqual(found, ([("I-01", "HIGH", "STILL_OPEN", ["A-01"])], []))
+
+    def test_a_dropped_part_does_not_close_the_rest_of_a_card(self):
+        card = self.merged_card()
+        for reason, kw in (("the judge", {"audit": [self.AUDIT], "judge_data": self.DROP}), ("the lens is not sure", {"audit": [dict(self.AUDIT, confidence=40)]})):
+            with self.subTest(reason):
+                self.assertEqual(self.round_two(card, **kw), ([("I-01", "HIGH", "STILL_OPEN", [])], []))
+
+    def test_a_smaller_problem_does_not_take_the_place_of_a_card(self):
+        self.assertEqual(self.round_two(self.merged_card(), audit=[self.OTHER]), ([("I-01", "HIGH", "STILL_OPEN", []), ("A-01", "LOW", "STILL_OPEN", [])], []))
+        self.assertEqual(self.round_two(self.merged_card(), audit=[self.OTHER], changed=["svc/user.go"]), ([("A-01", "LOW", "STILL_OPEN", [])], ["I-01"]))
+
+    def test_the_judge_closes_only_what_it_may_reject(self):
+        for locked in ({"category": "BIZ", "source": "biz"}, {"origin": "tool", "source": "security", "scanner": "semgrep"}):
+            with self.subTest(**locked):
+                prior = dict(self.AUDIT, id="B-01", rule_id="OTHER-KEY", **locked)
+                self.assertEqual(self.round_two(prior, audit=[self.AUDIT], judge_data=self.DROP), ([("B-01", "MEDIUM", "STILL_OPEN", [])], []))
+        self.assertEqual(self.round_two(dict(self.AUDIT, id="Q-01", rule_id="OTHER-KEY", source="quality"), audit=[self.AUDIT], judge_data=self.DROP), ([], []))
+
+    def test_a_scanner_that_did_not_run_keeps_its_part_of_a_card(self):
+        scanner = llm_finding(id="SEC-01", origin="tool", source="security", scanner="semgrep", rule_id="SAST-SQL", category="SECURITY", severity="CRITICAL", cwe="CWE-89", title="SQL built from user input")
+        lens = llm_finding(id="S-01", source="sec", rule_id="SEC-SQLI", category="SECURITY", cwe="CWE-89", title="`name` reaches the query of `find`")
+        def security(status, *found):
+            return {"findings": list(found), "scanner_status": [{"scanner": "semgrep", "status": status}]}
+        def cards(board):
+            return [(f["id"], f["severity"], f["delta_status"], [part["id"] for part in f.get("merged_from", [])]) for f in board["findings"] if f["file"] == "svc/user.go"]
+        by_lens = dict(self.LENS, lens="sec", findings=[lens])
+        card, = [f for f in self.board(lenses=[by_lens], security=security("ran", scanner))["findings"] if f["file"] == "svc/user.go"]
+        self.assertEqual((card["id"], [part["id"] for part in card["merged_from"]]), ("SEC-01", ["S-01"]))
+        alone, both = ("SEC-01", "CRITICAL", "STILL_OPEN", []), ("SEC-01", "CRITICAL", "STILL_OPEN", ["S-01"])
+        for by, found, untouched, after_a_change in (
+            ("the lens sees it again", [lens], [alone, ("S-01", "HIGH", "STILL_OPEN", [])], [alone, ("S-01", "HIGH", "STILL_OPEN", [])]),
+            ("the lens is not sure any more", [dict(lens, confidence=40)], [alone], [alone]),
+            ("the lens does not see it", [], [both], [alone]),
+        ):
+            for changed, expected in (((), untouched), (["svc/user.go"], after_a_change)):
+                with self.subTest(by, changed=changed):
+                    board = self.board(card, lenses=[dict(by_lens, findings=found)], security=security("skipped_not_installed"), changed=changed)
+                    self.assertEqual(cards(board), expected)
+        board = self.board(card, lenses=[by_lens], security=security("ran"), changed=["svc/user.go"])
+        self.assertEqual((cards(board), [f["id"] for f in board["resolved_findings"]]), ([("S-01", "HIGH", "STILL_OPEN", [])], ["SEC-01"]))
+
+    def test_a_dismissed_card_does_not_come_back_with_the_title_of_a_part(self):
+        self.assertEqual(self.round_two(self.merged_card(), dismissed=self.IMPACT), ([], []))
+
+    def test_a_lens_that_confirms_a_fix_names_the_card(self):
+        lens = dict(self.LENS, resolved_prior_findings=["I-01"])
+        board = self.board(self.merged_card(), lenses=[lens])
+        self.assertEqual(([f["id"] for f in board["findings"] if f["file"] == "svc/user.go"], [f["id"] for f in board["resolved_findings"]]), ([], ["I-01"]))
 
     def test_a_finding_follows_its_file_to_another_name(self):
         for changed, fate in (((), "open"), (["svc/account.go"], "resolved")):

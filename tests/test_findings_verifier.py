@@ -5,7 +5,6 @@ from __future__ import annotations
 
 import contextlib
 import io
-import itertools
 import json
 import sys
 import tempfile
@@ -707,27 +706,39 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
         return verify(s, p, lens_outputs=[lens(finding(rule_id=f"RULE-{f['id']}", **{**rules[f["id"][0]], **f}), name=self.LENS[f["id"][0]]) for f in findings], **kw)
 
     def test_one_problem_is_one_card(self):
-        trio = ({"id": "A-01", "title": self.AUDIT}, {"id": "B-01", "title": self.BIZ, "severity": "MEDIUM", "req_ids": ["REQ-1"]}, {"id": "I-01", "title": self.IMPACT, "severity": "LOW"})
-        for order in itertools.permutations(trio):
+        audit, impact = {"id": "A-01", "title": self.AUDIT}, {"id": "I-01", "title": self.IMPACT, "severity": "LOW", "why": "The pipeline writes it.", "action": "Rename it."}
+        for order in ((audit, impact), (impact, audit)):
             only, = self.board(*order)["findings"]
-            self.assertEqual((only["id"], only["severity"], only["req_ids"]), ("A-01", "HIGH", ["REQ-1"]))
-            self.assertEqual(sorted((part["id"], part["category"]) for part in only["merged_from"]), [("B-01", "BIZ"), ("I-01", "IMPACT")])
-        only, = self.board(trio[0], {**trio[2], "line": 44})["findings"]
+            self.assertEqual((only["id"], only["severity"]), ("A-01", "HIGH"))
+            part, = only["merged_from"]
+            self.assertEqual([part[k] for k in ("id", "category", "severity", "why", "action")], ["I-01", "IMPACT", "LOW", "The pipeline writes it.", "Rename it."])
+        only, = self.board(audit, {**impact, "line": 44})["findings"]
         self.assertTrue(only["why"].endswith("(cũng ở dòng 44)"), "lenses do not always choose the same line")
 
     def test_titles_that_only_look_alike_are_two_problems(self):
+        """The second card would be hidden, so one other word is enough to keep it."""
         for a, b, more in (
             ("Preview reads the whole original.csv (up to 2 GB) inside one request", "Preview reads `original.csv`, not `preview.csv`", {}),
             ("Đơn đã soft delete vẫn đọc được qua `GET /orders/:id` và nằm trong export", "Soft delete khiến đơn đã xoá được tính vào doanh thu của trang export", {}),
             ("`orders.total` is rounded before the tax of the country is added", "`items.total` is rounded before the tax of the country is added", {}),
+            ("Deleted orders are still counted in the monthly revenue", "Cancelled orders are still counted in the monthly revenue", {}),
+            ("Đơn hàng đã xoá vẫn được tính vào tổng doanh thu", "Đơn hàng đã huỷ vẫn được tính vào tổng doanh thu", {}),
+            ("The start date of the export is not limited to the project", "The end date of the export is not limited to the project", {}),
+            ("`refund` ignores `currency` when `amount` is zero", "`refund` rounds `amount` before it converts `currency`", {}),
+            ("`limit` is read before `offset` is checked in the export", "`offset` is read before `limit` is checked in the export", {}),
+            ("Deleted orders are included in the monthly export total", "Deleted orders are not included in the monthly export total", {}),
+            ("Đơn hàng đã xoá được tính vào tổng doanh thu", "Đơn hàng đã xoá không được tính vào tổng doanh thu", {}),
+            ("The export stops after 100 rows of the customer orders", "The export stops after 30 rows of the customer orders", {}),
+            ("Missing test", "Missing test", {}),
             ("Export has no limit", "Export has no limit for its size", {}),
-            (self.AUDIT, self.BIZ, {"line": 43}),
+            (self.AUDIT, self.BIZ, {}),
             (self.AUDIT, self.IMPACT, {"line": 48}),
             (self.AUDIT, self.AUDIT, {"id": "A-02"}),
             (self.AUDIT, self.AUDIT, {"id": "S-01"}),
+            (self.AUDIT, self.AUDIT, {"id": "B-01"}),
         ):
             with self.subTest(b, **more):
-                self.assertEqual(len(self.board({"id": "A-01", "title": a}, {"id": "B-01", "title": b, **more})["findings"]), 2)
+                self.assertEqual(len(self.board({"id": "A-01", "title": a}, {"id": "I-01", "title": b, **more})["findings"]), 2)
 
     def test_what_a_tool_reports_keeps_its_own_card(self):
         tool = finding(id="P-1", rule_id="QLT-KEY", title=self.AUDIT)
@@ -737,19 +748,11 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
         only, = self.board({"id": "A-01", "merged_from": "A-02"})["findings"]
         self.assertNotIn("merged_from", only)
 
-    def test_it_counts_for_the_business_and_for_the_code(self):
-        for audit, biz in (("HIGH", "MEDIUM"), ("MEDIUM", "HIGH")):
-            board = self.board({"id": "A-01", "title": self.AUDIT, "severity": audit}, {"id": "B-01", "title": self.BIZ, "severity": biz})
-            only, = board["findings"]
-            self.assertEqual(only["category"], "CORRECTNESS" if audit == "HIGH" else "BIZ")
-            scores = board["scorecards"]
-            self.assertEqual((scores["code_quality"]["score"], scores["business_accuracy"]["score"]), (100 - 11, 100 - 11 // 2))
-            self.assertEqual([part["name"] for part in scores["code_quality"]["dimensions"] if part["status"] != "PASS"], ["Correctness & Data"])
-            brief = board["ticket_brief"]
-            self.assertEqual(brief["tech_summary"]["author_intent_vs_diff"]["status"], "DRIFT_DETECTED")
-            self.assertEqual([q["topic"] for q in brief["reviewer_questions"]], [only["title"][:90]])
-        board = self.board({"id": "A-01", "title": self.AUDIT, "severity": "CRITICAL"}, {"id": "B-01", "title": self.BIZ})
-        self.assertEqual(board["scorecards"]["business_accuracy"]["grade"], "C")
+    def test_a_problem_of_the_code_costs_points_once(self):
+        board = self.board({"id": "A-01", "title": self.AUDIT}, {"id": "I-01", "title": self.IMPACT}, {"id": "B-01", "title": self.BIZ, "severity": "MEDIUM"})
+        self.assertEqual([f["id"] for f in board["findings"]], ["A-01", "B-01"])
+        scores = board["scorecards"]
+        self.assertEqual((scores["code_quality"]["score"], scores["business_accuracy"]["score"]), (100 - 11, 100 - 5 // 2))
 
 
 class MalformedLlmPayloadTests(unittest.TestCase):

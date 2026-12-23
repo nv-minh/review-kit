@@ -13,8 +13,9 @@ Python 3.9+ standard library only. Strictly read-only on target repositories.
 from __future__ import annotations
 
 import re
+from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 from core import rk_common as rk
 
@@ -381,28 +382,19 @@ def _as_of_this_round(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]
     return {**PRIOR_DEFAULTS, **prior, "pr_id": pr_id, "repo": repo, "file": path}
 
 
-def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any]) -> bool:
-    """True when findings of two rounds are the same problem, also when only one lens of a merged finding reports it now.
+def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
+    """True when findings of two rounds are the same problem.
 
     In doubt they are not: a match replaces the earlier finding, and one without a match stays on the board.
     """
-    places = [(str(f.get("repo") or "").strip().lower(), rk.normalize_repo_path(f.get("file"))) for f in (curr, prev)]
-    if places[0] != places[1]:
+    if rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev):
+        return True
+    c_repo = str(curr.get("repo") or "").strip().lower()
+    p_repo = str(prev.get("repo") or "").strip().lower()
+    c_file = rk.normalize_repo_path(curr.get("file"))
+    p_file = rk.normalize_repo_path(prev.get("file"))
+    if c_repo != p_repo or c_file != p_file:
         return False
-    now, before = _reports(curr), _reports(prev)
-    known = {rk.compute_finding_fingerprint(f) for f in before}
-    return any(rk.compute_finding_fingerprint(f) in known for f in now) or any(_same_report(a, b) for a in now for b in before)
-
-
-def _reports(f: Dict[str, Any]) -> List[Dict[str, Any]]:
-    """A finding, and each other rule or title that was merged into it."""
-    others = {(part.get("rule_id"), part.get("title")): {**f, **part} for part in f.get("merged_from") or ()}
-    others.pop((f.get("rule_id"), f.get("title")), None)
-    return [f, *others.values()]
-
-
-def _same_report(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
-    """True when two findings in one file are the same problem, although their rule or their title is not the same."""
     distance = abs(rk.coerce_line(curr.get("line")) - rk.coerce_line(prev.get("line")))
     c_title, p_title = (" ".join(str(f.get("title") or "").lower().split()) for f in (curr, prev))
     if distance > line_tolerance:
@@ -416,6 +408,47 @@ def _same_report(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: 
         return rk.name_the_same_package(curr, prev)
     # A model uses other words in every round, and one rule id for different problems.
     return distance <= (line_tolerance if _is_stable_rule(curr) else 5) and rk.same_subject(c_title, p_title)
+
+
+def _rank(finding: Dict[str, Any]) -> int:
+    return 9 if finding.get("disproved") else rk.SEVERITY_RANK.get(str(finding.get("severity")), 9)
+
+
+def _unmerged(card: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A finding and everything that was merged into it, each as a finding of its own."""
+    own = {k: v for k, v in card.items() if k not in ("merged_from", "corroborated_by")}
+    return [own, *({**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict))]
+
+
+def _reports(card: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """The different findings of a card: those that differ only in a line or a number count once."""
+    found: Dict[str, Dict[str, Any]] = {}
+    for finding in _unmerged(card):
+        found.setdefault(rk.compute_finding_fingerprint(finding), finding)
+    return list(found.values())
+
+
+def _with_only(card: Dict[str, Any], reports: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The card with some of its reports. The worst of them is on top when the one of the card itself is gone."""
+    left, everything = {rk.compute_finding_fingerprint(report) for report in reports}, _unmerged(card)
+    kept = [finding for finding in everything if rk.compute_finding_fingerprint(finding) in left]
+    if len(kept) == len(everything):
+        return dict(card)
+    top = min(kept, key=lambda finding: (finding is not everything[0], _rank(finding)))
+    parts = [rk.merged_part(finding) for finding in kept if finding is not top]
+    return {**top, "merged_from": parts} if parts else top
+
+
+def _clues(finding: Dict[str, Any], bands: Sequence[int] = (0,)) -> Set[Tuple[Any, ...]]:
+    """What findings that match have in common, so that not every pair has to be compared.
+
+    Their lines may differ by 15, so one of the two also has to look in the `bands` of 16 lines next to its own.
+    """
+    place = (str(finding.get("repo") or "").strip().lower(), rk.normalize_repo_path(finding.get("file")))
+    rule, title = str(finding.get("rule_id") or "").strip().upper(), " ".join(str(finding.get("title") or "").lower().split())
+    band = rk.coerce_line(finding.get("line")) // 16
+    near = {(*place, *clue, band + step) for clue in (("rule", rule), ("title", title)) for step in bands}
+    return {(rk.compute_finding_fingerprint(finding),), *near}
 
 
 def _under_review(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]) -> bool:
@@ -439,6 +472,7 @@ def _changed_since(prior: Dict[str, Any], delta_context: Dict[str, Any]) -> bool
 
 def _doubt_about_fix(
     prior: Dict[str, Any],
+    card_id: str,
     pr_id: str,
     delta_context: Dict[str, Any],
     slice_data: Optional[Dict[str, Any]],
@@ -447,7 +481,7 @@ def _doubt_about_fix(
 ) -> str:
     """Why a finding that was not reported again may still be there; empty when its absence means it is fixed.
 
-    `pr_id` is the pull request of the finding if it is part of this round, else empty.
+    The lenses know it by the `card_id` that the last board had for it. `pr_id` is its pull request if that is part of this round, else empty.
     """
     files = [f for key in ("logic_files", "generated_files") for f in (slice_data or {}).get(key) or [] if pr_id in ("", f.get("pr_id"))]
     if slice_data is not None and (prior.get("repo") or "", prior.get("file")) not in [(f.get("repo") or "", f.get("filename")) for f in files]:
@@ -463,7 +497,7 @@ def _doubt_about_fix(
             incomplete = any(st.get("incomplete") for st in (security_data or {}).get("scanner_status") or [])
             return "not every dependency was checked in this round" if incomplete else ""
         return "" if status.get(scanner) == "ran" else f"`{scanner}` did not run in this round"
-    if any(str(prior.get("id")) in rk.as_str_list(lo.get("resolved_prior_findings")) for lo in lens_outputs):
+    if any(card_id in rk.as_str_list(lo.get("resolved_prior_findings")) for lo in lens_outputs):
         return ""
     if not lens_outputs:
         return "no AI lens ran in this round"
@@ -478,86 +512,111 @@ def reconcile_findings_delta(
     slice_data: Optional[Dict[str, Any]] = None,
     lens_outputs: Sequence[Dict[str, Any]] = (),
     security_data: Optional[Dict[str, Any]] = None,
-    is_closed: Callable[[Dict[str, Any]], bool] = lambda finding: False,
+    is_dismissed: Callable[[Dict[str, Any]], bool] = lambda finding: False,
+    is_rejected: Callable[[Dict[str, Any]], bool] = lambda finding: False,
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], Dict[str, Any]]:
     """Classify current & previous findings into NEW, STILL_OPEN, and RESOLVED.
 
     An earlier finding that nobody reported again stays in the list as STILL_OPEN unless there is a reason to
-    believe it was fixed. `is_closed` tells which earlier findings a reviewer or the judge has rejected.
+    believe it was fixed. `is_dismissed` tells what a reviewer dismissed, and `is_rejected` what this round dropped.
+
+    A card can have reports of several lenses and scanners. Each one is compared by itself, because one of them can be
+    fixed or dropped while another is still open. What is left of an earlier card stays with the finding that continues
+    it, but never behind one that is less severe.
     """
     delta_context = delta_context or {}
     pr_deltas = [d for d in delta_context.get("pr_deltas") or [] if isinstance(d, dict)]
-    prev_findings = [_as_of_this_round(f, pr_deltas, slice_data) for f in previous_board.get("findings") or [] if isinstance(f, dict)]
+    cards = [_as_of_this_round(f, pr_deltas, slice_data) for f in previous_board.get("findings") or [] if isinstance(f, dict)]
     prev_review_id = str(previous_board.get("review_id") or "")
-    matched_prev_idxs: Set[int] = set()
     round_prs = {str(d.get("pr_id") or "") for d in pr_deltas}
 
     def pr_in_round(prior: Dict[str, Any]) -> str:
         return str(prior["pr_id"]) if prior.get("pr_id") in round_prs else ""
 
-    annotated: List[Dict[str, Any]] = []
-    new_count = 0
-    still_open_count = 0
+    earlier = [(n, report) for n, card in enumerate(cards) for report in _reports(card)]
+    by_clue: Dict[Tuple[Any, ...], List[int]] = defaultdict(list)
+    for i, (_, report) in enumerate(earlier):
+        for clue in _clues(report):
+            by_clue[clue].append(i)
+    matched: Set[int] = set()
+    continued_by: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
 
-    for f in current_findings:
-        item = dict(f)
-        found_idx = min(
+    def continues(item: Dict[str, Any], report: Dict[str, Any], clues: Iterable[Tuple[Any, ...]]) -> bool:
+        """Whether the report of a current finding is an earlier one that no other report has taken."""
+        found = min(
             (
-                i for i, pf in enumerate(prev_findings)
-                if i not in matched_prev_idxs and _findings_match(item, pf) and pr_in_round(pf) in ("", item.get("pr_id") or pr_in_round(pf))
+                i for i in {i for clue in clues for i in by_clue.get(clue, ())} - matched
+                if _findings_match(report, earlier[i][1]) and pr_in_round(earlier[i][1]) in ("", item.get("pr_id") or pr_in_round(earlier[i][1]))
             ),
             key=lambda i: (
-                rk.compute_finding_fingerprint(prev_findings[i]) != rk.compute_finding_fingerprint(item),
-                abs(rk.coerce_line(prev_findings[i].get("line")) - rk.coerce_line(item.get("line"))),
+                rk.compute_finding_fingerprint(earlier[i][1]) != rk.compute_finding_fingerprint(report),
+                abs(rk.coerce_line(earlier[i][1].get("line")) - rk.coerce_line(report.get("line"))),
+                i,
             ),
             default=-1,
         )
-        if found_idx >= 0:
-            matched_prev_idxs.add(found_idx)
-            pf = prev_findings[found_idx]
-            item["delta_status"] = "STILL_OPEN"
-            item["first_seen_review_id"] = str(pf.get("first_seen_review_id") or prev_review_id)
-            still_open_count += 1
-        else:
-            item["delta_status"] = "NEW"
-            new_count += 1
-        annotated.append(item)
+        if found < 0:
+            return False
+        matched.add(found)
+        n = earlier[found][0]
+        continued_by[n].append(item)
+        if item["delta_status"] == "NEW":
+            item.update(delta_status="STILL_OPEN", first_seen_review_id=str(cards[n].get("first_seen_review_id") or prev_review_id))
+        return True
+
+    annotated = [{**f, "delta_status": "NEW"} for f in current_findings]
+    # A finding with the words of an earlier one goes first, so that another one that only looks like it cannot take its place.
+    others = [(item, report) for item in annotated for report in _reports(item) if not continues(item, report, [(rk.compute_finding_fingerprint(report),)])]
+    for item, report in others:
+        continues(item, report, _clues(report, (-1, 0, 1)))
+    new_count = sum(item["delta_status"] == "NEW" for item in annotated)
 
     used_ids = {str(f.get("id")) for f in annotated}
     resolved: List[Dict[str, Any]] = []
-    for idx, pf in enumerate(prev_findings):
-        if idx in matched_prev_idxs or is_closed(pf) or not _under_review(pf, pr_deltas):
-            continue
-        doubt = _doubt_about_fix(pf, pr_in_round(pf), delta_context, slice_data, lens_outputs, security_data)
-        if doubt:
-            item = dict(pf)
-            item["id"] = str(pf.get("id") or "F")
-            while item["id"] in used_ids:
-                item["id"] = f"PREV-{item['id']}"
-            used_ids.add(item["id"])
-            item["category"] = str(pf.get("category") or rk.infer_finding_category(pf))
-            item["delta_status"] = "STILL_OPEN"
-            item["first_seen_review_id"] = str(pf.get("first_seen_review_id") or prev_review_id)
-            item["verification_status"] = "NEEDS_HUMAN_CHECK"
-            item["challenge_note"] = f"Carried over from the previous round: not reported again, but {doubt}."
-            annotated.append(item)
-            still_open_count += 1
+    missing: Dict[int, List[Dict[str, Any]]] = defaultdict(list)
+    for i, (n, report) in enumerate(earlier):
+        if i not in matched and not (is_dismissed(cards[n]) or is_dismissed(report) or is_rejected(report)) and _under_review(cards[n], pr_deltas):
+            missing[n].append(report)
+    for n, reports in missing.items():
+        card = cards[n]
+        doubts = [_doubt_about_fix(report, str(card.get("id")), pr_in_round(card), delta_context, slice_data, lens_outputs, security_data) for report in reports]
+        still_there = [report for report, doubt in zip(reports, doubts) if doubt]
+        open_now = min(continued_by[n], key=_rank, default=None)
+        if still_there:
+            rest = _with_only(card, still_there)
+            if open_now is not None and _rank(open_now) <= _rank(rest):
+                open_now["merged_from"] = [*(open_now.get("merged_from") or ()), *map(rk.merged_part, _unmerged(rest))]
+            else:
+                rest["id"] = str(rest.get("id") or "F")
+                while rest["id"] in used_ids:
+                    rest["id"] = f"PREV-{rest['id']}"
+                used_ids.add(rest["id"])
+                rest["category"] = str(rest.get("category") or rk.infer_finding_category(rest))
+                rest["delta_status"] = "STILL_OPEN"
+                rest["first_seen_review_id"] = str(card.get("first_seen_review_id") or prev_review_id)
+                rest["verification_status"] = "NEEDS_HUMAN_CHECK"
+                rest["challenge_note"] = f"Carried over from the previous round: not reported again, but {next(filter(None, doubts))}."
+                annotated.append(rest)
+                open_now = rest
+        fixed = min((report for report, doubt in zip(reports, doubts) if not doubt), key=_rank, default=None)
+        if fixed is None or open_now is not None and _rank(open_now) <= _rank(fixed):
             continue
         resolved.append(
             {
-                "id": str(pf.get("id") or ""),
-                "rule_id": str(pf.get("rule_id") or ""),
-                "severity": str(pf.get("severity") or "MEDIUM"),
-                "category": str(pf.get("category") or rk.infer_finding_category(pf)),
-                "pr_id": str(pf.get("pr_id") or ""),
-                "repo": str(pf.get("repo") or ""),
-                "file": str(pf.get("file") or ""),
-                "line": rk.coerce_line(pf.get("line")),
-                "title": str(pf.get("title") or ""),
-                "resolution_hint": "file_modified_in_delta" if _changed_since(pf, delta_context) else "not_reproduced",
-                "first_seen_review_id": str(pf.get("first_seen_review_id") or prev_review_id),
+                "id": str(fixed.get("id") or ""),
+                "rule_id": str(fixed.get("rule_id") or ""),
+                "severity": str(fixed.get("severity") or "MEDIUM"),
+                "category": str(fixed.get("category") or rk.infer_finding_category(fixed)),
+                "pr_id": str(fixed.get("pr_id") or ""),
+                "repo": str(fixed.get("repo") or ""),
+                "file": str(fixed.get("file") or ""),
+                "line": rk.coerce_line(fixed.get("line")),
+                "title": str(fixed.get("title") or ""),
+                "resolution_hint": "file_modified_in_delta" if _changed_since(fixed, delta_context) else "not_reproduced",
+                "first_seen_review_id": str(card.get("first_seen_review_id") or prev_review_id),
             }
         )
+    still_open_count = len(annotated) - new_count
 
     first_delta = pr_deltas[0] if pr_deltas else {}
     summary: Dict[str, Any] = {

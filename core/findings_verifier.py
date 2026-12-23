@@ -329,11 +329,6 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
     finding["snippet"] = rk.slice_hunk_snippet(best_hunk, target, radius=4)
 
 
-def _categories(f: Dict[str, Any]) -> List[str]:
-    """The category of a finding, and then those of what was merged into it: one problem can be wrong for the business and in the code."""
-    return [rk.infer_finding_category(f), *(part["category"] for part in f.get("merged_from") or () if part.get("category"))]
-
-
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
 
 
@@ -345,7 +340,7 @@ def _business_card(
     field_mapping_checks: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
-    biz_findings = [f for f in findings if "BIZ" in _categories(f)]
+    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
     # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
     sources = [s for s in (spec_data or {}).get("sources", []) if s.get("status") == "parsed" and s.get("type") != "pr_body"]
     count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
@@ -442,7 +437,7 @@ def compute_scorecards(
     cq_findings = [
         f
         for f in findings
-        if set(_categories(f)) != {"BIZ"} and f.get("id") not in hygiene_ids
+        if rk.infer_finding_category(f) != "BIZ" and f.get("id") not in hygiene_ids
     ]
     dim_buckets: Dict[str, List[Dict[str, Any]]] = {
         "Correctness & Data": [],
@@ -451,7 +446,7 @@ def compute_scorecards(
         "Test Adequacy": [],
     }
     for f in cq_findings:
-        cat = next(c for c in _categories(f) if c != "BIZ")
+        cat = rk.infer_finding_category(f)
         if cat == "SECURITY":
             dim_buckets["Security & Authz"].append(f)
         elif cat == "TEST":
@@ -682,7 +677,7 @@ def build_baseline_ticket_brief(
 
     pr_body = str(p0.get("body") or "").strip()
     pr_claimed = re.sub(r"\s+", " ", pr_body)[:220] if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
-    biz_drifts = [f for f in findings if "BIZ" in _categories(f)]
+    biz_drifts = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
     if biz_drifts:
         intent_status = "DRIFT_DETECTED"
     elif len(pr_body) < 40:
@@ -699,7 +694,7 @@ def build_baseline_ticket_brief(
 
     reviewer_questions: List[Dict[str, Any]] = []
     for f in findings:
-        if "BIZ" in _categories(f) or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
+        if rk.infer_finding_category(f) == "BIZ" or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
             reviewer_questions.append(
                 {
                     "priority": f["severity"],
@@ -1112,6 +1107,7 @@ class _Firewall:
         self.min_dismissals = int(thresholds.get("dismiss_auto_suppress_min_count", 2))
         self.downgrade_noisy = bool(thresholds.get("auto_downgrade_noisy_rules", False))
         self.suppressed: List[Dict[str, Any]] = []
+        self.rejected: List[Dict[str, Any]] = []  # the same findings with all their fields
         self.disproved: Dict[Tuple[str, str], str] = {}  # why the judge dropped a finding, by its lens and its id there
         self.warnings: List[str] = []  # findings of a lens that do not fit the diff: the lens may have named the wrong place
 
@@ -1161,6 +1157,7 @@ class _Firewall:
         if not problem:
             return True
         reason, note = problem
+        self.rejected.append(f)
         self.suppressed.append(
             {
                 "id": f.get("id", ""),
@@ -1391,9 +1388,9 @@ class _Firewall:
             and (a["origin"] == b["origin"] == "tool" or same_line and not same_reporter)
         )
         if rule_a != rule_b and not same_weakness:
-            # Every lens has rule names of its own. What is about security keeps its own card, also when another lens saw it.
+            # Every lens has rule names of its own. What is about security or business keeps its own card, also when another lens saw it.
             two_lenses = a["origin"] == b["origin"] == "llm" and not same_reporter
-            return two_lenses and "SECURITY" not in (a["category"], b["category"]) and rk.same_statement(a.get("title"), b.get("title"), one_line=same_line)
+            return two_lenses and not {"SECURITY", "BIZ"} & {a["category"], b["category"]} and rk.same_statement(a.get("title"), b.get("title"))
         title_a, title_b = (" ".join(str(f.get("title") or "").lower().split()) for f in (a, b))
         if "BIZ" in (a["category"], b["category"]):
             # Business findings must also be about the same requirement; without one, the titles decide.
@@ -1428,7 +1425,7 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
     winner["merged_from"] = [
         *(winner.get("merged_from") or []),
         *(loser.get("merged_from") or []),
-        {**{k: str(loser.get(k) or "") for k in ("id", "rule_id", "scanner", "origin", "source", "severity", "category", "title")}, "line": loser["line"]},
+        rk.merged_part(loser),
     ]
     if winner["category"] == "SECURITY":
         seen_by = [
@@ -1940,6 +1937,10 @@ def verify_and_assemble(
     # Compare with the previous round, if there is one.
     delta_context = slice_data["delta_context"] if isinstance(slice_data.get("delta_context"), dict) else None
     previous = _load_previous_board(previous_review_path, delta_context)
+
+    def is_locked(f: Dict[str, Any]) -> bool:
+        return dt_mod._is_tool_finding(f) or _is_protected_finding(f, rules)
+
     resolved_findings: List[Dict[str, Any]] = []
     delta_summary: Optional[Dict[str, Any]] = None
     if previous is not None:
@@ -1950,8 +1951,9 @@ def verify_and_assemble(
             slice_data=slice_data,
             lens_outputs=lens_outputs,
             security_data=security_data,
-            is_closed=lambda prior: bool(dismissed.get(rk.compute_finding_fingerprint(prior)))
-            or any(dt_mod._findings_match(prior, s) for s in firewall.suppressed),
+            is_dismissed=lambda prior: bool(dismissed.get(rk.compute_finding_fingerprint(prior))),
+            # What the judge may drop says nothing about an earlier finding that it may not drop.
+            is_rejected=lambda prior: any(dt_mod._findings_match(prior, f) for f in firewall.rejected if is_locked(f) or not is_locked(prior)),
         )
         findings.sort(key=_importance)
 
