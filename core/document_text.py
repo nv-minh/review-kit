@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import datetime as dt
 import html
+import itertools
 import json
 import re
 import xml.etree.ElementTree as ET
@@ -207,11 +208,32 @@ def adf_to_markdown(node: Any) -> str:
         return str(attrs.get("url") or data.get("url") or data.get("name") or "")
     if kind in ("media", "mediaInline"):
         return _mark(str(attrs.get("alt") or "file"), url=str(attrs.get("url") or ""))
-    if inside or not attrs or kind in _BLANK or attrs.get("extensionKey") in _ONLY_ABOUT_THE_PAGE:
+    if attrs.get("extensionKey") and (inside or not attrs.get("text")):
+        return _extension(str(attrs["extensionKey"]), attrs.get("parameters"), list(map(adf_to_markdown, children)) if kind == "multiBodiedExtension" else [inside])
+    if inside or not attrs or kind in _BLANK:
         return inside
-    given = attrs["parameters"].get("macroParams") if isinstance(attrs.get("parameters"), dict) else None
-    values = [value.get("value") if isinstance(value, dict) else value for value in given.values()] if isinstance(given, dict) else []
-    return str(attrs.get("text") or "") or _mark(str(attrs.get("extensionKey") or kind), [v for v in values if isinstance(v, str)])
+    return str(attrs.get("text") or "") or _mark(kind)
+
+
+def _extension(name: str, parameters: Any, bodies: Sequence[str]) -> str:
+    """A macro of the new editor: its texts under the titles that only its parameters have. Without a text it leaves a mark."""
+    if name in _ONLY_ABOUT_THE_PAGE:
+        return ""
+    parameters = parameters if isinstance(parameters, dict) else {}
+    values = parameters["macroParams"] if isinstance(parameters.get("macroParams"), dict) else {}
+    given = {key: str(value.get("value") or "") if isinstance(value, dict) else str(value or "") for key, value in values.items()}
+    if name == "jira" and given.get("key"):
+        return given["key"]
+    if any(bodies):
+        titles = [str(tab.get("title") or "") for tab in _dicts(parameters.get("tabs"))] or [given.get("title", "")]
+        rows = itertools.zip_longest(titles, bodies, fillvalue="")
+        return "\n\n".join(part for title, body in rows for part in (f"**{title}**" if title else "", body) if part)
+    url = next((value for value in given.values() if _is_address(value)), "")
+    return _mark(name, [value for value in given.values() if value != url], url)
+
+
+def _is_address(value: str) -> bool:
+    return value.startswith(("http://", "https://"))
 
 
 def _adf_cell(cell: Dict[str, Any]) -> Cell:
@@ -452,6 +474,8 @@ _BLOCKS = frozenset(
 _ENDS = {"li": ("li",), "p": ("p",), "tr": ("tr", "td", "th"), "td": ("td", "th"), "th": ("td", "th"), "dt": ("dt", "dd"), "dd": ("dt", "dd")}
 _WALLS = {"li": ("ul", "ol"), "p": ("td", "th", "li", "div"), "tr": ("table",), "td": ("table",), "th": ("table",), "dt": ("dl",), "dd": ("dl",)}
 _INLINE_MACROS = ("status", "jira", *_ONLY_ABOUT_THE_PAGE)
+# Tags of the HTML that Atlassian's own tools return. These say nothing when they are empty; another one, such as `sync-block`, shows something.
+_BLANK_TYPE_RE = re.compile(r"(?:panel|layout|column|task|decision|expand|nested-expand|extension-frame|media-single|media-group|status|mention|placeholder)\b")
 
 
 class _Tag:
@@ -586,6 +610,14 @@ def _render(tag: _Tag) -> str:
         return _mark(attrs.get("ac:alt") or attrs.get("alt") or next(filter(None, files), "") or name, url=attrs.get("src") or next(filter(None, urls), ""))
     if name == "time":
         return attrs.get("datetime") or tag.raw()
+    if name == "input" and attrs.get("type") == "checkbox":
+        return "[x] " if "checked" in attrs else "[ ] "
+    if attrs.get("data-type", "").endswith("extension"):
+        frames = [c for c in tag.children if isinstance(c, _Tag) and c.attrs.get("data-type") == "extension-frame"]
+        parameters = None
+        with contextlib.suppress(ValueError):
+            parameters = json.loads(attrs.get("data-parameters", ""))
+        return _extension(attrs.get("data-extension-key") or "macro", parameters, list(map(_blocks_in, frames or [tag])))
     if name == "ac:emoticon":
         return attrs.get("ac:emoji-fallback") or attrs.get("ac:emoji-shortname") or ""
     if name.startswith("ri:"):
@@ -594,7 +626,7 @@ def _render(tag: _Tag) -> str:
     inside = _blocks_in(tag)
     line = " ".join(inside.split())
     if not inside:
-        return ""
+        return _shown_without_words(attrs)
     if re.fullmatch("h[1-6]", name):
         return f"{'#' * int(name[1])} {line}"
     if name == "summary" or (name == "p" and _is_bold(tag)):
@@ -607,6 +639,15 @@ def _render(tag: _Tag) -> str:
     if name in ("del", "s", "strike") and not tag.is_block:
         return f"~~{inside}~~"
     return inside
+
+
+def _shown_without_words(attrs: Dict[str, str]) -> str:
+    """What people see where a tag has no words: a card for its address, a sign, a picture."""
+    kind = attrs.get("data-type", "")
+    address = next((value for name, value in attrs.items() if (name == "href" or name.startswith("data-")) and _is_address(value)), "")
+    if kind.startswith("media") and not _BLANK_TYPE_RE.match(kind):
+        return _mark(attrs.get("data-alt") or "file", url=address)
+    return address or attrs.get("data-shortname") or (_mark(kind) if kind and not _BLANK_TYPE_RE.match(kind) else "")
 
 
 def _is_bold(tag: _Tag) -> bool:

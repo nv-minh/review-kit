@@ -77,6 +77,21 @@ class AtlassianFormatTests(unittest.TestCase):
                 self.assertEqual(text, expected)
                 self.assertEqual(dt.count_pictures(text), expected.count("!["))
 
+    def test_a_macro_keeps_the_titles_and_the_address_that_only_its_parameters_have(self) -> None:
+        def given(**values: str) -> Dict[str, Any]:
+            return {"macroParams": {name: {"value": value} for name, value in values.items()}}
+
+        frames = [block("extensionFrame", par("100 rows")), block("extensionFrame", par("500 rows"))]
+        for node, expected in (
+            (block("bodiedExtension", par("Rows of last year"), extensionKey="expand", parameters=given(title="Old rows")), "**Old rows**\n\nRows of last year"),
+            (block("multiBodiedExtension", *frames, extensionKey="native-tabs", parameters={"tabs": [{"title": "Test"}, {"title": "Live"}]}), "**Test**\n\n100 rows\n\n**Live**\n\n500 rows"),
+            (block("multiBodiedExtension", *frames, extensionKey="other"), "100 rows\n\n500 rows"),
+            (block("extension", extensionKey="native-embed:database", parameters=given(url=PAGE)), f"![native-embed:database]({PAGE})"),
+            (block("inlineExtension", extensionKey="jira", parameters=given(key="PAY-7", server="System Jira")), "PAY-7"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(dt.adf_to_markdown(node), expected)
+
     def test_a_table_keeps_what_its_cells_hold(self) -> None:
         def row(kind: str, *cells: Any) -> Dict[str, Any]:
             return block("tableRow", *(block(kind, *cell) for cell in cells))
@@ -192,6 +207,39 @@ class PageFormatTests(unittest.TestCase):
             ('<ac:structured-macro ac:name="toc"/><p>what a table of contents repeats</p>', "what a table of contents repeats"),
             ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
             ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(dt.html_to_markdown(markup), expected)
+
+    def test_the_html_of_the_tools_of_atlassian_keeps_what_only_its_attributes_say(self) -> None:
+        def macro(kind: str, key: str, inside: str = "", **parameters: Any) -> str:
+            return f"""<div data-type="{kind}" data-extension-key="{key}" data-parameters='{json.dumps(parameters)}'>{inside}</div>"""
+
+        def given(**values: str) -> Dict[str, Any]:
+            return {"macroParams": {name.strip("_"): {"value": value} for name, value in values.items()}}
+
+        board = "https://acme.atlassian.net/wiki/spaces/PAY/whiteboard/931"
+        for markup, expected in (
+            (f'<p>See <a href="{PAGE}" data-card-appearance="inline"></a> first</p>', f"See {PAGE} first"),
+            (f'<a href="{PAGE}" data-card-appearance="block"></a>', PAGE),
+            ('<p>Not <a name="rows"></a>this<a href="#rows"></a></p>', "Not this"),
+            ('<ul data-type="task-list"><li data-type="task-item"><input type="checkbox" checked>Ask the bank</li><li data-type="task-item"><input type="checkbox"> Write it</li></ul>', "- [x] Ask the bank\n- [ ] Write it"),
+            ('<table><tr><th>Field</th><th>Needed</th></tr><tr><td>Name</td><td><span data-type="emoji" data-shortname=":o:"></span></td></tr></table>', "| Field | Needed |\n|---|---|\n| Name | :o: |"),
+            ('<p><span data-type="status" data-color="green">Done</span> <span data-type="mention" data-user-id="1">@Ann</span> <span data-type="emoji" data-shortname=":x:">❌</span></p>', "Done @Ann ❌"),
+            ('<div data-type="panel-info"><p>Never delete rows</p></div><div data-type="panel-info"></div>', "Never delete rows"),
+            ('<figure data-type="media-single"><div data-type="media" data-id="1" data-alt="flow.png"></div><figcaption>The flow</figcaption></figure>', "![flow.png]()\n\nThe flow"),
+            ('<div data-type="sync-block" data-resource-id="ab-1"></div>', "![sync-block]()"),
+            (macro("extension", "toc", **given(maxLevel="3")), ""),
+            (macro("extension", "include", **given(_="Refund rules")), "![include: Refund rules]()"),
+            (macro("extension", "jira", **given(key="PAY-7")), "PAY-7"),
+            (macro("extension", "jira", **given(jqlQuery="project = PAY")), "![jira: project = PAY]()"),
+            (macro("extension", "native-embed:whiteboard", **given(url=board)), f"![native-embed:whiteboard]({board})"),
+            (macro("extension", "drawio", text="flow"), "![drawio]()"),
+            (macro("bodied-extension", "details", "<p>Owner: Ann</p>", **given(label="about")), "Owner: Ann"),
+            (macro("bodied-extension", "expand", "<p>Rows of last year</p>", **given(title="Old rows")), "**Old rows**\n\nRows of last year"),
+            (macro("multi-bodied-extension", "native-tabs", '<div data-type="extension-frame"><p>100 rows</p></div><div data-type="extension-frame"><p>500 rows</p></div>', tabs=[{"title": "Test"}, {"title": "Live"}]),
+             "**Test**\n\n100 rows\n\n**Live**\n\n500 rows"),
+            ('<p>At <span data-type="inline-extension" data-extension-key="page-info" data-parameters="not json"></span></p>', "At ![page-info]()"),
         ):
             with self.subTest(expected):
                 self.assertEqual(dt.html_to_markdown(markup), expected)
