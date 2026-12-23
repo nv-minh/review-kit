@@ -24,7 +24,7 @@ _ESCAPED_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
 class Link(NamedTuple):
-    kind: str = ""  # a `type` of `unavailable_sources`; empty when the address leads to no document
+    kind: str = ""  # a `type` of `unavailable_sources`; empty when the address leads to no document. When nobody here knows, there is only a name
     name: str = ""  # the same for all addresses of the document
     host: str = ""
     is_page: bool = False  # a Confluence page that can be fetched by its number, which is the `name`
@@ -172,12 +172,13 @@ _DOCUMENT_HOST_RE = re.compile(
     r"docbase\.io|esa\.io|kibe\.la|scrapbox\.io|quip\.com|loom\.com|gist\.github\.com)$"
 )
 _PRODUCT_HOST_RE = re.compile(r"^(?:api|docs?|developers?|help|support|blog|community|status)\.")
+_NO_HOST_RE = re.compile(r"^(?:localhost|[\d.]+|(?:.+\.)?example(?:\.\w+)?|.+\.(?:local|test|internal|invalid))$")
 
 
 def _elsewhere(host: str, path: str, query: str) -> Link:
     in_a_tool = len(path) > 1 and _DOCUMENT_HOST_RE.search(host) and not _PRODUCT_HOST_RE.search(host)
     said = host.endswith(".slack.com") and path.startswith("/archives/")
     if not (in_a_tool or said or DOCUMENT_FILE_RE.search(path)):
-        return Link()
+        return Link() if len(path) < 2 or _NO_HOST_RE.search(host) or _DOCUMENT_HOST_RE.search(host) else Link("", f"{host}{path}", host)
     in_the_query = f"?{query}" if re.search(r"\.(?:aspx|php|do)$", path) else ""
     return Link("document", f"{host}{path.rstrip('/')}{in_the_query}", host)

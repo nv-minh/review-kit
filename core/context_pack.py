@@ -58,6 +58,7 @@ MAX_COMMENTS_CHARS = 8000  # of the comments of all pull requests
 SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
 MAX_DOCUMENT_CHARS = 80_000  # of the texts of all documents, unless `discovery_limits.max_document_chars` says otherwise
 MAX_UNREAD = 60
+MAX_SIGNALS = 40  # of each kind
 # The names of tests in all files, and in each of many files. A test that is not listed looks like one that is missing.
 MAX_TESTS, MIN_TESTS_PER_FILE = 600, 20
 
@@ -939,7 +940,7 @@ def build_llm_pack(
         "languages": lang_info["languages"],
         "recommended_ssot_docs": lang_info["recommended_ssot_docs"],
         "stats": slice_data.get("stats", {}),
-        "signals": _prune_empty(slice_data.get("signals") or {}),
+        "signals": {key: value for name, names in (slice_data.get("signals") or {}).items() for key, value in _first(name, names, MAX_SIGNALS).items()},
         "prs": compact_prs,
         "reading_tour_outline": tour_outline,
         "static_findings": static_findings,

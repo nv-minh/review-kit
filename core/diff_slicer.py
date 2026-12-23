@@ -20,7 +20,7 @@ import re
 import sys
 from collections import defaultdict
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -439,17 +439,15 @@ def fetch_pr_with_files(
             "}",
         )
 
-    def _get_commits() -> Any:
-        try:
-            return rk.gh_api_json(
-                f"/repos/{owner}/{repo}/pulls/{number}/commits?per_page=100",
-                "[.[] | (.commit.message | split(\"\\n\")[0])]",
-            )
-        except rk.ReviewKitError:
-            return []
-
-    def _get_comments() -> Tuple[Any, str]:
-        return gh_tracker.fetch_comments(owner, repo, number)
+    # What people wrote about the change. Each has its own endpoint, and the reason when GitHub does not show it.
+    slug = f"/repos/{owner}/{repo}"
+    written: Dict[str, Callable[[], Tuple[List[Any], str]]] = {
+        "comments": lambda: gh_tracker.fetch_rows(f"{slug}/issues/{number}/comments", rk.COMMENTS_JQ),
+        "review comments": lambda: gh_tracker.fetch_rows(f"{slug}/pulls/{number}/comments", rk.COMMENTS_JQ),
+        "reviews": lambda: gh_tracker.fetch_rows(f"{slug}/pulls/{number}/reviews", rk.COMMENTS_JQ),
+        "commit messages": lambda: gh_tracker.fetch_rows(f"{slug}/pulls/{number}/commits", "[.[].commit.message]"),
+        "linked issues": lambda: gh_tracker.fetch_linked_issues(owner, repo, number),
+    }
 
     def _get_files(size: int = 100, page: int = 0) -> Any:
         return rk.gh_api_json(
@@ -464,15 +462,13 @@ def fetch_pr_with_files(
         except rk.ReviewKitError:
             return []
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=len(written) + 2) as pool:
         f_meta = pool.submit(_get_meta)
-        f_commits = pool.submit(_get_commits)
-        f_comments = pool.submit(_get_comments)
         f_files = pool.submit(_get_files)
+        f_written = {what: pool.submit(fetch) for what, fetch in written.items()}
         pr_meta = f_meta.result()
-        commits = f_commits.result()
-        raw_comments, comments_error = f_comments.result()
         files = f_files.result()
+        rows, errors = ({what: future.result()[part] for what, future in f_written.items()} for part in (0, 1))
 
     if not isinstance(pr_meta, dict):
         raise rk.ReviewKitError(f"could not fetch PR {owner}/{repo}#{number}")
@@ -481,16 +477,19 @@ def fetch_pr_with_files(
     pr_meta["id"] = f"{repo}#{number}"
     pr_meta["url"] = pr_meta.get("html_url") or rk.pr_url(owner, repo, number)
     pr_meta["body"] = rk.strip_html_comments(pr_meta.get("body"))
-    pr_meta["jira_keys"] = rk.extract_jira_keys(
-        pr_meta.get("title"), pr_meta.get("head"), pr_meta.get("body")
-    )
-    primary_keys = set(rk.extract_jira_keys(pr_meta.get("title"), pr_meta.get("head")))
+    pr_author = str(pr_meta.get("author") or "")
+    pr_meta["comments"], pr_meta["comments_left_out"] = rk.trusted_comments(rows["comments"], pr_author)
+    # Only what they name is looked up: the lenses judge the change on their own.
+    pr_meta["review_comments"], _ = rk.trusted_comments([*rows["review comments"], *rows["reviews"]], pr_author)
+    commit_msgs = [str(message) for message in rows["commit messages"]]
+    pr_meta.update(commit_messages=commit_msgs, linked_issues=rows["linked issues"], not_read={what: why for what, why in errors.items() if why})
+    pr_meta["jira_keys"] = rk.extract_jira_keys(*(text for _, text in rk.pr_texts(pr_meta)), profile=rules)
 
-    commit_msgs = commits if isinstance(commits, list) else []
+    primary_keys = set(rk.extract_jira_keys(pr_meta.get("title"), pr_meta.get("head"), profile=rules))
     foreign_commits = 0
     foreign_keys: List[str] = []
     for msg in commit_msgs:
-        ckeys = rk.extract_jira_keys(str(msg))
+        ckeys = rk.extract_jira_keys(msg.split("\n", 1)[0], profile=rules)
         if primary_keys and ckeys and not (set(ckeys) & primary_keys):
             foreign_commits += 1
             for ck in ckeys:
@@ -502,15 +501,6 @@ def fetch_pr_with_files(
         round(foreign_commits / len(commit_msgs), 3) if commit_msgs else 0.0
     )
     pr_meta["foreign_jira_keys"] = foreign_keys
-
-    comments, others = rk.trusted_comments(raw_comments, str(pr_meta.get("author") or ""))
-    pr_meta.update(comments=comments, comments_left_out=others)
-    if comments_error:
-        pr_meta["comments_error"] = comments_error
-    for c in comments:
-        for k in rk.extract_jira_keys(c["body"]):
-            if k not in pr_meta["jira_keys"]:
-                pr_meta["jira_keys"].append(k)
 
     file_list = files if isinstance(files, list) else []
 
@@ -559,93 +549,62 @@ def _group_key_for_stop(repo: str, filename: str, layer_id: str) -> str:
     return f"{layer_id}:{repo}"
 
 
-def _append_unique(store: List[str], val: str, limit: int = 24) -> None:
-    v = str(val or "").strip()
-    if v and v not in store and len(store) < limit:
-        store.append(v)
-
-
 def extract_pr_signals(
     pr_summaries: Sequence[Dict[str, Any]],
     classified_files: Sequence[Dict[str, Any]],
     rules: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Deterministically harvest search clues from PR metadata, comments, file paths, and added diffs."""
-    jira_keys: List[str] = []
-    primary_jira_keys: List[str] = []
-    screen_ids: List[str] = []
-    services: List[str] = []
-    rpc_ops: List[str] = []
-    graphql_ops: List[str] = []
-    graphql_file_stems: List[str] = []
-    db_tables: List[str] = []
-    routes: List[str] = []
-    ui_labels_ja: List[str] = []
-    explicit_urls: List[str] = []
-    github_issues = gh_tracker.extract_github_issue_refs({"prs": list(pr_summaries)})
+    """What to look for in the documents of the project: all that the pull requests name, and the names in their files and new lines.
 
+    Nothing is left out here. Whoever uses a list has a limit, and says what is over it.
+    """
+    found: Dict[str, Dict[str, None]] = {name: {} for name in ("screen_ids", "services", "rpc_ops", "graphql_ops", "db_tables", "routes", "ui_labels_ja", "explicit_urls")}
+    graphql_file_stems: Dict[str, None] = {}
+
+    def add(name: str, values: Iterable[str]) -> None:
+        found[name].update(dict.fromkeys(filter(None, map(str.strip, values))))
+
+    def meaningful(names: Iterable[str]) -> List[str]:
+        return [name for name in names if name.lower() not in GENERIC_SIGNAL_STOPWORDS]
+
+    own_keys = [key for pr in pr_summaries for key in rk.own_ticket_keys(pr, rules)]
     for pr in pr_summaries:
-        for k in rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules):
-            _append_unique(primary_jira_keys, k, 12)
-            _append_unique(jira_keys, k, 16)
-        for k in pr.get("jira_keys", []):
-            _append_unique(jira_keys, k, 16)
-        texts = [
-            str(pr.get("title") or ""),
-            str(pr.get("head") or ""),
-            str(pr.get("body") or ""),
-            *[str(c.get("body") or "") for c in (pr.get("comments") or []) if isinstance(c, dict)],
-        ]
-        for txt in texts:
-            for sid in rk.extract_screen_ids(txt, profile=rules):
-                _append_unique(screen_ids, sid, 12)
-            explicit_urls.extend(u for u in find_links(txt) if u not in explicit_urls and read_link(u, [str(pr.get("owner") or "")]).kind)
+        for _, text in rk.pr_texts(pr):
+            add("screen_ids", rk.extract_screen_ids(text, profile=rules))
+            add("explicit_urls", (url for url in find_links(text) if read_link(url, [str(pr.get("owner") or "")]).kind))
 
     for rec in classified_files:
         fname = str(rec.get("filename") or "")
-        for sid in rk.extract_screen_ids(fname, profile=rules):
-            _append_unique(screen_ids, sid, 12)
+        add("screen_ids", rk.extract_screen_ids(fname, profile=rules))
 
         parts = fname.split("/")
         if len(parts) >= 2 and (parts[0] in ("services", "packages", "crates") or parts[0].endswith("-service")):
-            _append_unique(services, parts[1], 10)
+            add("services", [parts[1]])
         for idx, seg in enumerate(parts):
             if seg in ("pages", "containers", "features", "modules", "screens", "views", "routes") and idx + 1 < len(parts):
                 cand = re.sub(r"\.(tsx?|jsx?|vue|svelte|py|go)$", "", parts[idx + 1])
-                if cand.lower() not in GENERIC_SIGNAL_STOPWORDS and len(cand) >= 4:
-                    _append_unique(routes, cand, 16)
+                add("routes", (name for name in meaningful([cand]) if len(name) >= 4))
         if "/gql/" in fname or "/graphql/" in fname:
-            stem = Path(fname).stem
-            if stem.lower() not in GENERIC_SIGNAL_STOPWORDS and len(stem) >= 4:
-                _append_unique(graphql_file_stems, stem, 16)
+            graphql_file_stems.update(dict.fromkeys(stem for stem in meaningful([Path(fname).stem]) if len(stem) >= 4))
 
         for hunk in rk.get_file_hunks(rec):
             for added in hunk.get("added", []):
                 line_txt = str(added.get("text") or "")
-                for sid in rk.extract_screen_ids(line_txt):
-                    _append_unique(screen_ids, sid, 12)
+                add("screen_ids", rk.extract_screen_ids(line_txt, profile=rules))
                 if fname.endswith(".proto"):
-                    for m in PROTO_RPC_RE.findall(line_txt):
-                        if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
-                            _append_unique(rpc_ops, m, 20)
+                    add("rpc_ops", meaningful(PROTO_RPC_RE.findall(line_txt)))
                 if fname.endswith((".graphql", ".graphqls", ".ts", ".tsx")):
-                    for m in GQL_OP_DEF_RE.findall(line_txt):
-                        if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
-                            _append_unique(graphql_ops, m, 20)
+                    add("graphql_ops", meaningful(GQL_OP_DEF_RE.findall(line_txt)))
                     if fname.endswith((".graphql", ".graphqls")):
-                        for m in GQL_SCHEMA_FIELD_RE.findall(line_txt):
-                            if m.lower() not in GENERIC_SIGNAL_STOPWORDS:
-                                _append_unique(graphql_ops, m, 20)
+                        add("graphql_ops", meaningful(GQL_SCHEMA_FIELD_RE.findall(line_txt)))
                 if fname.endswith((".sql", ".go")) and ("SELECT" in line_txt.upper() or "TABLE" in line_txt.upper() or "JOIN" in line_txt.upper() or "FROM " in line_txt.upper()):
-                    for tbl in SQL_TABLE_RE.findall(line_txt):
-                        if tbl.lower() not in GENERIC_SIGNAL_STOPWORDS and "_" in tbl:
-                            _append_unique(db_tables, tbl.lower(), 16)
+                    add("db_tables", (table.lower() for table in meaningful(SQL_TABLE_RE.findall(line_txt)) if "_" in table))
                 if fname.endswith((".tsx", ".ts", ".jsx")) and not fname.endswith((".test.ts", ".test.tsx", ".spec.ts", ".spec.tsx")):
                     for lbl in JA_QUOTED_LABEL_RE.findall(line_txt):
                         s = lbl.strip()
                         cjk_count = len(JA_CHAR_RE.findall(s))
                         if cjk_count >= 3 and len(s) <= 32 and not s.startswith(("//", "/*", "*")):
-                            _append_unique(ui_labels_ja, s, 16)
+                            add("ui_labels_ja", [s])
 
     # Prioritize explicit GraphQL op definitions over filename stems, and prefer ops matching PR title/head words
     title_words = {
@@ -654,8 +613,7 @@ def extract_pr_signals(
         for w in re.findall(r"[A-Za-z]{4,}", f"{p.get('title', '')} {p.get('head', '')}")
         if w.lower() not in GENERIC_SIGNAL_STOPWORDS and w.lower() not in ("feat", "integrate", "function", "create", "update", "digital")
     }
-    for stem in graphql_file_stems:
-        _append_unique(graphql_ops, stem, 24)
+    graphql_ops = list({**found["graphql_ops"], **graphql_file_stems})
     if title_words:
         graphql_ops.sort(
             key=lambda op: (
@@ -665,17 +623,11 @@ def extract_pr_signals(
         )
 
     return {
-        "primary_jira_keys": primary_jira_keys,
-        "jira_keys": jira_keys,
-        "github_issues": github_issues,
-        "screen_ids": screen_ids,
-        "services": services,
-        "rpc_ops": rpc_ops,
+        "primary_jira_keys": list(dict.fromkeys(own_keys)),
+        "jira_keys": list(dict.fromkeys([*own_keys, *(key for pr in pr_summaries for key in pr.get("jira_keys", []))])),
+        "github_issues": gh_tracker.extract_github_issue_refs({"prs": list(pr_summaries)}),
+        **{name: list(values) for name, values in found.items()},
         "graphql_ops": graphql_ops,
-        "db_tables": db_tables,
-        "routes": routes,
-        "ui_labels_ja": ui_labels_ja,
-        "explicit_urls": explicit_urls,
     }
 
 
@@ -1017,7 +969,7 @@ def slice_diff_texts(
         m.setdefault("head", "")
         m.setdefault("sha", "")
         m.setdefault("url", "")
-        m.setdefault("jira_keys", rk.extract_jira_keys(m.get("title"), m.get("head"), m.get("body"), profile=rules))
+        m.setdefault("jira_keys", rk.extract_jira_keys(*(text for _, text in rk.pr_texts(m)), profile=rules))
         entries.append((m, split_unified_diff(diff_text)))
     return slice_entries(
         entries,
@@ -1168,13 +1120,15 @@ def fetch_local_git_diff_entry(
 
     commit_msgs: List[str] = []
     if git_range:
+        # The commits whose changes the diff shows: `main...HEAD` would also name those that only `main` has, and `main` its whole history.
+        start, _, end = git_range.replace("...", "..").partition("..")
         log_proc = rk.run_cmd(
-            ["git", "-C", str(git_root), "log", "--format=%s", "-n", "50", git_range, "--"],
+            ["git", "-C", str(git_root), "log", "--format=%B%x00", f"{start or 'HEAD'}..{end or 'HEAD'}", "--"],
             check=False,
             timeout=15,
         )
         if log_proc.returncode == 0:
-            commit_msgs = [ln.strip() for ln in log_proc.stdout.splitlines() if ln.strip()]
+            commit_msgs = [message.strip() for message in log_proc.stdout.split("\0") if message.strip()]
 
     pr_meta: Dict[str, Any] = {
         "owner": owner,
@@ -1182,7 +1136,8 @@ def fetch_local_git_diff_entry(
         "number": 0,
         "id": f"{repo_name}#local",
         "title": title or f"Local branch review ({repo_name}: {range_label})",
-        "body": "\n".join(f"- {m}" for m in commit_msgs[:10]),
+        "body": "\n".join([*(f"- {m.splitlines()[0]}" for m in commit_msgs[:10]), *([f"- and {len(commit_msgs) - 10} more"] if len(commit_msgs) > 10 else [])]),
+        "commit_messages": commit_msgs,
         "author": "local",
         "base": base_ref,
         "head": head_branch,
@@ -1193,7 +1148,7 @@ def fetch_local_git_diff_entry(
         "state": "open",
         "mergeable_state": "unknown",
         "commit_count": len(commit_msgs),
-        "jira_keys": rk.extract_jira_keys(title or "", head_branch, *commit_msgs[:10], profile=rules),
+        "jira_keys": rk.extract_jira_keys(title, head_branch, *commit_msgs, profile=rules),
     }
     return pr_meta, files
 

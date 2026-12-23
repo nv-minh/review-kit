@@ -149,6 +149,13 @@ class DescriptionTests(unittest.TestCase):
         self.descriptions("<!--" * 20_000)
         self.assertLess(time.monotonic() - start, 1)
 
+    def test_what_people_named_is_counted_when_it_is_too_much(self) -> None:
+        meta = {"owner": "acme", "repo": "shop", "number": 5, "id": "shop#5", "title": "Change", "body": " ".join(f"PAY-{n}" for n in range(1, 101))}
+        sliced = diff_slicer.slice_diff_texts([(meta, new_file("a.py", "x = 1"))], RULES)
+        self.assertEqual(len(sliced["signals"]["jira_keys"]), 100)
+        signals = context_pack.build_llm_pack(slice_data=sliced, rules=RULES, probe_data={})["signals"]
+        self.assertEqual((len(signals["jira_keys"]), signals["jira_keys_omitted"], "screen_ids" in signals), (40, 60, False))
+
     def test_a_long_description_says_how_much_is_missing(self) -> None:
         line = "This line has forty characters, or so.\n"
         (body,) = self.descriptions(line * 200)

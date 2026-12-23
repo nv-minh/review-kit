@@ -264,7 +264,7 @@ def run_prepare_pipeline(
 
     # 3. Spec compilation
     t2 = time.monotonic()
-    keys = [key for p in slice_data.get("prs", []) for key in rk.extract_jira_keys(p.get("title"), p.get("head"), profile=rules)]
+    keys = [key for pr in slice_data.get("prs", []) for key in rk.own_ticket_keys(pr, rules)]
     contract = si.ingest_specs(
         spec_id=keys[0] if keys else str(slice_data.get("review_id") or "spec-contract"),
         doc_paths=list(docs),

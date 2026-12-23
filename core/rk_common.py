@@ -214,6 +214,21 @@ def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] =
     return seen
 
 
+def pr_texts(pr: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """All that people wrote about a pull request, and where. The tickets, issues, screens and links in any of it are looked up."""
+    rows = [(where, pr.get(where)) for where in ("title", "head", "body")]
+    rows += [("comment", said.get("body")) for name in ("comments", "review_comments") for said in pr.get(name) or [] if isinstance(said, dict)]
+    rows += [("commit", message) for message in pr.get("commit_messages") or []]
+    return [(where, str(text)) for where, text in rows if text]
+
+
+def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The tickets that a pull request is for: those in its title or branch. Without one there, its description says it, then a comment, then a commit."""
+    texts = pr_texts(pr)
+    found = (extract_jira_keys(*(text for where, text in texts if where in place), profile=profile) for place in (("title", "head"), ("body",), ("comment",), ("commit",)))
+    return next(filter(None, found), [])
+
+
 def mentions_key(text: str, key: str) -> bool:
     """True when `key` stands on its own in `text`: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
     return re.search(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![0-9])", text or "") is not None

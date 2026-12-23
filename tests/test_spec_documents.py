@@ -269,6 +269,14 @@ class UnreadDocumentTests(DocumentTestCase):
         self.assertEqual(self.unread(change=change), [("document", "https://www.notion.so/acme/Orders-1f"), ("github", "https://github.com/acme/docs/blob/main/orders.md")])
 
 
+    def test_a_link_that_nothing_here_knows_is_a_quiet_row(self) -> None:
+        page = "https://rules.acme.io/orders"
+        text = f"See [Rules]({page}), https://acme.io, https://localhost:3000/orders, https://github.com/acme/shop/pull/5 and https://example.com/a."
+        (row,) = self.compile(texts=[text])["unavailable_sources"]
+        self.assertEqual((row["type"], row["ref"], row["title"], row["from"]), ("web", page, "Rules", "background"))
+        self.assertEqual(self.unread(pages=[text]), [], "a page of a wiki links half of the web")
+
+
 class IsThereASpecTests(DocumentTestCase):
     """`has_spec` decides whether the business lens runs."""
 

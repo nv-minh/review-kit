@@ -106,10 +106,16 @@ class FakeGitHub:
         body: str = "",
         head: str = "feature",
         comments: Sequence[Dict[str, str]] = (),
+        reviews: Sequence[Dict[str, str]] = (),
+        commits: Sequence[str] = (),
+        linked: Sequence[Tuple[str, int]] = (),
         changed_files: Optional[int] = None,
         full_diff: Optional[str] = None,
     ) -> str:
-        """Register a pull request and return its URL. Each file needs `filename` and `patch`."""
+        """Register a pull request and return its URL. Each file needs `filename` and `patch`.
+
+        `reviews` are comments on lines of the change, `commits` the messages, and `linked` the issues in the sidebar.
+        """
         url = f"https://github.com/{slug}/pull/{number}"
         rows = []
         for f in files:
@@ -140,6 +146,9 @@ class FakeGitHub:
             },
             "files": rows,
             "comments": list(comments),
+            "reviews": list(reviews),
+            "commits": list(commits),
+            "linked": [{"owner": slug.split("/")[0], "repo": slug.split("/")[1], "number": number} for slug, number in linked],
             "full_diff": full_diff,
         }
         return url
@@ -168,16 +177,19 @@ class FakeGitHub:
                 out.append(f if left >= 0 else {**f, "patch": "", "additions": 0, "deletions": 0, "changes": 0})
         return out[(page - 1) * size : page * size] if page else out
 
-    def _comments(self, thread: List[Dict[str, str]], path: str, paginate: bool) -> List[Dict[str, str]]:
+    def _page(self, rows: List[Any], path: str, paginate: bool) -> List[Any]:
         """The oldest ones first, and a single page of them unless the caller asks for all pages."""
-        return thread if paginate else thread[: int(path.rpartition("per_page=")[2] or 30)]
+        return rows if paginate else rows[: int(path.rpartition("per_page=")[2] or 30)]
 
-    def api(self, path: str, *_args: Any, paginate: bool = False, **_kwargs: Any) -> Any:
+    def api(self, path: str, *_args: Any, paginate: bool = False, input_obj: Optional[Dict[str, Any]] = None, **_kwargs: Any) -> Any:
         self.calls.append(path)
         endpoint = path.split("?", 1)[0]
         error = self.errors.get(path) or self.errors.get(endpoint)
         if error:
             raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: {error}")
+        if path == "graphql":
+            asked = (input_obj or {})["variables"]
+            return self.prs[(f"{asked['owner']}/{asked['repo']}", asked["number"])]["linked"]
         parts = endpoint.strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
         if len(parts) < 5:
             raise rk.ReviewKitError(f"HTTP 401: Requires authentication ({path})")
@@ -185,13 +197,15 @@ class FakeGitHub:
         sub = parts[5] if len(parts) > 5 else ""
         if kind == "pulls":
             pr = self.prs[(slug, number)]
-            return self._file_list(pr["files"], path) if sub == "files" else {"": pr["meta"]}.get(sub, [])
+            if sub == "files":
+                return self._file_list(pr["files"], path)
+            return self._page(pr[{"commits": "commits", "comments": "reviews"}[sub]], path, paginate) if sub in ("commits", "comments") else [] if sub else pr["meta"]
         if (slug, number) in self.prs:  # GitHub answers for a pull request on the issues endpoint too
             pr = self.prs[(slug, number)]
-            return self._comments(pr["comments"], path, paginate) if sub == "comments" else {**pr["meta"], "pull_request": True}
+            return self._page(pr["comments"], path, paginate) if sub == "comments" else {**pr["meta"], "pull_request": True}
         if (slug, number) not in self.issues:
             raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: Not Found (HTTP 404)")
-        return self._comments(self.issue_comments[(slug, number)], path, paginate) if sub == "comments" else dict(self.issues[(slug, number)])
+        return self._page(self.issue_comments[(slug, number)], path, paginate) if sub == "comments" else dict(self.issues[(slug, number)])
 
     def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
         diff = self.prs[(f"{owner}/{repo}", number)]["full_diff"]

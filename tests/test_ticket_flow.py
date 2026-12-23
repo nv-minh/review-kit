@@ -10,7 +10,7 @@ import os
 import unittest
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional
 from unittest import mock
 
 from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
@@ -50,9 +50,10 @@ class TicketTestCase(PipelineTestCase):
         self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, discovery_limits=discovery_limits)
 
     def review(
-        self, *, title: str = "Limit payments", body: str = "", comments: Sequence[Dict[str, str]] = (), twg: bool = False, path: str = "svc/pay.py", **kw: Any
+        self, *, title: str = "Limit payments", body: str = "", twg: bool = False, path: str = "svc/pay.py", patch: str = PAY_PATCH, said: Optional[Dict[str, Any]] = None, **kw: Any
     ) -> None:
-        url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": PAY_PATCH}], title=title, body=body, comments=comments)
+        """Prepare the review of a pull request. `said` is what people wrote elsewhere: its `comments`, `reviews`, `commits` and `linked` issues."""
+        url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": patch}], title=title, body=body, **(said or {}))
         kw.setdefault("profile", "acme")
         with self.gh.installed(), self.twg.installed() if twg else contextlib.nullcontext():
             self.receipt, _ = self.prepare(prs=[url], **kw)
@@ -73,6 +74,9 @@ class TicketTestCase(PipelineTestCase):
 
     def texts(self) -> Dict[str, str]:
         return {d["title"]: "\n".join(d["text"]) for d in self.contract()["documents"]}
+
+    def own_documents(self) -> List[str]:
+        return sorted(d["title"] for d in self.contract()["documents"] if "from" not in d)
 
     def warnings(self) -> List[str]:
         return self.receipt.get("warnings") or []
@@ -419,21 +423,74 @@ class PullRequestTextTests(TicketTestCase):
     def test_every_comment_is_kept_whole(self) -> None:
         said = [comment("lead", "MEMBER", f"Rule {n}: " + "x" * 1500) for n in range(120)]
         others = [comment("stranger", "NONE", "Pay me"), comment("ci[bot]", "NONE", "Coverage 80%")]
-        self.review(comments=[*said, *others])
+        self.review(said={"comments": [*said, *others]})
         (pr,) = self.artifact("slice.json")["prs"]
         self.assertEqual(([c["body"] for c in pr["comments"]], pr["comments_left_out"]), ([c["body"] for c in said], 1))
         (pr,) = self.artifact("llm-pack.json")["prs"]
         self.assertEqual(len(pr["comments"]) + pr["comments_left_out"], 121)
 
-    def test_comments_that_could_not_be_read_are_named(self) -> None:
-        self.gh.errors["/repos/acme/shop/issues/5/comments"] = "API rate limit exceeded (HTTP 403)"
-        self.review()
-        self.assertIn("HTTP 403", self.unread().get("acme/shop#5 comments", ""))
+    def test_what_github_does_not_show_is_named(self) -> None:
+        for path, what in (
+            ("/repos/acme/shop/issues/5/comments", "comments"), ("/repos/acme/shop/pulls/5/comments", "review comments"), ("/repos/acme/shop/pulls/5/reviews", "reviews"),
+            ("/repos/acme/shop/pulls/5/commits", "commit messages"), ("graphql", "linked issues"),
+        ):
+            with self.subTest(what):
+                self.gh.errors = {path: "API rate limit exceeded (HTTP 403)"}
+                self.review()
+                ((ref, reason),) = self.unread().items()
+                self.assertEqual((ref, "HTTP 403" in reason), (f"acme/shop#5 {what}", True))
+
+    def test_what_only_a_commit_names_is_the_spec_when_nothing_else_names_one(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.gh.add_issue("acme/shop", 70, "Refund limit", limit_spec(900))
+        self.review(said={"commits": [*(f"Step {n} (#{n})" for n in range(120)), "Reject large payments\n\nFor PAY-7.\nCloses #70"]}, twg=True)
+        self.assertEqual(self.own_documents(), ["GitHub Issue acme/shop#70: Refund limit", "Jira PAY-7: Payment limit"])
+        self.assertEqual((self.unread(), self.unread_around()), ({}, {}), "`(#45)` in a commit message is a pull request")
+
+    def test_a_ticket_in_the_title_is_the_own_one_and_that_of_a_commit_is_around_it(self) -> None:
+        for key in ("PAY-7", "PAY-8"):
+            self.twg.add_issue(key, "Limit", limit_spec(int(key[-1])))
+        self.review(title="PAY-7 Limit payments", said={"commits": ["PAY-8 Limit refunds"]}, twg=True)
+        self.assertEqual((self.own_documents(), sorted(self.texts())), (["Jira PAY-7: Limit"], ["Jira PAY-7: Limit", "Jira PAY-8: Limit"]))
+
+    def test_each_pull_request_has_its_own_ticket(self) -> None:
+        urls = []
+        for number, given in ((5, {"title": "PAY-7 Limit"}), (6, {"title": "Limit", "body": "For PAY-8."})):
+            self.twg.add_issue(f"PAY-{number + 2}", "Limit", limit_spec(number))
+            urls.append(self.gh.add_pr("acme/shop", number, [{"filename": "svc/pay.py", "patch": PAY_PATCH}], **given))  # type: ignore[arg-type]
+        with self.gh.installed(), self.twg.installed():
+            self.prepare(prs=urls, profile="acme")
+        self.assertEqual(self.own_documents(), ["Jira PAY-7: Limit", "Jira PAY-8: Limit"])
+
+    def test_an_issue_that_only_the_sidebar_links_is_the_spec(self) -> None:
+        self.gh.add_issue("acme/plans", 70, "Payment limit", limit_spec(500))
+        self.review(said={"linked": [("acme/plans", 70)]})
+        self.assertEqual(self.own_documents(), ["GitHub Issue acme/plans#70: Payment limit"])
+
+    def test_a_page_that_a_reviewer_names_is_read(self) -> None:
+        for number in (900, 901):
+            self.twg.add_page(str(number), f"Page {number}", limit_spec(number))
+        self.review(said={"reviews": [comment("lead", "MEMBER", f"See {page_url(900)}"), comment("stranger", "NONE", page_url(901))]}, twg=True)
+        self.assertEqual((self.own_documents(), self.unread()), (["Page 900 (900)"], {}))
+
+    def test_every_ticket_of_a_long_list_is_read_or_named(self) -> None:
+        self.limit(max_jira_issues=15)
+        for n in range(1, 41):
+            self.twg.add_issue(f"PAY-{n}", "Limit", f"Rule {n}.")
+        self.review(body="\n".join(f"- PAY-{n}" for n in range(1, 41)), twg=True)
+        self.assertEqual((len(self.texts()), len(self.unread())), (15, 25))
+
+    def test_every_screen_and_operation_of_the_change_is_searched(self) -> None:
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, discovery_limits={"max_search_queries": 99})
+        names = [name for n in range(100, 130) for name in (f"SCR-{n}", f"CreateOrder{n}")]
+        self.review(path="api/orders.proto", patch=f"@@ -0,0 +1,{len(names)} @@" + "".join(f"\n+// {name}" if "-" in name else f"\n+rpc {name}(Order)" for name in names), twg=True)
+        asked = " ".join(self.twg.query(call) for call in self.twg.calls)
+        self.assertEqual([name for name in names if name not in asked], [])
 
     def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
         self.write_profile("plain")
         link = "https://www.notion.so/acme/Orders-1"
-        for given in ({"body": f"Spec: {link}"}, {"comments": [comment("lead", "MEMBER", f"Spec: {link}")]}):
+        for given in ({"body": f"Spec: {link}"}, {"said": {"comments": [comment("lead", "MEMBER", f"Spec: {link}")]}}):
             for profile in ("acme", "plain"):
                 with self.subTest(given=list(given), profile=profile):
                     self.review(profile=profile, **given)  # type: ignore[arg-type]
@@ -534,6 +591,30 @@ class LocalReviewTests(TicketTestCase):
         self.assertEqual(self.gh.calls, [])
         self.assertEqual(list(self.unread()), ["acme/shop#70"])
         self.assertTrue(any("acme/shop#70" in w for w in self.warnings()), self.warnings())
+
+    def test_every_commit_is_looked_at_to_its_end(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "limit")
+        for n in range(1, 13):
+            self.commit(repo, {"a.py": f"A = {n}\n"}, f"Step {n}" + ("\n\nFor PAY-7." if n == 1 else ""))
+        self.receipt, _ = self.prepare(git_range="main..HEAD", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(list(self.unread()), [ticket_url("PAY-7")])
+        (pr,) = self.artifact("llm-pack.json")["prs"]
+        body = pr["body"] if isinstance(pr["body"], list) else pr["body"].split("\n")
+        self.assertEqual((body[0], body[-1], len(body), pr["commit_count"]), ("- Step 12", "- and 2 more", 11, 12))
+
+
+    def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "limit")
+        self.commit(repo, {"a.py": "A = 1\n"}, "PAY-7 Limit payments")
+        self.git(repo, "checkout", "-q", "main")
+        self.commit(repo, {"b.py": "B = 1\n"}, "PAY-9 Refunds")
+        self.git(repo, "checkout", "-q", "limit")
+        for git_range in ("main...HEAD", "main..HEAD", "main...", "HEAD~1"):
+            with self.subTest(git_range):
+                self.prepare(git_range=git_range, repo_path=repo, profile="acme", sca="off")
+                self.assertEqual(self.artifact("slice.json")["prs"][0]["jira_keys"], ["PAY-7"])
 
 
 class LocalSpecFolderTests(TicketTestCase):

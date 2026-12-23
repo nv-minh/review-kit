@@ -489,6 +489,11 @@ def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
         return list(pool.map(fn, items))
 
 
+def _some(names: Sequence[str]) -> str:
+    """The first names, and how many more there are."""
+    return ", ".join(names[:20]) + (f" and {len(names) - 20} more" if len(names) > 20 else "")
+
+
 class _Investigation:
     """What one investigation has found so far. Each hop adds to it and follows the links that earlier hops found."""
 
@@ -788,8 +793,7 @@ class _Investigation:
         # `#12` may be an issue, a pull request, or no number of either. So these are one entry, however many there are.
         mentioned = [ref["key"] for ref in refs[room:] if not ref.get("closing")]
         if mentioned:
-            names = ", ".join(mentioned[:20]) + (f" and {len(mentioned) - 20} more" if len(mentioned) > 20 else "")
-            self.log_lookup("github-issue", names, "unavailable", f"only mentioned, and over the limit max_github_issues={most}", background=True)
+            self.log_lookup("github-issue", _some(mentioned), "unavailable", f"only mentioned, and over the limit max_github_issues={most}", background=True)
         for issue in issues:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
@@ -957,10 +961,10 @@ class _Investigation:
         # Nothing links a page that only a search finds, so nobody else would say that it is missing.
         if self.searches_failed:
             why = next(iter(self.searches_failed.values()))
-            self.log_lookup("search", f"pages about {', '.join(self.searches_failed)}", "unavailable", why, hop=2, background=self.offline)
+            self.log_lookup("search", f"pages about {_some(list(self.searches_failed))}", "unavailable", why, hop=2, background=self.offline)
         if planned[most:]:
             terms = list(dict.fromkeys(search.term for search in planned[most:]))
-            self.log_lookup("search", f"pages about {', '.join(terms)}", "unavailable", f"not searched for everywhere: over the limit max_search_queries={most}", hop=2, background=True)
+            self.log_lookup("search", f"pages about {_some(terms)}", "unavailable", f"not searched for everywhere: over the limit max_search_queries={most}", hop=2, background=True)
 
     def _cql(self, where: str, term: str) -> str:
         return " AND ".join(filter(None, (where, "type = page", f'(title ~ "{term}" OR text ~ "{term}")')))
@@ -1339,10 +1343,11 @@ def _collect_signals(
     if slice_data and not signals["github_issues"]:
         signals["github_issues"] = gh_tracker.extract_github_issue_refs(slice_data)
     for pr in slice_data.get("prs", []):
-        texts = (pr.get("title"), pr.get("head"), pr.get("body"))
+        texts = [text for _, text in rk.pr_texts(pr)]
+        add("primary_jira_keys", rk.own_ticket_keys(pr, rules))
         add("jira_keys", rk.extract_jira_keys(*texts, profile=rules))
         add("screen_ids", rk.extract_screen_ids(*texts, profile=rules))
-        add("explicit_urls", find_links(str(pr.get("body") or "")))
+        add("explicit_urls", [url for text in texts for url in find_links(text)])
     links = [read_link(url) for url in signals["explicit_urls"]]
     add("jira_keys", [link.name for link in links if link.kind == "jira"])
     for key in (k for given in jira_keys for k in rk.extract_jira_keys(given)):

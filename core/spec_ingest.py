@@ -285,6 +285,7 @@ HOW_TO_READ = {
     "figma": "read it with the Figma MCP into a figma-items.json",
     "google_sheets": "export it as .xlsx, and pass that with `--doc`",
     "google_drive": "export it as .docx or .xlsx, and pass that with `--doc`",
+    "web": "nothing here opens web pages; if it is about the change, save it as a file, and pass that with `--doc`",
 }
 NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `--doc`"
 
@@ -645,13 +646,18 @@ class SpecAccumulator:
             row.pop("from", None)
 
     def note_links(self, text: str, background: Optional[bool] = None) -> None:
-        """List the documents that `text` links to as not read yet. Reading one takes it off the list."""
+        """List the documents that `text` links to as not read yet. Reading one takes it off the list.
+
+        Of the addresses that nobody here knows, only those in a document of the change itself are listed, and never as a gap.
+        """
         links = find_links(text) if "://" in text else []
         titles = link_titles(text) if links else {}
+        around = self._limit is not None if background is None else background
         for url in links:
-            kind = read_link(url, self._owners).kind
+            link = read_link(url, self._owners)
+            kind = link.kind or ("web" if link.name and not around else "")
             if kind:
-                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=background)
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or kind == "web")
 
     @contextlib.contextmanager
     def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
@@ -2349,7 +2355,7 @@ def ingest_specs(
         acc.add_jira_keys(k)
 
     prs = (slice_data or {}).get("prs") or []
-    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))]
+    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
     for pr in prs:
         acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
 
@@ -2375,10 +2381,10 @@ def ingest_specs(
         discover_external_sources(acc, rules=rules, ticket_keys=ticket_keys, workspace_root=ws)
 
     for pr in prs:
-        for said in (pr.get("body"), *(c.get("body") for c in pr.get("comments") or [])):
-            acc.note_links(rk.strip_html_comments(str(said or "")))
-        if pr.get("comments_error"):
-            acc.add_unavailable("github-pr", f"{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')} comments", str(pr["comments_error"]))
+        for _, said in rk.pr_texts(pr):
+            acc.note_links(rk.strip_html_comments(said))
+        for what, why in (pr.get("not_read") or {}).items():
+            acc.add_unavailable("github-pr", f"{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')} {what}", str(why))
 
     if investigation_data is not None:
         ingest_investigation_data(acc, investigation_data, rules=rules)
@@ -2462,9 +2468,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     spec_id = args.spec_id or ""
     if not spec_id and slice_data:
-        keys = []
-        for pr in slice_data.get("prs", []):
-            keys.extend(rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))
+        keys = [key for pr in slice_data.get("prs", []) for key in rk.own_ticket_keys(pr, rules)]
         spec_id = keys[0] if keys else str(slice_data.get("review_id", "spec"))
     spec_id = spec_id or "spec-contract"
 
