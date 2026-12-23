@@ -892,6 +892,20 @@ class RequiredAnswerTests(unittest.TestCase):
         for row in ({"status": "MATCH"}, {"status": "DRIFT"}, {"entry_point": "", "code_evidence": ""}):
             self.assertEqual(self.asked(row), [], row)
 
+    def test_the_draft_for_the_author_is_only_in_english(self):
+        """The lens writes in the language of the reviewer, and the draft becomes a comment on GitHub."""
+        (question,) = self.asked({"entry_point": "`GET /export` của khách", "work": "Đọc từng dòng.", "largest_input": "2 GB tổng dung lượng (schema.graphqls:8)"})
+        self.assertEqual(question["question_vi"], "Giới hạn thời gian là bao nhiêu? `GET /export của khách`, input lớn nhất: 2 GB tổng dung lượng (schema.graphqls:8).")
+        self.assertEqual(question["draft_en"], "What is the time limit? `GET /export`: Largest input: 2 GB (schema.graphqls:8).")
+        for row, expected in (
+            ({"entry_point": "Đọc file", "work": "Đọc từng dòng."}, "`src/billing/export.py:42`."),
+            ({"entry_point": "job gửi mail", "work": "Reads each row – twice."}, "`job`: Reads each row – twice."),
+            ({"work": None, "time_limit": "rất ngắn (CONV-01)"}, "`GET /export`."),
+            ({"work": None, "time_limit": "tối đa 25 s theo quy ước"}, "`GET /export`: Time limit: 25 s."),
+        ):
+            with self.subTest(row):
+                self.assertTrue(self.asked(row)[0]["draft_en"].endswith("? " + expected), self.asked(row)[0]["draft_en"])
+
     def test_entry_points_without_the_same_number_share_one_question(self):
         limit, largest = self.asked(
             {"largest_input": "2 GB"},

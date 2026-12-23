@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import functools
+import itertools
 import json
 import re
 import sys
@@ -1509,25 +1510,39 @@ LIMIT_QUESTIONS = {
 
 
 FILES_PER_QUESTION = 3
+FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
+
+
+def _number_in_english(text: str) -> str:
+    """The number that a lens states, without its words in another language: "2 GB tổng dung lượng (schema.graphqls:8)" is "2 GB (schema.graphqls:8)"."""
+    if not FOREIGN_LETTER_RE.search(text):
+        return text
+    number = next((m for m in spec_ingest.QUANTITY_RE.finditer(text) if m["load"] or m["count"] or m["scale"]), None)
+    place = re.search(r"\([^()]*\)$", text)
+    short = " ".join(m.group().strip() for m in (number, place) if m)
+    return "" if not number or FOREIGN_LETTER_RE.search(short) else short
 
 
 def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """What to ask the author when no source tells whether the largest input finishes in time.
 
     Entry points without the same number share one question, so that a large change does not ask the same thing again and again.
+    A lens writes in the language of the reviewer. The draft is a comment for the pull request, so it keeps only what is in English.
     """
     gaps: Dict[Tuple[bool, bool], List[Tuple[str, str, str, str]]] = {}
     for row in rows:
         place, work, code, largest, limit = (
             str(row.get(name) or "").strip().rstrip(".") for name in ("entry_point", "work", "code_evidence", "largest_input", "time_limit")
         )
-        place = place.strip("`") or code
+        place = place.replace("`", "") or code
         if str(row.get("status")).upper() != "UNVERIFIABLE" or not place:
             continue
         numbers = [n for n in (("input lớn nhất", "Largest input", largest), ("giới hạn thời gian", "Time limit", limit)) if n[2]]
         vi = ", ".join([f"`{place}`", *(f"{name}: {number}" for name, _, number in numbers)])
-        facts = [f"{fact}." for fact in (work, *(f"{name}: {number}" for _, name, number in numbers)) if fact]
-        en = f"`{place}`: {' '.join(facts)}" if facts else f"`{place}`."
+        facts = [] if FOREIGN_LETTER_RE.search(work) or not work else [f"{work}."]
+        facts += [f"{name}: {_number_in_english(number)}." for _, name, number in numbers if _number_in_english(number)]
+        start = " ".join(itertools.takewhile(lambda word: not FOREIGN_LETTER_RE.search(word), place.split()))
+        en = f"`{start or code or place}`" + (f": {' '.join(facts)}" if facts else ".")
         gaps.setdefault((not largest, not limit), []).append((place, code, f"{vi}.", en))
     questions = []
     for gap, asked in gaps.items():
