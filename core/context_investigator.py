@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
+from core.doc_links import site_host
 from core.document_text import adf_to_markdown, page_to_markdown
 from packs.trackers import github_issues as gh_tracker
 
@@ -401,12 +402,6 @@ def extract_figma_tree_to_items(
     return out
 
 
-def _site_host(site: str) -> str:
-    """`https://Acme.atlassian.net/wiki`, `acme.atlassian.net` and `acme` all name the same site."""
-    host = re.sub(r"^https?://", "", site.strip(), flags=re.IGNORECASE).split("/", 1)[0].lower()
-    return f"{host}.atlassian.net" if host and "." not in host else host
-
-
 def _default_figma_rest_fetch(
     endpoint: str,
     *,
@@ -548,10 +543,10 @@ class _Investigation:
         self.rules, self.signals = rules, signals
         self.cache_dir, self.use_cache, self.refresh, self.offline = cache_dir, use_cache, refresh, offline
         self.workspace_root = workspace_root
-        self.site = _site_host(str(site or self.atlassian.get("site") or self.registry.get("site") or ""))
+        self.site = site_host(str(site or self.atlassian.get("site") or self.registry.get("site") or ""))
         self.space_key = str(self.atlassian.get("space_key") or self.registry.get("space_key") or "").strip()
         self.figma_files: Dict[str, str] = dict(self.figma.get("files") or self.registry.get("figma_files") or {})
-        self.max_jira = self.limit("max_jira_issues", 4)
+        self.max_jira = self.limit("max_jira_issues", 10)
         self.max_figma = self.limit("max_figma_nodes", 6)
         self.min_score = self.limit("min_relevance_score", 45)
 
@@ -781,7 +776,7 @@ class _Investigation:
         if no_network:
             # A bare `#45` in a commit subject is usually a pull request, and offline nobody can tell.
             refs = [r for r in refs if r.get("closing", True)]
-        most = self.limit("max_github_issues", 4)
+        most = self.limit("max_github_issues", 8)
         self.github_issues, log = gh_tracker.hydrate_github_issues(
             refs[:most],
             cache_dir=self.cache_dir if self.use_cache else None,
@@ -1352,7 +1347,7 @@ def investigate_context(
         inv.search_pages()
     inv.add_saved_pages()
     inv.add_child_pages()
-    inv.read_pages(int(max_pages_override if max_pages_override is not None else inv.limit("max_confluence_pages", 8)))
+    inv.read_pages(int(max_pages_override if max_pages_override is not None else inv.limit("max_confluence_pages", 15)))
     if figma_token is None:
         figma_token = os.environ.get("FIGMA_ACCESS_TOKEN") or os.environ.get("FIGMA_TOKEN") or ""
     reader = _DesignReader(

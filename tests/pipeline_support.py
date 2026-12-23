@@ -39,9 +39,10 @@ def write_workbook(
     comments: Optional[Dict[str, Dict[str, str]]] = None,
     shapes: Optional[Dict[str, Dict[int, str]]] = None,
     allowed: Optional[Dict[str, Dict[str, str]]] = None,
+    links: Optional[Dict[str, Dict[str, str]]] = None,
     pictures: int = 0,
 ) -> Path:
-    """Save an `.xlsx`. By the name of a sheet: its rows, comments by cell, texts in shapes by row, and lists of allowed values by range."""
+    """Save an `.xlsx`. By the name of a sheet: its rows, comments and links by cell, texts in shapes by row, and lists of allowed values by range."""
     main, office = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
     drawing, words = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main"
 
@@ -57,8 +58,14 @@ def write_workbook(
             cells = [[f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{escape(value)}</t></is></c>' for c, value in enumerate(row) if value] for r, row in enumerate(rows, 1)]
             data = "".join(f'<row r="{r}">{"".join(row)}</row>' for r, row in enumerate(cells, 1))
             lists = "".join(f'<dataValidation type="list" sqref="{cell}"><formula1>{escape(values)}</formula1></dataValidation>' for cell, values in (allowed or {}).get(name, {}).items())
-            file.writestr(f"xl/worksheets/sheet{n}.xml", f'<worksheet xmlns="{main}"><sheetData>{data}</sheetData><dataValidations>{lists}</dataValidations></worksheet>')
-            file.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels", relations({"comments": f"../comments{n}.xml", "drawing": f"../drawings/drawing{n}.xml"}))
+            linked = (links or {}).get(name, {})
+            cells_with_links = "".join(f'<hyperlink ref="{cell}" r:id="hyperlink{at}"/>' for at, cell in enumerate(linked, 1))
+            file.writestr(
+                f"xl/worksheets/sheet{n}.xml",
+                f'<worksheet xmlns="{main}" xmlns:r="{office}"><sheetData>{data}</sheetData><dataValidations>{lists}</dataValidations><hyperlinks>{cells_with_links}</hyperlinks></worksheet>',
+            )
+            targets = {f"hyperlink{at}": escape(url) for at, url in enumerate(linked.values(), 1)}
+            file.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels", relations({"comments": f"../comments{n}.xml", "drawing": f"../drawings/drawing{n}.xml", **targets}))
             said = "".join(f'<comment ref="{cell}"><text><r><t>{escape(text)}</t></r></text></comment>' for cell, text in (comments or {}).get(name, {}).items())
             file.writestr(f"xl/comments{n}.xml", f'<comments xmlns="{main}"><commentList>{said}</commentList></comments>')
             boxes = "".join(

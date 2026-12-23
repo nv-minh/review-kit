@@ -253,8 +253,11 @@ def expand_files(names: Iterable[str]) -> List[str]:
 
 
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
-    """The linked specs nobody could read and why, on one line. Empty when there are none."""
-    unread = (spec_data or {}).get("unavailable_sources") or []
+    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none.
+
+    What only a document around the change links (`from: background`) is no gap in its spec.
+    """
+    unread = [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
     shown = [f"{u.get('ref')} ({u.get('reason')})" for u in unread[:limit]]
     return "; ".join(shown) + (f"; and {len(unread) - limit} more" if len(unread) > limit else "")
 

@@ -36,6 +36,11 @@ class FindLinksTests(unittest.TestCase):
         self.assertEqual(doc_links.find_links(""), [])
 
 
+    def test_the_words_of_a_link_are_the_title(self) -> None:
+        text = f"[Order\\_export](<{WIKI}/x/1>) and [Rows]({WIKI}/x/2 \"tip\"), [{WIKI}/x/3]({WIKI}/x/3), {WIKI}/x/4, [here]({WIKI}/x/1)"
+        self.assertEqual(doc_links.link_titles(text), {f"{WIKI}/x/1": "Order_export", f"{WIKI}/x/2": "Rows"})
+
+
 class ReadLinkTests(unittest.TestCase):
     def test_every_address_of_a_document_names_the_same_document(self) -> None:
         for kind, name, urls in (

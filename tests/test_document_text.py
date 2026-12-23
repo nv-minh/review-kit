@@ -293,6 +293,18 @@ class FileTests(unittest.TestCase):
             "# Refunds\n\n## Files\n\nAt most 100\nrows\ta day\n\n- one\n\n| File | Rows |\n|---|---|\n| a\\|b | 100 |\n\nIn a box\n\n![refund flow]()\n\n## Comments\n\n- [Ann] Ask the bank\n\n## Notes\n\n- Since May\n- Until June",
         )
 
+    def test_a_word_file_keeps_the_addresses_of_its_links(self) -> None:
+        office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+        body = (
+            f'<w:p><w:r><w:t xml:space="preserve">See </w:t></w:r><w:hyperlink xmlns:r="{office}" r:id="rId4"><w:r><w:t>the </w:t></w:r><w:r><w:t>design</w:t></w:r></w:hyperlink>'
+            f'<w:hyperlink xmlns:r="{office}" w:anchor="files"><w:r><w:t>, files</w:t></w:r></w:hyperlink></w:p>'
+            '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText> HYPERLINK "https://acme.io/old" \\o "tip" </w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>old</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t>.</w:t></w:r></w:p>'
+        )
+        path = self.word_file(body)
+        with zipfile.ZipFile(path, "a") as z:
+            z.writestr("word/_rels/document.xml.rels", f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId4" Type="{office}/hyperlink" Target="{PAGE}"/></Relationships>')
+        self.assertEqual(dt.read_file(path), f"See [the design]({PAGE}), files\n\n[old](https://acme.io/old).")
+
     def test_a_text_file_in_any_encoding_of_the_people_who_write_specs(self) -> None:
         text = "# 払い戻し\n\n上限は100件です。\n"
         for encoding in ("utf-8", "utf-8-sig", "utf-16", "cp932"):

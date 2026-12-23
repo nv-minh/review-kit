@@ -43,8 +43,11 @@ class TicketTestCase(PipelineTestCase):
     def setUp(self) -> None:
         super().setUp()
         self.gh, self.twg = FakeGitHub(), FakeTwg()
-        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}})
+        self.limit()
         self.receipt: Dict[str, Any] = {}
+
+    def limit(self, **discovery_limits: int) -> None:
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, discovery_limits=discovery_limits)
 
     def review(self, *, title: str = "Limit payments", body: str = "", twg: bool = False, path: str = "svc/pay.py", **kw: Any) -> None:
         url = self.gh.add_pr("acme/shop", 5, [{"filename": path, "patch": PAY_PATCH}], title=title, body=body)
@@ -117,6 +120,7 @@ class JiraTicketTests(TicketTestCase):
     def test_tickets_over_the_limit_are_reported(self) -> None:
         for n in range(1, 7):
             self.twg.add_issue(f"PAY-{n}", "Limit", limit_spec(n))
+        self.limit(max_jira_issues=4)
         self.review(title="PAY-1 PAY-2 PAY-3 PAY-4 PAY-5 PAY-6 Limits", twg=True)
         self.assertEqual(list(self.unread()), [ticket_url("PAY-5"), ticket_url("PAY-6")])
 
@@ -358,6 +362,7 @@ class GitHubIssueTests(TicketTestCase):
     def test_issues_over_the_limit_are_reported(self) -> None:
         for n in range(71, 77):
             self.gh.add_issue("acme/shop", n, "Limit", limit_spec(n))
+        self.limit(max_github_issues=4)
         self.review(body=" ".join(f"Fixes #{n}." for n in range(71, 77)))
         self.assertEqual(list(self.unread()), ["acme/shop#75", "acme/shop#76"])
 
@@ -496,6 +501,24 @@ class SpecCommandTests(TicketTestCase):
         self.twg.error = "twg exited 77: not logged in"
         self.spec("--fetch-atlassian", *keys)
         self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in range(3, 10)])
+
+    def test_the_texts_are_in_the_contract_without_a_folder_for_copies(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", f"See {page_url(123)}. " + limit_spec(500))
+        self.twg.add_page("123", "Limits", "Every payment has a receipt.")
+        self.spec("--investigate", "--jira-key=PAY-7")
+        texts = " ".join(line for document in self.contract()["documents"] for line in document["text"])
+        self.assertIn("above 500 USD", texts)
+        self.assertIn("Every payment has a receipt", texts)
+
+    def test_every_page_that_was_asked_for_is_read_or_named(self) -> None:
+        self.limit(max_confluence_pages=2)
+        for n in (1, 3, 4):
+            self.twg.add_page(str(900 + n), f"Page {n}", f"Rule {n} of the bank.")
+        self.spec("--fetch-atlassian", *(f"--confluence-id={900 + n}" for n in range(1, 5)))
+        self.assertEqual([d["title"] for d in self.contract()["documents"]], ["Page 1 (901)"])
+        reasons = list(self.unread().values())
+        self.assertIn("page 902 not found", reasons[0])
+        self.assertEqual(reasons[1:], ["over the limit max_confluence_pages=2"] * 2)
 
     def test_what_is_missing_from_the_contract_is_printed(self) -> None:
         doc = self.write("notes.md", "# Notes\n\nNothing decided yet.\n")

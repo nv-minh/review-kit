@@ -19,6 +19,7 @@ from core import rk_common as rk
 
 # A link ends at a space, a bracket, a quotation mark or a `|`, and where Japanese goes on without a space.
 _LINK_RE = re.compile(r"https?://[^\s<>\"'`|)\]\[{}^\u0080-\U0010ffff]+")
+_TITLED_RE = re.compile(rf"\[([^\[\]\n]{{2,200}})\]\(<?({_LINK_RE.pattern})")
 _ESCAPED_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
@@ -33,10 +34,29 @@ class Link(NamedTuple):
         return f"{self.kind}:{self.name}" if self.kind else ""
 
 
+def site_host(site: str) -> str:
+    """`https://Acme.atlassian.net/wiki`, `acme.atlassian.net` and `acme` all name the same site."""
+    host = re.sub(r"^https?://", "", site.strip(), flags=re.IGNORECASE).split("/", 1)[0].lower()
+    return f"{host}.atlassian.net" if host and "." not in host else host
+
+
+def _clean(url: str) -> str:
+    """Without the end of the sentence, and without the signs that a Markdown converter puts before `_` and `-`."""
+    return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*\\")).replace("&amp;", "&")
+
+
 def find_links(text: str) -> List[str]:
-    """The links in a text, each one once. The signs that a Markdown converter puts before `_` and `-` are taken out."""
-    found = (m.group().rstrip(".,;:!?*\\") for m in _LINK_RE.finditer(text))
-    return list(dict.fromkeys(_ESCAPED_RE.sub(r"\1", url).replace("&amp;", "&") for url in found))
+    """The links in a text, each one once."""
+    return list(dict.fromkeys(_clean(url) for url in _LINK_RE.findall(text)))
+
+
+def link_titles(text: str) -> Dict[str, str]:
+    """The words of the Markdown links in a text, by address."""
+    titles: Dict[str, str] = {}
+    for words, url in _TITLED_RE.findall(text):
+        if "://" not in words:
+            titles.setdefault(_clean(url), " ".join(_ESCAPED_RE.sub(r"\1", words).split()))
+    return titles
 
 
 def read_link(url: str, owners: Iterable[str] = ()) -> Link:
@@ -124,7 +144,7 @@ def _google(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     return Link("google_sheets" if path.startswith("/spreadsheets") else "google_drive", name, host) if name else Link()
 
 
-_DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xm]?|docx?|pptx?|pdf|csv|tsv|drawio|vsdx)$", re.IGNORECASE)
+DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xm]?|docx?|pptx?|pdf|csv|tsv|drawio|vsdx)$", re.IGNORECASE)
 _TEXT_FILE_RE = re.compile(r"\.(?:mdx?|markdown|txt|adoc|rst|ya?ml|json|html?|puml|mmd)$", re.IGNORECASE)
 _REPO_PAGE_RE = re.compile(r"^/([^/]+)/([^/]+)/(?:(issues|discussions)/(\d+)|(wiki)(?:/(.+))?|(?:blob|raw|edit|tree)/[^/]+/(.+))$")
 
@@ -140,7 +160,7 @@ def _github(host: str, path: str, owners: Iterable[str]) -> Link:
     owner, repo, what, number, wiki, title, file = page.groups()
     if what == "issues":
         return Link("github_issue", f"{owner}/{repo}#{number}".lower(), host)
-    if owner.lower() not in owners or (file and not (_TEXT_FILE_RE.search(file) or _DOCUMENT_FILE_RE.search(file))):
+    if owner.lower() not in owners or (file and not (_TEXT_FILE_RE.search(file) or DOCUMENT_FILE_RE.search(file))):
         return Link()
     return Link("github", f"{owner}/{repo}/{file or '/'.join(filter(None, (what or wiki, number or title)))}", host)
 
@@ -157,7 +177,7 @@ _PRODUCT_HOST_RE = re.compile(r"^(?:api|docs?|developers?|help|support|blog|comm
 def _elsewhere(host: str, path: str, query: str) -> Link:
     in_a_tool = len(path) > 1 and _DOCUMENT_HOST_RE.search(host) and not _PRODUCT_HOST_RE.search(host)
     said = host.endswith(".slack.com") and path.startswith("/archives/")
-    if not (in_a_tool or said or _DOCUMENT_FILE_RE.search(path)):
+    if not (in_a_tool or said or DOCUMENT_FILE_RE.search(path)):
         return Link()
     in_the_query = f"?{query}" if re.search(r"\.(?:aspx|php|do)$", path) else ""
     return Link("document", f"{host}{path.rstrip('/')}{in_the_query}", host)

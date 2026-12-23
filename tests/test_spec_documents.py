@@ -9,7 +9,7 @@ import tempfile
 import unittest
 import zipfile
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
@@ -53,7 +53,7 @@ class DocumentTestCase(unittest.TestCase):
         ]
         return si.ingest_specs(
             spec_id="t", doc_paths=list(files), inline_texts=list(texts), slice_data=change, rules=RULES, discover_external=False,
-            investigation_data={"confluence_pages": listed} if listed else None,
+            investigation_data={"site": "acme.atlassian.net", "confluence_pages": listed} if listed else None,
         )
 
     def text_of(self, *files: Path) -> List[str]:
@@ -161,6 +161,17 @@ class WorkbookTests(DocumentTestCase):
         self.assertEqual([m["source_ref"] for m in contract["field_mappings"]], ["xlsx:orders.xlsx:Items!R4", "xlsx:orders.xlsx:Items!R5"])
 
 
+    def test_the_address_behind_a_cell_is_there(self) -> None:
+        page = f"{WIKI}/spaces/PAY/pages/901/Orders?a=1&b=2"
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Item", "Required", "See"], ["Order number", "yes", "Design"]]}, links={"Items": {"C2": page}})
+        contract = self.compile(path)
+        self.assertEqual(contract["documents"][0]["text"][-1], f"Items!R2 [link on C2] {page}")
+        self.assertEqual([u["ref"] for u in contract["unavailable_sources"]], [page])
+
+
+WIKI = "https://acme.atlassian.net/wiki"
+
+
 class MissingPartTests(DocumentTestCase):
     def test_what_has_no_text_is_counted(self) -> None:
         contract = self.compile(texts=["A flow:\n\n![flow.png]()\n\n![mail](https://acme.io/mail.png)", "Only words, as the bank wants it."])
@@ -173,12 +184,125 @@ class MissingPartTests(DocumentTestCase):
         self.assertEqual(len(contract["documents"][0]["text"]), 10)
         self.assertEqual(contract["sources"][0]["missing"], ["15 more lines"])
 
+    def test_only_a_document_of_the_change_itself_has_to_state_requirements(self) -> None:
+        for relevance, warned in ((100, True), (55, False)):
+            with self.subTest(relevance):
+                warnings = self.compile(pages=["The bank sends a file."], relevance=relevance)["warnings"]
+                self.assertEqual(any("Page 900" in w for w in warnings), warned, warnings)
+
     def test_the_same_text_in_two_documents_is_there_once_and_both_are_named(self) -> None:
         contract = self.compile(texts=["- AC-1: one mail", "- AC-1: one mail"])
         self.assertEqual(len(contract["documents"]), 1)
         self.assertEqual([(s["title"], s["status"], s["note"]) for s in contract["sources"]], [
             ("Inline Spec #1", "parsed", "1 line(s)"), ("Inline Spec #2", "parsed", "the same text as `Inline Spec #1`"),
         ])
+
+
+class UnreadDocumentTests(DocumentTestCase):
+    """A document that somebody links is read, or it stands in `unavailable_sources` once."""
+
+    def unread(self, *files: Path, **more: Any) -> List[Tuple[str, str]]:
+        return [(u["type"], u["ref"]) for u in self.compile(*files, **more)["unavailable_sources"]]
+
+    def test_a_document_is_listed_once_under_all_its_addresses(self) -> None:
+        page, design = f"{WIKI}/spaces/PAY/pages/901/Orders", "https://www.figma.com/design/AbCdEf123456/App?node-id=1-2"
+        text = f"See {page}, {WIKI}/pages/viewpage.action?pageId=901, {design} and https://figma.com/file/AbCdEf123456/App?node-id=1%3A2&t=x."
+        self.assertEqual(self.unread(texts=[text]), [("confluence", page), ("figma", design)])
+
+    def test_what_was_read_is_not_listed_under_another_address(self) -> None:
+        link = f"See {WIKI}/pages/viewpage.action?pageId=900"
+        self.assertEqual(self.unread(texts=[link], pages=["The rows."]), [], "linked before it was read")
+        self.assertEqual(self.unread(pages=["The rows.", link]), [], "linked after it was read")
+
+    def test_a_ticket_that_was_read_does_not_hide_a_page_with_its_key(self) -> None:
+        page = f"{WIKI}/spaces/PAY/pages/901/PAY-7+Orders"
+        ticket = self.file("ticket.json", {"key": "PAY-7", "summary": "Preview", "description": f"See {page} and https://acme.atlassian.net/browse/PAY-7"})
+        self.assertEqual(self.unread(ticket), [("confluence", page)])
+
+    def test_a_page_of_another_site_is_another_page(self) -> None:
+        other = "https://other.atlassian.net/wiki/spaces/PAY/pages/900/Orders"
+        self.assertEqual(self.unread(pages=["The rows.", f"See {other} and {WIKI}/pages/900"]), [("confluence", other)])
+
+    def test_a_row_says_the_title_and_whether_the_change_itself_links_it(self) -> None:
+        page = f"{WIKI}/spaces/PAY/pages/950/Export"
+        link = f"See [Order export]({page})."
+        for texts, pages, mark in (([link], [], None), ([], [link], "background"), ([link], [link], None)):
+            with self.subTest(mark):
+                contract = self.compile(texts=texts, pages=pages, relevance=55)
+                self.assertEqual([(u["ref"], u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [(page, "Order export", mark)])
+                self.assertEqual(any(page in line for line in rk.spec_warnings(contract)), mark is None)
+
+    def investigated(self, *texts: str, **found: Any) -> Dict[str, Any]:
+        return si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=None, rules=RULES, discover_external=False, investigation_data=found)
+
+    def test_a_ticket_that_the_investigation_only_found_is_listed(self) -> None:
+        contract = self.investigated(jira_context={
+            "primary_issues": [{"key": "PAY-7", "url": "https://acme.atlassian.net/browse/PAY-7", "cached_path": str(self.folder / "gone.json")}],
+            "linked_issues": [{"key": "PAY-8", "summary": "Mails", "url": "https://acme.atlassian.net/browse/PAY-8"}],
+        })
+        self.assertEqual([(Path(u["ref"]).name, u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [("PAY-7", None, None), ("PAY-8", "Mails", "background")])
+
+    def test_an_issue_that_the_investigation_did_not_read_is_listed_once(self) -> None:
+        contract = self.investigated("See https://github.com/acme/shop/issues/70.", unavailable_sources=[{"type": "github-issue", "ref": "Acme/shop#70", "reason": "HTTP 401"}])
+        self.assertEqual([(u["ref"], u["reason"]) for u in contract["unavailable_sources"]], [("https://github.com/acme/shop/issues/70", "HTTP 401")])
+
+    def test_what_nothing_here_can_open_is_listed_too(self) -> None:
+        change = {"prs": [{"id": "shop#5", "owner": "Acme", "repo": "shop", "title": "Preview", "body": "See https://www.notion.so/acme/Orders-1f and https://github.com/acme/docs/blob/main/orders.md."}]}
+        self.assertEqual(self.unread(change=change), [("document", "https://www.notion.so/acme/Orders-1f"), ("github", "https://github.com/acme/docs/blob/main/orders.md")])
+
+
+class SpecFolderTests(DocumentTestCase):
+    """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
+
+    def discover(self, files: Dict[str, Any], *, body: str = "", **ssot: Any) -> Dict[str, Any]:
+        for name, content in files.items():
+            (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
+            self.file(name, content)
+        rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}}
+        change = {"prs": [{"id": "shop#5", "title": "PAY-7 Preview", "body": body}]}
+        return si.ingest_specs(spec_id="t", doc_paths=[], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
+
+    def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
+        return [(d["title"], d.get("from")) for d in contract["documents"]]
+
+    def test_the_files_of_the_ticket_are_found_in_every_folder_below(self) -> None:
+        contract = self.discover({
+            "specs/PAY-7.md": "one", "specs/pay/PAY-7/notes.txt": "two", "specs/pay/PAY-7/rows.csv": "File,Rows\npreview.csv,100", "specs/pay/title.md": "# PAY-7 Preview\n\nthree",
+            "specs/pay/PAY-70.md": "other", "specs/.git/PAY-7.md": "copy", "specs/node_modules/PAY-7.md": "copy",
+        })
+        self.assertEqual(self.found(contract), [("PAY-7.md", None), ("pay/PAY-7/notes.txt", None), ("pay/PAY-7/rows.csv", None), ("pay/title.md", None)])
+        self.assertEqual(contract["documents"][1]["src"], "slice:pay/PAY-7/notes.txt#")
+        self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_a_file_that_names_the_ticket_further_down_is_background(self) -> None:
+        self.assertEqual(self.found(self.discover({"specs/orders.md": "# Orders\n\n" + "The bank sends a file.\n" * 40 + "\nSee PAY-7.\n"})), [("orders.md", "background")])
+
+    def test_a_file_about_another_ticket_that_the_author_names_is_background(self) -> None:
+        contract = self.discover({"specs/PAY-3.md": "- AC-1: one mail", "specs/PAY-7.md": "- AC-2: two mails"}, body="The mail comes with PAY-3.")
+        self.assertEqual(self.found(contract), [("PAY-3.md", "background"), ("PAY-7.md", None)])
+
+    def test_a_workbook_is_found_by_what_is_in_it(self) -> None:
+        (self.folder / "specs").mkdir()
+        write_workbook(self.folder / "specs/orders.xlsx", {"Items": [["PAY-7"], ["Item", "Required"], ["Order number", "yes"]]})
+        write_workbook(self.folder / "specs/other.xlsx", {"Items": [["PAY-70"], ["Item", "Required"], ["Order number", "yes"]]})
+        self.assertEqual([title for title, _ in self.found(self.discover({}))], ["orders.xlsx"])
+
+    def test_a_file_that_cannot_be_read_is_listed(self) -> None:
+        contract = self.discover({"specs/PAY-7-flow.pdf": b"%PDF-1.7", "specs/PAY-70-flow.pdf": b"%PDF-1.7", "specs/orders/flow.pdf": b"%PDF-1.7", "specs/flow.png": b"\x89PNG\x00"})
+        rows = [(Path(u["ref"]).name, u.get("from")) for u in contract["unavailable_sources"]]
+        self.assertEqual(rows, [("PAY-7-flow.pdf", None), ("specs", "background")])
+        self.assertIn("PDF", contract["unavailable_sources"][0]["reason"])
+        self.assertTrue(contract["unavailable_sources"][1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
+
+    def test_a_place_in_the_profile_that_is_not_there_is_listed(self) -> None:
+        for ssot, name in (({"local_spec_dirs": ["specs"]}, "local_spec_dirs"), ({"external_sources": "docs/sources.md"}, "external_sources")):
+            with self.subTest(name):
+                (row,) = self.discover({}, **ssot)["unavailable_sources"]
+                self.assertEqual((name in row["reason"], row.get("from")), (True, None))
+
+    def test_every_link_in_the_list_of_the_project_is_a_document(self) -> None:
+        contract = self.discover({"docs/sources.md": "## PAY-7 Preview\n\n- [Old tool](https://tool.acme.io/orders)\n\n## PAY-70\n\n- https://tool.acme.io/other\n"}, external_sources="docs/sources.md")
+        self.assertEqual([(u["type"], u["ref"], u["title"]) for u in contract["unavailable_sources"]], [("external_link", "https://tool.acme.io/orders", "Old tool")])
 
 
 class PartTests(DocumentTestCase):

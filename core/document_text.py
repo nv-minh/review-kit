@@ -597,6 +597,8 @@ def _render_page_link(tag: _Tag) -> str:
 # ---------------------------------------------------------------------------
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
+_LINK_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+_LINK_FIELD_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"')
 _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
 
 
@@ -635,6 +637,8 @@ def _read_word_file(path: Path) -> str:
         with zipfile.ZipFile(path) as file:
             given = set(file.namelist())
             parts = {name: ET.fromstring(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes") if f"word/{name}.xml" in given}
+            if "word/_rels/document.xml.rels" in given:
+                _put_addresses_in(parts["document"], ET.fromstring(file.read("word/_rels/document.xml.rels")))
         body = parts["document"].find(f"{_W}body")
     except (zipfile.BadZipFile, ET.ParseError, KeyError, OSError) as exc:
         raise Unreadable(f"the Word file is broken: {exc}") from exc
@@ -649,6 +653,13 @@ def _read_word_file(path: Path) -> str:
     for heading, items in (("## Comments", comments), ("## Notes", [note for note in notes if note])):
         blocks += [heading, "\n".join(_item("-", item) for item in items)] if items else []
     return re.sub(r"(?m)^((?: {3})*- .*)\n\n(?=(?: {3})*- )", r"\1\n", "\n\n".join(blocks))
+
+
+def _put_addresses_in(document: ET.Element, relations: ET.Element) -> None:
+    """A link in a Word file has only the number of its address, which stands in another part of the file."""
+    addresses = {relation.get("Id"): relation.get("Target") for relation in relations}
+    for link in document.iter(f"{_W}hyperlink"):
+        link.set("address", addresses.get(link.get(_LINK_ID)) or "")
 
 
 def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterator[str]:
@@ -670,12 +681,23 @@ def _word_cell(cell: ET.Element, styles: Dict[str, str]) -> Cell:
 def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[str]:
     words: List[str] = []
     boxes: List[str] = []
+    address, begin = "", 0  # of the link that is read now, when a field code names it
 
     def read(element: ET.Element) -> None:
+        nonlocal address, begin
         for child in element:
             kind = child.tag.rpartition("}")[2]
             if kind == "t":
                 words.append(child.text or "")
+            elif kind == "hyperlink" and child.get("address"):
+                start = len(words)
+                read(child)
+                words[start:] = [_link("".join(words[start:]), child.get("address") or "")]
+            elif kind == "instrText" and _LINK_FIELD_RE.search(child.text or ""):
+                address, begin = _LINK_FIELD_RE.findall(child.text or "")[0], len(words)
+            elif kind == "fldChar" and child.get(f"{_W}fldCharType") == "end" and address:
+                words[begin:] = [_link("".join(words[begin:]), address)]
+                address = ""
             elif kind in ("br", "cr", "tab"):
                 words.append("\t" if kind == "tab" else "\n")
             elif kind in ("docPr", "imagedata"):

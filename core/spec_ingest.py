@@ -26,9 +26,11 @@ import io
 import itertools
 import json
 import math
+import os
 import posixpath
 import re
 import sys
+import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
@@ -41,6 +43,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
+from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
     Unreadable, count_pictures, cut_into_parts, decode, numbered_lines, page_to_markdown, read_file, sheet_line, split_line, ticket_to_markdown, unescape,
 )
@@ -53,8 +56,6 @@ XML_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 XML_DRAWING_NS = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 XML_WORDS_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
-URL_RE = re.compile(r"https?://[^\s)\]>\"']+")
-CONFLUENCE_PAGE_ID_RE = re.compile(r"atlassian\.net/wiki/(?:spaces/[^/]+/)?pages/(\d+)")
 AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
 # At the start of a line also `AC1`, `AC 1` or `AC1.2`, but not a range such as `AC1-3`.
 _AC_ID = r"(?:AC|REQ|BIZ|FR|NFR)(?:-[A-Za-z0-9][A-Za-z0-9._-]*|[ #_]?\d{1,3}[a-z]?(?:\.\d{1,3}){0,3}(?![A-Za-z0-9]|[-\u2013]\d|\s?[-\u2013]\s?(?:AC|REQ|BIZ|FR|NFR)))"
@@ -276,31 +277,15 @@ def _is_truthy_required(val: str) -> Optional[bool]:
     return None
 
 
-def _classify_url(url: str) -> str:
-    low = url.lower()
-    if "atlassian.net/wiki" in low or "confluence" in low:
-        return "confluence"
-    if "atlassian.net/browse" in low or "/jira/" in low:
-        return "jira"
-    if "figma.com" in low:
-        return "figma"
-    if "docs.google.com/spreadsheets" in low:
-        return "google_sheets"
-    if "drive.google.com" in low or "docs.google.com" in low:
-        return "google_drive"
-    return "external_link"
-
-
-def _mcp_hint_for_url(url_type: str, url: str) -> str:
-    if url_type == "confluence":
-        return f"Fetch via Atlassian MCP (getConfluencePage / searchConfluenceUsingCql) or export Markdown: {url}"
-    if url_type == "jira":
-        return f"Fetch via Atlassian MCP (getJiraIssue) or export issue JSON: {url}"
-    if url_type == "figma":
-        return f"Fetch via Figma MCP into figma-items.json (per figma-reading.md): {url}"
-    if url_type in ("google_sheets", "google_drive"):
-        return f"Export workbook as .xlsx locally and pass via `--doc <file.xlsx>` (per reading-sheets.md): {url}"
-    return f"Remote reference discovered (not fetched automatically): {url}"
+HOW_TO_READ = {
+    "confluence": "read it with the Atlassian MCP or export it as Markdown, and pass that with `--doc`",
+    "jira": "read it with the Atlassian MCP or export it as JSON, and pass that with `--doc`",
+    "github_issue": "name it in the description of the pull request, or save it and pass that with `--doc`",
+    "figma": "read it with the Figma MCP into a figma-items.json",
+    "google_sheets": "export it as .xlsx, and pass that with `--doc`",
+    "google_drive": "export it as .docx or .xlsx, and pass that with `--doc`",
+}
+NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `--doc`"
 
 
 def _words(text: str) -> Set[str]:
@@ -320,7 +305,7 @@ def _table_stem(name: str) -> str:
 
 def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
     """The data files and the database tables that a text names: the kind, the name and its place. Linked documents are not data."""
-    linked = {name.lower() for url in URL_RE.findall(text) for name in DATA_FILE_RE.findall(url)}
+    linked = {name.lower() for url in find_links(text) for name in DATA_FILE_RE.findall(url)}
     for m in DATA_FILE_RE.finditer(text):
         name = m.group().lstrip("._-")
         if name.lower() not in linked:
@@ -563,14 +548,16 @@ class _Document:
 class SpecAccumulator:
     """Builds a deduplicated, sequentially numbered `review-kit.spec.v1`."""
 
-    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None) -> None:
+    def __init__(self, spec_id: str, *, max_total_reqs: int = 120, slice_data: Optional[Dict[str, Any]] = None, site: str = "") -> None:
         self.spec_id = spec_id
         self.max_total_reqs = max_total_reqs
+        self.site = site  # the numbers of pages and tickets are only unique within one Atlassian site
+        self._owners = {str(pr.get("owner") or "") for pr in (slice_data or {}).get("prs") or []}
         self._change = _Change(slice_data)
         self._passages: List[_Passage] = []
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
-        self.unavailable_sources: List[Dict[str, Any]] = []
+        self.unread: Dict[str, Dict[str, Any]] = {}  # the documents that were found and not read, by what they are
         self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
         self.field_mappings: List[Dict[str, Any]] = []
         self.ui_states: List[Dict[str, Any]] = []
@@ -593,8 +580,7 @@ class SpecAccumulator:
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
         self._explicit_ids: Set[str] = set()
-        self._unavail_refs: Set[str] = set()
-        self._parsed_tokens: Set[str] = set()
+        self._read: Set[str] = set()  # what they are, for the documents that were read
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
@@ -621,15 +607,45 @@ class SpecAccumulator:
         self._texts_read[words] = title
         return ""
 
-    def clear_unavailable_ref(self, substr: str) -> None:
-        tok = str(substr or "").strip()
-        if not tok:
+    def _name_of(self, src_type: str, ref: str) -> str:
+        """What a document is: the same for all its addresses."""
+        if src_type == "github-issue":
+            return f"github_issue:{ref.lower()}"
+        link = read_link(ref, self._owners)
+        if link.host.endswith(".atlassian.net") and self.site and link.host != self.site:
+            return f"{link.host} {link.key}"
+        return link.key or f"{src_type}:{ref}"
+
+    def mark_read(self, name: str) -> None:
+        """Take a document off the list of unread ones. `name` is a `Link.key`, such as `confluence:900` or `jira:PAY-7`."""
+        self._read.add(name)
+        self.unread.pop(name, None)
+
+    def add_unavailable(self, src_type: str, ref: str, reason: str, *, title: str = "", background: Optional[bool] = None) -> None:
+        """List a document that was found and not read, once and with the first reason that somebody found by a try.
+
+        `from: background` stands there while only documents around the pull request link it. Unless `background` says so,
+        that is decided by the document that is read now.
+        """
+        name = self._name_of(src_type, ref)
+        if name in self._read:
             return
-        self._parsed_tokens.add(tok)
-        self.unavailable_sources = [
-            u for u in self.unavailable_sources if not rk.mentions_key(str(u.get("ref", "")), tok)
-        ]
-        self._unavail_refs = {k for k in self._unavail_refs if not rk.mentions_key(k, tok)}
+        row = self.unread.setdefault(name, {"type": src_type, "ref": ref, "reason": reason, "from": "background"})
+        if row["reason"] == HOW_TO_READ.get(row["type"], NOT_FETCHED):
+            row["reason"] = reason
+        if title and not row.get("title"):
+            row["title"] = title
+        if not (self._limit is not None if background is None else background):
+            row.pop("from", None)
+
+    def note_links(self, text: str) -> None:
+        """List the documents that `text` links to as not read yet. Reading one takes it off the list."""
+        links = find_links(text) if "://" in text else []
+        titles = link_titles(text) if links else {}
+        for url in links:
+            kind = read_link(url, self._owners).kind
+            if kind:
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""))
 
     @contextlib.contextmanager
     def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
@@ -668,6 +684,7 @@ class SpecAccumulator:
         room = MOST_DOCUMENT_CHARS - sum(len(line) for _, line in text.lines)
         left_out: Set[str] = set()
         for place, words in lines:
+            self.note_links(words)
             room -= len(words)
             if room >= 0:
                 text.lines.append((place, words))
@@ -688,23 +705,11 @@ class SpecAccumulator:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
         empty = self.stated == before
         self.add_source(src_type, title, ref, "parsed_empty" if empty else "parsed", note + (", 0 requirements/rules extracted" if empty else ""))
-        if empty and src_type != "pr_body":
+        if empty and src_type != "pr_body" and self._limit is None:  # what is only around the change need not state any
             self.warnings.append(
                 f"source `{title}` ({src_type}) parsed_empty: 0 requirements extracted - "
                 "check the document format or ingest it explicitly"
             )
-
-    def add_unavailable(self, src_type: str, ref: str, reason: str, *, force: bool = False) -> None:
-        # Never re-add a source token (Confluence page ID, Jira key, exact Figma URL/node) that was already parsed!
-        if not force and any(rk.mentions_key(ref, tok) for tok in self._parsed_tokens):
-            return
-        key = f"{src_type}:{ref}"
-        if key in self._unavail_refs:
-            return
-        self._unavail_refs.add(key)
-        self.unavailable_sources.append(
-            {"type": src_type, "ref": ref, "reason": reason}
-        )
 
     def add_requirement(
         self,
@@ -959,12 +964,12 @@ class SpecAccumulator:
             "transports": rk.detect_transports(),
             "sources": self.sources,
             "documents": self._whole_texts(compared),
-            "unavailable_sources": self.unavailable_sources,
+            "unavailable_sources": list(self.unread.values()),
             "warnings": self.warnings + cuts,
             "summary": {
                 "sources_parsed": sum(1 for s in self.sources if s["status"] == "parsed"),
                 "sources_parsed_empty": sum(1 for s in self.sources if s["status"] == "parsed_empty"),
-                "sources_unavailable": len(self.unavailable_sources),
+                "sources_unavailable": len(self.unread),
                 "requirements_count": len(requirements),
                 "field_mappings_count": len(self.field_mappings),
                 "ui_states_count": len(self.ui_states),
@@ -1188,18 +1193,33 @@ def _read_xlsx_shared_strings(zf: zipfile.ZipFile) -> List[str]:
     return [_xlsx_text(si) for si in root.findall(f"{{{XML_MAIN_NS}}}si")]
 
 
-def _read_xlsx_parts(zf: zipfile.ZipFile, sheet_path: str, kind: str) -> Iterator[ET.Element]:
-    """The parts of a workbook that belong to a sheet, such as its `comments` or its `drawing`."""
+def _xlsx_relations(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[str, str, str]]:
+    """What a sheet refers to: the number, the kind (`comments`, `drawing`, `hyperlink`) and the target."""
     base = PurePosixPath(sheet_path)
     relations = f"{base.parent}/_rels/{base.name}.rels"
-    names = set(zf.namelist())
-    if relations not in names:
-        return
-    for relation in ET.fromstring(zf.read(relations)).iter(f"{{{XML_PKG_REL_NS}}}Relationship"):
-        target = relation.attrib.get("Target", "")
-        name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else f"{base.parent}/{target}")
-        if relation.attrib.get("Type", "").endswith(f"/{kind}") and name in names:
+    if relations in zf.namelist():
+        for relation in ET.fromstring(zf.read(relations)).iter(f"{{{XML_PKG_REL_NS}}}Relationship"):
+            yield relation.attrib.get("Id", ""), relation.attrib.get("Type", "").rpartition("/")[2], relation.attrib.get("Target", "")
+
+
+def _read_xlsx_parts(zf: zipfile.ZipFile, sheet_path: str, wanted: str) -> Iterator[ET.Element]:
+    """The parts of a workbook that belong to a sheet, such as its `comments` or its `drawing`."""
+    for _, kind, target in _xlsx_relations(zf, sheet_path):
+        name = posixpath.normpath(target.lstrip("/") if target.startswith("/") else f"{PurePosixPath(sheet_path).parent}/{target}")
+        if kind == wanted and name in zf.namelist():
             yield ET.fromstring(zf.read(name))
+
+
+def _read_xlsx_links(zf: zipfile.ZipFile, sheet_path: str, root: ET.Element) -> Iterator[Tuple[str, str]]:
+    """The cells of a sheet that lead somewhere, and their addresses. The cells themselves only show some words."""
+    addresses = {key: target for key, kind, target in _xlsx_relations(zf, sheet_path) if kind == "hyperlink"}
+    for link in root.iter(f"{{{XML_MAIN_NS}}}hyperlink"):
+        address = addresses.get(link.attrib.get(f"{{{XML_REL_NS}}}id", ""), "")
+        if address:
+            yield link.attrib.get("ref", ""), address
+    for cell in root.iter(f"{{{XML_MAIN_NS}}}c"):
+        for address in find_links(cell.findtext(f"{{{XML_MAIN_NS}}}f") or ""):
+            yield cell.attrib.get("r", ""), address
 
 
 def _read_xlsx_comments(zf: zipfile.ZipFile, sheet_path: str) -> Dict[Tuple[int, int], Tuple[str, str]]:
@@ -1225,13 +1245,14 @@ def _read_xlsx_shapes(zf: zipfile.ZipFile, sheet_path: str) -> Iterator[Tuple[in
 
 
 def _xlsx_lines(
-    sheet: str, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]], shapes: Iterable[Tuple[int, str]]
+    zf: zipfile.ZipFile, sheet: str, path: str, root: ET.Element, grid: Dict[Tuple[int, int], str], comments: Dict[Tuple[int, int], Tuple[str, str]]
 ) -> Iterator[Tuple[str, str]]:
-    """Every row of a sheet, and next to it what stands around the cells: texts in shapes, comments, lists of allowed values."""
+    """Every row of a sheet, and next to it what stands around the cells: texts in shapes, comments, addresses, lists of allowed values."""
     columns = sorted({column for _, column in grid})
     rows: List[Tuple[int, int, str]] = [(row, 0, sheet_line(grid.get((row, column), "") for column in columns)) for row in {row for row, _ in grid}]
-    rows += [(row, 1, f"[text box] {words}") for row, words in shapes]
+    rows += [(row, 1, f"[text box] {words}") for row, words in _read_xlsx_shapes(zf, path)]
     rows += [(row, 2, f"[comment on {ref}] {words}") for (row, _), (ref, words) in comments.items()]
+    rows += [(_parse_cell_ref(ref.partition(":")[0])[0], 2, f"[link on {ref}] {address}") for ref, address in _read_xlsx_links(zf, path, root)]
     for rule in root.iter(f"{{{XML_MAIN_NS}}}dataValidation"):
         values, cells = (rule.findtext(f"{{{XML_MAIN_NS}}}formula1") or "").strip('"'), rule.attrib.get("sqref", "")
         if rule.attrib.get("type") == "list" and values and cells:
@@ -1240,18 +1261,18 @@ def _xlsx_lines(
         yield from ((f"{sheet}!R{row}", part) for part in split_line(words))
 
 
-def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
+def parse_xlsx_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     """Parse all tabs of an OOXML `.xlsx` file with merged-cell expansion."""
     try:
         zf = zipfile.ZipFile(path, "r")
     except Exception as exc:
-        acc.add_source("xlsx", path.name, str(path), status="unavailable", note=f"invalid xlsx: {exc}")
+        acc.add_source("xlsx", name, str(path), status="unavailable", note=f"invalid xlsx: {exc}")
         acc.add_unavailable("xlsx", str(path), f"failed to open xlsx: {exc}")
         return
 
     with zf:
         if "xl/workbook.xml" not in zf.namelist():
-            acc.add_source("xlsx", path.name, str(path), status="unavailable", note="missing xl/workbook.xml")
+            acc.add_source("xlsx", name, str(path), status="unavailable", note="missing xl/workbook.xml")
             acc.add_unavailable("xlsx", str(path), "not an Excel workbook: xl/workbook.xml is missing")
             return
         shared_strings = _read_xlsx_shared_strings(zf)
@@ -1320,9 +1341,9 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
-            acc.add_lines(f"xlsx:{path.name}:", _xlsx_lines(sname, sroot, grid, comments, _read_xlsx_shapes(zf, spath)))
+            acc.add_lines(f"xlsx:{name}:", _xlsx_lines(zf, sname, spath, sroot, grid, comments))
             for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
-                acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
+                acc.add_passage(_row_text(grid[cell] for cell in row_cells), f"xlsx:{name}:{sname}!R{r_num}", sname)
 
             # Expand merged cells so every row inherits the merged header/category. A merge may span whole rows
             # or columns (`A1:XFD1`), so it is filled in only as far as the sheet has cells.
@@ -1358,7 +1379,7 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                     acc,
                     headers,
                     data_rows,
-                    source_prefix=f"xlsx:{path.name}:{sname}",
+                    source_prefix=f"xlsx:{name}:{sname}",
                 )
             else:
                 # Freeform sheet (notes/messages/transitions)
@@ -1366,9 +1387,6 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                     vals = [v for v in row_vals if v]
                     total_rows += 1
                     line = " — ".join(vals)
-                    for u in URL_RE.findall(line):
-                        ut = _classify_url(u)
-                        acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
                     own_id = _criterion_id(line)
                     if RULE_SIGNAL_RE.search(line) or own_id:
                         acc.add_requirement(
@@ -1376,32 +1394,32 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                             statement=line,
                             category="business_rule" if RULE_SIGNAL_RE.search(line) else "functional",
                             explicit_id=own_id,
-                            source_ref=f"xlsx:{path.name}:{sname}!R{r_num}",
+                            source_ref=f"xlsx:{name}:{sname}!R{r_num}",
                         )
 
-        acc.note_missing(sum(name.startswith("xl/media/") for name in zf.namelist()), "picture")
-        acc.add_parsed_source("xlsx", path.name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
+        acc.note_missing(sum(part.startswith("xl/media/") for part in zf.namelist()), "picture")
+        acc.add_parsed_source("xlsx", name, str(path), f"{len(sheets_meta)} tab(s), {total_rows} row(s)", before=before)
 
 
 # ---------------------------------------------------------------------------
 # CSV, Markdown, and JSON Adapters
 # ---------------------------------------------------------------------------
 
-def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
+def parse_csv_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     """Read a table whose cells are divided by commas, tabs or, as a European Excel writes it, by semicolons."""
     text = decode(path.read_bytes())
     before = acc.stated
     first_line = next((line for line in text.splitlines() if line.strip()), "")
     reader = list(csv.reader(io.StringIO(text), delimiter=max(",\t;", key=first_line.count)))
     for number, row in enumerate(reader, 1):
-        acc.add_passage(_row_text(row), f"csv:{path.name}!R{number}")
+        acc.add_passage(_row_text(row), f"csv:{name}!R{number}")
     header_idx = max(0, _find_header_row(reader))
     lines = ((f"R{number}", part) for number, row in enumerate(reader, 1) for part in split_line(sheet_line(row)))
-    acc.add_lines(f"csv:{path.name}!", lines, headers=[f"R{header_idx + 1}"])
+    acc.add_lines(f"csv:{name}!", lines, headers=[f"R{header_idx + 1}"])
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:
-        _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{path.name}")
-    acc.add_parsed_source("csv", path.name, str(path), f"{len(data_rows)} row(s)", before=before)
+        _ingest_table_rows(acc, reader[header_idx], data_rows, source_prefix=f"csv:{name}")
+    acc.add_parsed_source("csv", name, str(path), f"{len(data_rows)} row(s)", before=before)
 
 
 def _criterion_id(text: str) -> str:
@@ -1591,15 +1609,6 @@ def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_sec
         )
 
 
-def _note_links(acc: SpecAccumulator, text: str) -> None:
-    """List the documents that `text` links to as not read yet. Reading one takes it off the list."""
-    for u in URL_RE.findall(text):
-        u = u.replace("\\_", "_").replace("\\-", "-").replace("\\&", "&")
-        ut = _classify_url(u)
-        if ut in ("confluence", "jira", "figma", "google_sheets", "google_drive"):
-            acc.add_unavailable(ut, u, _mcp_hint_for_url(ut, u))
-
-
 def parse_markdown_text(
     acc: SpecAccumulator,
     text: str,
@@ -1618,9 +1627,9 @@ def parse_markdown_text(
         return
     if harvest_jira_keys:
         acc.add_jira_keys(text)
-    _note_links(acc, text)
-
-    if src_type != "pr_body":
+    if src_type == "pr_body":
+        acc.note_links(text)
+    else:
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
         acc.note_missing(count_pictures(text), "picture")
         for number, above, words in _blocks(text):
@@ -1718,16 +1727,18 @@ def parse_markdown_text(
     acc.add_parsed_source(src_type, title, ref, f"{len(lines)} line(s)", before=before)
 
 
-def _parse_text(acc: SpecAccumulator, path: Path, text: str) -> None:
-    parse_markdown_text(acc, text, src_type="markdown", title=path.name, ref=str(path), source_prefix=f"md:{path.name}")
+def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type: str = "markdown") -> None:
+    prefix = "md" if src_type == "markdown" else "slice"
+    parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}")
 
 
-def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
+def parse_json_file(acc: SpecAccumulator, path: Path, name: str = "") -> None:
+    name = name or path.name
     text = decode(path.read_bytes())
     try:
         data = json.loads(text)
     except ValueError:  # it may have comments
-        _parse_text(acc, path, text)
+        _parse_text(acc, path, text, name)
         return
 
     # 1. Existing spec contract JSON
@@ -1741,7 +1752,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 category=req.get("category", "functional"),
                 explicit_id=req.get("id"),
                 acceptance_criteria=req.get("acceptance_criteria"),
-                source_ref=req.get("source_ref", f"json:{path.name}"),
+                source_ref=req.get("source_ref", f"json:{name}"),
                 priority=req.get("priority", "MUST"),
             )
         for fm in data.get("field_mappings", []):
@@ -1753,7 +1764,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 db_column=fm.get("db_column", ""),
                 db_path=fm.get("db_path", ""),
                 note=fm.get("note", ""),
-                source_ref=fm.get("source_ref", f"json:{path.name}"),
+                source_ref=fm.get("source_ref", f"json:{name}"),
             )
         for us in data.get("ui_states", []):
             acc.add_ui_state(
@@ -1764,7 +1775,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 state_name=us.get("state_name", "default"),
                 expected_behavior=us.get("expected_behavior", ""),
                 figma_node=us.get("figma_node", ""),
-                source_ref=us.get("source_ref", f"json:{path.name}"),
+                source_ref=us.get("source_ref", f"json:{name}"),
             )
         for br in data.get("business_rules", []):
             acc.add_business_rule(
@@ -1773,12 +1784,12 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 expected_outcome=br.get("expected_outcome", ""),
                 inputs=br.get("inputs"),
                 boundary_cases=br.get("boundary_cases"),
-                source_ref=br.get("source_ref", f"json:{path.name}"),
+                source_ref=br.get("source_ref", f"json:{name}"),
             )
-        acc.add_source("spec_json", path.name, str(path), status="parsed", note="merged contract")
+        acc.add_source("spec_json", name, str(path), status="parsed", note="merged contract")
         for document in data.get("documents") or []:
             acc.add_lines(str(document.get("src") or ""), (tuple(line.split(" ", 1)) for line in document.get("text") or [] if " " in line))
-            acc.add_source("spec_json", str(document.get("title") or path.name), f"{path}#{document.get('source')}", note="from a merged contract")
+            acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document.get('source')}", note="from a merged contract")
         return
 
     # 2. figma-items.json (Figma MCP / REST extraction schema)
@@ -1786,7 +1797,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
         screen = str(data.get("screen", path.stem))
         if data.get("status") == "unavailable":
             acc.add_source("figma", f"Figma {screen}", str(path), status="unavailable", note=str(data.get("reason", "unavailable")))
-            acc.add_unavailable("figma", str(data.get("source", path)), str(data.get("reason", "Figma MCP unavailable")), force=True)
+            acc.add_unavailable("figma", str(data.get("figma_url") or data.get("source") or path), str(data.get("reason", "Figma MCP unavailable")))
             return
 
         def say(node: str, kind: str, words: str) -> None:
@@ -1849,18 +1860,14 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 expected_outcome=msg,
                 source_ref=f"figma:{screen}:{c_node}",
             )
-        if data.get("figma_url"):
-            acc.clear_unavailable_ref(str(data["figma_url"]))
-        if data.get("source"):
-            # Clear by full `figma://<fileKey>/<nodeId>` (not bare fileKey) so other unavailable nodes in the same file stay tracked
-            src_tok = str(data["source"]).strip()
-            if src_tok:
-                acc.clear_unavailable_ref(src_tok)
+        for address in (str(data.get(name) or "") for name in ("figma_url", "source")):
+            if read_link(address).kind == "figma":
+                acc.mark_read(read_link(address).key)  # the file and the node: another node of the file is another design
         acc.add_source("figma", f"Figma {screen}", str(data.get("figma_url") or path), status="parsed", note=f"{len(data.get('items', []))} items, {len(data.get('states', []))} states")
         return
 
     # 2b. Raw Figma MCP get_comments JSON (`{"comments": [...]}`) or get_variable_defs JSON
-    if isinstance(data, dict) and isinstance(data.get("comments"), list) and "figma" in path.name.lower():
+    if isinstance(data, dict) and isinstance(data.get("comments"), list) and "figma" in name.lower():
         cnt = 0
         for c in data["comments"]:
             if not isinstance(c, dict) or c.get("resolved_at"):
@@ -1887,7 +1894,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
                 source_ref=f"figma-comment:{c_node}",
             )
             cnt += 1
-        acc.add_source("figma", f"Figma Comments ({path.name})", str(path), status="parsed", note=f"{cnt} unresolved comment(s)")
+        acc.add_source("figma", f"Figma Comments ({name})", str(path), status="parsed", note=f"{cnt} unresolved comment(s)")
         return
 
     # 2c. investigation JSON passed directly via --doc
@@ -1900,7 +1907,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path) -> None:
         return
 
     # Something else, such as the description of an API. It is a text too; one without line ends gets some.
-    _parse_text(acc, path, text if text.count("\n") > 1 else json.dumps(data, ensure_ascii=False, indent=1))
+    _parse_text(acc, path, text if text.count("\n") > 1 else json.dumps(data, ensure_ascii=False, indent=1), name)
 
 
 def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> bool:
@@ -1921,7 +1928,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
         ref=str(issue.get("url") or ref),
         source_prefix=f"jira:{key}",
     )
-    acc.clear_unavailable_ref(key)
+    acc.mark_read(f"jira:{key}")
     return True
 
 
@@ -1940,7 +1947,7 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
         source_prefix=f"confluence:{pid}",
         harvest_jira_keys=False,
     )
-    acc.clear_unavailable_ref(pid)
+    acc.mark_read(f"confluence:{pid}")
     return True
 
 
@@ -1973,64 +1980,42 @@ def fetch_atlassian_via_cli(
     site: str,
     explicit_page_ids: Sequence[str] = (),
     explicit_jira_keys: Sequence[str] = (),
-    max_pages: int = 4,
+    max_tickets: int,
+    max_pages: int,
     cache_dir: Optional[Path] = None,
 ) -> None:
-    """Auto-fetch Jira issues and Confluence pages via `twg` CLI when installed & authenticated.
-
-    Falls back gracefully (recording MCP handoff hints in `unavailable_sources[]`) when `twg`
-    is absent or unauthenticated.
-    """
-    twg_bin = rk.resolve_binary("twg")
-    if not twg_bin:
+    """Read the tickets that are known by now, then the pages that they link, with the `twg` command. Without it, nothing happens."""
+    if not rk.resolve_binary("twg"):
         return
 
-    # 1. Batch-fetch Jira workitems first (so Confluence links inside Jira descriptions are discovered!)
-    wanted = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
-    jira_keys = wanted[:5]
-    if jira_keys:
-        j_data, j_err = rk.twg_run_json(
-            ["jira", "workitem", "get", *jira_keys, "--site", site, "--comments", "--remote-links", "-o", "json"]
-        )
-        if j_data is not None:
-            if cache_dir:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                (cache_dir / f"twg-jira-{'_'.join(jira_keys)}.json").write_text(
-                    json.dumps(j_data, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-            _ingest_json_data(acc, j_data, name="twg-jira", ref=f"https://{site}/browse/{jira_keys[0]}")
-        for k in jira_keys:  # the ones that were read just now are skipped by `add_unavailable`
-            reason = f"twg fetch failed ({j_err or 'it was not returned'}); use Atlassian MCP fallback"
-            acc.add_unavailable("jira", f"https://{site}/browse/{k}", reason)
-        for k in wanted[len(jira_keys):]:
-            acc.add_unavailable("jira", f"https://{site}/browse/{k}", f"only {len(jira_keys)} tickets are fetched at a time")
+    def save(name: str, data: Any) -> None:
+        if cache_dir:
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            (cache_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 2. Collect Confluence page IDs from explicit flags + discovered unavailable URLs
-    page_ids: List[str] = []
-    for pid in explicit_page_ids:
-        p = str(pid).strip()
-        if p.isdigit() and p not in page_ids:
-            page_ids.append(p)
-    for u in list(acc.unavailable_sources):
-        if u.get("type") == "confluence":
-            m = CONFLUENCE_PAGE_ID_RE.search(str(u.get("ref", "")))
-            if m and m.group(1) not in page_ids:
-                page_ids.append(m.group(1))
+    keys = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
+    wanted = keys[:max_tickets]
+    if wanted:
+        data, error = rk.twg_run_json(["jira", "workitem", "get", *wanted, "--site", site, "--full", "-o", "json"])
+        if data is not None:
+            save(f"twg-jira-{'_'.join(wanted)}.json", data)
+            _ingest_json_data(acc, data, name="twg-jira", ref=f"https://{site}/browse/{wanted[0]}")
+        for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
+            reason = f"twg fetch failed ({error or 'it was not returned'}); use Atlassian MCP fallback" if key in wanted else f"over the limit max_jira_issues={max_tickets}"
+            acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
 
-    # Fetch up to max_pages (respecting twg's <=3 IDs per call guidance)
-    for pid in page_ids[:max_pages]:
-        c_data, c_err = rk.twg_run_json(
-            ["confluence", "content", "get", pid, "--site", site, "--detail", "full", "--format", "md", "-o", "json"]
-        )
-        if c_data is not None:
-            if cache_dir:
-                cache_dir.mkdir(parents=True, exist_ok=True)
-                (cache_dir / f"twg-confluence-{pid}.json").write_text(
-                    json.dumps(c_data, ensure_ascii=False, indent=2), encoding="utf-8"
-                )
-            _ingest_json_data(acc, c_data, name=f"confluence-{pid}", ref=f"https://{site}/wiki/pages/{pid}")
-        elif c_err:
-            acc.add_unavailable("confluence", f"https://{site}/wiki/pages/{pid}", f"twg fetch failed ({c_err}); use Atlassian MCP fallback")
+    links = [read_link(str(row["ref"])) for row in acc.unread.values()]
+    pages = dict.fromkeys([*(str(p).strip() for p in explicit_page_ids), *(link.name for link in links if link.is_page and link.host == site)])
+    for n, page_id in enumerate(page for page in pages if page.isdigit()):
+        url = f"https://{site}/wiki/pages/{page_id}"
+        if n >= max_pages:
+            acc.add_unavailable("confluence", url, f"over the limit max_confluence_pages={max_pages}")
+            continue
+        data, error = rk.twg_run_json(["confluence", "content", "get", page_id, "--site", site, "--detail", "full", "--format", "md", "-o", "json"])
+        if data is not None:
+            save(f"twg-confluence-{page_id}.json", data)
+            _ingest_json_data(acc, data, name=f"confluence-{page_id}", ref=url)
+        acc.add_unavailable("confluence", url, f"twg fetch failed ({error or 'it was not returned'}); use Atlassian MCP fallback")
 
 
 def _parse_rest_or_twg_json(acc: SpecAccumulator, data: Any, path: Path) -> bool:
@@ -2041,56 +2026,80 @@ def discover_external_sources(
     acc: SpecAccumulator,
     *,
     rules: Dict[str, Any],
+    ticket_keys: Sequence[str] = (),
     fm_home: Optional[Path] = None,
     workspace_root: Optional[Path] = None,
 ) -> None:
-    """Inspect profile-declared external-sources index and local spec directories."""
+    """Read what the profile names for the tickets: the links in `ssot.external_sources`, and the files in `ssot.local_spec_dirs`.
+
+    `ticket_keys` are the tickets of the change itself. What is about another ticket that somebody mentions is background.
+    """
     ws = workspace_root or fm_home
     ssot = rules.get("ssot") or {}
+    own_keys = list(ticket_keys) or acc.jira_keys
     ext_rel = str(ssot.get("external_sources") or "").strip()
     if ext_rel and acc.jira_keys:
         ext_path = rk.resolve_workspace_path(ext_rel, rules, workspace_root=ws)
-        if ext_path.is_file():
-            lines = ext_path.read_text(encoding="utf-8").splitlines()
-            active_key: Optional[str] = None
-            for ln in lines:
-                if ln.startswith("## "):
-                    matched = [k for k in acc.jira_keys if rk.mentions_key(ln, k)]
-                    active_key = matched[0] if matched else None
-                    continue
-                if active_key:
-                    for u in URL_RE.findall(ln):
-                        ut = _classify_url(u)
-                        acc.add_unavailable(
-                            ut,
-                            u,
-                            f"[{active_key} in external-sources.md] {_mcp_hint_for_url(ut, u)}",
-                        )
+        text = ext_path.read_text(encoding="utf-8", errors="replace") if ext_path.is_file() else ""
+        if not text:
+            acc.add_unavailable("file", str(ext_path), "`ssot.external_sources` in the profile names this file, and there is none")
+        titles = link_titles(text)
+        active_key = ""
+        for ln in text.splitlines():
+            if ln.startswith("## "):
+                active_key = next((k for k in [*own_keys, *acc.jira_keys] if rk.mentions_key(ln, k)), "")
+            elif active_key:
+                for url in find_links(ln):
+                    kind = read_link(url).kind
+                    reason = f"[{active_key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
+                    acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys)
 
-    # Check profile-declared local spec dirs (e.g. RFCs, design/slices)
-    spec_dirs = list(ssot.get("local_spec_dirs") or [])
-    if acc.jira_keys and spec_dirs:
-        for rel_dir in spec_dirs:
-            sdir = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
-            if not sdir.is_dir():
-                continue
-            for md in sorted(sdir.glob("*.md")):
-                content = md.read_text(encoding="utf-8", errors="replace")
-                if any(rk.mentions_key(md.name, k) or rk.mentions_key(content[:400], k) for k in acc.jira_keys):
-                    parse_markdown_text(
-                        acc,
-                        content,
-                        src_type="slice_spec",
-                        title=md.name,
-                        ref=str(md),
-                        source_prefix=f"slice:{md.name}",
-                    )
+    background = int((rules.get("discovery_limits") or {}).get("max_reqs_per_background_doc", 15))
+    for rel_dir in (ssot.get("local_spec_dirs") or []) if acc.jira_keys else ():
+        folder = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
+        if not folder.is_dir():
+            acc.add_unavailable("file", str(folder), "`ssot.local_spec_dirs` in the profile names this folder, and there is none")
+        no_words: List[str] = []
+        for path in _files_below(folder):
+            name = path.relative_to(folder).as_posix()
+            text = _words_in_file(path)
+            is_own = any(rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", k) for k in own_keys)
+            if is_own or any(rk.mentions_key(f"{name}\n{text}", k) for k in acc.jira_keys):
+                with acc.reading("" if is_own else str(path), None if is_own else background):
+                    parse_file(acc, path, name=name, src_type="slice_spec")
+            elif not text and DOCUMENT_FILE_RE.search(name) and not rk.extract_jira_keys(name):
+                no_words.append(name)
+        if no_words:
+            reason = f"nobody can see here whether they are about this change: {', '.join(no_words[:10])}" + (f" and {len(no_words) - 10} more" if len(no_words) > 10 else "")
+            acc.add_unavailable("file", str(folder), reason, background=True)
+
+
+FIRST_CHARS = 400  # A file that names a ticket here, or in its path, is about this ticket.
+
+
+def _files_below(folder: Path) -> List[Path]:
+    """The files in a folder and in the folders below it, without hidden ones and what tools put there."""
+    found: List[Path] = []
+    for base, folders, names in os.walk(folder):
+        folders[:] = [f for f in folders if not f.startswith(".") and f not in ("node_modules", "vendor", "dist", "build")]
+        found += [Path(base, name) for name in names if not name.startswith((".", "~$"))]
+    return sorted(found)
+
+
+def _words_in_file(path: Path) -> str:
+    """The words in a file, to see which tickets it names. Empty when they cannot be read here."""
+    with contextlib.suppress(OSError, zipfile.BadZipFile, Unreadable):
+        if not zipfile.is_zipfile(path):
+            return read_file(path)
+        with zipfile.ZipFile(path) as file:
+            return " ".join(re.sub(r"<[^>]*>", " ", file.read(name).decode("utf-8", errors="replace")) for name in file.namelist() if name.endswith(".xml"))
+    return ""
 
 
 FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
 
 
-def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
+def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path, name: str) -> None:
     """Ingest raw Figma MCP `get_metadata` XML dump into ui_states[] (read-only structure). Another XML file is read as a text."""
     text = decode(path.read_bytes())
     try:
@@ -2098,26 +2107,26 @@ def parse_figma_metadata_xml(acc: SpecAccumulator, path: Path) -> None:
     except ET.ParseError:
         root = ET.Element("")
     if not any(node.tag.lower() in FIGMA_XML_TAGS and node.attrib.get("id") for node in root.iter()):
-        _parse_text(acc, path, text)
+        _parse_text(acc, path, text, name)
         return
     screen = str(root.attrib.get("name") or path.stem)
     count = 0
     for node in root.iter():
         tag = node.tag.lower()
-        name = str(node.attrib.get("name") or "").strip()
+        label = str(node.attrib.get("name") or "").strip()
         nid = str(node.attrib.get("id") or "")
-        if not name:
+        if not label:
             continue
-        acc.add_lines(f"figma-xml:{path.name}:", [(nid or "root", f"[{tag}] {' '.join(name.split())}")])
+        acc.add_lines(f"figma-xml:{name}:", [(nid or "root", f"[{tag}] {' '.join(label.split())}")])
         if tag in FIGMA_XML_TAGS and count < 100:
             acc.add_ui_state(
                 screen=screen,
-                label=name[:140],
+                label=label[:140],
                 element_type=tag,
                 state_name="structure",
-                expected_behavior=f"Figma {tag} `{name}` (node {nid})",
+                expected_behavior=f"Figma {tag} `{label}` (node {nid})",
                 figma_node=nid,
-                source_ref=f"figma-xml:{path.name}:{nid or 'root'}",
+                source_ref=f"figma-xml:{name}:{nid or 'root'}",
             )
             count += 1
     acc.add_source("figma", f"Figma Metadata ({screen})", str(path), status="parsed", note=f"{count} XML node(s)")
@@ -2142,17 +2151,9 @@ def ingest_investigation_data(
     acc.figma_targets = list(inv_data.get("figma_targets") or [])
     acc.google_drive_links = list(inv_data.get("google_drive_links") or [])
     acc.mcp_handoff_queries = list(inv_data.get("mcp_handoff_queries") or [])
+    acc.site = acc.site or str(inv_data.get("site") or "")
     for u in inv_data.get("unavailable_sources") or []:
-        acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")))
-
-    # Pre-register all fetched Confluence page IDs & Jira keys so cross-links between fetched pages NEVER re-add to unavailable_sources
-    for bucket in ("primary_issues", "parent_epics", "linked_issues"):
-        for iss in (acc.jira_context.get(bucket) or []):
-            if isinstance(iss, dict) and iss.get("key") and iss.get("cached_path"):
-                acc.clear_unavailable_ref(str(iss["key"]))
-    for cp_obj in inv_data.get("confluence_pages") or []:
-        if isinstance(cp_obj, dict) and cp_obj.get("fetched") and cp_obj.get("page_id"):
-            acc.clear_unavailable_ref(str(cp_obj["page_id"]))
+        acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")), title=str(u.get("title") or ""), background=u.get("from") == "background")
 
     seen_cached: Set[str] = set()
 
@@ -2182,6 +2183,7 @@ def ingest_investigation_data(
             ]
             if c_lines:
                 parts.extend(["", "## Issue Comments", *c_lines])
+            acc.mark_read(read_link(gurl).key or f"github_issue:{gkey.lower()}")
             with acc.reading(gurl, limit):
                 parse_markdown_text(
                     acc,
@@ -2208,7 +2210,10 @@ def ingest_investigation_data(
                 }
             )
             cp = str(iss.get("cached_path") or "")
-            if cp and cp not in seen_cached and Path(cp).is_file():
+            if not cp or not Path(cp).is_file():
+                reason = f"found ({hop_label}), but not fetched; {HOW_TO_READ['jira']}"
+                acc.add_unavailable("jira", str(iss.get("url") or iss.get("key") or ""), reason, title=str(iss.get("summary") or ""), background=bucket != "primary_issues")
+            elif cp not in seen_cached:
                 seen_cached.add(cp)
                 with acc.reading(str(iss.get("url") or iss.get("key") or ""), limit):
                     parse_json_file(acc, Path(cp))
@@ -2234,12 +2239,9 @@ def ingest_investigation_data(
                 seen_cached.add(cached)
                 with acc.reading(str(cp_obj.get("url") or f"confluence:{pid}"), None if rel_score >= 100 else primary if rel_score >= 80 else background):
                     parse_json_file(acc, Path(cached))
-            elif not fetched and pid and rel_score >= 45:
-                acc.add_unavailable(
-                    "confluence",
-                    str(cp_obj.get("url") or f"confluence:{pid}"),
-                    f"Discovered ({cp_obj.get('how_found', '')}) — not yet fetched; run twg or Atlassian MCP",
-                )
+            elif not fetched and pid:
+                reason = f"found ({cp_obj.get('how_found') or 'by a search'}), but not fetched; {HOW_TO_READ['confluence']}"
+                acc.add_unavailable("confluence", str(cp_obj.get("url") or f"confluence:{pid}"), reason, title=str(cp_obj.get("title") or ""), background=rel_score < 100)
 
     pages = sorted(
         [c for c in (inv_data.get("confluence_pages") or []) if isinstance(c, dict)],
@@ -2278,11 +2280,7 @@ def ingest_investigation_data(
             with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
                 parse_json_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
-            acc.add_unavailable(
-                "figma",
-                str(ft["url"]),
-                str(ft.get("reason") or _mcp_hint_for_url("figma", str(ft["url"]))),
-            )
+            acc.add_unavailable("figma", str(ft["url"]), str(ft.get("reason") or HOW_TO_READ["figma"]), title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
 
     # 4. Google Drive / Sheets links
     for gd in acc.google_drive_links:
@@ -2299,23 +2297,25 @@ def ingest_investigation_data(
                 "relevance": 70,
             }
         )
-        acc.add_unavailable("google_drive", str(gd["url"]), str(gd.get("note") or _mcp_hint_for_url("google_drive", str(gd["url"]))))
+        kind = read_link(str(gd["url"])).kind or "google_drive"
+        acc.add_unavailable(kind, str(gd["url"]), str(gd.get("note") or HOW_TO_READ[kind]), title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
 
 
-def parse_file(acc: SpecAccumulator, path: Path) -> None:
+def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: str = "markdown") -> None:
     """Read a file with the reader for its kind. A file that nobody can read here is listed with the reason."""
     readers = {
         ".xlsx": parse_xlsx_file, ".xlsm": parse_xlsx_file, ".csv": parse_csv_file, ".tsv": parse_csv_file,
         ".json": parse_json_file, ".xml": parse_figma_metadata_xml,
     }
+    name = name or path.name
     reader = readers.get(path.suffix.lower())
     try:
         if reader:
-            reader(acc, path)
+            reader(acc, path, name)
         else:
-            _parse_text(acc, path, read_file(path))
+            _parse_text(acc, path, read_file(path), name, src_type)
     except (Unreadable, OSError) as exc:
-        acc.add_source("file", path.name, str(path), status="unavailable", note=str(exc))
+        acc.add_source("file", name, str(path), status="unavailable", note=str(exc))
         acc.add_unavailable("file", str(path), str(exc))
 
 
@@ -2338,21 +2338,23 @@ def ingest_specs(
     workspace_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
     limits = (rules or {}).get("discovery_limits", {})
-    acc = SpecAccumulator(
-        spec_id=spec_id,
-        max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
-        slice_data=slice_data,
-    )
     ws = workspace_root or fm_home
     resolved_site = (
         atlassian_site
         or str(((rules.get("trackers") or {}).get("atlassian") or {}).get("site") or "")
         or str((rules.get("confluence_registry") or {}).get("site") or "")
     )
+    acc = SpecAccumulator(
+        spec_id=spec_id,
+        max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
+        slice_data=slice_data,
+        site=site_host(resolved_site),
+    )
     for k in jira_keys:
         acc.add_jira_keys(k)
 
     prs = (slice_data or {}).get("prs") or []
+    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.extract_jira_keys(pr.get("title"), pr.get("head"), profile=rules))]
     for pr in prs:
         acc.add_jira_keys(pr.get("title"), pr.get("head"), pr.get("body"))
 
@@ -2375,30 +2377,33 @@ def ingest_specs(
             )
 
     if discover_external:
-        discover_external_sources(acc, rules=rules, workspace_root=ws)
+        discover_external_sources(acc, rules=rules, ticket_keys=ticket_keys, workspace_root=ws)
 
     if investigation_data is not None:
         ingest_investigation_data(acc, investigation_data, rules=rules)
     elif investigate:
         from core import context_investigator as inv_mod
-        inv_payload = inv_mod.investigate_context(
-            slice_data=slice_data,
-            rules=rules,
-            site=resolved_site or None,
-            explicit_jira_keys=jira_keys,
-            explicit_confluence_ids=confluence_ids,
-            cache_dir=cache_dir,
-            workspace_root=ws,
-        )
-        ingest_investigation_data(acc, inv_payload, rules=rules)
+        with contextlib.ExitStack() as stack:
+            inv_payload = inv_mod.investigate_context(
+                slice_data=slice_data,
+                rules=rules,
+                site=resolved_site or None,
+                explicit_jira_keys=jira_keys,
+                explicit_confluence_ids=confluence_ids,
+                cache_dir=cache_dir or Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="rk-specs-"))),  # the texts are read from there
+                workspace_root=ws,
+            )
+            ingest_investigation_data(acc, inv_payload, rules=rules)
     elif fetch_atlassian and resolved_site:
         for pr in prs:
-            _note_links(acc, str(pr.get("body") or ""))
+            acc.note_links(str(pr.get("body") or ""))
         fetch_atlassian_via_cli(
             acc,
-            site=resolved_site,
+            site=acc.site,
             explicit_page_ids=confluence_ids,
             explicit_jira_keys=jira_keys,
+            max_tickets=int(limits.get("max_jira_issues", 10)),
+            max_pages=int(limits.get("max_confluence_pages", 15)),
             cache_dir=cache_dir,
         )
 
@@ -2436,7 +2441,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--site", default="", help="Atlassian site domain override (defaults to profile)")
     ap.add_argument("--confluence-id", action="append", default=[], help="Explicit Confluence page ID to fetch via `twg`; repeatable")
     ap.add_argument("--jira-key", action="append", default=[], help="Explicit Jira issue key to fetch via `twg`; repeatable")
-    ap.add_argument("--cache-dir", help="Optional directory to save raw fetched snapshots")
+    ap.add_argument("--cache-dir", help="Directory to save raw fetched snapshots (default: `specs` next to --out)")
     ap.add_argument("--profile", help="Profile name or path to profile.json")
     ap.add_argument("--rules", help="Legacy alias for --profile")
     ap.add_argument("--workspace", help="Optional local workspace root")
@@ -2477,7 +2482,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         atlassian_site=args.site,
         confluence_ids=args.confluence_id,
         jira_keys=args.jira_key,
-        cache_dir=Path(args.cache_dir) if args.cache_dir else None,
+        cache_dir=Path(args.cache_dir) if args.cache_dir else Path(args.out).parent / "specs" if args.out else None,
         workspace_root=Path(args.workspace) if args.workspace else None,
     )
     out_text = json.dumps(payload, ensure_ascii=False, indent=2)
