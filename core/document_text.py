@@ -480,7 +480,8 @@ _NOT_ABOUT_THE_WORK = frozenset(
 )
 _TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
 _COUNT_RE = re.compile(r"comments?_?(?:count|total)", re.IGNORECASE)
-_NO_WORDS_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+|\d+\|\S*|\{.*\}", re.DOTALL)  # a time, a rank, data of a plugin
+_TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+")
+_NO_WORDS_RE = re.compile(r"""\d+\|\S*|\{(?!.*"type"\s*:\s*"doc").*\}""", re.DOTALL)  # a rank, and data of a plugin
 
 
 def fields_of(issue: Dict[str, Any]) -> Dict[str, Any]:
@@ -498,8 +499,7 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
     names: Dict[str, Any] = issue["names"] if isinstance(issue.get("names"), dict) else {}
     blocks = [f"# {issue.get('key') or ''}: {fields.get('summary') or ''}", rich_text(fields.get("description")).strip()]
     lines: List[str] = []
-    for name, value in _ticket_fields(fields, names):
-        words = _field_text(value)
+    for name, value, words in _ticket_fields(fields, names):
         if "\n" in words or isinstance(value, dict) and value.get("type") == "doc":
             blocks += [f"## {name}", words]
         elif words:
@@ -572,26 +572,31 @@ def _person(value: Any) -> str:
     return str((value.get("displayName") or value.get("name") if isinstance(value, dict) else value) or "")
 
 
-def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tuple[str, Any]]:
-    """The fields that may say something about the work, long texts first."""
+def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tuple[str, Any, str]]:
+    """The fields that may say something about the work, each with its words, long texts first."""
     own = fields.get("customFields")
     more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in _dicts(own)]
-    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK]
-    named = [(name, value) for name, value in [*known, *more] if name.lower() not in _NOT_ABOUT_THE_WORK]
+    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value, key in names) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK]
+    rows = [*known, *((name, value, True) for name, value in more)]
+    named = [(name, value, _field_text(value, has_name)) for name, value, has_name in rows if name.lower() not in _NOT_ABOUT_THE_WORK]
     order = {"Environment": -1, "Labels": 1, "Components": 2, "Priority": 3, "Status": 4}  # what a team added itself comes before the rest
     return iter(sorted(named, key=lambda row: order.get(row[0], 0)))
 
 
-def _field_text(value: Any) -> str:
-    """The words in a field. Empty for a number, a time, a person and what a plugin keeps for itself."""
+def _field_text(value: Any, has_name: bool = False) -> str:
+    """The words in a field. Empty for a person and what a plugin keeps for itself, and for a number or a time when a team gave the field no name."""
     if isinstance(value, list):
-        return ", ".join(filter(None, map(_field_text, value)))
+        return ", ".join(filter(None, (_field_text(row, has_name) for row in value)))
     if isinstance(value, dict):
         if value.get("type") == "doc":
             return rich_text(value).strip()
         option = value.get("value") or value.get("name")
-        return ", ".join(filter(None, (_field_text(option), _field_text(value.get("child"))))) if option and "displayName" not in value else ""
-    return "" if not isinstance(value, str) or _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
+        return ", ".join(filter(None, (_field_text(option), _field_text(value.get("child"))))) if "displayName" not in value else ""
+    if value is None or not has_name and (not isinstance(value, str) or _TIME_RE.fullmatch(value.strip())):
+        return ""
+    if not isinstance(value, str):
+        return str(value).lower() if isinstance(value, bool) else f"{value:.15g}"
+    return "" if _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
 
 
 class RelatedTicket(NamedTuple):

@@ -167,6 +167,21 @@ class TicketTests(unittest.TestCase):
         )))
         self.assertEqual(missing, ["2 attachments", "2 comments"])
 
+    def test_a_number_a_day_or_a_yes_counts_when_the_field_has_a_name(self) -> None:
+        fields = {"customfield_1": 500.0, "customfield_2": "2026-12-30T09:00:00.000+0900", "customfield_3": True, "customfield_4": 0.5, "customfield_5": 1234567, "customfield_6": {"displayName": "Ann"}, "customfield_7": [1, 2]}
+        names = {"customfield_1": "Most rows", "customfield_2": "Goes live", "customfield_3": "Needs a migration", "customfield_4": "Share", "customfield_5": "Orders", "customfield_6": "Approver", "customfield_7": "Plants"}
+        expected = ["- Most rows: 500", "- Goes live: 2026-12-30T09:00:00.000+0900", "- Needs a migration: true", "- Share: 0.5", "- Orders: 1234567", "- Plants: 1, 2"]
+        for issue in ({"fields": fields, "names": names}, {"fields": {"customFields": {names[key]: value for key, value in fields.items()}}}):
+            self.assertEqual([line for line in dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines() if line.startswith("- ")], expected)
+        self.assertEqual(dt.ticket_to_markdown({"key": "PAY-7", "fields": {**fields, "votes_cast": 3}}), ("# PAY-7: ", []), "a number without a name says nothing")
+
+    def test_what_a_plugin_keeps_in_a_field_is_no_text(self) -> None:
+        document = json.dumps(block("doc", par("Every order has a receipt")))
+        for value, line in ((document, "- Rules: Every order has a receipt"), ('{"cachedValue": {"errors": []}}', None), ("{pullrequest={state=OPEN}}", None), ("0|i0001f:", None), ({"hasLink": False}, None), ("{one} mail", "- Rules: {one} mail")):
+            with self.subTest(value):
+                text, _ = dt.ticket_to_markdown({"key": "PAY-7", "names": {"customfield_1": "Rules"}, "fields": {"customfield_1": value}})
+                self.assertEqual([row for row in text.splitlines() if row.startswith("- ")], [line] if line else [])
+
     def test_a_short_ticket_is_only_its_title_and_text(self) -> None:
         for issue in ({"key": "PAY-7", "summary": "Preview", "description": "One mail."}, {"key": "PAY-7", "fields": {"summary": "Preview", "description": "One mail.", "labels": []}}):
             self.assertEqual(dt.ticket_to_markdown(issue), ("# PAY-7: Preview\n\nOne mail.", []))
@@ -183,11 +198,16 @@ class TicketTests(unittest.TestCase):
             ({"fields": {"comment": {"comments": [{"author": None, "body": "Not the old file"}]}}}, "- [comment] Not the old file"),
             ({"remoteLinks": [{"object": {"url": PAGE, "title": "The design"}}]}, f"- [The design]({PAGE})"),
             ({"remote_links": [{"title": "no address"}, {"url": PAGE, "title": "The design"}]}, f"- [The design]({PAGE})"),
+            ({"fields": {"names": [], "issuetype": {"name": "Bug"}, "Team": "Backend"}}, "- Team: Backend"),
+            ({"fields": {}, "remoteLinks": [{"url": PAGE, "title": ""}]}, f"- {PAGE}"), ({"fields": {"remoteLinks": [{"url": PAGE, "title": "A"}]}}, f"- [A]({PAGE})"),
+            ({"names": {"assignee": "担当者", "environment": "環境"}, "fields": {"assignee": {"name": "Ann"}, "environment": "Japan"}}, "- 環境: Japan"),
             ({"attachments": [{"name": "flow.pdf"}]}, "- flow.pdf"), ({"fields": {"attachments": [{"title": "flow.pdf"}]}}, "- flow.pdf"), ({"fields": {"attachment": [{"id": "1"}]}}, "- a file"),
             ({"fields": {"issueLinks": ["PAY-8"], "subTasks": [{"key": "PAY-20", "summary": "The mail"}]}}, "- sub-task PAY-20: The mail"),
         ):
             with self.subTest(line):
-                self.assertIn(line, dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines())
+                text = dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines()
+                self.assertIn(line, text)
+                self.assertNotIn("- 担当者: Ann", text)
 
     def test_an_answer_that_tells_of_comments_in_two_places(self) -> None:
         one, two = {"body": "One"}, {"body": "Two"}
@@ -251,7 +271,9 @@ class PageFormatTests(unittest.TestCase):
             ('<ac:structured-macro ac:name="toc"/><p>what a table of contents repeats</p>', "what a table of contents repeats"),
             ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
             ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
-            ("<p>Ask R&D", "Ask R&D"), ("<del><pre>old</pre></del>", "```\n~~old~~\n```"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
+            ("<p>Ask R&D", "Ask R&D"), ("<del><pre>old</pre></del>", "```\n~~old~~\n```"), ("<pre>a<br>b</pre>", "```\na\nb\n```"),
+            ("<table><tr><td>a<table><tr><td>b</td></tr></table></td><td>c</td></tr></table>", "| a \\| b \\| \\|---\\| | c |\n|---|---|"),
+            ("<table><caption>Rows of <a href='https://acme.io/a'>a day</a></caption><tr><td>a</td></tr></table>", "Rows of [a day](https://acme.io/a)\n\n| a |\n|---|"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
             ("<ol start='3'><li>three</li><li> </li><li>four</li></ol>", "3. three\n4. four"),
             ("<p>Until <time>2 Jan</time></p>", "Until 2 Jan"),
             ("<p><a href='#rows'>above</a>, <a>below</a></p>", "above, below"),
@@ -749,6 +771,7 @@ class AnswerTests(unittest.TestCase):
             ({"fields": {"issuelinks": [{"type": kind, "inwardIssue": about}]}}, ("is blocked by", "PAY-8", "Mail", "Open")),
             ({"issueLinks": [{"type": "blocks", "issue": {"key": "PAY-8", "summary": "Mail"}}]}, ("blocks", "PAY-8", "Mail", "")),
             ({"issueLinks": [{"type": "blocks", "key": "PAY-8", "summary": "Mail"}]}, ("blocks", "PAY-8", "Mail", "")),
+            ({"issueLinks": [{"type": kind, "key": "PAY-8", "summary": "Mail"}]}, ("linked", "PAY-8", "Mail", "")),
             ({"issueLinks": ["PAY-8"]}, ("linked", "PAY-8", "", "")),
             ({"fields": {"subtasks": [about]}}, ("sub-task", "PAY-8", "Mail", "Open")),
             ({"parent": {"key": "PAY-8"}}, ("parent", "PAY-8", "", "")),
