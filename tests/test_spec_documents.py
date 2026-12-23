@@ -304,8 +304,14 @@ WIKI = "https://acme.atlassian.net/wiki"
 
 class MissingPartTests(DocumentTestCase):
     def test_what_has_no_text_is_counted(self) -> None:
-        contract = self.compile(texts=["A flow:\n\n![flow.png]()\n\n![mail](https://acme.io/mail.png)", "Only words, as the bank wants it."])
+        contract = self.compile(texts=["A flow:\n\n![flow[1].png]()\n\n![mail](https://acme.io/mail.png)", "Only words, as the bank wants it."])
         self.assertEqual([s.get("missing") for s in contract["sources"]], [["2 pictures"], None])
+
+    def test_what_a_page_links_only_by_its_title_is_named(self) -> None:
+        page = '<ac:link><ri:page ri:content-title="[PAY] Refunds"/></ac:link>'
+        storage = f'<p>See {page}, {page} and <ac:link><ri:attachment ri:filename="rules.xlsx"/><ac:link-body>the rules</ac:link-body></ac:link></p>'
+        contract = self.compile(self.file("page.json", {"id": "9", "title": "Rules", "body": {"storage": {"value": storage}}, "comments": []}), texts=["See [the design](https://acme.io/a), rows[0]() and `[a]()`"])
+        self.assertEqual([s.get("missing") for s in contract["sources"]], [["what it links only by a name: [PAY] Refunds, the rules: rules.xlsx"], None])
 
     def test_a_huge_document_is_cut_with_a_count(self) -> None:
         line = "The bank sends the file of the day."

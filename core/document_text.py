@@ -29,7 +29,9 @@ PART_CHARS = 1200  # a section of a text that is longer is cut into parts
 MOST_SPANNED = 100  # rows or columns of one merged cell
 DEEPEST = 60  # tags inside of each other
 
-PICTURE_RE = re.compile(r"!\[[^\]\n]*\](?:\([^)\n]*\)|\[[^\]\n]*\])|<img\b", re.IGNORECASE)
+_NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,100}\])"  # a sign of a name, or a part of it in brackets
+PICTURE_RE = re.compile(rf"!\[{_NAME}*\](?:\([^)\n]*\)|\[[^\]\n]*\])|<img\b", re.IGNORECASE)
+_ONLY_A_NAME_RE = re.compile(rf"(?<![\w!`\\])\[({_NAME}{{1,300}})\]\(\)")
 # Pictures and files that somebody wrote into a text as data, with an address and without one.
 _DATA_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9_])data:([\w.+-]+/[\w.+-]+)?(?:;[\w.-]+=[^;,\s]{1,100})*"
@@ -60,6 +62,11 @@ DAMAGED = (zipfile.BadZipFile, zlib.error, ET.ParseError, LookupError, ValueErro
 def counted(count: int, what: str, more: str = "") -> str:
     """`2 pictures`; nothing when there are none."""
     return f"{count} {what}{'s' if count > 1 else ''}{more}" if count else ""
+
+
+def links_without_address(text: str) -> List[str]:
+    """The pages and files that a document links only by their names, as Confluence stores such links."""
+    return list(dict.fromkeys(_ONLY_A_NAME_RE.findall(text)))
 
 
 def count_pictures(text: str) -> int:

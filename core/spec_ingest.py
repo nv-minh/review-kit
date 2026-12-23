@@ -46,8 +46,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import find_links, link_titles, read_link, site_host
 from core.document_text import (
-    DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, numbered_lines, office_xml, page_to_markdown, pages_in, read_file, read_run,
-    sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
+    DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, links_without_address, numbered_lines, office_xml, page_to_markdown, pages_in,
+    read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
 )
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
@@ -1775,7 +1775,8 @@ def parse_markdown_text(
     valid = still_valid(text)  # the text of the document shows what is struck out, and no requirement comes from it
     if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
-        acc.note_missing(counted(count_pictures(text), "picture"))
+        without_address = ", ".join(rk.first_of(links_without_address(text), 10))
+        acc.note_missing(counted(count_pictures(text), "picture"), f"what it links only by a name: {without_address}" if without_address else "")
         for number, above, words in _blocks(valid):
             acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
