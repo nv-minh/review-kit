@@ -13,7 +13,7 @@ import base64
 import binascii
 import re
 from typing import Dict, Iterable, List, NamedTuple, Optional
-from urllib.parse import parse_qs, unquote, urlsplit
+from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
 
@@ -45,17 +45,28 @@ def _clean(url: str) -> str:
     return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*\\")).replace("&amp;", "&")
 
 
+# Google, Outlook and Slack put an address of their own around a link, and a design is embedded like this.
+_AROUND_RE = re.compile(r"https?://(?:www\.google\.[a-z.]+/url\?|[\w.-]+\.safelinks\.protection\.outlook\.com/|slack-redir\.net/|www\.figma\.com/embed\?)")
+
+
+def _addresses(url: str) -> List[str]:
+    """An address as it stands in a text, and the one that is in its query."""
+    outer = _clean(url).replace("://embed.figma.com/", "://www.figma.com/")
+    inner = [value for _, value in parse_qsl(urlsplit(outer).query) if value.startswith(("https://", "http://"))]
+    return inner if inner and _AROUND_RE.match(outer) else [outer, *inner]
+
+
 def find_links(text: str) -> List[str]:
     """The links in a text, each one once."""
-    return list(dict.fromkeys(_clean(url) for url in _LINK_RE.findall(text)))
+    return list(dict.fromkeys(address for url in _LINK_RE.findall(text) for address in _addresses(url)))
 
 
 def link_titles(text: str) -> Dict[str, str]:
     """The words of the Markdown links in a text, by address."""
     titles: Dict[str, str] = {}
     for words, url in _TITLED_RE.findall(text):
-        if "://" not in words:
-            titles.setdefault(_clean(url), " ".join(_ESCAPED_RE.sub(r"\1", words).split()))
+        for address in _addresses(url) if "://" not in words else ():
+            titles.setdefault(address, " ".join(_ESCAPED_RE.sub(r"\1", words).split()))
     return titles
 
 
@@ -80,27 +91,28 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
             return link
     if host in ("github.com", "raw.githubusercontent.com"):
         return _github(host, path, {owner.lower() for owner in owners})
-    if parts.fragment.startswith(("/", "!")) or (parts.fragment and host.endswith("diagrams.net")):
-        path = f"{path or '/'}#{unquote(parts.fragment)}"  # an application that runs in the browser: its documents have one address before the `#`
-    return _elsewhere(host, path, parts.query)
+    is_in_an_application = re.match(r"[/!]|[\w-]+=", parts.fragment) or (parts.fragment and host.endswith("diagrams.net"))
+    return _elsewhere(host, path, parts.query, f"#{unquote(parts.fragment)}" if is_in_an_application else "")
 
 
 _PAGE_RE = re.compile(r"/(?:pages|blog)/(?:edit-v2/|edit/|\d{4}/\d\d/\d\d/)?(\d+)(?:/|$)")
 _TINY_RE = re.compile(r"/x/([\w-]+)/?$")
 # Whiteboards and databases have no text to fetch; `display` has the title of a page, and not its number.
-_NO_NUMBER_RE = re.compile(r"/((?:whiteboard|database|embed|folder|display|download/attachments|external|access-link)/.+)")
+# Neither has the first page of a space, and a short address does not show the number.
+_NO_NUMBER_RE = re.compile(r"/((?:whiteboard|database|embed|folder|display|download/attachments|external|access-link)/.+|wiki/spaces/[^/]+(?=(?:/overview)?/?$)|l/cp?/.+)")
 _CONFLUENCE_SERVER_RE = re.compile(r"^(?:[\w.-]+[.-])?(?:confluence|wiki)[.-]|/confluence/|/pages/viewpage\.action")
 
 
 def _confluence(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
-    is_wiki = path.startswith("/wiki/") if host.endswith(".atlassian.net") else _CONFLUENCE_SERVER_RE.search(f"{host}{path}")
+    is_wiki = path.startswith(("/wiki/", "/l/")) if host.endswith(".atlassian.net") else _CONFLUENCE_SERVER_RE.search(f"{host}{path}")
     if not is_wiki:
         return None
     page, tiny, other = _PAGE_RE.search(path), _TINY_RE.search(path), _NO_NUMBER_RE.search(path)
-    number = page.group(1) if page else query.get("pageId") or query.get("draftId") or (_tiny_number(tiny.group(1)) if tiny else "")
+    in_the_query = next(filter(None, map(query.get, ("pageId", "draftId", "homepageId"))), "")
+    number = page.group(1) if page else in_the_query or (_tiny_number(tiny.group(1)) if tiny else "")
     if number.isdigit():
         return Link("confluence", number, host, True)
-    return Link("confluence", other.group(1), host) if other else Link()
+    return Link("confluence", other.group(1).rstrip("/"), host) if other else None
 
 
 def _tiny_number(key: str) -> str:
@@ -118,9 +130,7 @@ _TICKET_RE = re.compile(r"/(?:browse|issues|portal/\d+)/([A-Z][A-Z0-9_]+-\d+)(?:
 def _jira(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     ticket = _TICKET_RE.search(path)
     key = ticket.group(1) if ticket else query.get("selectedIssue", "")
-    if key:
-        return Link("jira", key, host)
-    return Link() if host.endswith(".atlassian.net") else None
+    return Link("jira", key, host) if key else None
 
 
 _DESIGN_RE = re.compile(r"^/(?!(?:api|blog|community|developers)/)[a-z]+/([0-9A-Za-z]+)(?:/branch/([0-9A-Za-z]+))?(?:/|$)")
@@ -162,9 +172,11 @@ def _github(host: str, path: str, owners: Iterable[str]) -> Link:
     owner, repo, what, number, wiki, title, file = page.groups()
     if what == "issues":
         return Link("github_issue", f"{owner}/{repo}#{number}".lower(), host)
-    if owner.lower() not in owners or (file and not (_TEXT_FILE_RE.search(file) or _DOCUMENT_FILE_RE.search(file))):
+    is_folder = path.split("/")[3] == "tree"
+    if file and not (is_folder or _TEXT_FILE_RE.search(file) or _DOCUMENT_FILE_RE.search(file)):
         return Link()
-    return Link("github", f"{owner}/{repo}/{file or '/'.join(filter(None, (what or wiki, number or title)))}", host)
+    name = file or "/".join(filter(None, (what or wiki, number or title)))
+    return Link("" if is_folder or owner.lower() not in owners else "github", f"{owner}/{repo}/{name}", host)
 
 
 # Where teams keep documents that nothing here can open. The addresses that explain the product itself are no documents of the team.
@@ -177,10 +189,23 @@ _PRODUCT_HOST_RE = re.compile(r"^(?:api|docs?|developers?|help|support|blog|comm
 _NO_HOST_RE = re.compile(r"^(?:localhost|[\d.]+|(?:.+\.)?example(?:\.\w+)?|.+\.(?:local|test|internal|invalid))$")
 
 
-def _elsewhere(host: str, path: str, query: str) -> Link:
-    in_a_tool = len(path) > 1 and _DOCUMENT_HOST_RE.search(host) and not _PRODUCT_HOST_RE.search(host)
+# The parts of a query that say which document it is. The others say how to show it, or who sent the link.
+_WHICH_RE = re.compile(
+    r"(?:(?:page|doc|document|file|record|item|article|issue|ticket|task|topic|node|post|entry)[_-]?)?id"
+    r"|p|page|title|record|doc|document|file|item|key|no|number|path|filter|jql",
+    re.IGNORECASE,
+)
+
+
+def _elsewhere(host: str, path: str, query: str, place: str) -> Link:
+    """An address that no one here can open. `place` is what stands behind the `#`, where that is a part of the address."""
+    if (len(path) < 2 and not place) or _NO_HOST_RE.search(host):
+        return Link()
+    in_a_tool = _DOCUMENT_HOST_RE.search(host)
+    if in_a_tool and _PRODUCT_HOST_RE.search(host):
+        return Link()
+    is_script = re.search(r"\.(?:aspx|php|do)$", path)
+    which = query if is_script else "&".join(f"{name}={value}" for name, value in parse_qsl(query) if _WHICH_RE.fullmatch(name))
     said = host.endswith(".slack.com") and path.startswith("/archives/")
-    if not (in_a_tool or said or _DOCUMENT_FILE_RE.search(path)):
-        return Link() if len(path) < 2 or _NO_HOST_RE.search(host) or _DOCUMENT_HOST_RE.search(host) else Link("", f"{host}{path}", host)
-    in_the_query = f"?{query}" if re.search(r"\.(?:aspx|php|do)$", path) else ""
-    return Link("document", f"{host}{path.rstrip('/')}{in_the_query}", host)
+    kind = "document" if in_a_tool or said or _DOCUMENT_FILE_RE.search(path) else ""
+    return Link(kind, f"{host}{path.rstrip('/') or '/'}{f'?{which}' if which else ''}{place}", host)

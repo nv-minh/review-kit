@@ -6,6 +6,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from urllib.parse import quote
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -36,6 +37,20 @@ class FindLinksTests(unittest.TestCase):
         self.assertEqual(doc_links.find_links(""), [])
 
 
+    def test_an_address_inside_another_one_counts(self) -> None:
+        page = f"{WIKI}/spaces/PAY/pages/900/Orders"
+        for url, expected in (
+            (f"https://www.google.com/url?q={quote(page, safe='')}&sa=D&source=editors", [page]), (f"https://www.google.com/url?q={page}&sa=D", [page]),
+            (f"https://apc01.safelinks.protection.outlook.com/?url={quote(page, safe='')}&data=05&reserved=0", [page]), (f"https://slack-redir.net/link?url={quote(page, safe='')}", [page]),
+            ("https://www.figma.com/embed?embed_host=share&url=https%3A%2F%2Fwww.figma.com%2Fdesign%2Fabc%2FApp%3Fnode-id%3D1-2", ["https://www.figma.com/design/abc/App?node-id=1-2"]),
+            ("https://embed.figma.com/design/abc/App?node-id=1-2", ["https://www.figma.com/design/abc/App?node-id=1-2"]),
+            (f"https://id.acme.io/login?continue={quote(page, safe='')}", [f"https://id.acme.io/login?continue={quote(page, safe='')}", page]),
+            ("https://acme.io/search?q=orders", ["https://acme.io/search?q=orders"]),
+        ):
+            with self.subTest(url):
+                self.assertEqual(doc_links.find_links(f"See [the rules]({url})."), expected)
+                self.assertEqual(doc_links.link_titles(f"See [the rules]({url})."), dict.fromkeys(expected, "the rules"))
+
     def test_the_words_of_a_link_are_the_title(self) -> None:
         text = f"[Order\\_export](<{WIKI}/x/1>) and [Rows]({WIKI}/x/2 \"tip\"), [{WIKI}/x/3]({WIKI}/x/3), {WIKI}/x/4, [here]({WIKI}/x/1)"
         self.assertEqual(doc_links.link_titles(text), {f"{WIKI}/x/1": "Order_export", f"{WIKI}/x/2": "Rows"})
@@ -46,28 +61,38 @@ class ReadLinkTests(unittest.TestCase):
         for kind, name, urls in (
             ("confluence", "123456", (
                 f"{WIKI}/spaces/PAY/pages/123456/Orders+%26+Mails", f"{WIKI}/spaces/PAY/pages/123456", f"{WIKI}/pages/123456", f"{WIKI}/pages/viewpage.action?spaceKey=PAY&pageId=123456",
-                f"{WIKI}/spaces/PAY/pages/edit-v2/123456?draftShareId=1", f"{WIKI}/spaces/PAY/blog/2026/01/31/123456/News", f"{WIKI}/pages/resumedraft.action?draftId=123456",
+                f"{WIKI}/spaces/PAY/pages/edit-v2/123456?draftShareId=1", f"{WIKI}/spaces/PAY/blog/2026/01/31/123456/News", f"{WIKI}/pages/resumedraft.action?draftId=123456", f"{WIKI}/spaces/PAY/overview?homepageId=123456",
                 "https://confluence.acme.co.jp/pages/viewpage.action?pageId=123456",
             )),
             ("confluence", "18344931", (f"{WIKI}/x/4_sXAQ", f"{WIKI}/spaces/PAY/pages/18344931/x")),
+            ("confluence", "wiki/spaces/PAY", (f"{WIKI}/spaces/PAY", f"{WIKI}/spaces/PAY/", f"{WIKI}/spaces/PAY/overview")),
             ("jira", "PAY-7", (
                 "https://acme.atlassian.net/browse/PAY-7", "https://acme.atlassian.net/browse/PAY-7?focusedCommentId=1", "https://acme.atlassian.net/jira/software/projects/PAY/boards/1?selectedIssue=PAY-7",
                 "https://acme.atlassian.net/jira/software/c/projects/PAY/issues/PAY-7", "https://jira.acme.co.jp/browse/PAY-7",
             )),
             ("figma", "abc/1:2", ("https://www.figma.com/design/abc/App?node-id=1-2&t=x", "https://figma.com/file/abc/App?node-id=1%3A2", "figma://abc/1:2")),
             ("figma", "abc/", ("https://www.figma.com/design/abc/App", "https://www.figma.com/file/abc", "figma://abc")),
+            ("figma", "def/1:2", ("https://www.figma.com/design/abc/branch/def/App?node-id=1-2",)),
             ("google_sheets", "s1", ("https://docs.google.com/spreadsheets/d/s1/edit#gid=0", "https://docs.google.com/spreadsheets/u/0/d/s1/")),
             ("google_drive", "d1", ("https://docs.google.com/document/d/d1/edit", "https://drive.google.com/file/d/d1/view?usp=sharing", "https://drive.google.com/open?id=d1")),
             ("github_issue", "acme/shop#70", ("https://github.com/acme/shop/issues/70", "https://github.com/acme/shop/issues/70#issuecomment-1")),
+            ("github", "acme/shop/docs/orders.md", ("https://github.com/acme/shop/blob/main/docs/orders.md?plain=1", "https://raw.githubusercontent.com/acme/shop/main/docs/orders.md")),
+            ("github", "acme/shop/docs/rules.xlsx", ("https://github.com/acme/shop/blob/main/docs/rules.xlsx",)), ("github", "acme/shop/wiki", ("https://github.com/acme/shop/wiki",)),
+            ("github", "acme/shop/wiki/Orders", ("https://github.com/acme/shop/wiki/Orders",)), ("github", "acme/shop/discussions/7", ("https://github.com/acme/shop/discussions/7",)),
+            ("document", "app.diagrams.net/#G1", ("https://app.diagrams.net/#G1", "https://app.diagrams.net#G1")),
+            ("document", "www.notion.so/acme/Orders-1f?p=9a", ("https://www.notion.so/acme/Orders-1f?v=2&p=9a&pvs=4", "https://www.notion.so/acme/Orders-1f?p=9a")),
+            ("document", "miro.com/app/board/o9", ("https://miro.com/app/board/o9/", "https://miro.com/app/board/o9/?share_link_id=4")),
+            ("document", "acme.sharepoint.com/Doc.aspx?seq=1", ("https://acme.sharepoint.com/Doc.aspx?seq=1",)), ("document", "acme.slack.com/archives/C1/p2", ("https://acme.slack.com/archives/C1/p2",)),
         ):
             for url in urls:
                 with self.subTest(url):
-                    link = doc_links.read_link(url)
-                    self.assertEqual((link.kind, link.name), (kind, name))
+                    link = doc_links.read_link(url, owners=("acme",))
+                    self.assertEqual((link.kind, link.name, link.key), (kind, name, f"{kind}:{name}"))
 
     def test_what_nobody_can_read_here_is_still_a_document(self) -> None:
         for url, kind in (
-            (f"{WIKI}/spaces/PAY/whiteboard/77", "confluence"), (f"{WIKI}/spaces/PAY/database/78", "confluence"), ("https://confluence.acme.co.jp/display/PAY/Orders", "confluence"),
+            (f"{WIKI}/spaces/PAY/whiteboard/77", "confluence"), (f"{WIKI}/spaces/PAY/database/78", "confluence"),
+            ("https://acme.atlassian.net/l/cp/Q1w2", "confluence"), ("https://acme.atlassian.net/secure/attachment/1/orders.xlsx", "document"), ("https://confluence.acme.co.jp/display/PAY/Orders", "confluence"),
             ("https://www.notion.so/acme/Orders-1f", "document"), ("https://acme.sharepoint.com/:x:/s/pay/E1", "document"), ("https://miro.com/app/board/o9", "document"),
             ("https://app.diagrams.net/#G1a2B3c", "document"), ("https://acme.backlog.jp/view/PAY-7", "document"), ("https://acme.slack.com/archives/C1/p2", "document"), ("https://acme.io/files/orders.xlsx?dl=1", "document"),
             *((f"https://acme.io/files/orders.{suffix}", "document") for suffix in ("rtf", "odt", "msg", "eml", "mht", "vsd")),
@@ -81,20 +106,25 @@ class ReadLinkTests(unittest.TestCase):
 
     def test_other_links_are_no_documents(self) -> None:
         for url in (
-            "https://acme.io", "https://github.com/acme/shop/pull/5", "https://github.com/acme/shop/commit/ab12", "https://github.com/other/lib/blob/main/CHANGELOG.md", "https://github.com/acme",
-            "https://pkg.go.dev/context", "https://notion.example.com/a", "https://acme.atlassian.net/", "https://acme.atlassian.net/jira/software/projects/PAY/boards/1", f"{WIKI}/spaces/PAY/overview",
-            "https://github.com/user-attachments/assets/1", "http://[broken", "not a link", "https://www.figma.com/api/mcp/asset/1f2e3d4c-aa", "https://www.figma.com/blog/abc", "https://www.figma.com/community/file/1",
+            "https://acme.io", "https://acme.io/#prices", "https://github.com/acme/shop/pull/5", "https://github.com/acme/shop/commit/ab12", "https://github.com/acme/shop/blob/main/svc/a.py", "https://github.com/acme",
+            "https://notion.example.com/a", "http://localhost:3000/a", "https://10.0.0.4/a", "https://miro.com/", "https://app.diagrams.net/", "https://help.miro.com/hc/1", "https://acme.atlassian.net/",
+            "https://docs.google.com/document/u/0/", "https://github.com/user-attachments/assets/1", "http://[broken", "https://www.figma.com/api/mcp/asset/1f2e3d4c-aa", "https://www.figma.com/blog/abc", "https://www.figma.com/community/file/1",
         ):
             with self.subTest(url):
-                self.assertEqual(doc_links.read_link(url, owners=("acme",)).kind, "")
+                self.assertEqual(doc_links.read_link(url, owners=("acme",)), doc_links.Link())
 
-    def test_an_application_keeps_the_address_of_a_document_behind_the_sign(self) -> None:
+    def test_an_address_that_nobody_here_knows_has_only_a_name(self) -> None:
+        """Then it is a quiet row in the list of unread documents. Two of them are one row only when they lead to the same."""
         for url, name in (
-            ("https://app.diagrams.net/#G1a2B3c", "app.diagrams.net/#G1a2B3c"), ("https://tool.acme.io/#/orders/7", "tool.acme.io/#/orders/7"), ("https://tool.acme.io/app/#!/orders/8", "tool.acme.io/app/#!/orders/8"),
-            ("https://tool.acme.io/orders#rules", "tool.acme.io/orders"), ("https://acme.io/#prices", ""),
+            ("https://pkg.go.dev/context", "pkg.go.dev/context"), ("https://acme.slack.com/team/U1", "acme.slack.com/team/U1"), ("https://tool.acme.io/archives/7", "tool.acme.io/archives/7"),
+            ("https://tool.acme.io/orders?id=7&tab=2", "tool.acme.io/orders?id=7"), ("https://tool.acme.io/orders?pageId=8", "tool.acme.io/orders?pageId=8"), ("https://tool.acme.io/k/10/show#record=5", "tool.acme.io/k/10/show#record=5"),
+            ("https://tool.acme.io/orders#rules", "tool.acme.io/orders"), ("https://tool.acme.io/#/orders/7", "tool.acme.io/#/orders/7"), ("https://tool.acme.io/app/#!/orders/8", "tool.acme.io/app#!/orders/8"),
+            ("https://github.com/acme/shop/tree/main/docs/orders", "acme/shop/docs/orders"), ("https://github.com/other/lib/blob/main/docs/rules.md", "other/lib/docs/rules.md"),
+            ("https://acme.atlassian.net/issues/?filter=12", "acme.atlassian.net/issues?filter=12"), (f"{WIKI}/label/PAY/orders", "acme.atlassian.net/wiki/label/PAY/orders"),
         ):
             with self.subTest(url):
-                self.assertEqual([doc_links.read_link(link).name for link in doc_links.find_links(f"See [it]({url}).")], [name])
+                link = doc_links.read_link(url, owners=("acme",))
+                self.assertEqual((link.kind, link.name, link.key), ("", name, ""))
 
     def test_a_page_is_one_that_can_be_asked_for_by_its_number(self) -> None:
         self.assertEqual([doc_links.read_link(f"{WIKI}/{path}").is_page for path in ("pages/900", "x/4_sXAQ", "spaces/PAY/whiteboard/77")], [True, True, False])

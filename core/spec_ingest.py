@@ -626,7 +626,7 @@ class SpecAccumulator:
         link = read_link(ref, self._owners)
         if link.host.endswith(".atlassian.net") and self.site and link.host != self.site:
             return f"{link.host} {link.key}"
-        return link.key or f"{src_type}:{ref}"
+        return link.key or f"{src_type}:{link.name or ref}"
 
     def mark_read(self, name: str) -> None:
         """Take a document off the list of unread ones. `name` is a `Link.key`, such as `confluence:900` or `jira:PAY-7`."""

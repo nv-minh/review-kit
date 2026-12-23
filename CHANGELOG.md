@@ -59,7 +59,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
   - The files of `--doc` were gone when an agent ran `rk spec` once more.
   - The documents with the rules of the team were named with a path that a lens could not open.
-  - Links in tables were not followed.
+  - Links in tables, the short links of Confluence (`/wiki/x/…`), and links that Google, Outlook or Slack had wrapped were not followed.
 - **Ticket keys with digits, such as `P2P-34`, are recognised,** and so is a name such as `API-12` at the beginning of the title. A screen such as `SCR-012` no longer takes the place of the ticket.
 - **A value in a document stays what it is.** 10⁶ was read as `106`, and a date in a workbook as `46366`. Words that people struck out no longer become requirements.
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
