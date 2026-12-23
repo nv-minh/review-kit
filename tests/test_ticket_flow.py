@@ -211,6 +211,17 @@ class TooMuchToReadTests(TicketTestCase):
         self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
         self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
 
+    def test_a_design_in_prose_is_a_spec_too(self) -> None:
+        """It states no requirement, but the business lens has to compare the files that the change reads with it."""
+        self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
+        for text, lens_runs in (("The screen is fast.", False), ("The preview screen reads `preview.csv`.", True), ("A customer sends up to 2 GB.", True)):
+            with self.subTest(text):
+                self.twg.add_page("900", "Preview design", text)
+                self.review(title="PAY-7 Preview", twg=True, ci_mode=True)
+                self.assertEqual(self.contract()["requirements"], [])
+                self.assertEqual("rk-biz" in self.receipt["routing"]["active_lenses"], lens_runs)
+                self.assertEqual(self.artifact("review.json")["review_tier"], self.receipt["routing"]["tier"])
+
     def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
         self.twg.add_page("900", "Preview design", listed("Layout", 57))

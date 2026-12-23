@@ -304,7 +304,7 @@ def _recommend_routing(
     )
     # Like the business scorecard: what the PR author wrote in the PR body is a claim, not a spec.
     spec = spec_data or {}
-    stated = [r for k in ("requirements", "field_mappings", "business_rules", "ui_states") for r in spec.get(k) or []]
+    stated = [r for k in rk.SPEC_LISTS for r in spec.get(k) or []]
     has_spec = any(not str(r.get("source_ref") or "").startswith("pr:") for r in stated) or any(
         s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or []
     )
