@@ -39,8 +39,9 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
-from core.document_text import pages_in, related_tickets, ticket_to_markdown, tickets_in
-from core.twg import NO_TEXT, NOT_RETURNED, get_page, get_tickets, to_keep
+from core.document_text import Unreadable, related_tickets, ticket_to_markdown
+from core.tool_answers import MOST_WORDS, read_page, read_rows, read_tickets, rows_in, words_in
+from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
 
@@ -122,30 +123,6 @@ def _extract_shorthand_figma_urls(
                 if cand not in found:
                     found.append(cand)
     return found
-
-
-def _unwrap_twg_items(data: Any) -> List[Dict[str, Any]]:
-    """Unwrap twg JSON envelopes (`data`, `data.results`, `items`, or bare dict/list)."""
-    if data is None:
-        return []
-    if isinstance(data, list):
-        return [x for x in data if isinstance(x, dict)]
-    if not isinstance(data, dict):
-        return []
-    if isinstance(data.get("items"), list):
-        return [x for x in data["items"] if isinstance(x, dict)]
-    inner = data.get("data")
-    if isinstance(inner, list):
-        return [x for x in inner if isinstance(x, dict)]
-    if isinstance(inner, dict):
-        if isinstance(inner.get("results"), list):
-            return [x for x in inner["results"] if isinstance(x, dict)]
-        if isinstance(inner.get("items"), list):
-            return [x for x in inner["items"] if isinstance(x, dict)]
-        return [inner]
-    if isinstance(data.get("results"), list):
-        return [x for x in data["results"] if isinstance(x, dict)]
-    return [data]
 
 
 def build_figma_mcp_calls(
@@ -475,6 +452,7 @@ class _Search(NamedTuple):
 
 
 TwgAnswer = Tuple[Optional[Any], Optional[str]]
+_PAGE_ID_RE = re.compile(r"(?:ari:.*:(?:page|blogpost|content)/)?(\d+)")
 
 
 class Incomplete(NamedTuple):
@@ -575,8 +553,18 @@ class _Investigation:
             {"hop": hop, "tool": tool, "query": query, "hits_count": hits, "selected_ids": selected, "note": note}
         )
 
-    def saved_copy(self, name: str) -> Optional[Any]:
-        return rk.read_json_file(self.cache_dir / name) if self.cache_dir and self.use_cache else None
+    def saved_copy(self, name: str, read: Callable[..., Any], *what: str) -> Tuple[Any, str]:
+        """What `read` finds in a file that an earlier run or the agent saved, and why it finds nothing there."""
+        path = self.cache_dir / name if self.cache_dir and self.use_cache else None
+        if path is None or not path.is_file():
+            return None, ""
+        try:
+            return read(path, *what), ""
+        except (Unreadable, OSError) as exc:
+            return None, str(exc)
+
+    def saved_page(self, page_id: str) -> Tuple[Any, str]:
+        return self.saved_copy(f"twg-confluence-{page_id}.json", read_page, page_id)
 
     def save(self, name: str, data: Any) -> None:
         if self.cache_dir:
@@ -836,7 +824,7 @@ class _Investigation:
         if not terms:
             return
         data, error = self.run_twg(["rovo", "search", f'"{terms[0]}"', "--app", "jira", "--limit", "5", "-o", "json"])
-        rows = _unwrap_twg_items(data)
+        rows = rows_in(data) or []
         links = [read_link(str(row.get("url") or "")) for row in rows]
         found = list(dict.fromkeys(link.name for link in links if link.kind == "jira"))
         if error:
@@ -877,18 +865,15 @@ class _Investigation:
 
     def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], str]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
-        copies = {k: tickets_in(self.saved_copy(f"twg-jira-{k}.json")) for k in keys}
-        to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k])]
-        issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], dict.fromkeys(keys, self.no_twg))
+        copies = {k: self.saved_copy(f"twg-jira-{k}.json", read_tickets, k) for k in keys}
+        to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k][0])]
+        issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], {k: copies[k][1] or self.no_twg for k in keys})
         fetched = {str(i.get("key") or "").strip(): i for i in issues}
-        for key, issue in fetched.items():
-            if key:
-                self.save(f"twg-jira-{key}.json", {"data": [issue]})
         for key in keys if len(issues) < len(keys) else ():  # a moved ticket comes back under its new key
             if key in fetched:
                 continue
-            if copies[key]:
-                issues.extend(copies[key])
+            if copies[key][0]:
+                issues.extend(copies[key][0])
                 if self.refresh:
                     self.log_lookup("jira", self._ticket_url(key), "stale", why.get(key, NOT_RETURNED))
                 continue
@@ -898,6 +883,8 @@ class _Investigation:
             if not self.has_twg:
                 ask = f"{reason}. When the answer has no comments, save it as `issue`, and the answer of `listJiraIssueComments` as `comments` next to it."
                 self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, ask, save_as=self.save_as(f"twg-jira-{key}.json"))
+        for issue in issues:  # what the agent saved gets the form that `twg` returns
+            self.save(f"twg-jira-{str(issue.get('key') or '').strip()}.json", {"data": [issue]})
         return issues, next(iter(why.values()), "")
 
     def _ticket_record(self, key: str, issue: Dict[str, Any], relevance: int) -> Dict[str, Any]:
@@ -998,7 +985,8 @@ class _Investigation:
 
     def _run_search(self, search: _Search) -> TwgAnswer:
         if not self.has_twg:
-            return self.saved_copy(self._answer_file(search)), None
+            answer, why = self.saved_copy(self._answer_file(search), read_rows)
+            return answer or (None, why)
         if search.kind == "rovo":
             apps = ["--app", "confluence", "--app", "jira", "--app", "google-drive"]
             return self.run_twg(["rovo", "search", search.query, *apps, "--limit", "8", "-o", "json"])
@@ -1012,34 +1000,42 @@ class _Investigation:
         return f"twg-search-{search.folder_kind}-{re.sub(r'[^A-Za-z0-9]+', '-', search.term)[:40]}-{hashlib.sha256(search.query.encode('utf-8')).hexdigest()[:8]}.json"
 
     def _take_search_results(self, search: _Search, data: Optional[Any], error: Optional[str]) -> None:
+        rows = rows_in(data) or []
+        take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
+        selected = [found for found in (take(row, search) for row in rows) if found]
+        if rows and not selected and not self.has_twg:
+            data, error = None, f"the answer that was saved names no page: {', '.join(words_in(rows))[:MOST_WORDS]}"
         if data is None and not self.has_twg:
             space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
             query = self._cql(space, search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
             self.hand_over(2, "searchConfluence", {"cql": query, "limit": 6}, search.label, save_as=self.save_as(self._answer_file(search)))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
-            self.searches_failed.setdefault(Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline), {})[search.term] = None
+            failed = _why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)
+            self.searches_failed.setdefault(failed, {})[search.term] = None
             return
         if error:
             self.searches_failed.setdefault(_why_incomplete(data, error), {})[search.term] = None
-        rows = _unwrap_twg_items(data)
-        take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
-        selected = [found for found in (take(row, search) for row in rows) if found]
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
 
     def _take_page_row(self, row: Dict[str, Any], search: _Search) -> str:
         """Register the page of a Confluence search result and return its id."""
         content = row["content"] if isinstance(row.get("content"), dict) else row
-        page_id = str(content.get("id") or content.get("pageId") or row.get("id") or "").strip()
-        if not page_id.isdigit():
+        words = "\n".join(words_in(row))
+        links = [(url, read_link(url)) for url in find_links(words)]
+        addresses = {link.name: url for url, link in links if link.is_page and link.host == self.site}
+        named = _PAGE_ID_RE.fullmatch(str(content.get("id") or content.get("pageId") or content.get("contentId") or row.get("id") or "").strip())
+        page_id = named[1] if named else next(iter(addresses), "")
+        if not page_id:
             return ""
+        url = addresses.get(page_id, "")
         self.register_page(
             page_id,
-            title=str(content.get("title") or row.get("title") or ""),
-            url=str((content.get("_links") or {}).get("webui") or ""),
+            title=str(content.get("title") or row.get("title") or link_titles(words).get(url, "")),
+            url=str((content.get("_links") or {}).get("webui") or url),
             folder_kind=search.folder_kind,
             how_found=search.label,
-            excerpt=str(row.get("excerpt") or ""),
+            excerpt=str(row.get("excerpt") or row.get("text") or ""),
         )
         return page_id
 
@@ -1076,13 +1072,13 @@ class _Investigation:
         if not self.has_twg and self.use_cache and self.cache_dir:
             for path in sorted(self.cache_dir.glob("twg-confluence-*.json")):
                 page_id = path.stem[len("twg-confluence-"):]
-                if self.pages.get(page_id, {}).get("relevance_score", 0) < self.min_score:
+                if page_id.isdigit() and self.pages.get(page_id, {}).get("relevance_score", 0) < self.min_score:
                     self.register_page(page_id, how_found="Page saved in the run folder", score_override=80)
 
     def add_child_pages(self) -> None:
         """The pages below the best ones: worth reading, after all that name something of the change."""
         most = max(0, self.limit("max_tree_expansions", AT_ONCE)) if self.has_twg else 0
-        best = [p for p in self._best_pages() if self.has_twg or self.saved_copy(f"twg-confluence-{p['page_id']}.json")]
+        best = [p for p in self._best_pages() if self.has_twg or self.saved_page(p["page_id"])[0]]
         parents, others = best[:most], [p["title"] for p in best[most:]]
         if others:
             why = f"over the limit max_tree_expansions={most}" if self.has_twg else self.no_twg
@@ -1148,10 +1144,9 @@ class _Investigation:
 
     def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, bool]:
         """Return the page, why it was not fetched, and whether it is a saved copy."""
-        saved = self.saved_copy(f"twg-confluence-{page['page_id']}.json")
-        copy = next(iter(pages_in(saved)), None)
+        copy, broken = self.saved_page(page["page_id"])
         if not self.has_twg or (copy is not None and not self.refresh):
-            return copy, NO_TEXT if saved else self.no_twg, copy is not None
+            return copy, broken or self.no_twg, copy is not None
         content, why = get_page(self.run_twg, self.site, page["page_id"])
         return content or copy, why, content is None and copy is not None
 

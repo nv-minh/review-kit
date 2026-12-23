@@ -10,11 +10,10 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
 from core.document_text import KEPT, LOST_IN_MARKDOWN, page_to_markdown, pages_in, tickets_in, what_a_page_lacks
-from core.tool_answers import errors_in
+from core.tool_answers import NO_TEXT, errors_in
 
 Run = Callable[[Sequence[str]], Tuple[Optional[Any], Optional[str]]]
 NOT_RETURNED = "`twg` did not return it"
-NO_TEXT = "the answer has no text of it"
 MOST_COMMENTS = "250"  # what one call can return
 
 

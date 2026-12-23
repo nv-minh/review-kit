@@ -343,7 +343,8 @@ def page_to_markdown(page: Dict[str, Any]) -> str:
 
 
 def _body(page: Dict[str, Any]) -> Any:
-    return next((page[name] for name in ("markdown", "body", "text") if page.get(name) is not None), None)
+    named = next((page[name] for name in ("markdown", "body", "text") if page.get(name) is not None), None)
+    return named if named is not None else next((page[name] for name in ("content", "html") if isinstance(page.get(name), str)), None)
 
 
 def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -424,7 +425,7 @@ def tickets_in(answer: Any) -> List[Dict[str, Any]]:
         return [ticket for row in answer for ticket in tickets_in(row)]
     if not isinstance(answer, dict):
         return []
-    if _TICKET_KEY_RE.match(str(answer.get("key"))) and (isinstance(answer.get("fields"), dict) or answer.get("summary")):
+    if _TICKET_KEY_RE.match(str(answer.get("key"))) and (isinstance(answer.get("fields"), dict) or answer.get("summary") or answer.get("description")):
         return [answer]
     found = [ticket for value in answer.values() for ticket in tickets_in(value)]
     if len(found) == 1 and answer.get("comments"):

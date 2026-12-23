@@ -49,6 +49,7 @@ from core.document_text import (
     tickets_in, unescape, what_a_page_lacks,
 )
 from core.secret_patterns import redact
+from core.tool_answers import unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -1788,10 +1789,9 @@ def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type
 
 def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
     text = decode(path.read_bytes())
-    try:
-        data = json.loads(text)
-    except ValueError:  # it may have comments
-        _parse_text(acc, path, text, name)
+    data = unwrapped(text)
+    if isinstance(data, str):  # words, or JSON with comments
+        _parse_text(acc, path, data, name)
         return
 
     # 1. Existing spec contract JSON
