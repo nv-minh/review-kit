@@ -1186,10 +1186,10 @@ class _Investigation:
                 child_id = str(child.get("id") or "").strip() if isinstance(child, dict) else ""
                 if not child_id.isdigit() or child_id == parent["page_id"]:
                     continue
-                title, kind = str(child.get("title") or ""), str(child.get("type") or "")
+                title, kind = str(child.get("title") or ""), str(child.get("type") or "").lower()
                 if kind in ("whiteboard", "database", "embed"):
                     self._miss_board(f"https://{self.site}/wiki/spaces/{self.space_key or '~'}/{kind}/{child_id}", title)
-                elif kind in ("page", "live_doc"):
+                elif kind != "folder":  # its own pages are in the list too
                     self.register_page(
                         child_id,
                         title=title,

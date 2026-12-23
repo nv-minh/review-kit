@@ -348,6 +348,13 @@ class ReadPagesTests(InvestigationTestCase):
             self.assertIn("the kit does not read whiteboards", unread_around(inv)["Flow"])
             self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
 
+    def test_a_page_below_of_a_kind_that_nobody_knows_is_tried(self) -> None:
+        for n in (41, 42, 43):
+            self.add_page(n, f"Checkout {n}")
+        self.twg.children["41"] = [{"type": "livedoc", "id": "42"}, {"id": "43", "title": "Checkout 43"}, {"type": "slides", "id": "44", "title": "Talk"}, {"type": "folder", "id": "45", "title": "Old"}]
+        inv = self.investigate(explicit_urls=[page_url(41)])
+        self.assertEqual((sorted(read_pages(inv)), list(unread_around(inv))), (["41", "42", "43"], ["Talk"]))
+
     def test_pages_below_that_nobody_looked_for_are_said(self) -> None:
         for n in (41, 42, 43):
             self.add_page(n, f"Checkout {n}")
