@@ -554,6 +554,29 @@ class BoardTests(TicketTestCase):
             "Order export": ("unavailable", None), "Orders of PAY-7, part 903": ("unavailable", "background"), "Old tool": ("unavailable", "background"),
         })
 
+    def test_a_document_that_no_result_names_is_marked(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\n[Order export]({page_url(901)})")
+        self.twg.add_page("901", "Order export", self.PROSE)
+        self.twg.add_page("902", "Lunch", "The menu of PAY-7.")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(902), "title": "Lunch", "snippet": "PAY-7"}]
+        self.review(title="PAY-7 Limit payments", twg=True)
+
+        def marked(*rows: Dict[str, Any], **output: Any) -> List[str]:
+            board = self.board(*rows, **output)
+            titles = [s["title"] for s in board["spec_sources"] if s.get("not_named")]
+            warned = [w for w in board.get("warnings") or [] if "Lens rk-biz: no result names" in w]
+            self.assertEqual((len(warned), [title for title in titles if title not in warned[0]]), (min(len(titles), 1), []), "one warning names them all, for the agent")
+            return titles
+
+        self.assertEqual(marked(self.MET), ["Order export (901)"], "the ticket is named by its requirement, and the page about lunch is not of the change")
+        for source_ref in ("confluence:901#L2", "ORDER EXPORT, the first part", page_url(901)):
+            with self.subTest(source_ref):
+                self.assertEqual(marked(self.MET, data_sources=[{"source": "orders", "status": "MATCH", "source_ref": source_ref}]), [])
+        (stated,) = self.contract()["requirements"]
+        self.assertEqual((stated["id"], marked({"req_id": "BIZ-1", "status": "MATCH"})), ("BIZ-01", ["Order export (901)"]))
+        self.assertEqual(marked(data_sources=[]), ["Jira PAY-7: Payment limit", "Order export (901)"])
+        self.assertEqual(marked(), [], "the lens did not run")
+
     def test_the_log_counts_only_the_gaps_in_the_spec_of_the_change(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\nSee {page_url(901)} and https://tool.acme.io/orders")
         with mock.patch.dict(os.environ, {"REVIEW_KIT_AUDIT_LOG": "1"}):

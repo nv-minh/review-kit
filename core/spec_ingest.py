@@ -962,6 +962,7 @@ class SpecAccumulator:
                 is_design = compared.is_design(str(doc.source.get("url") or ""))
                 around += [((not is_design, far), part) for far, part in ranked]
                 mark = {"from": "background", **({"names_the_code": True} if is_design else {})}
+                doc.source.update(mark)
             texts.append({"source": n, "title": doc.source["title"], "src": doc.text.src, **mark, "text": [f"{place} {line}" for place, line in lines], "parts": parts})
         others = [part for _, part in sorted(around, key=lambda row: row[0])]
         for rank, part in enumerate(_in_turns([(OWN_SHARE, _in_turns(own)), (1, others)]), 1):

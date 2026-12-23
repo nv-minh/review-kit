@@ -309,6 +309,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.sources": "Tài liệu đã đọc",
       "side.kept": "giữ {0}/{1} yêu cầu",
       "side.partly": "một phần",
+      "side.not_named": "AI không nhắc tới",
       "side.around": "{0} tài liệu xung quanh",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
@@ -535,6 +536,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.sources": "Documents that were read",
       "side.kept": "{0} of {1} requirements kept",
       "side.partly": "in part",
+      "side.not_named": "no result names it",
       "side.around": "{0} around the change",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
@@ -1157,9 +1159,9 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       sources.set(key, { ...source, ...sources.get(key), status: source.status });  // `spec_sources` knows what was read in the end
     }
     const documents = (isRead) => {
-      const all = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead), isAround = ({ from }) => from === "background", around = all.filter(isAround);
+      const all = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead), isAround = (source) => source.from === "background" && !source.names_the_code, around = all.filter(isAround);
       const named = all.filter((source) => !isAround(source)).map((source) => {
-        const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly")].filter(Boolean);
+        const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
         return [link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
       });
       // What only stands around the change is a number: many names would hide the few that matter.

@@ -304,7 +304,8 @@ class IsThereASpecTests(DocumentTestCase):
                 contract = self.compile(pages=[text], relevance=relevance, change=change)
                 self.assertEqual([contract[key] for key in rk.SPEC_LISTS], [[]] * len(rk.SPEC_LISTS))
                 self.assertEqual(rk.has_spec(contract), expected)
-                self.assertEqual(contract["documents"][0].get("names_the_code"), True if text is about_the_code else None)
+                for listed in ("documents", "sources"):
+                    self.assertEqual(contract[listed][0].get("names_the_code"), True if text is about_the_code else None, listed)
 
     def test_what_the_author_writes_in_the_pull_request_is_no_spec(self) -> None:
         change = {"prs": [{"id": "shop#5", "title": "Preview", "body": f"## Requirements\n\n- [ ] The preview must have 100 rows\n\n{self.PROSE}"}]}

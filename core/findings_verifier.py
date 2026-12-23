@@ -1574,7 +1574,7 @@ def _questions_about_files(
     `rk-biz` can see both and still write `MATCH`, because a second document agrees with the code. Only the author knows which document is right.
     """
     named = (spec_data or {}).get("names_not_in_diff") or []
-    if not named or not results.has_business_lens:
+    if not named or not results.of_business_lens:
         return []
     sources = [str(row.get("source") or "") for row in results.data_sources]
     names = spec_ingest.files_for_the_change(slice_data, named, sources)
@@ -1592,6 +1592,27 @@ def _questions_about_files(
         "draft_en": f"Should this change use the file that the design names? The new code does not mention {quotes}",
         "source_ref": ", ".join(str(n.get("source_ref") or "") for n in open_names),
     }]
+
+
+def _not_named(spec_data: Dict[str, Any], outputs: Sequence[Dict[str, Any]]) -> Set[int]:
+    """The documents of the change, by their place in `sources`, that no result names: not by title or address, and not by the id of a requirement.
+
+    The lens got their text. When nothing of what it found refers to one, nobody knows whether it compared the change with it.
+    """
+    said = rk.plain_req_id("\n".join(_texts(outputs)))
+    stated = [row for table in rk.SPEC_LISTS for row in spec_data.get(table) or []]
+    silent = set()
+    for document in spec_data.get("documents") or []:
+        address = str(document["src"])[:-1]  # `confluence:900`, `gh:acme/shop#70`, `xlsx:Rules.xlsx`
+        kind, _, name = address.partition(":")
+        if kind == "pr" or (document.get("from") and not document.get("names_the_code")):
+            continue
+        source = spec_data["sources"][document["source"]]
+        names = [address, f"/pages/{name}" if name.isdigit() else name, *re.findall(r"#\d+$", name), re.sub(r" \(\d+\)$", "", source["title"]), source["ref"], source.get("url")]
+        names += [row.get("id") for row in stated if rk.mentions_key(row.get("source_ref"), address)]
+        if not any(rk.mentions_key(said, rk.plain_req_id(name)) for name in names if name):
+            silent.add(document["source"])
+    return silent
 
 
 # What lenses call the fields of a row, and what the board calls them. `rk-biz` prescribes no names for these two tables.
@@ -1633,7 +1654,7 @@ class _LensResults:
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
         self.warnings: List[str] = []
-        self.has_business_lens = any("biz" in _lens_names(_lens_name(output, n)) for n, output in enumerate(lens_outputs, 1))
+        self.of_business_lens = [output for n, output in enumerate(lens_outputs, 1) if "biz" in _lens_names(_lens_name(output, n))]
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
         self.tour_patches: Dict[str, Dict[str, Any]] = {}
         self.must_check: List[str] = []
@@ -2026,6 +2047,13 @@ def verify_and_assemble(
         {"type": u.get("type"), "title": u.get("title") or u.get("ref"), "ref": u.get("ref"), "status": "unavailable", "note": u.get("reason"), **({"from": u["from"]} if u.get("from") else {})}
         for u in (spec_data or {}).get("unavailable_sources") or []
     ]
+    read = list((spec_data or {}).get("sources") or [])
+    not_named = _not_named(spec_data, results.of_business_lens) if spec_data and results.of_business_lens else set()
+    if not_named:
+        titles = ", ".join(f"`{read[n]['title']}`" for n in sorted(not_named))
+        results.warnings.append(
+            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with the text in `spec_digest.documents`."
+        )
     surface = cp.compute_security_surface(slice_data, probe_data, security_data)
     if not lens_outputs:
         mode = "deterministic-baseline"
@@ -2072,7 +2100,7 @@ def verify_and_assemble(
         "low_omitted": [{k: f[k] for k in ("title", "repo", "file", "line")} for f in omitted[:MAX_OMITTED_FINDINGS]],
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
-        "spec_sources": [*(spec_data or {}).get("sources", []), *unread],
+        "spec_sources": [*({**source, "not_named": True} if n in not_named else source for n, source in enumerate(read)), *unread],
         "spec_coverage": results.spec_coverage,
         "business_truth_table": results.business_truth_table,
         "field_mapping_checks": results.field_mapping_checks,
