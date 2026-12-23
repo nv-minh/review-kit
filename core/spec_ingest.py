@@ -23,6 +23,7 @@ import contextlib
 import csv
 import datetime as dt
 import io
+import itertools
 import json
 import math
 import re
@@ -32,7 +33,7 @@ import xml.etree.ElementTree as ET
 import zipfile
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -82,10 +83,11 @@ PR_BODY_MAX_REQS = 20
 # A word of a text or a part of a name: `LoadPreview` and `preview_rows` have the word "preview" in common.
 WORD_RE = re.compile(r"[A-Z\u00c0-\u00de]?[a-z\u00df-\u024f\u1e00-\u1eff]+|[A-Z]+(?![a-z])|\d+|[\u3005\u4e00-\u9fff]{2,}|[\u30a1-\u30fc]{2,}")
 # A number with a unit is a limit that the code has to keep: "2 GB", "25 seconds", "1,000 rows"; but not a date such as 12月23日.
+# The groups are the length of a text.
 QUANTITY_RE = re.compile(
     r"(?<![\d.,年月時])\d[\d,.]*\s?(?:(?:[KMGT]i?B|bytes?|ms|s|secs?|seconds?|mins?|minutes?|h|hours?|days?|rows?|records?|lines?|items?|files?"
-    r"|characters?|digits?|requests?|USD|EUR|JPY|VND|yen|giây|phút|giờ|ngày|dòng|bản ghi|ký tự|lần|đồng)(?![a-z\u00df-\u024f\u1e00-\u1eff])"
-    r"|%|秒|分|時間|日|件|行|文字|桁|回|円)",
+    r"|requests?|USD|EUR|JPY|VND|yen|giây|phút|giờ|ngày|dòng|bản ghi|lần|đồng|(characters?|digits?|ký tự))(?![a-z\u00df-\u024f\u1e00-\u1eff])"
+    r"|%|秒|分|時間|日|件|行|回|円|(文字|桁))",
     re.IGNORECASE,
 )
 QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
@@ -505,6 +507,8 @@ class SpecAccumulator:
             return len(_words(sentence) & self._change.words), sentence
 
         for m in QUANTITY_RE.finditer(text):
+            if m.lastindex:  # a table can state the length of every field, and that is not how much work there is
+                continue
             shared, sentence = sentence_at(m.start())
             self._limits_in_prose.setdefault(sentence, (shared, sentence, source_ref))
         for kind, name, at in _data_names(text) if self._change else ():
@@ -967,6 +971,11 @@ def _find_header_row(rows: Sequence[Sequence[str]]) -> int:
     return best
 
 
+def _row_text(cells: Iterable[str]) -> str:
+    """The cells of a row of a spreadsheet as one line."""
+    return " — ".join(filter(None, (" ".join(cell.split()) for cell in cells)))
+
+
 def _xlsx_text(node: Optional[ET.Element]) -> str:
     """Text of an `si`, `is` or `text` element: one `t`, or one per formatted run. `rPh` (furigana) is not text."""
     if node is None:
@@ -1102,6 +1111,9 @@ def parse_xlsx_file(acc: SpecAccumulator, path: Path) -> None:
                         max_row = max(max_row, r_num)
                         max_col = max(max_col, c_num)
 
+            for r_num, row_cells in itertools.groupby(sorted(grid), key=lambda cell: cell[0]):
+                acc.note_names_and_limits(_row_text(grid[cell] for cell in row_cells), f"xlsx:{path.name}:{sname}!R{r_num}", sname)
+
             # Expand merged cells so every row inherits the merged header/category. A merge may span whole rows
             # or columns (`A1:XFD1`), so it is filled in only as far as the sheet has cells.
             for mc in sroot.iter(f"{{{XML_MAIN_NS}}}mergeCell"):
@@ -1181,6 +1193,8 @@ def parse_csv_file(acc: SpecAccumulator, path: Path) -> None:
         return
     before = acc.stated
     reader = list(csv.reader(io.StringIO(text)))
+    for number, row in enumerate(reader, 1):
+        acc.note_names_and_limits(_row_text(row), f"csv:{path.name}!R{number}")
     header_idx = max(0, _find_header_row(reader))
     data_rows: List[Tuple[int, List[str], Optional[str]]] = [(idx + 1, row, None) for idx, row in enumerate(reader) if idx > header_idx]
     if data_rows:

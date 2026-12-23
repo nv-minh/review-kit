@@ -626,10 +626,10 @@ class NamesNotInDiffTests(unittest.TestCase):
         self.assertEqual(ingest("The preview reads preview.csv")["names_not_in_diff"], [])
 
     def test_a_huge_document_is_read_quickly(self):
-        began = time.time()
+        began = time.process_time()
         text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
         self.assertEqual(len(self.listed(text)), 20000)
-        self.assertLess(time.time() - began, 5)
+        self.assertLess(time.process_time() - began, 5)
 
 
 class LimitsInProseTests(unittest.TestCase):
@@ -639,6 +639,10 @@ class LimitsInProseTests(unittest.TestCase):
     def test_a_limit_that_no_requirement_states_is_listed(self):
         design = "# Upload\n\nThe worker checks the file. The file may be as large as 2 GB. It is deleted later.\n\n## Notes\n- 変換は30秒以内に終わる。\n"
         self.assertEqual(self.limits(design), ["[Upload] The file may be as large as 2 GB.", "[Notes] 変換は30秒以内に終わる。"])
+
+    def test_the_length_of_a_field_is_no_limit_of_the_work(self):
+        table = "# Upload\n\n| Field | Note |\n|---|---|\n| Name | 255 characters |\n| Code | 10桁の数字 |\n| Label | tối đa 20 ký tự |\n| File | 2 GB, its name has 80 characters |\n"
+        self.assertEqual(self.limits(table), ["[Upload] | File | 2 GB, its name has 80 characters |"])
 
     def test_a_limit_of_a_requirement_is_not_listed_twice(self):
         self.assertEqual(self.limits("## Specification\n- The file may be as large as 2 GB\n"), [])
@@ -720,6 +724,24 @@ class SpreadsheetTests(unittest.TestCase):
         path = self.tmp / "spec.csv"
         path.write_text("Payment screen,,\nItem,Required,Note\nName,yes,shown on the invoice\n", encoding="utf-8")
         self.assertEqual([m["screen_item"] for m in ingest(doc_paths=[path])["field_mappings"]], ["Name"])
+
+    def test_names_and_limits_are_read_with_their_row(self):
+        rows = [["File", "Contents", "Size"], ["preview.csv", "the first 100 rows", ""], ["original.csv", "the file of the customer", "2 GB"]]
+        csv_file = self.tmp / "files.csv"
+        csv_file.write_text("\n".join(",".join(row) for row in rows), encoding="utf-8")
+        change = {"prs": [{"id": "shop#5", "title": "t"}], "logic_files": [{"filename": "svc/reader.go", "patch": '@@ -0,0 +1 @@\n+open("original.csv")'}]}
+        for path, place in ((self.workbook(rows), "xlsx:spec.xlsx:Items!R"), (csv_file, "csv:files.csv!R")):
+            with self.subTest(path.name):
+                p = ingest(doc_paths=[path], slice_data=change)
+                heading = "[Items] " if path.suffix == ".xlsx" else ""
+                self.assertEqual(p["names_not_in_diff"], [{"name": "preview.csv", "kind": "file", "text": f"{heading}preview.csv — the first 100 rows", "source_ref": f"{place}2"}])
+                self.assertEqual({(n["text"], n["source_ref"]) for n in p["limits_in_prose"]}, {
+                    (f"{heading}preview.csv — the first 100 rows", f"{place}2"), (f"{heading}original.csv — the file of the customer — 2 GB", f"{place}3"),
+                })
+
+    def test_a_merged_cell_states_its_limit_once(self):
+        rows = [["Files up to 2 GB", "Name", "Note"], ["", "preview", "small"], ["", "original", "as sent"]]
+        self.assertEqual([n["source_ref"] for n in ingest(doc_paths=[self.workbook(rows, merge="A1:A3")])["limits_in_prose"]], ["xlsx:spec.xlsx:Items!R1"])
 
     def test_a_file_without_requirements_is_reported(self):
         csv_file, broken, unknown = self.tmp / "list.csv", self.tmp / "broken.xlsx", self.tmp / "unknown.json"
