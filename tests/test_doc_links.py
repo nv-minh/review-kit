@@ -69,7 +69,7 @@ class ReadLinkTests(unittest.TestCase):
         for url, kind in (
             (f"{WIKI}/spaces/PAY/whiteboard/77", "confluence"), (f"{WIKI}/spaces/PAY/database/78", "confluence"), ("https://confluence.acme.co.jp/display/PAY/Orders", "confluence"),
             ("https://www.notion.so/acme/Orders-1f", "document"), ("https://acme.sharepoint.com/:x:/s/pay/E1", "document"), ("https://miro.com/app/board/o9", "document"),
-            ("https://acme.backlog.jp/view/PAY-7", "document"), ("https://acme.slack.com/archives/C1/p2", "document"), ("https://acme.io/files/orders.xlsx?dl=1", "document"),
+            ("https://app.diagrams.net/#G1a2B3c", "document"), ("https://acme.backlog.jp/view/PAY-7", "document"), ("https://acme.slack.com/archives/C1/p2", "document"), ("https://acme.io/files/orders.xlsx?dl=1", "document"),
             *((f"https://acme.io/files/orders.{suffix}", "document") for suffix in ("rtf", "odt", "msg", "eml", "mht", "vsd")),
             ("https://github.com/acme/shop/blob/main/docs/orders.md", "github"), ("https://github.com/acme/shop/wiki/Orders", "github"),
             ("https://github.com/user-attachments/files/1/orders.xlsx", "document"), ("https://github.com/acme/shop/files/1/orders.xlsx", "document"),
@@ -87,6 +87,14 @@ class ReadLinkTests(unittest.TestCase):
         ):
             with self.subTest(url):
                 self.assertEqual(doc_links.read_link(url, owners=("acme",)).kind, "")
+
+    def test_an_application_keeps_the_address_of_a_document_behind_the_sign(self) -> None:
+        for url, name in (
+            ("https://app.diagrams.net/#G1a2B3c", "app.diagrams.net/#G1a2B3c"), ("https://tool.acme.io/#/orders/7", "tool.acme.io/#/orders/7"), ("https://tool.acme.io/app/#!/orders/8", "tool.acme.io/app/#!/orders/8"),
+            ("https://tool.acme.io/orders#rules", "tool.acme.io/orders"), ("https://acme.io/#prices", ""),
+        ):
+            with self.subTest(url):
+                self.assertEqual([doc_links.read_link(link).name for link in doc_links.find_links(f"See [it]({url}).")], [name])
 
     def test_a_page_is_one_that_can_be_asked_for_by_its_number(self) -> None:
         self.assertEqual([doc_links.read_link(f"{WIKI}/{path}").is_page for path in ("pages/900", "x/4_sXAQ", "spaces/PAY/whiteboard/77")], [True, True, False])

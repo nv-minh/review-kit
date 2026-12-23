@@ -80,6 +80,8 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
             return link
     if host in ("github.com", "raw.githubusercontent.com"):
         return _github(host, path, {owner.lower() for owner in owners})
+    if parts.fragment.startswith(("/", "!")) or (parts.fragment and host.endswith("diagrams.net")):
+        path = f"{path or '/'}#{unquote(parts.fragment)}"  # an application that runs in the browser: its documents have one address before the `#`
     return _elsewhere(host, path, parts.query)
 
 
