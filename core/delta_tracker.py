@@ -325,7 +325,7 @@ def build_delta_context(
             "line": rk.coerce_line(f.get("line")),
             "title": str(f.get("title") or "")[:140],
         }
-        for f in (_as_of_this_round(f, pr_deltas) for f in prev_board.get("findings") or [] if isinstance(f, dict))
+        for f in (_as_of_this_round(f, pr_deltas) for f in prev_board.get("findings") or [] if isinstance(f, dict) and not f.get("disproved"))
     ]
 
     return {
