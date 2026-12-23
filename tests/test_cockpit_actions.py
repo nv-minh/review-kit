@@ -223,6 +223,11 @@ class ListTests(CockpitTestCase):
         self.assertIn("It reads every row.", limit["note"])
         self.assertEqual((source["hit"], limit["code"].startswith("svc/b.py")), ("k = 1", True))
 
+    def test_a_field_opens_the_code_that_reads_it(self) -> None:
+        fields = [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "b.py:11", "status": "DRIFT"}]
+        (result,) = self.play([("key", "2"), ("key", "j")], board={**self.board, "field_mapping_checks": fields})
+        self.assertEqual((result["rows"], result["hit"]), (["Amount"], "k = 1"))
+
     def test_evidence_opens_the_code_that_it_names(self) -> None:
         names = {
             "svc/a.py:201": ("app#2", "k = 1"),                 # two pull requests change this file: the one with this line

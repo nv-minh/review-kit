@@ -909,8 +909,31 @@ class LensResultTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[first, second], brief_data={"human_must_check": ["check B", "", "check C"]})
         self.assertEqual([r["req_id"] for r in board["spec_coverage"]], ["REQ-1", "REQ-2"])
         self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
-        self.assertEqual((board["variant_matrix"], board["business_truth_table"]), ([{"variant": "f", "doubt": "guess"}], [{"case": "c"}]))
+        self.assertEqual((board["variant_matrix"], [row["case_label"] for row in board["business_truth_table"]]), ([{"variant": "f", "doubt": "guess"}], ["c"]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_the_board_has_its_own_names_for_the_fields_of_a_row(self):
+        """`rk-biz` prescribes no names, and the page showed a row without a title for the ones that lenses like to use."""
+        found = finding(id="F-01", title="Refunds twice", category="BIZ", rule_id="BIZ-REFUND")
+        case = {"rule": "Refund limit", "condition": "60 + 60 of 100", "expected": "refused", "actual": "accepted", "code_evidence": "export.py:42", "status": "DRIFT", "finding_ids": ["F-01"]}
+        field = {"field": "Amount", "expected": "required", "actual": "optional", "code_evidence": "export.py:43", "status": "MATCH"}
+        board = verify(self.s, self.p, lens_outputs=[lens(finding(id="F-01"), name="audit"), lens(found, name="rk-biz", business_truth_table=[case, {"scenario": "none", "case_label": "No refund"}], field_mapping_checks=[field])])
+        ids = {f["title"]: f["id"] for f in board["findings"]}
+        self.assertEqual(board["business_truth_table"], [
+            {"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "spec_expected": "refused", "code_actual": "accepted", "evidence": "export.py:42", "status": "DRIFT", "finding_ids": [ids["Refunds twice"]]},
+            {"scenario": "none", "case_label": "No refund", "finding_ids": []},
+        ])
+        self.assertEqual(board["field_mapping_checks"], [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "export.py:43", "status": "MATCH", "finding_ids": []}])
+
+    def test_a_requirement_is_shown_in_the_words_of_the_spec(self):
+        spec = {"schema": "review-kit.spec.v1", "sources": [{"type": "jira", "status": "parsed"}], "requirements": [
+            {"id": "AC-1", "title": "Refunds", "statement": "A refund is at most the total", "source_ref": "jira:PAY-7#L3"}, {"id": "REQ-02", "title": "Every refund has a receipt", "statement": "Every refund has a receipt", "source_ref": "jira:PAY-7#L4"},
+        ]}
+        rows = [{"req_id": "AC-1", "status": "MATCH"}, {"req_id": "REQ-02", "status": "MATCH", "requirement": "Receipts", "source_ref": "PAY-7"}, {"req_id": "X-9", "status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("requirement"), r.get("source_ref")) for r in board["spec_coverage"]], [
+            ("Refunds — A refund is at most the total", "jira:PAY-7#L3"), ("Receipts", "PAY-7"), (None, None),
+        ])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
         proven = {"fact": "one caller", "tier": "T4", "proof": "git grep Export"}

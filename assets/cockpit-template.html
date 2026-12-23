@@ -679,7 +679,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const checks = [
     ...checksOf("req", data.spec_coverage, (r) => ({ id: r.req_id, title: r.requirement || r.req_id, meta: r.req_id, facts: { source: r.source_ref, code: r.code_evidence || r.evidence, test: r.test_evidence, note: r.note } })),
     ...checksOf("case", data.business_truth_table, (r) => ({ id: r.rule_id, title: r.case_label || r.input_condition || r.rule_name, meta: r.input_condition, facts: { rule: r.rule_name, input: r.input_condition, spec: r.spec_expected, code: r.code_actual, evidence: r.evidence } })),
-    ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, note: r.note } })),
+    ...checksOf("field", data.field_mapping_checks, (r) => ({ title: r.screen_item, meta: r.db_target, facts: { column: r.db_target, spec: r.required_spec, code: r.code_mapping, evidence: r.evidence, note: r.note } })),
     ...checksOf("data", data.data_sources, (r) => ({ title: r.source, meta: r.access, facts: { spec: r.spec_expected, source: r.source_ref, code: r.code_evidence, note: r.note } })),
     ...checksOf("limit", data.input_limits, (r) => ({ title: r.entry_point, meta: r.largest_input, facts: { largest: r.largest_input, limit: r.time_limit, code: [r.work, r.code_evidence].filter(Boolean).join(" "), note: r.note } })),
   ];

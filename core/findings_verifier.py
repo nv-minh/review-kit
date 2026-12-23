@@ -1546,6 +1546,24 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     return questions
 
 
+# What lenses call the fields of a row, and what the board calls them. `rk-biz` prescribes no names for these two tables.
+ROW_FIELDS = {
+    "business_truth_table": {
+        "rule": "rule_name", "case": "case_label", "scenario": "case_label", "boundary": "case_label", "condition": "input_condition",
+        "expected": "spec_expected", "actual": "code_actual", "code_evidence": "evidence",
+    },
+    "field_mapping_checks": {"field": "screen_item", "expected": "required_spec", "actual": "code_mapping", "code_evidence": "evidence"},
+}
+
+
+def _row_for_board(table: str, row: Dict[str, Any]) -> Dict[str, Any]:
+    named = dict(row)
+    for theirs, ours in ROW_FIELDS.get(table, {}).items():
+        if theirs in named and ours not in named:
+            named[ours] = named.pop(theirs)
+    return named
+
+
 class _LensResults:
     """What the lenses and `rk-brief` report besides findings. `cards` tells which card shows a finding of a lens."""
 
@@ -1578,15 +1596,13 @@ class _LensResults:
         for n, output in enumerate(lens_outputs, 1):
             name = _lens_name(output, n)
             dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
-            for field, known in (("spec_coverage", self.spec_coverage), ("data_sources", self.data_sources), ("input_limits", self.input_limits)):
-                for row in output.get(field) or []:
+            for table in ("spec_coverage", "business_truth_table", "field_mapping_checks", "data_sources", "input_limits"):
+                for row in output.get(table) or []:
                     ids = [cards.get((name, fid), fid) for fid in rk.as_str_list(row.get("finding_ids")) if fid not in dropped]
-                    known.append({**row, "finding_ids": list(dict.fromkeys(ids))})
+                    getattr(self, table).append({**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))})
             for lens, (field, gap) in REQUIRED_ANSWERS.items():
                 if lens in _lens_names(name) and output.get(field) is None:
                     self.warnings.append(f"Lens {name}: `{field}` is missing, so {gap}. Write `[]` when there are none.")
-            self.business_truth_table.extend(output.get("business_truth_table") or [])
-            self.field_mapping_checks.extend(output.get("field_mapping_checks") or [])
             if output.get("variant_matrix"):
                 self.variant_matrix = sources.mark(f"Lens {name}", _text_rows(output["variant_matrix"], "variant", "check"), "variant", may_be_outside=True)
             self.tour_patches.update(self._patches(output))
@@ -1613,9 +1629,18 @@ class _LensResults:
             if item and item not in self.must_check:
                 self.must_check.append(item)
 
-    def add_unverified_spec(self, spec_data: Dict[str, Any], is_en: bool) -> None:
-        """Show what the spec asks for and `rk-biz` did not report on, marked as not verified."""
+    def add_spec(self, spec_data: Dict[str, Any], is_en: bool) -> None:
+        """Show the requirements in the words of the spec, and what `rk-biz` did not report on, marked as not verified."""
         requirements = spec_data.get("requirements", [])
+        said = {
+            _plain_req_id(req["id"]): {
+                "requirement": f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"],
+                "source_ref": req.get("source_ref", ""),
+            }
+            for req in requirements
+        }
+        for row in self.spec_coverage:
+            row.update({name: text for name, text in said.get(_plain_req_id(row.get("req_id")), {}).items() if not row.get(name)})
         reported = " ".join(_plain_req_id(row.get("req_id")) for row in self.spec_coverage)
         open_ones = [r for r in requirements if not re.search(rf"(?<![\w-]){re.escape(_plain_req_id(r['id']))}(?![\w-]|\.\d)", reported)]
         if self.spec_coverage:
@@ -1629,8 +1654,7 @@ class _LensResults:
                     {
                         "req_id": req["id"],
                         "category": req.get("category", "functional"),
-                        "requirement": f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"],
-                        "source_ref": req.get("source_ref", ""),
+                        **said[_plain_req_id(req["id"])],
                         "status": "UNVERIFIABLE",
                         "code_evidence": hint,
                         "test_evidence": "—",
@@ -1872,7 +1896,7 @@ def verify_and_assemble(
     known_sources = Sources(slice_data, spec_data, firewall.changes)
     results = _LensResults(probe_data, lens_outputs, brief_data, cards, known_sources)
     if spec_data:
-        results.add_unverified_spec(spec_data, is_en)
+        results.add_spec(spec_data, is_en)
     scorecards = compute_scorecards(
         counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources]
     )
