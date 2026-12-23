@@ -60,8 +60,10 @@ class AtlassianFormatTests(unittest.TestCase):
             (block("layoutSection", block("layoutColumn", par("left")), block("layoutColumn", par("right"))), "left\n\nright"),
             (block("bodiedExtension", par("inside"), extensionKey="excerpt"), "inside"),
             (block("someNewBlock", par("text of a new block"), localId="1"), "text of a new block"),
-            (block("bodiedExtension", par("words in it"), extensionKey="excerpt", text="excerpt"), "words in it"),
-            ({"type": "heading", "content": [words("Without a level")]}, "## Without a level"),
+            (block("bodiedExtension", par("words in it"), par("and more"), extensionKey="excerpt", text="excerpt"), "words in it\n\nand more"), (block("someNewSign", text="beta"), "beta"),
+            (block("inlineCard", data={}), ""),
+            ({"type": "heading", "content": [words("Without a level")]}, "## Without a level"), (block("heading", "Rows", level=3), "### Rows"), (block("heading", level=1), ""),
+            (par("Is ", block("emoji", text="✓", shortName=":check:"), " and ", block("status", text="")), "Is ✓ and"), (block("someNewBlock", par("a"), title="Rules"), "**Rules**\n\na"),
             (block("codeBlock", "SELECT 2"), "```\nSELECT 2\n```"),
             (block("inlineCard", data={"name": "Design"}), "Design"),
             (block("bulletList", block("listItem", par("a")), block("listItem", par(" ")), block("listItem", par("b"))), "- a\n- b"),
@@ -76,10 +78,13 @@ class AtlassianFormatTests(unittest.TestCase):
             (block("mediaSingle", block("media", type="file", id="1", alt="flow.png"), block("caption", "How a refund goes")), "![flow.png]()\n\nHow a refund goes"),
             (block("mediaGroup", block("media", type="file", id="1"), block("media", type="external", url="https://acme.io/a.png")), "![file]()\n\n![file](https://acme.io/a.png)"),
             (block("extension", extensionKey="drawio", parameters=macro), "![drawio: refund flow, 0]()"),
-            (block("extension", extensionKey="chart", parameters={"macroParams": {"a": {"value": None}, "b": None, "data": "x" * 201, "name": "rows"}}), "![chart: rows]()"),
+            (block("extension", extensionKey="chart", parameters={"macroParams": {"a": {"value": None}, "b": None, "data": "x" * 201, "name": "rows"}}), f"![chart: {'x' * 200}…, rows]()"),
             (block("media", type="external", url="https://acme.io/a,b;c.png"), "![file](https://acme.io/a,b;c.png)"),
             (block("syncBlock", resourceId="1"), "![syncBlock]()"),
-            (block("extension", extensionKey="toc", parameters={}), ""),
+            (block("extension", extensionKey="ab-1/static/flow", text="Flow chart", parameters=macro), "![Flow chart: refund flow, 0]()"), (block("extension", extensionKey="flow", text="Flow chart"), "![Flow chart]()"),
+            (block("extension", extensionKey="chart", parameters={"macroParams": {"key": {"value": "A1"}}}), "![chart: A1]()"), ({"type": "someNewBlock"}, "![someNewBlock]()"),
+            (block("multiBodiedExtension", block("extensionFrame"), extensionKey="tabs"), "![tabs]()"),
+            (block("extension", extensionKey="toc", text="Table of Contents", parameters={}), ""),
             (block("rule", localId="1"), ""),
             (block("taskList", block("taskItem", localId="1", state="TODO"), localId="2"), ""),
             (block("panel", block("paragraph", localId="1"), panelType="info"), ""),
@@ -246,7 +251,7 @@ class PageFormatTests(unittest.TestCase):
             ('<ac:structured-macro ac:name="toc"/><p>what a table of contents repeats</p>', "what a table of contents repeats"),
             ("<style>p {}</style><script>x()</script><!-- hidden --><p>shown</p>", "shown"),
             ("<p>an <b>open tag<p>never ends", "an open tag\n\nnever ends"),
-            ("<p>Ask R&D", "Ask R&D"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
+            ("<p>Ask R&D", "Ask R&D"), ("<del><pre>old</pre></del>", "```\n~~old~~\n```"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
             ("<ol start='3'><li>three</li><li> </li><li>four</li></ol>", "3. three\n4. four"),
             ("<p>Until <time>2 Jan</time></p>", "Until 2 Jan"),
             ("<p><a href='#rows'>above</a>, <a>below</a></p>", "above, below"),
@@ -715,6 +720,8 @@ class LineTests(unittest.TestCase):
         self.assertEqual(self.parts("# A", "w" * (most // 4), "# B", "short"), [(0, 2, []), (2, 2, [])], "a section that is long enough is a part")
         self.assertEqual(self.parts("# A", words, words, "the end"), [(0, 3, []), (3, 1, [0])])
         self.assertEqual(self.parts("w" * (most - 1), "a", "b"), [(0, 2, []), (2, 1, [])])
+        self.assertEqual(self.parts("| h |", "|" + "x" * most, "words"), [(0, 2, []), (2, 1, [])], "the header of a table says nothing about the words behind it")
+        self.assertEqual(self.parts("| h |", words, words, "| k |", words, words, "| l |"), [(0, 3, []), (3, 3, []), (6, 1, [])], "a table has only its own header")
         self.assertEqual(self.parts("# A", "| h | i |", *[row] * 5, "words", "| k | l |", words, words, "x"), [(0, 6, []), (6, 5, [0, 1]), (11, 1, [0])])
 
     def test_each_sheet_of_a_workbook_is_a_part_with_its_header(self) -> None:
@@ -763,6 +770,13 @@ class AnswerTests(unittest.TestCase):
             self.assertEqual((page["id"], page["title"], dt.page_to_markdown(page)), ("9", "Rules", "Text"), answer)
         self.assertEqual([p["id"] for p in dt.pages_in({"results": [whole, {**whole, "id": "10"}]})], ["9", "10"])
 
+    def test_a_tag_that_somebody_wrote_about_stays_a_word(self) -> None:
+        said = "<table> has no rows"
+        self.assertEqual(dt.rich_text(block("doc", par(said))), said)
+        for page in ({"format": dt.KEPT, "markdown": said}, {"body": block("doc", par(said))}, {"body": {"atlas_doc_format": {"value": json.dumps(block("doc", par(said)))}}}):
+            self.assertEqual(dt.page_to_markdown(page), said, page)
+        self.assertEqual(dt.page_to_markdown({"body": {"format": "storage", "value": "One\nTwo"}}), "One\nTwo", "no tags, so it is no HTML")
+
     def test_an_answer_without_the_text_is_no_page(self) -> None:
         summary = {"id": "9", "title": "Rules", "summary": {"excerpt": "Te..."}, "comments": [{"body": "Good"}]}
         in_a_file = {"id": "9", "title": "Rules", "body": {"outputFile": "/nowhere/page.md"}}
@@ -774,6 +788,7 @@ class AnswerTests(unittest.TestCase):
 
     def test_the_comments_of_a_page_belong_to_its_text(self) -> None:
         said = [{"author": {"displayName": "Kim"}, "body": {"storage": {"value": "<p>100 rows are enough</p>"}}}, {"author": "Lee", "body": "Agreed"}]
+        self.assertEqual(dt.spoken_in([{"authorName": "Kim", "body": "Good"}, {"author": "Lee", "body": " "}]), ["- [Kim] Good"])
         for comments in (said, {"results": said}):
             self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": comments}), "Text\n\n## Comments\n\n- [Kim] 100 rows are enough\n- [Lee] Agreed")
         self.assertEqual(dt.page_to_markdown({"markdown": "Text", "comments": 2}), "Text")

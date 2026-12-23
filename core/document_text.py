@@ -143,7 +143,7 @@ def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str,
     for number, line in enumerate(text.splitlines(), 1):
         line = line.rstrip()
         mark = _FENCE_RE.match(line)
-        if mark and (not fence or mark[1].startswith(fence)):
+        if mark and mark[1].startswith(fence):
             fence = "" if fence else mark[1]
         elif not fence:
             line = (_ESCAPED_IN_TABLE_RE if line.startswith("|") else _ESCAPED_RE).sub(r"\1\2", line)
@@ -173,7 +173,7 @@ def cut_into_parts(lines: Sequence[Tuple[str, str]], headers: Container[str] = (
     size, sheet, previous = 0, "", ""
     for n, (place, line) in enumerate(lines):
         is_heading, is_row = bool(_HEADING_RE.match(line)), line.startswith("|")
-        is_header = place in headers if headers else is_row and not previous.startswith("|")
+        is_header = place in headers if headers else not previous.startswith("|")
         if place.rpartition("!")[0] != sheet:
             sheet, heading, table, size = place.rpartition("!")[0], -1, -1, PART_CHARS
         if not parts or size >= PART_CHARS or (is_heading and size >= PART_CHARS // 4):
@@ -183,7 +183,7 @@ def cut_into_parts(lines: Sequence[Tuple[str, str]], headers: Container[str] = (
         parts[-1]["count"] += 1
         size += len(line)
         heading = n if is_heading else heading
-        table = n if is_header else table if is_row or headers else -1
+        table = n if is_header else table
         previous = line
     return parts
 
@@ -192,7 +192,7 @@ Cell = Tuple[str, Any, Any]  # its text, and how many columns and rows it covers
 
 
 def _span(value: Any) -> int:
-    return max(1, min(int(value), MOST_SPANNED)) if str(value or "").isdigit() else 1
+    return max(1, min(int(value), MOST_SPANNED)) if str(value).isdigit() else 1
 
 
 def _table(rows: Iterable[Iterable[Cell]]) -> str:
@@ -229,7 +229,7 @@ def _link(text: str, url: str) -> str:
 
 def _mark(name: str, details: Iterable[str] = (), url: str = "") -> str:
     """What stands for something that is no text."""
-    said = ", ".join(" ".join(d.split()).replace("]", ")") for d in details if d and len(d) <= 200)
+    said = ", ".join(" ".join(d.split()).replace("]", ")")[:200] + ("…" if len(d) > 200 else "") for d in details if d)
     url = url.strip()
     return f"![{name}{': ' + said if said else ''}]({re.split('[;,]', url, maxsplit=1)[0] if url.startswith('data:') else url})"
 
@@ -243,7 +243,8 @@ _CARDS = ("inlineCard", "blockCard", "embedCard")
 _JOINED = {"paragraph": "", "heading": "", "codeBlock": "", "caption": "", "taskItem": "", "decisionItem": "", "listItem": "\n"}
 # Nodes that say nothing when they are empty. Another one without a text stands for something that a text cannot show, such as a diagram.
 _BLANK = frozenset(
-    "doc rule panel blockquote expand nestedExpand layoutSection layoutColumn listItem decisionItem table tableRow tableCell tableHeader mediaSingle mediaGroup caption".split()
+    "doc rule panel blockquote expand nestedExpand layoutSection layoutColumn listItem decisionItem table tableRow tableCell tableHeader mediaSingle mediaGroup caption"
+    " extensionFrame".split()
 )
 _ONLY_ABOUT_THE_PAGE = ("toc", "anchor")  # macros that repeat what the page says
 
@@ -274,14 +275,14 @@ def adf_to_markdown(node: Any) -> str:
 
     inside = _JOINED.get(kind, "\n\n").join(filter(None, map(adf_to_markdown, children)))
     if kind == "paragraph":
-        is_bold = children and all(isinstance(c, dict) and any(m.get("type") == "strong" for m in c.get("marks") or []) for c in children)
+        is_bold = all(isinstance(c, dict) and any(m.get("type") == "strong" for m in c.get("marks") or []) for c in children)
         return f"**{inside.strip()}**" if is_bold and inside.strip() else inside.strip()  # people write headings like this
     if kind == "heading":
         level = int(attrs["level"]) if str(attrs.get("level") or "").isdigit() else 2
         return f"{'#' * max(1, min(6, level))} {' '.join(inside.split())}" if inside.strip() else ""
     if kind == "codeBlock":
         return f"```{attrs.get('language') or ''}\n{inside}\n```"
-    if kind in ("expand", "nestedExpand") and str(attrs.get("title") or "").strip():
+    if str(attrs.get("title") or "").strip():
         return f"**{str(attrs['title']).strip()}**\n\n{inside}".strip()
     if kind == "date":
         return _day(attrs.get("timestamp"))
@@ -294,15 +295,15 @@ def adf_to_markdown(node: Any) -> str:
         return str(attrs.get("url") or data.get("url") or data.get("name") or "")
     if kind in ("media", "mediaInline"):
         return _mark(str(attrs.get("alt") or "file"), url=str(attrs.get("url") or ""))
-    if attrs.get("extensionKey") and (inside or not attrs.get("text")):
-        return _extension(str(attrs["extensionKey"]), attrs.get("parameters"), list(map(adf_to_markdown, children)) if kind == "multiBodiedExtension" else [inside])
-    if inside or not attrs or kind in _BLANK:
+    if attrs.get("extensionKey"):
+        return _extension(str(attrs["extensionKey"]), attrs.get("parameters"), list(map(adf_to_markdown, children)), title=str(attrs.get("text") or ""))
+    if inside or kind in _BLANK:
         return inside
     return str(attrs.get("text") or "") or _mark(kind)
 
 
-def _extension(name: str, parameters: Any, bodies: Sequence[str]) -> str:
-    """A macro of the new editor: its texts under the titles that only its parameters have. Without a text it leaves a mark."""
+def _extension(name: str, parameters: Any, bodies: Sequence[str], title: str = "") -> str:
+    """A macro of the new editor: its texts under the titles that only its parameters have. Without a text it leaves a mark, with the `title` that its app gives it."""
     if name in _ONLY_ABOUT_THE_PAGE:
         return ""
     parameters = parameters if isinstance(parameters, dict) else {}
@@ -315,7 +316,7 @@ def _extension(name: str, parameters: Any, bodies: Sequence[str]) -> str:
         rows = itertools.zip_longest(titles, bodies, fillvalue="")
         return "\n\n".join(part for title, body in rows for part in (f"**{title}**" if title else "", body) if part)
     url = next((value for value in given.values() if _is_address(value)), "")
-    return _mark(name, [value for value in given.values() if value != url], url)
+    return _mark(title or name, [value for value in given.values() if value != url], url)
 
 
 def _is_address(value: str) -> bool:
@@ -412,7 +413,7 @@ def page_to_markdown(page: Dict[str, Any]) -> str:
         return str(page["markdown"])
     body = _body(page)
     form = ""
-    if isinstance(body, dict) and body.get("type") != "doc":
+    if isinstance(body, dict):
         form = next((str(body[name]) for name in _NAMES_OF_A_FORMAT if body.get(name)), "").lower()
         if body.get("outputFile") and Path(str(body["outputFile"])).is_file():
             body = Path(str(body["outputFile"])).read_text(encoding="utf-8", errors="replace")
