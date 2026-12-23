@@ -49,7 +49,7 @@ MIN_EXCERPT_LINES = 9
 SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
 # A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
 MAX_MINOR_FINDINGS_PER_RULE = 5
-SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12}
+SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
 
 AC_TAG_RE = re.compile(r"@?(?:AC|REQ|BIZ)-\d+[A-Za-z0-9._-]*")
 
@@ -653,7 +653,7 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
             "jira_keys": spec_data.get("jira_keys", [])[:8],
             "jira_context": spec_data.get("jira_context"),
             "sources": [
-                {"type": s.get("type"), "title": s.get("title"), "status": s.get("status")}
+                {k: s.get(k) for k in ("type", "title", "status", "requirements_kept", "requirements_stated")}
                 for s in spec_data.get("sources", [])
             ],
             "figma_targets": [
@@ -711,6 +711,7 @@ def _digest_spec(spec_data: Dict[str, Any]) -> Dict[str, Any]:
                 }
                 for u in rows["ui_states"]
             ],
+            "limits_in_prose": [{"text": n.get("text"), "src": n.get("source_ref")} for n in rows["limits_in_prose"]],
             "names_not_in_diff": [
                 {"name": n.get("name"), "kind": n.get("kind"), "text": n.get("text"), "src": n.get("source_ref")} for n in rows["names_not_in_diff"]
             ],

@@ -303,6 +303,19 @@ class OverviewTests(CockpitTestCase):
         self.assertIn(unchecked, home("APPROVE_WITH_NOTES", unchecked))
         self.assertNotIn("Chặn merge —", home("DO_NOT_MERGE", "Chặn merge — 1 BLOCKER"))  # this half is the verdict itself
 
+    def test_a_document_is_listed_once_and_says_what_was_cut(self) -> None:
+        url, page = "https://acme.example/browse/PAY-7", "https://acme.example/wiki/pages/9"
+        read = [
+            {"type": "jira", "title": "Jira PAY-7: Limit", "ref": "specs/twg-jira-PAY-7.json", "url": url, "status": "parsed", "requirements_kept": 40, "requirements_stated": 57},
+            {"type": "confluence", "title": "Design", "ref": "confluence:9", "url": page, "status": "parsed"},
+        ]
+        lineage = [{"title": "PAY-7: Limit", "ref": url, "status": "parsed"}, {"title": "Design", "ref": page, "status": "parsed"}]
+        for language, said in (("vi", "PAY-7: Limit (giữ 40/57 yêu cầu), Design"), ("en", "PAY-7: Limit (40 of 57 requirements kept), Design")):
+            with self.subTest(language):
+                home = self.play([], board={**self.board, "project_brand": {"ui_lang": language}, "spec_sources": read, "ticket_brief": {"context_lineage": lineage}})[0]["home"]
+                self.assertIn(said, home)
+                self.assertEqual((home.count("PAY-7"), home.count("Design")), (1, 1))
+
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
         result = self.play([], board={**self.board, "ticket_brief": {"reviewer_questions": [asked, nothing]}})[0]

@@ -296,6 +296,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round": "{0} đã hết, {1} còn lại, {2} mới",
       "round.commits": "{0} commit mới, {1} → {2}",
       "side.sources": "Tài liệu đã đọc",
+      "side.kept": "giữ {0}/{1} yêu cầu",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
       "before": "Trước đây: {0}",
@@ -508,6 +509,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round": "{0} gone, {1} still open, {2} new",
       "round.commits": "{0} new commit(s), {1} → {2}",
       "side.sources": "Documents that were read",
+      "side.kept": "{0} of {1} requirements kept",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
       "before": "Before: {0}",
@@ -1107,8 +1109,12 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const intent = (brief.tech_summary || {}).author_intent_vs_diff || {}, summary = data.summary || {}, delta = data.delta_summary, toRead = files.filter((file) => file.stop !== generated).length;
     const headline = String(verdict.headline || ""), isSaid = ["DO_NOT_MERGE", "NEEDS_CHANGES"].includes(verdict.status);  // "Do not merge — 1 BLOCKER": the first half is the verdict
     const reqs = checks.some((check) => check.kind === "req") ? checks.filter((check) => check.kind === "req") : checks, matched = reqs.filter((check) => check.status === "MATCH").length;
-    const sources = new Map([...list(brief.context_lineage), ...list(data.spec_sources)].map((source) => [source.ref || source.title, source]).reverse());
-    const documents = (isRead) => [...sources.values()].reverse().filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": "))]);
+    const sources = new Map();
+    for (const source of [...list(brief.context_lineage), ...list(data.spec_sources)]) {
+      const key = source.url || source.ref || source.title;
+      sources.set(key, { ...source, ...sources.get(key) });
+    }
+    const documents = (isRead) => [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), source.requirements_stated > source.requirements_kept && h("span", { className: "muted" }, ` (${t("side.kept", source.requirements_kept, source.requirements_stated)})`)]);
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
       h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),

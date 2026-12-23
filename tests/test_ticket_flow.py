@@ -191,6 +191,11 @@ class TooMuchToReadTests(TicketTestCase):
         places = self.places()
         self.assertEqual({name: sum(count.values()) for name, count in places.items()}, {"contract": 120, "pack": 80})
         self.assertEqual({name: (count["jira:PAY-7"], count["confluence:900"]) for name, count in places.items()}, {"contract": (60, 23), "pack": (37, 23)})
+        pack = {s["title"]: s for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
+        self.assertEqual({k: v for k, v in pack["Jira PAY-8: Billing"].items() if k.startswith("requirements")}, {"requirements_kept": 5, "requirements_stated": 40})
+        self.assertNotIn("requirements_kept", pack["Preview design (900)"])
+        links = {s["title"]: s.get("url") for s in self.contract()["sources"]}
+        self.assertEqual((links["Jira PAY-7: Preview"], links["Preview design (900)"]), (ticket_url("PAY-7"), page_url(900)))
         for line in self.DESIGN:
             self.assertIn(line.replace("`", ""), json.dumps(self.artifact("llm-pack.json")).replace("`", ""))
         self.assertEqual(self.warnings(), [], "that other tickets and old pages are cut is nothing to act on")

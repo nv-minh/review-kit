@@ -106,7 +106,7 @@ SQL_TABLE_RE = re.compile(
     rf"\b(?:FROM|JOIN|INTO|TABLE(?:\s+IF(?:\s+NOT)?\s+EXISTS)?)\s+[`\"\[]?({_NAME})|\bUPDATE\s+[`\"\[]?({_NAME})[`\"\]]?\s+SET\b"
 )
 IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_-]*")
-SENTENCE_END_RE = re.compile(r"[.!?][)\"'`]*\s+(?=[^\Wa-z0-9_])|[。！？]")  # not after "e.g."
+SENTENCE_END_RE = re.compile(r"(?<!\be\.g)(?<!\bi\.e)[.!?][)\"'`]*\s+(?=[^\Wa-z0-9_]|`)|[。！？]")
 METADATA_TABLE_HEADERS = {
     "version", "date", "author", "owner", "status", "link", "links", "url",
     "figma", "jira", "ticket", "pr", "repo", "repository", "reviewer",
@@ -425,7 +425,8 @@ class SpecAccumulator:
         self._source_digests: Set[str] = set()
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._assigned = 0  # so many requirements belong to a document that was read to its end
-        self._limit: Optional[int] = None
+        self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
+        self._limits_in_prose: Dict[str, Tuple[int, str, str]] = {}
         self._explicit_ids: Set[str] = set()
         self._unavail_refs: Set[str] = set()
         self._parsed_tokens: Set[str] = set()
@@ -468,44 +469,51 @@ class SpecAccumulator:
         self._unavail_refs = {k for k in self._unavail_refs if not rk.mentions_key(k, tok)}
 
     @contextlib.contextmanager
-    def limit_per_document(self, limit: Optional[int]) -> Iterator[None]:
-        """Each document read inside keeps at most `limit` requirements, and more only when they have an ID.
+    def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
+        """What is read inside is the document at `url`. It keeps at most `limit` requirements, and more only when they have an ID.
 
         Without a limit (`None`, as everywhere else) a document counts as the spec of the pull request itself.
         """
-        self._limit = limit
+        self._url, self._limit = url, limit
         try:
             yield
         finally:
-            self._limit = None
+            self._url, self._limit = "", None
 
     def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> None:
         """Record a document after reading it: what was added since the document before it belongs to this one."""
         key = (src_type, ref)
         if key not in self._documents:
             source = {"type": src_type, "title": _unescape_md_text(title), "ref": ref, "status": status, "note": note}
+            if self._url:
+                source["url"] = self._url
             self.sources.append(source)
             self._documents[key] = _Document(source, [], self._limit)
         self._documents[key].requirements.extend(self.requirements[self._assigned:])
         self._assigned = len(self.requirements)
 
-    def note_data_names(self, text: str, source_ref: str, heading: str = "") -> None:
-        """Remember each data file and table that a document of the pull request names and its new code does not.
+    def note_names_and_limits(self, text: str, source_ref: str, heading: str = "") -> None:
+        """Remember the limits in a document of the pull request, and the data files and tables that its new code does not name.
 
         This also reads what states no requirement, such as prose. Of all the sentences with a name, the closest to the change is kept.
         """
-        if self._limit is not None or not self._change:
+        if self._limit is not None:
             return
-        for kind, name, at in _data_names(text):
+
+        def sentence_at(at: int) -> Tuple[int, str]:
+            sentence = (f"[{heading}] " if heading else "") + _sentence_at(text, at)
+            return len(_words(sentence) & self._change.words), sentence
+
+        for m in QUANTITY_RE.finditer(text):
+            shared, sentence = sentence_at(m.start())
+            self._limits_in_prose.setdefault(sentence, (shared, sentence, source_ref))
+        for kind, name, at in _data_names(text) if self._change else ():
             if self._change.has(kind, name):
                 continue
-            sentence = _sentence_at(text, at)
-            shared = len(_words(f"{heading} {sentence}") & self._change.words)
+            shared, sentence = sentence_at(at)
             key = (kind, name.lower())
             if key not in self._names_not_in_diff or self._names_not_in_diff[key][0] < shared:
-                self._names_not_in_diff[key] = (
-                    shared, {"name": name, "kind": kind, "text": f"[{heading}] {sentence}" if heading else sentence, "source_ref": source_ref}
-                )
+                self._names_not_in_diff[key] = (shared, {"name": name, "kind": kind, "text": sentence, "source_ref": source_ref})
 
     def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
@@ -603,7 +611,7 @@ class SpecAccumulator:
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
         if re.fullmatch(_NAME, db_table):
-            self.note_data_names(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
+            self.note_names_and_limits(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
         self.field_mappings.append(
             {
                 "id": mid,
@@ -741,6 +749,8 @@ class SpecAccumulator:
     def to_payload(self) -> Dict[str, Any]:
         requirements = self._keep_requirements()
         cuts = self._report_cuts(requirements)
+        said = "\n".join(r["statement"] for r in requirements)
+        limits = [n for n in self._limits_in_prose.values() if n[1].rpartition("] ")[2] not in said]
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -763,6 +773,7 @@ class SpecAccumulator:
             "field_mappings": self.field_mappings,
             "ui_states": self.ui_states,
             "business_rules": self.business_rules,
+            "limits_in_prose": [{"text": text, "source_ref": ref} for _, text, ref in sorted(limits, key=lambda n: -n[0])],
             "names_not_in_diff": [n for _, n in sorted(self._names_not_in_diff.values(), key=lambda n: (n[1]["kind"] != "file", -n[0]))],
             "discovery_lineage": self.discovery_lineage,
             "figma_targets": self.figma_targets,
@@ -1285,7 +1296,7 @@ def _blocks(text: str) -> Iterator[Tuple[int, str, str]]:
             heading = title[1]
         elif line and not fence:
             first = first if block else i + 1
-            block.append(line)
+            block.append(line if block else LIST_ITEM_RE.sub("", line))
 
 
 def _table_cells(line: str) -> List[str]:
@@ -1392,7 +1403,7 @@ def parse_markdown_text(
 
     if src_type != "pr_body":
         for number, above, words in _blocks(text):
-            acc.note_data_names(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
+            acc.note_names_and_limits(_unescape_md_text(words), f"{source_prefix}#L{number}", _unescape_md_text(above))
 
     before = acc.stated
     lines, scenarios = _spec_lines(text)
@@ -2019,7 +2030,7 @@ def ingest_investigation_data(
             cp = str(iss.get("cached_path") or "")
             if cp and cp not in seen_cached and Path(cp).is_file():
                 seen_cached.add(cp)
-                with acc.limit_per_document(limit):
+                with acc.reading(str(iss.get("url") or iss.get("key") or ""), limit):
                     parse_json_file(acc, Path(cp))
 
     def read_pages(cf_pages: Sequence[Dict[str, Any]]) -> None:
@@ -2041,7 +2052,7 @@ def ingest_investigation_data(
             )
             if fetched and cached not in seen_cached:
                 seen_cached.add(cached)
-                with acc.limit_per_document(None if rel_score >= 100 else primary if rel_score >= 80 else background):
+                with acc.reading(str(cp_obj.get("url") or f"confluence:{pid}"), None if rel_score >= 100 else primary if rel_score >= 80 else background):
                     parse_json_file(acc, Path(cached))
             elif not fetched and pid and rel_score >= 45:
                 acc.add_unavailable(
@@ -2082,7 +2093,7 @@ def ingest_investigation_data(
         )
         if parsed_ok and ip not in seen_cached:
             seen_cached.add(ip)
-            with acc.limit_per_document(primary):
+            with acc.reading(str(ft.get("url") or ""), primary):
                 parse_json_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
             acc.add_unavailable(

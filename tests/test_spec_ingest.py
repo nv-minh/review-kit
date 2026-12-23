@@ -610,6 +610,11 @@ class NamesNotInDiffTests(unittest.TestCase):
             ("preview.csv", "To load a preview, the service opens preview.csv."), ("raw.csv", "Files: raw.csv, preview.csv."),
         ])
 
+    def test_a_sentence_may_start_with_a_name(self):
+        for text in ("The customer sends `full.csv`. `preview.csv` has 100 rows. `full.csv` stays.", "All is kept. `preview.csv` has 100 rows."):
+            self.assertEqual(self.listed(text)[0]["text"], "`preview.csv` has 100 rows.")
+        self.assertEqual(self.listed("It reads a short file, e.g. `preview.csv`.")[0]["text"], "It reads a short file, e.g. `preview.csv`.")
+
     def test_a_very_long_sentence_is_cut_on_both_sides(self):
         text = self.listed("word " * 200 + "reads preview.csv " + "word " * 200)[0]["text"]
         self.assertRegex(text, r"^….{150,170}reads preview\.csv.{140,160}…$")
@@ -625,6 +630,25 @@ class NamesNotInDiffTests(unittest.TestCase):
         text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
         self.assertEqual(len(self.listed(text)), 20000)
         self.assertLess(time.time() - began, 5)
+
+
+class LimitsInProseTests(unittest.TestCase):
+    def limits(self, *texts, **more):
+        return [limit["text"] for limit in ingest(*texts, **more)["limits_in_prose"]]
+
+    def test_a_limit_that_no_requirement_states_is_listed(self):
+        design = "# Upload\n\nThe worker checks the file. The file may be as large as 2 GB. It is deleted later.\n\n## Notes\n- 変換は30秒以内に終わる。\n"
+        self.assertEqual(self.limits(design), ["[Upload] The file may be as large as 2 GB.", "[Notes] 変換は30秒以内に終わる。"])
+
+    def test_a_limit_of_a_requirement_is_not_listed_twice(self):
+        self.assertEqual(self.limits("## Specification\n- The file may be as large as 2 GB\n"), [])
+
+    def test_the_description_of_the_pull_request_does_not_count(self):
+        self.assertEqual(self.limits(slice_data={"prs": [{"id": "svc#7", "url": "u", "title": "t", "body": "Files up to 2 GB."}]}), [])
+
+    def test_the_limit_that_is_closest_to_the_change_comes_first(self):
+        change = {"prs": [{"id": "svc#7", "title": "Load the preview"}]}
+        self.assertEqual(self.limits("Logs stay 30 days.\n\nThe preview has 100 rows.", slice_data=change), ["The preview has 100 rows.", "Logs stay 30 days."])
 
 
 class PrBodyIsNotTheSpecTests(unittest.TestCase):
