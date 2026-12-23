@@ -32,6 +32,24 @@ class GithubIssueExtraction(unittest.TestCase):
         body = "foo/bar#1 baz/qux#2 aaa/bbb#3 ccc/ddd#4 Closes eee/fff#9"
         self.assertEqual(keys(pr(body), max_issues=1), ["eee/fff#9"])
 
+    def test_the_issue_that_a_pull_request_names_most_clearly_is_its_spec(self):
+        def spec(*bodies):
+            prs = [pr(body, number=n)["prs"][0] for n, body in enumerate(bodies, 5)]
+            return sorted(r["number"] for r in gh.extract_github_issue_refs({"prs": prs}) if r["is_spec"])
+
+        link = "https://github.com/acme/api/issues/"
+        for bodies, expected in (
+            (["Fixes #70. Same style as in #12."], [70]),
+            ([f"Related: {link}12\nFixes #70"], [70]),
+            ([f"Fixes {link}70, closes #71. See {link}12"], [70, 71]),
+            ([f"Ticket: {link}70. The style is from #12."], [70]),
+            (["See #70 and #12."], [12, 70]),
+            (["Mentions #12 first. Fixes #12"], [12]),
+            (["Fixes #70, see #12", "Second part of #71"], [70, 71]),
+            (["Fixes #70, see #12", "Fixes #12"], [12, 70]),
+        ):
+            self.assertEqual(spec(*bodies), expected, bodies)
+
     def test_dot_segments_are_never_an_owner_or_repo(self):
         self.assertEqual(keys(pr("Fixes ../x#4 and foo/..#5 and ../../y#6")), [])
 

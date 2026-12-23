@@ -713,6 +713,7 @@ class _Investigation:
         """Add what a link leads to: a Confluence page, a design or a Google Drive file. Other links are ignored.
 
         `relevance` is the score of a page linked in hop 1: 100 when the pull request, its ticket or its issue has the link.
+        In hop 3 it is the score of the page that has the link. A design that a document with 100 links is a part of the spec.
         """
         clean = _unescape_md_url(url)
         low = clean.lower()
@@ -738,7 +739,7 @@ class _Investigation:
             )
         elif "figma.com/" in low:
             context = f"{screen_context}\n{title_hint}\n{found_in}"
-            self._register_design(clean, found_in=found_in, hop=hop, screen_context=context, needed=(hop == 1 and relevance == 100))
+            self._register_design(clean, found_in=found_in, hop=hop, screen_context=context, is_spec=relevance >= 100)
         elif "docs.google.com/" in low or "drive.google.com/" in low:
             self.register_drive_file(
                 clean,
@@ -747,17 +748,19 @@ class _Investigation:
                 note="Export workbook as .xlsx or .csv locally and pass via `--doc` if detailed sheet rows are needed.",
             )
 
-    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, needed: bool) -> None:
+    def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, is_spec: bool) -> None:
         parsed = rk.parse_figma_url(url)
         if not parsed:
             return
         if parsed.get("file_name") and parsed.get("file_key"):
             self.figma_files.setdefault(parsed["file_name"].replace(" ", "_"), parsed["file_key"])
         key = (parsed["file_key"], parsed["normalized_node_id"])
+        if key in self.designs:
+            self.designs[key]["is_spec"] |= is_spec
         if key in self.designs or key in self.designs_left_out:
             return
         if len(self.designs) >= self.max_figma:
-            if needed:
+            if is_spec and hop == 1:
                 self.designs_left_out.add(key)
                 self.log_lookup("figma", parsed["url"], "unavailable", f"over the limit max_figma_nodes={self.max_figma}", hop=hop)
             return
@@ -766,6 +769,7 @@ class _Investigation:
             **parsed,
             "screen_hint": screens[0] if screens else (parsed["file_name"] or parsed["file_key"]),
             "found_in": found_in,
+            "is_spec": is_spec,
             "hop": hop,
             "status": "pending_mcp" if self.transports["figma"]["kind"] == "mcp" else "unavailable",
             "mcp_calls": [],  # planned in hop 4, when the number of designs is known
@@ -828,7 +832,8 @@ class _Investigation:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
             for url in _extract_urls_from_text(combined):
-                self.register_url(url, found_in=f"GitHub Issue {issue['key']}", hop=1)
+                relevance = LINK_RELEVANCE["primary_issues" if issue["is_spec"] else "linked_issues"]
+                self.register_url(url, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
             self.add_screens(rk.extract_screen_ids(combined, profile=self.rules))
 
     def read_tickets(self) -> None:
@@ -1162,10 +1167,11 @@ class _Investigation:
         page["fetched"] = True
 
         labels = {_unescape_md_url(m.group(2)): m.group(1).replace("\\_", "_").strip() for m in MD_LINK_RE.finditer(text)}
+        found = {"hop": 3, "relevance": page["relevance_score"], "screen_context": page["title"]}
         for url in _extract_urls_from_text(text):
-            self.register_url(url, found_in=f"confluence:{page_id}", hop=3, title_hint=labels.get(url, ""), screen_context=page["title"])
+            self.register_url(url, found_in=f"confluence:{page_id}", title_hint=labels.get(url, ""), **found)
         for url in _extract_shorthand_figma_urls(text, self.figma_files):
-            self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", hop=3, screen_context=page["title"])
+            self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", **found)
 
 
 class _DesignReader:

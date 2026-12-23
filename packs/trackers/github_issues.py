@@ -43,6 +43,9 @@ GH_HASH_ISSUE_RE = re.compile(
 )
 # Keywords that mean "this PR closes/relates to that issue"; they outrank bare mentions when the cap is applied.
 GH_CLOSING_KEYWORDS = ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved")
+CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}:?[ \t]{{0,5}}$", re.IGNORECASE)
+# How clearly a pull request names an issue
+CLOSED, LINKED, MENTIONED = range(3)
 
 
 def is_valid_issue_target(owner: str, repo: str) -> bool:
@@ -64,6 +67,7 @@ def extract_github_issue_refs(
     """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
 
     `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
+    `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read.
     How many of them are fetched is up to `discovery_limits.max_github_issues`; the investigator names the others.
     """
     pr_self_nums: Set[Tuple[str, str, int]] = set()
@@ -75,6 +79,7 @@ def extract_github_issue_refs(
             pr_self_nums.add((o.lower(), r.lower(), n))
 
     found: Dict[Tuple[str, str, int], Dict[str, Any]] = {}
+    named: Dict[Tuple[str, str, int], int] = {}  # by one pull request, and how clearly
 
     def _add(owner: str, repo: str, number: int, source: str, priority: int) -> None:
         key = (owner.lower(), repo.lower(), int(number))
@@ -82,6 +87,7 @@ def extract_github_issue_refs(
             return
         if key in pr_self_nums:
             return
+        named[key] = min(named.get(key, priority), priority)
         known = found.get(key)
         if known is not None:
             known["_priority"] = min(known["_priority"], priority)
@@ -93,11 +99,13 @@ def extract_github_issue_refs(
             "key": f"{owner}/{repo}#{number}",
             "url": f"https://github.com/{owner}/{repo}/issues/{number}",
             "source": source,
+            "is_spec": False,
             "_priority": priority,
             "_order": len(found),
         }
 
     for p in slice_data.get("prs", []):
+        named.clear()
         p_owner = str(p.get("owner") or "").strip()
         p_repo = str(p.get("repo") or "").strip()
         texts = [
@@ -113,10 +121,11 @@ def extract_github_issue_refs(
                 continue
             txt = txt[:MAX_TEXT_SCAN]
             for m in GH_ISSUE_URL_RE.finditer(txt):
-                _add(m.group(1), m.group(2), int(m.group(3)), src_label, 0)
+                closes = CLOSES_WHAT_FOLLOWS_RE.search(txt[max(0, m.start() - 20) : m.start()])
+                _add(m.group(1), m.group(2), int(m.group(3)), src_label, CLOSED if closes else LINKED)
             for m in GH_CLOSING_CROSS_RE.finditer(txt):
                 kw = str(m.group("kw") or "").lower()
-                _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, 0 if kw in GH_CLOSING_KEYWORDS else 1)
+                _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, CLOSED if kw in GH_CLOSING_KEYWORDS else MENTIONED)
             if p_owner and p_repo:
                 for m in GH_HASH_ISSUE_RE.finditer(txt):
                     raw_num = m.group(1) or m.group(2)
@@ -125,12 +134,15 @@ def extract_github_issue_refs(
                         kw_form = bool(m.group(1))
                         head = txt[m.start() : m.end()].lower().lstrip("([ \t\n")
                         closing = kw_form and head.startswith(GH_CLOSING_KEYWORDS)
-                        _add(p_owner, p_repo, int(raw_num), src_label, 0 if closing else 1)
+                        _add(p_owner, p_repo, int(raw_num), src_label, CLOSED if closing else MENTIONED)
+        for key, how in named.items():
+            if how == min(named.values()):
+                found[key]["is_spec"] = True
 
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
     for e in ordered[:max_issues]:
-        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] == 0})
+        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] != MENTIONED})
     return out
 
 
@@ -229,6 +241,7 @@ def hydrate_github_issues(
                     "labels": list(data.get("labels") or []),
                     "body": str(data.get("body") or ""),
                     "comments": list(data.get("comments") or []),
+                    "is_spec": bool(ref.get("is_spec", True)),
                     "cache_path": str(cache_path) if cache_path else "",
                 }
             )

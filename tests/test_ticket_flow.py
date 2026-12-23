@@ -151,6 +151,30 @@ class McpHandoffTests(TicketTestCase):
         self.save_and_compile({"twg-confluence-456.json": {"id": "456", "title": "Limits", "body": limit_spec(500)}})
         self.assertIn("above 500 USD", self.requirements())
 
+    def test_a_design_is_only_cut_when_another_document_links_it(self) -> None:
+        design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop?node-id=1-2"
+        items = [{"label": f"Label {n}", "node": f"1:{n}", "type": "text", "required": True} for n in range(60)]
+        saved = {"figma-items-pay.json": {"status": "ok", "screen": "Pay", "source": "figma://AbCdEf1234567890AbCdEf/1:2", "items": items}}
+
+        def ticket(key: str, text: str, *linked: str) -> Dict[str, Any]:
+            return {f"twg-jira-{key}.json": {"key": key, "fields": {"summary": "Pay", "description": text, "issuelinks": [{"outwardIssue": {"key": k}} for k in linked]}}}
+
+        def page(page_id: str, text: str) -> Dict[str, Any]:
+            return {f"twg-confluence-{page_id}.json": {"id": page_id, "title": "Pay", "body": text}}
+
+        for name, documents, kept in (
+            ("the ticket", ticket("PAY-7", design), 60),
+            ("a page of the ticket", {**ticket("PAY-7", page_url(900)), **page("900", design)}, 60),
+            ("another ticket and a page of this one", {**ticket("PAY-7", page_url(900), "PAY-8"), **ticket("PAY-8", design), **page("900", design)}, 60),
+            ("another ticket", {**ticket("PAY-7", "Pay", "PAY-8"), **ticket("PAY-8", design)}, 45),
+            ("a page of another ticket", {**ticket("PAY-7", "Pay", "PAY-8"), **ticket("PAY-8", page_url(100)), **page("100", design)}, 45),
+        ):
+            with self.subTest(name):
+                for old in (self.tmp / "run/specs").glob("*.json"):
+                    old.unlink()
+                self.review(title="PAY-7 Limit payments")
+                self.save_and_compile({**documents, **saved})
+                self.assertEqual(len(self.contract()["requirements"]), kept)
 
     def test_a_saved_page_of_another_ticket_does_not_count_as_a_page_of_this_one(self) -> None:
         self.review(title="PAY-7 Limit payments")
@@ -280,6 +304,21 @@ class GitHubIssueTests(TicketTestCase):
             self.gh.add_issue("acme/shop", n, f"Part {n}", "## Requirements\n" + "".join(f"- Report {n}.{i} is sent by email\n" for i in range(40)))
         self.review(body="Fixes #70, fixes #71")
         self.assertEqual((len(self.contract()["requirements"]), self.warnings()), (80, []))
+
+    def test_an_issue_that_is_only_mentioned_is_not_the_spec(self) -> None:
+        self.gh.add_issue("acme/shop", 70, "Preview", listed("Preview", 100) + f"\nDesign: {page_url(900)}\n")
+        self.gh.add_issue("acme/shop", 12, "Old billing work", listed("Billing", 60, "Reads `billing.csv`") + f"\nDesign: {page_url(100)}\n")
+        for page, count in (("900", 5), ("100", 20)):
+            self.twg.add_page(page, f"Page {page}", listed(f"Page {page}", count))
+
+        def kept(body: str) -> Dict[str, int]:
+            self.review(body=body, twg=True)
+            return dict(Counter(r["source_ref"].split("#L")[0] for r in self.contract()["requirements"]))
+
+        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 85, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(self.contract()["names_not_in_diff"], [])
+        both = kept("See #70 and #12.")
+        self.assertEqual((both["gh:acme/shop#12"] > 15, [n["name"] for n in self.contract()["names_not_in_diff"]]), (True, ["billing.csv"]), "without a closing word nobody can say which one is the spec")
 
     def test_examples_in_a_pr_template_are_not_looked_up(self) -> None:
         design = "https://www.figma.com/design/AbCdEf1234567890AbCdEf/Shop"

@@ -2011,41 +2011,6 @@ def ingest_investigation_data(
     for u in inv_data.get("unavailable_sources") or []:
         acc.add_unavailable(str(u.get("type")), str(u.get("ref")), str(u.get("reason")))
 
-    # 0. Native GitHub Issues (non-Jira projects)
-    for gi in acc.github_issues:
-        if not isinstance(gi, dict):
-            continue
-        gkey = str(gi.get("key") or f"#{gi.get('number', '')}")
-        gtitle = str(gi.get("title") or gkey)
-        gurl = str(gi.get("url") or gkey)
-        acc.discovery_lineage.append(
-            {
-                "hop": 1,
-                "source_type": "github_issue",
-                "title": f"{gkey}: {gtitle}".strip(": "),
-                "ref": gurl,
-                "how_found": "Linked GitHub Issue",
-                "status": "parsed",
-                "relevance": 100,
-            }
-        )
-        parts = [f"# {gkey}: {gtitle}", "", str(gi.get("body") or "")]
-        c_lines = [
-            f"- [{c.get('author', 'comment')}] {str(c.get('body') or '').strip()}"
-            for c in (gi.get("comments") or [])
-            if isinstance(c, dict) and str(c.get("body") or "").strip()
-        ]
-        if c_lines:
-            parts.extend(["", "## Issue Comments", *c_lines])
-        parse_markdown_text(
-            acc,
-            "\n".join(parts),
-            src_type="github_issue",
-            title=f"GitHub Issue {gkey}: {gtitle[:60]}",
-            ref=gurl,
-            source_prefix=f"gh:{gkey}",
-        )
-
     # Pre-register all fetched Confluence page IDs & Jira keys so cross-links between fetched pages NEVER re-add to unavailable_sources
     for bucket in ("primary_issues", "parent_epics", "linked_issues"):
         for iss in (acc.jira_context.get(bucket) or []):
@@ -2056,6 +2021,42 @@ def ingest_investigation_data(
             acc.clear_unavailable_ref(str(cp_obj["page_id"]))
 
     seen_cached: Set[str] = set()
+
+    def read_issues(is_spec: bool, how_found: str, limit: Optional[int]) -> None:
+        for gi in acc.github_issues:
+            if not isinstance(gi, dict) or bool(gi.get("is_spec", True)) != is_spec:
+                continue
+            gkey = str(gi.get("key") or f"#{gi.get('number', '')}")
+            gtitle = str(gi.get("title") or gkey)
+            gurl = str(gi.get("url") or gkey)
+            acc.discovery_lineage.append(
+                {
+                    "hop": 1,
+                    "source_type": "github_issue",
+                    "title": f"{gkey}: {gtitle}".strip(": "),
+                    "ref": gurl,
+                    "how_found": how_found,
+                    "status": "parsed",
+                    "relevance": 100 if is_spec else 70,
+                }
+            )
+            parts = [f"# {gkey}: {gtitle}", "", str(gi.get("body") or "")]
+            c_lines = [
+                f"- [{c.get('author', 'comment')}] {str(c.get('body') or '').strip()}"
+                for c in (gi.get("comments") or [])
+                if isinstance(c, dict) and str(c.get("body") or "").strip()
+            ]
+            if c_lines:
+                parts.extend(["", "## Issue Comments", *c_lines])
+            with acc.reading(gurl, limit):
+                parse_markdown_text(
+                    acc,
+                    "\n".join(parts),
+                    src_type="github_issue",
+                    title=f"GitHub Issue {gkey}: {gtitle[:60]}",
+                    ref=gurl,
+                    source_prefix=f"gh:{gkey}",
+                )
 
     def read_tickets(bucket: str, hop_label: str, limit: Optional[int]) -> None:
         for iss in (acc.jira_context.get(bucket) or []):
@@ -2111,10 +2112,12 @@ def ingest_investigation_data(
         key=lambda x: (-int(x.get("relevance_score") or 0), int(x.get("hop") or 2)),
     )
     own_pages = [p for p in pages if int(p.get("relevance_score") or 0) >= 100]
-    # 1. The ticket and the pages that it links are the spec of this pull request, so they are read first.
+    # 1. The issue, the ticket and the pages that they link are the spec of this pull request, so they are read first.
+    read_issues(True, "Linked GitHub Issue", None)
     read_tickets("primary_issues", "Jira ticket (PR)", None)
     read_pages(own_pages)
     # 2. What is around them, most relevant pages first
+    read_issues(False, "Mentioned GitHub Issue", background)
     read_tickets("parent_epics", "Parent Epic", background)
     read_tickets("linked_issues", "Linked sibling ticket", background)
     read_pages(pages[len(own_pages):])
@@ -2138,7 +2141,7 @@ def ingest_investigation_data(
         )
         if parsed_ok and ip not in seen_cached:
             seen_cached.add(ip)
-            with acc.reading(str(ft.get("url") or ""), primary):
+            with acc.reading(str(ft.get("url") or ""), None if ft.get("is_spec") else primary):
                 parse_json_file(acc, Path(ip))
         elif not parsed_ok and ft.get("url"):
             acc.add_unavailable(
