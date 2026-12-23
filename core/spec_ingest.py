@@ -44,7 +44,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
+from core.doc_links import find_links, link_titles, read_link, site_host
 from core.document_text import (
     DAMAGED, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, numbered_lines, page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line,
     still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
@@ -2139,7 +2139,7 @@ def discover_external_sources(
                 is_about_it = True
                 with acc.reading("" if is_own else str(path), None if is_own else background):
                     parse_file(acc, path, name=name, src_type="slice_spec")
-            elif not text and DOCUMENT_FILE_RE.search(name) and not rk.extract_jira_keys(name):
+            elif not text and not _MEDIA_FILE_RE.search(name) and not rk.extract_jira_keys(name):
                 no_words.append(name)
             elif text:
                 others.append(name)
@@ -2150,6 +2150,7 @@ def discover_external_sources(
 
 
 FIRST_CHARS = 400  # A file that names a ticket here, or in its path, is about this ticket.
+_MEDIA_FILE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|ico|icns|tiff?|heic|mp[34]|m4[av]|mov|avi|webm|wav|[ot]tf|woff2?)$", re.IGNORECASE)  # texts show these
 # Between two pieces of one text in a Word file or a workbook: only tags, and none that ends the paragraph or the cell.
 _IN_ONE_TEXT_RE = re.compile(r"</(?:\w+:)?t>(?:<(?!/(?:\w+:)?(?:p|si|is|comment|text)>)[^>]*>)*<(?:\w+:)?t(?: [^>]*)?>")
 
@@ -2159,7 +2160,7 @@ def _files_below(folder: Path) -> List[Path]:
     found: List[Path] = []
     for base, folders, names in os.walk(folder):
         folders[:] = [f for f in folders if not f.startswith(".") and f not in ("node_modules", "vendor", "dist", "build")]
-        found += [Path(base, name) for name in names if not name.startswith((".", "~$"))]
+        found += [Path(base, name) for name in names if not name.startswith((".", "~$")) and name.lower() not in ("thumbs.db", "desktop.ini")]
     return sorted(found)
 
 

@@ -512,6 +512,12 @@ class SpecFolderTests(DocumentTestCase):
         self.assertIn("PDF", contract["unavailable_sources"][0]["reason"])
         self.assertTrue(contract["unavailable_sources"][1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
 
+    def test_a_file_of_any_kind_without_words_is_listed(self) -> None:
+        files = {"specs/PAY-7.md": "one", "specs/flow.rtf": b"{\\rtf1 PAY-7}", "specs/letter.msg": b"\xd0\xcf\x11\xe0PAY-7", "specs/plan.pages": b"PK\x03\x04PAY-7"}
+        media = {f"specs/images/{name}": b"\x00\x01" for name in ("flow.PNG", "tour.mp4", "photo.jpeg", "Thumbs.db")}  # the texts of a folder use them
+        (row,) = self.discover({**files, **media})["unavailable_sources"]
+        self.assertTrue(row["reason"].endswith(": flow.rtf, letter.msg, plan.pages"), row["reason"])
+
     def test_a_place_in_the_profile_that_is_not_there_is_listed(self) -> None:
         for ssot, name in (({"local_spec_dirs": ["specs"]}, "local_spec_dirs"), ({"external_sources": "docs/sources.md"}, "external_sources")):
             with self.subTest(name):

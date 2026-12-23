@@ -144,7 +144,7 @@ def _google(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     return Link("google_sheets" if path.startswith("/spreadsheets") else "google_drive", name, host) if name else Link()
 
 
-DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xm]?|docx?|pptx?|pdf|csv|tsv|drawio|vsdx)$", re.IGNORECASE)
+_DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xmb]?|docx?|pptx?|pdf|rtf|od[tsp]|csv|tsv|msg|eml|mht(?:ml)?|drawio|vsdx?)$", re.IGNORECASE)
 _TEXT_FILE_RE = re.compile(r"\.(?:mdx?|markdown|txt|adoc|rst|ya?ml|json|html?|puml|mmd)$", re.IGNORECASE)
 _REPO_PAGE_RE = re.compile(r"^/([^/]+)/([^/]+)/(?:(issues|discussions)/(\d+)|(wiki)(?:/(.+))?|(?:blob|raw|edit|tree)/[^/]+/(.+))$")
 
@@ -160,7 +160,7 @@ def _github(host: str, path: str, owners: Iterable[str]) -> Link:
     owner, repo, what, number, wiki, title, file = page.groups()
     if what == "issues":
         return Link("github_issue", f"{owner}/{repo}#{number}".lower(), host)
-    if owner.lower() not in owners or (file and not (_TEXT_FILE_RE.search(file) or DOCUMENT_FILE_RE.search(file))):
+    if owner.lower() not in owners or (file and not (_TEXT_FILE_RE.search(file) or _DOCUMENT_FILE_RE.search(file))):
         return Link()
     return Link("github", f"{owner}/{repo}/{file or '/'.join(filter(None, (what or wiki, number or title)))}", host)
 
@@ -178,7 +178,7 @@ _NO_HOST_RE = re.compile(r"^(?:localhost|[\d.]+|(?:.+\.)?example(?:\.\w+)?|.+\.(
 def _elsewhere(host: str, path: str, query: str) -> Link:
     in_a_tool = len(path) > 1 and _DOCUMENT_HOST_RE.search(host) and not _PRODUCT_HOST_RE.search(host)
     said = host.endswith(".slack.com") and path.startswith("/archives/")
-    if not (in_a_tool or said or DOCUMENT_FILE_RE.search(path)):
+    if not (in_a_tool or said or _DOCUMENT_FILE_RE.search(path)):
         return Link() if len(path) < 2 or _NO_HOST_RE.search(host) or _DOCUMENT_HOST_RE.search(host) else Link("", f"{host}{path}", host)
     in_the_query = f"?{query}" if re.search(r"\.(?:aspx|php|do)$", path) else ""
     return Link("document", f"{host}{path.rstrip('/')}{in_the_query}", host)
