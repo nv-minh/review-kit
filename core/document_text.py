@@ -343,8 +343,10 @@ def page_to_markdown(page: Dict[str, Any]) -> str:
 
 
 def _body(page: Dict[str, Any]) -> Any:
-    named = next((page[name] for name in ("markdown", "body", "text") if page.get(name) is not None), None)
-    return named if named is not None else next((page[name] for name in ("content", "html") if isinstance(page.get(name), str)), None)
+    """The text of a page or of a comment, whatever its name is. An empty one counts only when there is no other."""
+    bodies = [page[name] for name in ("markdown", "body", "text") if page.get(name) is not None]
+    bodies += [page[name] for name in ("content", "html") if isinstance(page.get(name), str)]
+    return next(filter(None, bodies), bodies[0] if bodies else None)
 
 
 def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
@@ -356,16 +358,22 @@ def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     return _dicts(said), about
 
 
+def spoken_in(answer: Any) -> List[str]:
+    return _spoken(answer)[0]
+
+
 def _spoken(said: Any) -> Tuple[List[str], str]:
     """The comments in an answer, each as an item of a list with its replies behind it, and which ones are not in the answer."""
     if isinstance(said, int):
         return [], counted(said, "comment")
     comments, about = _comments_in(said)
     rows: List[str] = []
-    for comment, is_reply in ((c, n > 0) for top in comments for n, c in enumerate([top, *_comments_in(top.get("replies"))[0]])):
+    for comment, is_reply in ((c, n > 0 or bool(c.get("parentId"))) for top in comments for n, c in enumerate([top, *_comments_in(top.get("replies"))[0]])):
         words = page_to_markdown({**comment, "comments": None}).strip()
         place = " ".join(str(comment.get("inlineOriginalSelection") or "").split())
+        readers = comment["visibility"].get("value") if isinstance(comment.get("visibility"), dict) else ""
         marks = [f'about "{place}"' if place else "", "in reply" if is_reply else "", "resolved" if str(comment.get("resolutionStatus")).lower() == "resolved" else ""]
+        marks += [f"only for {readers}" if readers else "", "internal" if comment.get("jsdPublic") is False else ""]
         if words:
             rows.append(f"- [{', '.join(filter(None, [_person(comment.get('author') or comment.get('authorName')) or 'comment', *marks]))}] {words}")
     more = about["total"] - len(comments) if isinstance(about.get("total"), int) else 0
@@ -387,7 +395,14 @@ _NOT_ABOUT_THE_WORK = frozenset(
     "aggregatetimespent aggregatetimeestimate aggregatetimeoriginalestimate security rank sprint development thumbnail".split()
 )
 _TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
+_COUNT_RE = re.compile(r"comments?_?(?:count|total)", re.IGNORECASE)
 _NO_WORDS_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+|\d+\|\S*|\{.*\}", re.DOTALL)  # a time, a rank, data of a plugin
+
+
+def fields_of(issue: Dict[str, Any]) -> Dict[str, Any]:
+    """The fields of a ticket. The REST API has them in a part of their own, other answers have them beside the key."""
+    fields = issue.get("fields")
+    return fields if isinstance(fields, dict) else issue
 
 
 def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
@@ -395,7 +410,7 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
 
     Teams keep acceptance criteria in fields of their own, so every field with words is here, under the name that people see.
     """
-    fields: Dict[str, Any] = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
+    fields = fields_of(issue)
     names: Dict[str, Any] = issue["names"] if isinstance(issue.get("names"), dict) else {}
     blocks = [f"# {issue.get('key') or ''}: {fields.get('summary') or ''}", rich_text(fields.get("description")).strip()]
     lines: List[str] = []
@@ -409,11 +424,28 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
 
     files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in _dicts(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
     lists.append(("Attachments", [f"- {name}" for name in files]))
-    spoken, unheard = _spoken(issue.get("comments") or fields.get("comments") or fields.get("comment"))
+    spoken, unheard = _comments_on(issue)
     lists.append(("Jira Comments", spoken))
     for title, rows in lists:
         blocks += [f"## {title}", "\n".join(rows)] if rows else []
-    return "\n\n".join(filter(None, blocks)), _missing_in(issue, counted(len(files), "attachment"), unheard)
+    return "\n\n".join(filter(None, blocks)), _missing_in(issue, counted(len(files), "attachment"), unheard or "")
+
+
+def _comments_on(issue: Dict[str, Any]) -> Tuple[List[str], Optional[str]]:
+    """The comments on a ticket, and which ones the answer does not have. It may tell of them in several places, or only how many there are."""
+    fields = fields_of(issue)
+    lists = [_spoken(said) for said in (issue.get("comments"), fields.get("comments"), fields.get("comment")) if said is not None]
+    counts = [value for part in (issue, fields) for name, value in part.items() if _COUNT_RE.fullmatch(name) and isinstance(value, int)]
+    if not lists and not counts:
+        return [], None
+    rows, unheard = max(lists, key=lambda found: len(found[0]), default=([], ""))
+    more = max(counts, default=0) - len(rows)
+    return rows, unheard or (counted(more, "comment") if more > 0 else "")
+
+
+def unheard_in(issue: Dict[str, Any]) -> Optional[str]:
+    """Which comments the answer for a ticket does not have, such as `28 comments`; None when it says nothing about comments."""
+    return _comments_on(issue)[1]
 
 
 def tickets_in(answer: Any) -> List[Dict[str, Any]]:
@@ -428,7 +460,7 @@ def tickets_in(answer: Any) -> List[Dict[str, Any]]:
     if _TICKET_KEY_RE.match(str(answer.get("key"))) and (isinstance(answer.get("fields"), dict) or answer.get("summary") or answer.get("description")):
         return [answer]
     found = [ticket for value in answer.values() for ticket in tickets_in(value)]
-    if len(found) == 1 and answer.get("comments"):
+    if len(found) == 1 and answer.get("comments") is not None:
         found = [{**found[0], "comments": answer["comments"]}]
     return found
 
@@ -487,11 +519,11 @@ class RelatedTicket(NamedTuple):
 
 def related_tickets(issue: Dict[str, Any]) -> List[RelatedTicket]:
     """The parent, the sub-tasks and the linked tickets of a ticket."""
-    fields: Dict[str, Any] = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
+    fields = fields_of(issue)
 
     def ticket(relation: str, value: Any) -> RelatedTicket:
         value = value if isinstance(value, dict) else {"key": value}
-        about = value["fields"] if isinstance(value.get("fields"), dict) else value
+        about = fields_of(value)
         return RelatedTicket(relation, str(value.get("key") or "").strip(), str(about.get("summary") or ""), _field_text(about.get("status")))
 
     def rows(*keys: str) -> List[Any]:

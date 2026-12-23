@@ -39,8 +39,8 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host
-from core.document_text import Unreadable, related_tickets, ticket_to_markdown
-from core.tool_answers import MOST_WORDS, read_page, read_rows, read_tickets, rows_in, words_in
+from core.document_text import Unreadable, fields_of, related_tickets, ticket_to_markdown, unheard_in
+from core.tool_answers import MOST_WORDS, read_comments, read_page, read_rows, read_tickets, rows_in, words_in
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -575,11 +575,14 @@ class _Investigation:
     def save_as(self, name: str) -> str:
         return str(self.cache_dir / name) if self.cache_dir else name
 
-    def hand_over(self, hop: int, tool: str, arguments: Dict[str, Any], reason: str, **more: str) -> None:
-        """Ask the agent to look something up with its Atlassian MCP."""
-        self.handoffs.append(
-            {"hop": hop, "capability": "atlassian", "tool": f"mcp__atlassian__{tool}", "arguments": {"cloudId": self.site, **arguments}, **more, "reason": reason}
-        )
+    def hand_over(self, hop: int, tool: str, arguments: Dict[str, Any], reason: str, name: str, older: Optional[Tuple[str, Dict[str, Any]]] = None) -> None:
+        """Ask the agent to look something up with its Atlassian MCP and to save the answer as `name`. `older` is the tool for it that the servers before 2026 have."""
+
+        def call(tool: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
+            return {"tool": f"mcp__atlassian__{tool}", "arguments": {"cloudId": self.site, **arguments}}
+
+        more = {"older_server": call(*older)} if older else {}
+        self.handoffs.append({"hop": hop, "capability": "atlassian", **call(tool, arguments), **more, "save_as": self.save_as(name), "reason": reason})
 
     # --- what was found -----------------------------------------------------
 
@@ -865,7 +868,7 @@ class _Investigation:
 
     def _fetch_tickets(self, keys: List[str], bucket: str, reason: str, is_sure: bool) -> Tuple[List[Dict[str, Any]], str]:
         """The tickets that `twg` returns, saved copies of the others, and why `twg` did not return them all."""
-        copies = {k: self.saved_copy(f"twg-jira-{k}.json", read_tickets, k) for k in keys}
+        copies = {k: self._saved_tickets(k) for k in keys}
         to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k][0])]
         issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], {k: copies[k][1] or self.no_twg for k in keys})
         fetched = {str(i.get("key") or "").strip(): i for i in issues}
@@ -881,15 +884,38 @@ class _Investigation:
                 continue
             self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket)
             if not self.has_twg:
-                ask = f"{reason}. When the answer has no comments, save it as `issue`, and the answer of `listJiraIssueComments` as `comments` next to it."
-                self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, ask, save_as=self.save_as(f"twg-jira-{key}.json"))
+                older = ("getJiraIssue", {"issueIdOrKey": key, "fields": ["*all", "comment"]})
+                self.hand_over(1, "getJiraIssue", {"issueIdOrKey": key, "view": "evidence"}, reason, f"twg-jira-{key}.json", older)
+                self._ask_for_comments(key)
         for issue in issues:  # what the agent saved gets the form that `twg` returns
             self.save(f"twg-jira-{str(issue.get('key') or '').strip()}.json", {"data": [issue]})
         return issues, next(iter(why.values()), "")
 
+    def _saved_tickets(self, key: str) -> Tuple[Any, str]:
+        """The ticket that was saved, with what people wrote in it. An MCP gives that in an answer of its own, and some views of a ticket lack its description."""
+        tickets, why = self.saved_copy(f"twg-jira-{key}.json", read_tickets, key)
+        if not tickets or self.has_twg:
+            return tickets, why
+        ticket, not_there = tickets[0], "the answer that was saved does not have"
+        gaps = {} if "description" in fields_of(ticket) else {"the description": f"{not_there} it"}
+        unheard = unheard_in(ticket)
+        if unheard != "":
+            said, broken = self.saved_copy(f"twg-jira-{key}-comments.json", read_comments)
+            if said is not None:
+                ticket = {**ticket, "comments": said}
+            else:
+                self._ask_for_comments(key)
+                gaps["the comments"] = broken or ("" if unheard else f"{not_there} them")  # the text of the ticket says how many it lacks
+        known = [what for what in ticket.get("missing") or [] if not str(what).startswith(("the description: ", "the comments: "))]  # an earlier run may have said it
+        return [{**ticket, "missing": [*known, *(f"{what}: {reason}" for what, reason in gaps.items() if reason)]}, *tickets[1:]], why
+
+    def _ask_for_comments(self, key: str) -> None:
+        ask = "What people wrote in the ticket. Not needed when the answer for the ticket has it"
+        self.hand_over(1, "listJiraIssueComments", {"issueIdOrKey": key, "maxResults": 100, "view": "evidence"}, ask, f"twg-jira-{key}-comments.json")
+
     def _ticket_record(self, key: str, issue: Dict[str, Any], relevance: int) -> Dict[str, Any]:
         """What later steps need from a ticket. Follows the links and screens that its texts name."""
-        fields = issue["fields"] if isinstance(issue.get("fields"), dict) else issue
+        fields = fields_of(issue)
 
         def name_of(value: Any) -> str:
             return str((value.get("name") if isinstance(value, dict) else value) or "")
@@ -1008,7 +1034,8 @@ class _Investigation:
         if data is None and not self.has_twg:
             space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
             query = self._cql(space, search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
-            self.hand_over(2, "searchConfluence", {"cql": query, "limit": 6}, search.label, save_as=self.save_as(self._answer_file(search)))
+            asked = {"cql": query, "limit": 6}
+            self.hand_over(2, "searchConfluence", asked, search.label, self._answer_file(search), ("searchConfluenceUsingCql", asked))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
             failed = _why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)
             self.searches_failed.setdefault(failed, {})[search.term] = None
@@ -1154,8 +1181,8 @@ class _Investigation:
         self._miss_page(page, why)
         if not self.has_twg:
             name = f"twg-confluence-{page['page_id']}.json"
-            arguments = {"contentId": page["page_id"], "detail": "full", "content_format": "markdown"}
-            self.hand_over(3, "getConfluenceContent", arguments, page["how_found"], save_as=self.save_as(name))
+            arguments = {"contentId": page["page_id"], "detail": "full", "content_format": "html"}  # Markdown has no form for a status, a panel or a macro
+            self.hand_over(3, "getConfluenceContent", arguments, page["how_found"], name, ("getConfluencePage", {"pageId": page["page_id"], "contentFormat": "html"}))
 
     def _take_page(self, page: Dict[str, Any], content: Dict[str, Any], why: str, from_copy: bool) -> None:
         """Save the page and follow the links in its text."""

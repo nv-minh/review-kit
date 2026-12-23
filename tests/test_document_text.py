@@ -167,6 +167,28 @@ class TicketTests(unittest.TestCase):
             with self.subTest(line):
                 self.assertIn(line, dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines())
 
+    def test_an_answer_that_tells_of_comments_in_two_places(self) -> None:
+        one, two = {"body": "One"}, {"body": "Two"}
+        for issue, said, missing in (
+            ({"comments": [], "fields": {"comment": {"comments": [one], "total": 1}}}, ["- [comment] One"], []),
+            ({"comments": {"comments": [one, two], "total": 2}, "fields": {"comment": {"comments": [one], "total": 2}}}, ["- [comment] One", "- [comment] Two"], []),
+            ({"comments": [], "commentCount": 3}, [], ["3 comments"]),
+            ({"fields": {"comment_count": 3, "comments": [one]}}, ["- [comment] One"], ["2 comments"]),
+            ({"fields": {"commentCount": 1, "comments": [one]}}, ["- [comment] One"], []),
+        ):
+            with self.subTest(issue):
+                text, unheard = dt.ticket_to_markdown({"key": "PAY-7", **issue})
+                self.assertEqual(([line for line in text.splitlines() if line.startswith("- ")], unheard), (said, missing))
+
+    def test_an_empty_text_does_not_hide_another_one(self) -> None:
+        for page, text in (({"markdown": "", "body": "One"}, "One"), ({"body": "", "html": "<p>One</p>"}, "One"), ({"body": ""}, "")):
+            self.assertEqual(dt.page_to_markdown(page), text)
+
+    def test_a_comment_that_not_everybody_may_read_says_so(self) -> None:
+        for about, name in (({"visibility": {"type": "role", "value": "Developers"}}, "Ann, only for Developers"), ({"jsdPublic": False}, "Ann, internal"), ({"visibility": None, "jsdPublic": True}, "Ann")):
+            with self.subTest(name):
+                self.assertIn(f"- [{name}] One", dt.ticket_to_markdown({"key": "PAY-7", "comments": [{"author": "Ann", "body": "One", **about}]})[0].splitlines())
+
 
 class PageFormatTests(unittest.TestCase):
     """Confluence's storage format, and any other HTML."""

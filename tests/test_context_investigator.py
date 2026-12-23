@@ -245,10 +245,20 @@ class TicketTests(InvestigationTestCase):
     def test_without_twg_the_agent_gets_the_tickets_too(self) -> None:
         self.write("specs/twg-jira-PAY-7.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "As PAY-3, by GPT-5", "issuelinks": [{"outwardIssue": {"key": "PAY-8"}}]}}))
         asked = self.investigate(twg=False, jira_keys=["PAY-7"])["mcp_handoff_queries"]
-        tickets = [h for h in asked if h["tool"].endswith("getJiraIssue")]
-        self.assertEqual([h["arguments"]["issueIdOrKey"] for h in tickets], ["PAY-8", "PAY-3"])
-        self.assertIn("listJiraIssueComments", tickets[0]["reason"], "the MCP gives the comments on their own")
-        self.assertEqual([h["arguments"]["cql"] for h in asked if h not in tickets], ['space = "PAY" AND type = page AND (title ~ "PAY-7" OR text ~ "PAY-7")'])
+        tools = [(h["tool"].rpartition("__")[2], h["arguments"].get("issueIdOrKey")) for h in asked]
+        self.assertEqual(tools[:-1], [("listJiraIssueComments", "PAY-7"), *((tool, key) for key in ("PAY-8", "PAY-3") for tool in ("getJiraIssue", "listJiraIssueComments"))])
+        self.assertEqual(asked[-1]["arguments"]["cql"], 'space = "PAY" AND type = page AND (title ~ "PAY-7" OR text ~ "PAY-7")')
+
+    def test_a_request_names_the_tool_of_an_older_server_too(self) -> None:
+        asked = self.investigate(twg=False, jira_keys=["PAY-7"], explicit_urls=[page_url(11)])["mcp_handoff_queries"]
+        older = {h["tool"].rpartition("__")[2]: h.get("older_server") for h in asked}
+        site = {"cloudId": SITE}
+        self.assertEqual(older["getJiraIssue"], {"tool": "mcp__atlassian__getJiraIssue", "arguments": {**site, "issueIdOrKey": "PAY-7", "fields": ["*all", "comment"]}})
+        self.assertEqual(older["getConfluenceContent"], {"tool": "mcp__atlassian__getConfluencePage", "arguments": {**site, "pageId": "11", "contentFormat": "html"}})
+        self.assertIsNone(older["listJiraIssueComments"], "there the ticket has its comments")
+        (search,), (page,) = ([h["arguments"] for h in asked if name in h["arguments"]] for name in ("cql", "contentId"))
+        self.assertEqual(older["searchConfluence"], {"tool": "mcp__atlassian__searchConfluenceUsingCql", "arguments": search})
+        self.assertEqual((page["detail"], page["content_format"]), ("full", "html"), "Markdown has no form for a status, a panel or a macro")
 
     def test_links_anywhere_in_a_ticket_are_followed(self) -> None:
         for page_id in (31, 32, 33, 34):

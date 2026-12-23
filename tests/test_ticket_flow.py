@@ -138,8 +138,8 @@ class JiraTicketTests(TicketTestCase):
 
     def test_without_twg_the_ticket_is_a_pending_handoff(self) -> None:
         self.review(title="PAY-7 Limit payments")
-        self.assertEqual(self.pending(), 2, "the ticket, and the search for pages that name it")
-        self.assertEqual(self.handoffs()[0]["save_as"], str(self.tmp / "run/specs/twg-jira-PAY-7.json"))
+        self.assertEqual(self.pending(), 3, "the ticket, its comments, and the search for pages that name it")
+        self.assertEqual([h["save_as"] for h in self.handoffs()][:2], [str(self.tmp / f"run/specs/twg-jira-PAY-7{part}.json") for part in ("", "-comments")])
         self.assertEqual(list(self.unread()), [ticket_url("PAY-7"), "pages about PAY-7"])
 
     def test_tickets_over_the_limit_are_reported(self) -> None:
@@ -164,7 +164,7 @@ class McpHandoffTests(TicketTestCase):
 
     def test_a_saved_ticket_is_used(self) -> None:
         self.review(title="PAY-7 Limit payments")
-        search = Path(self.handoffs()[1]["save_as"]).name
+        search = Path(self.handoffs()[2]["save_as"]).name
         ticket = {"key": "PAY-7", "fields": {"summary": "Limit", "description": limit_spec(500)}}
         self.save_and_compile({"twg-jira-PAY-7.json": {"issue": ticket, "comments": [{"author": "Kim", "body": "Not for refunds"}]}, search: {"results": []}})
         self.assertIn("above 500 USD", self.requirements())

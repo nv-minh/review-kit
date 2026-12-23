@@ -76,11 +76,14 @@ class SavedAnswerTestCase(TicketTestCase):
 
     def compile(self, **answers: Any) -> None:
         """Run `rk investigate` and `rk spec` again with these saved answers: `jira_PAY_7=…` is the file `twg-jira-PAY-7.json`."""
-        run = self.tmp / "run"
-        for old in (run / "specs").glob("*.json"):
+        for old in (self.tmp / "run/specs").glob("*.json"):
             old.unlink()
         for name, answer in answers.items():
             self.save(f"twg-{name.replace('_', '-')}.json", answer)
+        self.run_again()
+
+    def run_again(self) -> None:
+        run = self.tmp / "run"
         common = ["--slice", str(run / "slice.json"), "--profile", "acme"]
         with contextlib.redirect_stdout(io.StringIO()):
             context_investigator.main([*common, "--cache-dir", str(run / "specs"), "--out", str(run / "investigation.json")])
@@ -88,7 +91,7 @@ class SavedAnswerTestCase(TicketTestCase):
 
     def asked_for(self) -> List[str]:
         """The tickets and pages that the agent still has to look up."""
-        return [str(h["arguments"].get("issueIdOrKey") or h["arguments"].get("contentId")) for h in self.handoffs() if "cql" not in h["arguments"]]
+        return [str(h["arguments"].get("issueIdOrKey") or h["arguments"].get("contentId")) for h in self.handoffs() if h["tool"].endswith(("getJiraIssue", "getConfluenceContent"))]
 
 
 class SavedDocumentTests(SavedAnswerTestCase):
@@ -136,6 +139,78 @@ class SavedDocumentTests(SavedAnswerTestCase):
                 self.assertNotIn('\\"', " ".join(document["text"]), "the answer inside the envelope is shown, not the envelope")
 
 
+class SavedCommentsTests(SavedAnswerTestCase):
+    """An MCP gives a ticket without what people wrote in it. That has an answer of its own."""
+
+    NONE = "the comments: the answer that was saved does not have them"
+    TOLD = [{"author": {"displayName": "Ann"}, "body": "Not for refunds"}, {"author": {"displayName": "Bo"}, "body": "Since May", "parentId": 1}]
+
+    def ticket(self, **more: Any) -> Dict[str, Any]:
+        return {"key": "PAY-7", "fields": {"summary": "Limit", "description": TEXT}, **more}
+
+    def outcome(self, **answers: Any) -> Tuple[List[str], List[str], bool]:
+        """The comments in the contract, what is missing from the ticket, and whether the agent still has to look for them."""
+        self.compile(**answers)
+        (document,) = self.contract()["documents"]
+        said = [line.split(" ", 1)[1] for line in document["text"] if " - [" in line]
+        return said, self.contract()["sources"][0].get("missing", []), any(h["tool"].endswith("listJiraIssueComments") for h in self.handoffs())
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.review(title="PAY-7 Orders")
+
+    def test_the_comments_in_a_file_of_their_own_belong_to_the_ticket(self) -> None:
+        said = ["- [Ann] Not for refunds", "- [Bo, in reply] Since May"]
+        for form, answer in {
+            "as it is": {"comments": self.TOLD, "total": 2, "isLast": True}, "blocks": in_blocks(json.dumps({"comments": self.TOLD})), "a list": self.TOLD, "in an answer": {"data": {"results": self.TOLD}},
+        }.items():
+            with self.subTest(form):
+                self.assertEqual(self.outcome(jira_PAY_7=self.ticket(commentCount=2), jira_PAY_7_comments=answer), (said, [], False))
+        self.assertEqual(self.outcome(jira_PAY_7=self.ticket(), jira_PAY_7_comments="Ann: Not for refunds"), (["- [comment] Ann: Not for refunds"], [], False))
+
+    def test_comments_that_come_later_are_no_longer_missing(self) -> None:
+        self.assertEqual(self.outcome(jira_PAY_7=self.ticket()), ([], [self.NONE], True))
+        self.save("twg-jira-PAY-7-comments.json", {"comments": self.TOLD, "total": 2})
+        for _ in range(2):
+            self.run_again()
+            self.assertEqual((len(self.contract()["documents"][0]["text"]), self.contract()["sources"][0].get("missing"), len(self.handoffs())), (5, None, 1))
+
+    def test_comments_in_a_form_that_nobody_knows_are_shown(self) -> None:
+        answer = {"thread": [{"who": "Ann", "said": "Not for refunds"}]}
+        self.outcome(jira_PAY_7=self.ticket(), jira_PAY_7_comments=answer)
+        self.assertIn("said: Not for refunds", " ".join(self.texts().values()))
+
+    def test_nobody_asks_for_comments_that_are_there(self) -> None:
+        for form, ticket, said in (
+            ("an older server", {"key": "PAY-7", "fields": {"summary": "Limit", "description": TEXT, "comment": {"comments": self.TOLD, "total": 2}}}, 2),
+            ("next to it", {"issue": self.ticket(), "comments": self.TOLD}, 2), ("next to it, none", {"issue": self.ticket(), "comments": []}, 0),
+            ("a count of none", self.ticket(commentCount=0), 0), ("a total of none", {"key": "PAY-7", "fields": {"summary": "Limit", "description": TEXT, "comment": {"total": 0}}}, 0),
+        ):
+            with self.subTest(form):
+                there, missing, asked = self.outcome(jira_PAY_7=ticket)
+                self.assertEqual((len(there), missing, asked), (said, [], False))
+
+    def test_a_view_without_the_description_says_so(self) -> None:
+        none = "the description: the answer that was saved does not have it"
+        self.assertEqual(self.outcome(jira_PAY_7={"key": "PAY-7", "summary": "Limit", "fields": ["all"], "comments": []})[1], [none])
+        for fields, missing in (({"status": {"name": "Open"}}, [none]), ({"description": None}, []), ({"description": ""}, [])):
+            with self.subTest(fields):
+                self.assertEqual(self.outcome(jira_PAY_7={"key": "PAY-7", "fields": {"summary": "Limit", "comment": {"total": 0}, **fields}})[1], missing)
+                self.run_again()
+                self.assertEqual(self.contract()["sources"][0].get("missing", []), missing, "an earlier run saved it")
+
+    def test_comments_that_nobody_read_are_missing(self) -> None:
+        for form, answers, missing, asked in (
+            ("no word about them", {"jira_PAY_7": self.ticket()}, [self.NONE], True),
+            ("only how many", {"jira_PAY_7": self.ticket(commentCount=3)}, ["3 comments"], True),
+            ("only some", {"jira_PAY_7": self.ticket(comments={"comments": self.TOLD, "total": 30})}, ["28 comments"], True),
+            ("an error", {"jira_PAY_7": self.ticket(), "jira_PAY_7_comments": "403 Forbidden"}, ["the comments: the answer that was saved is an error: 403 Forbidden"], True),
+            ("more than one call returns", {"jira_PAY_7": self.ticket(), "jira_PAY_7_comments": {"comments": self.TOLD, "total": 120}}, ["118 comments"], False),
+        ):
+            with self.subTest(form):
+                self.assertEqual(self.outcome(**answers)[1:], (missing, asked))
+
+
 class SavedSearchTests(SavedAnswerTestCase):
     def setUp(self) -> None:
         super().setUp()
@@ -162,7 +237,7 @@ class SavedSearchTests(SavedAnswerTestCase):
         for answer in ({"results": []}, [], in_blocks('{"results": [], "size": 0}')):
             with self.subTest(answer):
                 self.compile(**{self.file: answer})
-                self.assertEqual((len(self.handoffs()), list(self.unread())), (1, [ticket_url("PAY-7")]))
+                self.assertEqual((len(self.handoffs()), list(self.unread())), (2, [ticket_url("PAY-7")]))
 
     def test_an_answer_without_a_result_does_not_look_like_nothing_found(self) -> None:
         for answer, why in (
@@ -172,7 +247,7 @@ class SavedSearchTests(SavedAnswerTestCase):
             with self.subTest(answer):
                 self.compile(**{self.file: answer})
                 self.assertIn(why, self.unread()["pages about PAY-7"])
-                self.assertEqual(len(self.handoffs()), 2, "the agent can try again")
+                self.assertEqual(len(self.handoffs()), 3, "the agent can try again")
 
 
 class UnwrappedTests(unittest.TestCase):

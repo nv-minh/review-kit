@@ -13,7 +13,7 @@ import re
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from core.document_text import Unreadable, decode, pages_in, rich_text, tickets_in
+from core.document_text import Unreadable, decode, pages_in, rich_text, spoken_in, tickets_in
 
 MOST_WORDS = 300  # characters of a reason that are shown
 
@@ -200,3 +200,13 @@ def read_rows(path: Path) -> Tuple[List[Dict[str, Any]], str]:
     if not rows and (rows is None or error_in(answer) or isinstance(answer, str)):
         raise Unreadable(wrong or "the answer that was saved has no results")
     return rows or [], wrong if rows else ""
+
+
+def read_comments(path: Path) -> Any:
+    """What people wrote in a ticket, which an MCP gives in an answer of its own, or `Unreadable`."""
+    answer, wrong = _read(path)
+    rows = [{"body": answer}] if isinstance(answer, str) and answer.strip() else rows_in(answer)
+    if rows is None or error_in(answer):
+        raise Unreadable(wrong or "the answer that was saved has no comments")
+    known = answer if isinstance(answer, dict) else rows
+    return known if spoken_in(known) or not rows else [{"body": "\n\n".join(_spelled_out(answer))}]
