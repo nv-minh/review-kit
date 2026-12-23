@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import sys
 import tempfile
@@ -690,6 +691,57 @@ class DedupTraceTests(unittest.TestCase):
         self.assertEqual(len(merged), 1)
         self.assertIn(merged[0]["title"], ("Stripe key", "DB password"))
         self.assertNotEqual(merged[0]["title"], secrets[0]["title"])
+
+
+class OneProblemOfTwoLensesTests(unittest.TestCase):
+    """Every lens gives its finding a rule name of its own, so only the titles tell that two findings are one problem."""
+
+    AUDIT = "`matchColumn` is `ID` but the header of `rows.csv` is `id`, so that the export is always empty"
+    IMPACT = "`match_column` is `ID` but `rows.csv` of the pipeline has the header `id`, so that the export is always empty"
+    BIZ = "The design says `id` for the column in `rows.csv`; here `matchColumn` is `ID`"
+    LENS = {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "rk-sec"}
+
+    def board(self, *findings, **kw):
+        s, p = make_slice()
+        rules = {"A": {}, "B": {"category": "BIZ"}, "I": {"category": "IMPACT"}, "S": {"category": "SECURITY"}}
+        return verify(s, p, lens_outputs=[lens(finding(rule_id=f"RULE-{f['id']}", **{**rules[f["id"][0]], **f}), name=self.LENS[f["id"][0]]) for f in findings], **kw)
+
+    def test_one_problem_is_one_card(self):
+        trio = ({"id": "A-01", "title": self.AUDIT}, {"id": "B-01", "title": self.BIZ, "severity": "MEDIUM", "req_ids": ["REQ-1"]}, {"id": "I-01", "title": self.IMPACT, "severity": "LOW"})
+        for order in itertools.permutations(trio):
+            only, = self.board(*order)["findings"]
+            self.assertEqual((only["id"], only["severity"], only["req_ids"]), ("A-01", "HIGH", ["REQ-1"]))
+            self.assertEqual(sorted((part["id"], part["category"]) for part in only["merged_from"]), [("B-01", "BIZ"), ("I-01", "IMPACT")])
+        only, = self.board(trio[0], {**trio[2], "line": 44})["findings"]
+        self.assertTrue(only["why"].endswith("(cũng ở dòng 44)"), "lenses do not always choose the same line")
+
+    def test_titles_that_only_look_alike_are_two_problems(self):
+        for a, b, more in (
+            ("Preview reads the whole original.csv (up to 2 GB) inside one request", "Preview reads `original.csv`, not `preview.csv`", {}),
+            ("Đơn đã soft delete vẫn đọc được qua `GET /orders/:id` và nằm trong export", "Soft delete khiến đơn đã xoá được tính vào doanh thu của trang export", {}),
+            ("`orders.total` is rounded before the tax of the country is added", "`items.total` is rounded before the tax of the country is added", {}),
+            ("Export has no limit", "Export has no limit for its size", {}),
+            (self.AUDIT, self.BIZ, {"line": 43}),
+            (self.AUDIT, self.IMPACT, {"line": 48}),
+            (self.AUDIT, self.AUDIT, {"id": "A-02"}),
+            (self.AUDIT, self.AUDIT, {"id": "S-01"}),
+        ):
+            with self.subTest(b, **more):
+                self.assertEqual(len(self.board({"id": "A-01", "title": a}, {"id": "B-01", "title": b, **more})["findings"]), 2)
+
+    def test_it_counts_for_the_business_and_for_the_code(self):
+        for audit, biz in (("HIGH", "MEDIUM"), ("MEDIUM", "HIGH")):
+            board = self.board({"id": "A-01", "title": self.AUDIT, "severity": audit}, {"id": "B-01", "title": self.BIZ, "severity": biz})
+            only, = board["findings"]
+            self.assertEqual(only["category"], "CORRECTNESS" if audit == "HIGH" else "BIZ")
+            scores = board["scorecards"]
+            self.assertEqual((scores["code_quality"]["score"], scores["business_accuracy"]["score"]), (100 - 11, 100 - 11 // 2))
+            self.assertEqual([part["name"] for part in scores["code_quality"]["dimensions"] if part["status"] != "PASS"], ["Correctness & Data"])
+            brief = board["ticket_brief"]
+            self.assertEqual(brief["tech_summary"]["author_intent_vs_diff"]["status"], "DRIFT_DETECTED")
+            self.assertEqual([q["topic"] for q in brief["reviewer_questions"]], [only["title"][:90]])
+        board = self.board({"id": "A-01", "title": self.AUDIT, "severity": "CRITICAL"}, {"id": "B-01", "title": self.BIZ})
+        self.assertEqual(board["scorecards"]["business_accuracy"]["grade"], "C")
 
 
 class MalformedLlmPayloadTests(unittest.TestCase):

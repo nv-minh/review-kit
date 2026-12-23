@@ -1220,6 +1220,21 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
+def same_statement(title_a: Any, title_b: Any, *, one_line: bool) -> bool:
+    """True when two titles say the same about the same things. This asks for more than `same_subject`: the findings share no rule.
+
+    In the reviews that this was measured on, two problems in one file had at most 57% of the words of their titles in
+    common. Two reports of one problem had 79% or more, or they were about one line and named the same three things in the code.
+    """
+    titles = (str(title_a or ""), str(title_b or ""))
+    names_a, names_b = ({re.sub(r"[^a-z0-9]", "", (quoted or name).lower()) for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
+    if one_line and len(names_a) >= 3 and names_a == names_b:
+        return True
+    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - GENERAL_WORDS for t in titles)
+    common = len(words_a & words_b)
+    return (names_a <= names_b or names_b <= names_a) and common >= 4 and 2 * common >= 0.7 * (len(words_a) + len(words_b))
+
+
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
     errors: List[str] = []
     if not isinstance(payload, dict):

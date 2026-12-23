@@ -329,6 +329,11 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
     finding["snippet"] = rk.slice_hunk_snippet(best_hunk, target, radius=4)
 
 
+def _categories(f: Dict[str, Any]) -> List[str]:
+    """The category of a finding, and then those of what was merged into it: one problem can be wrong for the business and in the code."""
+    return [rk.infer_finding_category(f), *(part["category"] for part in f.get("merged_from") or () if part.get("category"))]
+
+
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
 
 
@@ -340,7 +345,7 @@ def _business_card(
     field_mapping_checks: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
     """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
-    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
+    biz_findings = [f for f in findings if "BIZ" in _categories(f)]
     # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
     sources = [s for s in (spec_data or {}).get("sources", []) if s.get("status") == "parsed" and s.get("type") != "pr_body"]
     count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
@@ -437,7 +442,7 @@ def compute_scorecards(
     cq_findings = [
         f
         for f in findings
-        if rk.infer_finding_category(f) != "BIZ" and f.get("id") not in hygiene_ids
+        if set(_categories(f)) != {"BIZ"} and f.get("id") not in hygiene_ids
     ]
     dim_buckets: Dict[str, List[Dict[str, Any]]] = {
         "Correctness & Data": [],
@@ -446,7 +451,7 @@ def compute_scorecards(
         "Test Adequacy": [],
     }
     for f in cq_findings:
-        cat = rk.infer_finding_category(f)
+        cat = next(c for c in _categories(f) if c != "BIZ")
         if cat == "SECURITY":
             dim_buckets["Security & Authz"].append(f)
         elif cat == "TEST":
@@ -677,7 +682,7 @@ def build_baseline_ticket_brief(
 
     pr_body = str(p0.get("body") or "").strip()
     pr_claimed = re.sub(r"\s+", " ", pr_body)[:220] if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
-    biz_drifts = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
+    biz_drifts = [f for f in findings if "BIZ" in _categories(f)]
     if biz_drifts:
         intent_status = "DRIFT_DETECTED"
     elif len(pr_body) < 40:
@@ -694,7 +699,7 @@ def build_baseline_ticket_brief(
 
     reviewer_questions: List[Dict[str, Any]] = []
     for f in findings:
-        if rk.infer_finding_category(f) == "BIZ" or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
+        if "BIZ" in _categories(f) or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
             reviewer_questions.append(
                 {
                     "priority": f["severity"],
@@ -1118,7 +1123,8 @@ class _Firewall:
         # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
         # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
-        f.pop("disproved", None)  # only the firewall says that, see `_judge`
+        for key in ("disproved", "merged_from"):
+            f.pop(key, None)  # only the firewall says that, see `_judge` and `merge_same_cause`
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
             f["repo"] = rk.known_repo_label(f["repo"], self.files_by_repo)
@@ -1385,7 +1391,9 @@ class _Firewall:
             and (a["origin"] == b["origin"] == "tool" or same_line and not same_reporter)
         )
         if rule_a != rule_b and not same_weakness:
-            return False
+            # Every lens has rule names of its own. What is about security keeps its own card, also when another lens saw it.
+            two_lenses = a["origin"] == b["origin"] == "llm" and not same_reporter
+            return two_lenses and "SECURITY" not in (a["category"], b["category"]) and rk.same_statement(a.get("title"), b.get("title"), one_line=same_line)
         title_a, title_b = (" ".join(str(f.get("title") or "").lower().split()) for f in (a, b))
         if "BIZ" in (a["category"], b["category"]):
             # Business findings must also be about the same requirement; without one, the titles decide.
@@ -1420,7 +1428,7 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
     winner["merged_from"] = [
         *(winner.get("merged_from") or []),
         *(loser.get("merged_from") or []),
-        {**{k: str(loser.get(k) or "") for k in ("id", "rule_id", "scanner", "origin", "source", "severity", "title")}, "line": loser["line"]},
+        {**{k: str(loser.get(k) or "") for k in ("id", "rule_id", "scanner", "origin", "source", "severity", "category", "title")}, "line": loser["line"]},
     ]
     if winner["category"] == "SECURITY":
         seen_by = [

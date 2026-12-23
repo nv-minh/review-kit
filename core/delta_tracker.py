@@ -381,19 +381,28 @@ def _as_of_this_round(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]
     return {**PRIOR_DEFAULTS, **prior, "pr_id": pr_id, "repo": repo, "file": path}
 
 
-def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
-    """True when findings of two rounds are the same problem.
+def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any]) -> bool:
+    """True when findings of two rounds are the same problem, also when only one lens of a merged finding reports it now.
 
     In doubt they are not: a match replaces the earlier finding, and one without a match stays on the board.
     """
-    if rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev):
-        return True
-    c_repo = str(curr.get("repo") or "").strip().lower()
-    p_repo = str(prev.get("repo") or "").strip().lower()
-    c_file = rk.normalize_repo_path(curr.get("file"))
-    p_file = rk.normalize_repo_path(prev.get("file"))
-    if c_repo != p_repo or c_file != p_file:
+    places = [(str(f.get("repo") or "").strip().lower(), rk.normalize_repo_path(f.get("file"))) for f in (curr, prev)]
+    if places[0] != places[1]:
         return False
+    now, before = _reports(curr), _reports(prev)
+    known = {rk.compute_finding_fingerprint(f) for f in before}
+    return any(rk.compute_finding_fingerprint(f) in known for f in now) or any(_same_report(a, b) for a in now for b in before)
+
+
+def _reports(f: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """A finding, and each other rule or title that was merged into it."""
+    others = {(part.get("rule_id"), part.get("title")): {**f, **part} for part in f.get("merged_from") or ()}
+    others.pop((f.get("rule_id"), f.get("title")), None)
+    return [f, *others.values()]
+
+
+def _same_report(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
+    """True when two findings in one file are the same problem, although their rule or their title is not the same."""
     distance = abs(rk.coerce_line(curr.get("line")) - rk.coerce_line(prev.get("line")))
     c_title, p_title = (" ".join(str(f.get("title") or "").lower().split()) for f in (curr, prev))
     if distance > line_tolerance:

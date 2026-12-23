@@ -222,6 +222,15 @@ class RoundTwoTests(unittest.TestCase):
                 board = self.board(prior, lenses=[dict(self.LENS, findings=[other])], judge_data=drop)
                 self.assertIn(old, [f["title"] for f in board["findings"]], new)
 
+    def test_a_merged_problem_is_open_while_one_of_its_lenses_reports_it(self):
+        audit = llm_finding(rule_id="AUDIT-KEY", title="`matchColumn` is `ID` but the header of `rows.csv` is `id`")
+        biz = llm_finding(rule_id="BIZ-KEY", title="The design says `id` for the column in `rows.csv`; here `matchColumn` is `ID`", severity="MEDIUM", source="biz")
+        by_audit, by_biz = dict(self.LENS, findings=[audit]), dict(self.LENS, lens="biz", findings=[biz])
+        card, = [f for f in self.board(lenses=[by_audit, by_biz])["findings"] if f["file"] == "svc/user.go"]
+        for prior, lenses, title in ((card, [by_biz], biz["title"]), (biz, [by_audit, by_biz], audit["title"])):
+            board = self.board(prior, lenses=lenses)
+            self.assertEqual([(f["title"], f["delta_status"]) for f in board["findings"] if f["file"] == "svc/user.go"], [(title, "STILL_OPEN")])
+
     def test_a_finding_follows_its_file_to_another_name(self):
         for changed, fate in (((), "open"), (["svc/account.go"], "resolved")):
             board = self.board(llm_finding(), renamed={"svc/user.go": "svc/account.go"}, changed=changed, files=["svc/account.go"])

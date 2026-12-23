@@ -976,6 +976,9 @@
    "confidence": 95,
    "verification_status": "PROVEN",
    "challenge_note": "Không có chỗ nào trong service hay repository đọc tổng đã hoàn; `refunded_total` cũng không được cập nhật.",
+   "merged_from": [
+    {"id": "A-07", "rule_id": "LLM-A-07", "scanner": "", "origin": "llm", "source": "audit", "severity": "HIGH", "title": "Hoàn nhiều lần có thể vượt số tiền của đơn", "category": "CORRECTNESS", "line": 25}
+   ],
    "snippet": "@@ -0 +21 @@\n+    }\n+\n+    const payment = await this.gateway.refund({\n+      paymentId: order.paymentId,\n+      amount: dto.amount,\n+      reason: dto.reason,\n+    });\n+\n+    const refund = await this.refunds.save({",
    "delta_status": "STILL_OPEN"
   },
