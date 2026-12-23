@@ -76,7 +76,8 @@ summary .muted { font-weight: 400; margin-left: 8px; }
 .search { width: 100%; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); font-size: 13px; }
 .rows { flex: 1; min-height: 0; overflow: auto; padding-bottom: 16px; }
 .rows > p { padding: 14px; }
-.group { display: flex; justify-content: space-between; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
+.group { display: flex; justify-content: space-between; gap: 10px; padding: 12px 14px 4px; font-size: 12.5px; font-weight: 650; color: var(--sev, var(--ink-2)); }
+.group > :last-child { flex: none; }
 .row { display: block; width: 100%; padding: 6px 14px 7px; line-height: 1.38; scroll-margin: 36px 0 12px; }
 .row:hover { background: color-mix(in srgb, var(--line) 45%, transparent); }
 .row.is-open { background: var(--pen-soft); box-shadow: inset 3px 0 0 var(--pen); }
