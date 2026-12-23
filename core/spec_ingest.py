@@ -94,8 +94,17 @@ QUANTITY_RE = re.compile(
     r"|(?:キロ|メガ|ギガ|テラ)?バイト|(?:ミリ)?秒|分(?!の))"
     r"|(?P<count>(?:h|hours?|days?|weeks?|months?|years?|rows?|records?|lines?|items?|files?|requests?|users?|times"
     rf"|giờ|ngày|tuần|(?:tháng|năm)(?!\s?\d)|dòng|bản ghi|lần|người dùng){_WORD_END}"
-    r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人|名)(?!目))))?",
+    r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人(?![日月時])|名)(?!目))))?",
     re.IGNORECASE,
+)
+# "ETA: 10h" says how long the work on the ticket takes. "Estimated time of the batch: 2 hours" is about the code.
+LONG_TIME_RE = re.compile(r"h|day|week|month|year|時間|日|週|.月|年|giờ|ngày|tuần|tháng|năm", re.IGNORECASE)
+EFFORT_RE = re.compile(r"\b(?:ETA|est\.|estimat\w+|efforts?)(?!\w)|工数|見積|ước (?:tính|lượng)|công sức", re.IGNORECASE)
+RUN_TIME_RE = re.compile(
+    r"\b(?:batch|jobs?|process\w*|run(?:s|ning|time)?|execut\w*|respon\w*|time-?outs?|latency)\b|処理|実行|応答|バッチ|ジョブ|タイムアウト|xử lý|chạy|phản hồi", re.IGNORECASE
+)
+PLAN_LINE_RE = re.compile(  # "Preview: 6h (with tests)"
+    r"[^:：]{1,80}[:：]\s*~?\s*\d+(?:[.,]\d+)?\s*(?:h|hours?|d|days?|w|weeks?|m|mins?|minutes?|時間|日|人日|giờ|ngày|phút)\s*(?:[(（,、-].*)?", re.IGNORECASE
 )
 SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
 # The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
@@ -373,9 +382,9 @@ def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
 
 
 def _quantities(text: str) -> Iterator[Tuple[int, str]]:
-    """Where a text says how much or how long something is, and what: `length` of a text, `load`, or `other`.
+    """Where a text says how much or how long something is, and what: `length` of a text, `load`, `long_time` or `other`.
 
-    A size, a short time and a large number are a load. The others may also be a price, a small count or a time of the day.
+    A size, a short time and a large number are a load. A long time is one of hours or more. The others may also be a price or a small count.
     """
     for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
         if m["length"] or m["price"]:
@@ -383,7 +392,13 @@ def _quantities(text: str) -> Iterator[Tuple[int, str]]:
         elif m["load"] or m["scale"]:
             yield m.start(), "load"
         elif m["count"]:
-            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+            small = "long_time" if LONG_TIME_RE.match(m["count"]) else "other"
+            yield m.start(), small if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+
+
+def _is_effort(text: str) -> bool:
+    """Whether a text says how long people work on something."""
+    return bool(EFFORT_RE.search(text)) and not RUN_TIME_RE.search(text)
 
 
 def _sentence_at(text: str, at: int) -> str:
@@ -506,14 +521,23 @@ class _Comparison:
             rows.append(((kind != "file", distance - self._closeness(name)), not is_background, named))
         return _share_places(rows)
 
+    def _without_plans(self) -> Iterator[_Passage]:
+        """All but the lists that say how long people work on each part, such as "Preview: 6h" next to "ETA: 10h"."""
+        for (*_, is_plan_line), passages in itertools.groupby(self._passages, key=lambda p: (p.document, p.heading, bool(PLAN_LINE_RE.fullmatch(p.text)))):
+            lines = list(passages)
+            if not (is_plan_line and any(_is_effort(p.heading) or _is_effort(p.text) for p in lines)):
+                yield from lines
+
     def limits(self) -> List[Dict[str, Any]]:
         """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change."""
         found: Dict[str, Tuple[bool, _Passage]] = {}
-        for p in self._passages:
+        for p in self._without_plans():
             for at, kind in _quantities(p.text):
                 sentence = p.sentence_at(at)
                 # A table can state the length of every field, and that is not how much work there is.
-                if kind != "length" and self._counts(p, sentence):
+                if kind == "length" or kind == "long_time" and _is_effort(_sentence_at(p.text, at)):
+                    continue
+                if self._counts(p, sentence):
                     is_load, first = found.get(sentence, (False, p))
                     found[sentence] = (is_load or kind == "load", p if p.is_own and not first.is_own else first)
         loads, small = (

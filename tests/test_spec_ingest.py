@@ -684,6 +684,23 @@ class LimitsInProseTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(self.limits(text), [])
 
+    def test_how_long_the_work_takes_is_no_limit(self):
+        for text in (
+            "ETA: 10h", "Estimate: 3 days", "Est. 4h", "The effort is about 2 weeks.", "見積: 3日", "工数は2日です。", "工数: 2人日", "Ước tính: 4 giờ", "Preview: 6h, estimated",
+            "- ETA: 10h\n- Report page: 5h (API: 3h, test: 2h)\n- Mail job : 2h\n- Label: 30 mins", "- Report: 5h\n- Mail job: 2h\n- Total effort: 7h",
+            "## Estimates\n\n- Mail job: 2h\n- Label: 30 mins\n", "見積：\n- 画面：2日\n- API：3日\n",
+        ):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [])
+
+    def test_how_long_the_code_may_take_is_a_limit(self):
+        for text in ("Job limit: 6h", "Estimated time of the batch: 2 hours", "Estimated upload: 2 GB per user", "バッチ処理の見積時間は2時間です。", "Thời gian chạy ước tính là 2 giờ.", "Beta users keep files for 30 days."):
+            with self.subTest(text):
+                self.assertEqual(self.limits(text), [text])
+        self.assertEqual(self.limits("- Access token: 1h\n- Refresh token: 24h"), ["Access token: 1h", "Refresh token: 24h"])
+        self.assertEqual(self.limits("- ETA: 10h\n\nAn export takes at most 2 hours."), ["An export takes at most 2 hours."])
+        self.assertEqual(self.limits("ETA: 10h. Links work for 7 days."), ["Links work for 7 days."])
+
     def test_a_size_a_time_and_a_large_number_come_first(self):
         change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}
         small = [f"The preview of phase {n} files comes later." for n in range(2, 6)] + ["In 2026 files get a preview."]
