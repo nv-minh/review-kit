@@ -281,7 +281,7 @@ export default function Component() {
         after = (
             "The generated code contains image and SVG URL constants, e.g. const image = `${assetPathPrefix}/<asset file name>`. Download each asset into the project with curl -L.",
             "IMPORTANT: This design contains prototype interactions. IMMEDIATELY call the `get_interaction_context` tool with the same node ID and file key.",
-            "[Image: source: /Users/ann/.claude/projects/shop/tool-results/blob-1.png]", "Only for buyers in Japan.",
+            "[Image: source: /tmp/shop/tool-results/blob-1.png]", "Only for buyers in Japan.",
         )
         self.save(self.FILE, "\n".join([CODE, *after]))
         self.assertEqual([line for line in texts(self.read(link("1:2")))[link("1:2")] if line.startswith("outside")], ["outside export default function Checkout() {", "outside Only for buyers in Japan."])

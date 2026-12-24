@@ -51,7 +51,7 @@ rk prepare --prs <pr-url-1> [<pr-url-2> ...] --out-dir "$RUN" --auto-since
 - **Message:** the absolute path of the `SKILL.md` of the lens, which is in the folder next to this one, and the absolute path of `$RUN`. Everything else is in the files, so do not repeat or summarize them.
 
   ```text
-  Follow /home/me/review-kit/skills/rk-biz/SKILL.md with RUN=/home/me/.local/state/review-kit/runs/shop-31
+  Follow /opt/review-kit/skills/rk-biz/SKILL.md with RUN=/opt/review-kit-state/runs/shop-31
   ```
 - **`rk-audit+quality`:** one subagent. Its message names both `rk-audit/SKILL.md` and `rk-quality/SKILL.md`, and it writes both `lens-audit.json` and `lens-quality.json`.
 
