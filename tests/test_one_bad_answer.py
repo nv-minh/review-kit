@@ -170,6 +170,10 @@ class LimitsOfTheProfileTests(TicketTestCase):
         self.assertEqual(sorted(self.texts()), ["Jira PAY-7: Limit payments", "Orders (900)"])
         self.assertIn("The order.", str(self.artifact("spec-pack.json")["documents"]))
 
+    def test_a_limit_below_zero_leaves_no_place(self) -> None:
+        names = ["PAY-7"]
+        self.assertEqual((list(rk.Places(-1).batches(names)), names), ([], ["PAY-7"]))
+
     def test_another_word_is_an_error_that_names_the_limit(self) -> None:
         self.assertEqual([rk.limit({"discovery_limits": {"max_jira_issues": given}}, "max_jira_issues", 10) for given in ("5", 0, 7.0)], [5, 0, 7])
         self.assertEqual([rk.limit(rules, "max_jira_issues", 10) for rules in ({}, {"discovery_limits": None}, {"discovery_limits": {}})], [10, 10, 10])

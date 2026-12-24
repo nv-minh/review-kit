@@ -271,6 +271,7 @@ class FakeTwg:
         self.found: Dict[str, List[Dict[str, Any]]] = {}  # part of a search query -> what the search answers
         self.left_out: Dict[str, Dict[str, Any]] = {}  # part of a command -> what its answer says about the parts that are missing
         self.error = ""
+        self.why_not: Dict[str, str] = {}  # what it says about a ticket or a page that it does not have, when that is not that there is none
         self.calls: List[List[str]] = []
 
     def add_issue(self, key: str, summary: str, description: str, **fields: Any) -> None:
@@ -294,12 +295,12 @@ class FakeTwg:
         """The exit code, and the answer or the words of the error."""
         if args[:3] == ["jira", "workitem", "get"]:
             keys = args[3 : args.index("--site")]
-            rows = [self.issues.get(k.upper()) or {"key": k, "error": {"message": f"{k} does not exist"}} for k in keys]
+            rows = [self.issues.get(k.upper()) or {"key": k, "error": {"message": self.why_not.get(k, f"{k} does not exist")}} for k in keys]
             return 0 if all(k.upper() in self.issues for k in keys) else 3, {"data": rows}
         if args[:3] == ["confluence", "content", "get"]:
             page, form = dict(self.pages.get(args[3]) or {}), args[args.index("--format") + 1]
             if form not in self.formats or not page:
-                return (1, f"page {args[3]} not found") if form in self.formats else (2, f"unknown format {form}")
+                return (1, self.why_not.get(args[3], f"page {args[3]} not found")) if form in self.formats else (2, f"unknown format {form}")
             html = page.pop("html", "")
             return 0, {"data": {**page, "markdown": None, "body": {"value": html}} if html and form == "html" else page}
         if args[:4] == ["confluence", "content", "comments", "list"]:
@@ -307,7 +308,10 @@ class FakeTwg:
             more = {"nextCursor": "x"} if len(rows) > most else {}
             return (2, self.comments_error) if self.comments_error else (0, {"data": {"results": rows[:most], **more}})
         if args[:2] == ["confluence", "tree"]:
-            return 0, {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}
+            target = args[args.index("--target") + 1]
+            if target not in {**self.pages, **self.children}:
+                return 1, self.why_not.get(target, f"page {target} not found")
+            return 0, {"data": {"descendants": self.children.get(target, [])}}
         return 0, {"data": self.hits(self.query(args), int(args[args.index("--limit") + 1]))}
 
     def hits(self, query: str, most: int) -> List[Dict[str, Any]]:

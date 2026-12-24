@@ -5,6 +5,7 @@ from __future__ import annotations
 import itertools
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
@@ -193,6 +194,11 @@ class LinkTests(InvestigationTestCase):
         self.assertEqual(read_pages(self.investigate(explicit_urls=links)), ["41", "42", "43"])
         inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
         self.assertEqual((read_pages(inv), unread_around(inv)), (["41", "42"], {"pages below Rules": "not looked for: over the limit max_tree_expansions=1"}))
+        del self.twg.pages["41"]
+        for why, read in (("page 41 not found", ["42", "43"]), ("HTTP 500", ["42"])):
+            self.twg.why_not["41"] = why
+            inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1}, options={"use_cache": False})
+            self.assertEqual(read_pages(inv), read, "nothing is below a page that is gone")
 
     def test_a_page_or_a_ticket_may_link_others_without_the_site(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", "See [the rules](/wiki/spaces/PAY/pages/41/Rules)")
@@ -613,10 +619,34 @@ class TicketTests(InvestigationTestCase):
     def test_the_names_of_screens_do_not_take_the_places_of_the_linked_tickets(self) -> None:
         """With a screen in the title, each screen in the description looks like a ticket of the same project."""
         screens = [f"SCR-{n:03}" for n in range(12, 25)]
-        self.twg.add_issue("PAY-7", "Orders", f"See https://{SITE}/browse/MAIL-4")
-        self.twg.add_issue("MAIL-4", "Mail", "text")
+        self.twg.add_issue("PAY-7", "Orders", f"See https://{SITE}/browse/MAIL-4 and the rules of MAIL-5")
+        for key in ("MAIL-4", "MAIL-5"):
+            self.twg.add_issue(key, "Mail", "text")
         inv = self.investigate(primary_jira_keys=["PAY-7", "SCR-012"], jira_keys=["PAY-7", *screens], screen_ids=screens, limits={"max_jira_issues": 5})
-        self.assertEqual([t["key"] for rows in inv["jira_context"].values() for t in rows], ["PAY-7", "MAIL-4"])
+        self.assertEqual([t["key"] for rows in inv["jira_context"].values() for t in rows], ["PAY-7", "MAIL-4", "MAIL-5"])
+
+    def test_what_does_not_exist_gives_its_place_to_the_next_one(self) -> None:
+        """As often as there are places, so that nobody waits for a long list of old links. What may still be read in another way keeps its place."""
+        numbers = range(61, 71)
+
+        def review(gone: Sequence[int], why: str = "HTTP 404: Not Found") -> Tuple[List[Any], Counter[str]]:
+            self.twg = FakeTwg()
+            self.twg.why_not = {name: why for n in gone for name in (f"MAIL-{n}", str(n))}
+            links = [f"https://{SITE}/browse/MAIL-{n} {page_url(n)} https://github.com/acme/shop/issues/{n}" for n in numbers]
+            self.twg.add_issue("PAY-7", "Orders", " ".join(links))
+            for n in set(numbers) - set(gone):
+                self.twg.add_issue(f"MAIL-{n}", "Mail", "text")
+                self.add_page(n, f"Rules {n}")
+            fetch = lambda _owner, _repo, n: (None, why) if n in gone else ({"title": "Mail", "body": "text"}, None)  # noqa: E731
+            limits = {"max_jira_issues": 3, "max_confluence_pages": 2, "max_github_issues": 2}
+            inv = self.investigate(jira_keys=["PAY-7"], limits=limits, options={"gh_issue_fetcher": fetch, "use_cache": False})
+            read = [t["key"] for t in inv["jira_context"]["linked_issues"]], sorted(read_pages(inv)), [i["number"] for i in inv["github_issues"]]
+            return list(read), Counter(u["type"] for u in inv["unavailable_sources"] if u["type"] != "search" and "over the limit" not in u["reason"])
+
+        self.assertEqual(review([61, 62]), ([["MAIL-63", "MAIL-64"], ["63", "64"], [63, 64]], {"jira": 2, "confluence": 2, "github-issue": 2}))
+        self.assertEqual(review(numbers), ([[], [], []], {"jira": 5, "confluence": 4, "github-issue": 4}))
+        self.assertEqual(review([61, 62], "HTTP 403: Forbidden"), ([[], [], []], {"jira": 2, "confluence": 2, "github-issue": 2}))
+        self.assertEqual(review([61, 62], "referenced number is a pull request, not an issue")[0][2], [63, 64])
 
     def test_a_ticket_of_another_project_that_a_text_only_mentions_is_not_lost(self) -> None:
         self.twg.add_issue("SHOP-1", "Orders", "Like MAIL-4, with GPT-5, on SCR-044")

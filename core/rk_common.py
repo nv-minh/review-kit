@@ -179,6 +179,27 @@ def limit(rules: Dict[str, Any], name: str, default: int) -> int:
         raise ReviewKitError(f"`discovery_limits.{name}` in the profile must be a number: {value!r}") from None
 
 
+class Places:
+    """How many documents of one kind may still be read. What does not exist gives its place to the next one, but only as often as there are places."""
+
+    def __init__(self, most: int) -> None:
+        self.left = self.spare = max(0, most)
+
+    def give_back(self, how_many: int) -> int:
+        """So many do not exist. How many of their places are free again."""
+        back = min(how_many, self.spare)
+        self.left += back
+        self.spare -= back
+        return back
+
+    def batches(self, names: List[Any]) -> Iterator[List[Any]]:
+        """Take as many names as there are places, and again while some of them give theirs back. What stays in `names` got none."""
+        while names and self.left:
+            batch, names[: self.left] = names[: self.left], []
+            self.left -= len(batch)
+            yield batch
+
+
 def get_state_dir() -> Path:
     return pl.get_state_dir()
 

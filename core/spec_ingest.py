@@ -55,7 +55,7 @@ from core.document_text import (
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, name_of_the_frame, read_design, shows_layers, unwrapped
+from core.tool_answers import OUTSIDE, RESOLVED, how_much, is_unknown, joined, name_of_the_frame, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -2345,28 +2345,33 @@ def fetch_atlassian_via_cli(
             (cache_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     keys = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
-    wanted = keys[:max_tickets]
-    if wanted:
-        issues, why = get_tickets(rk.twg_run_json, site, wanted)
+    places, rest, why = rk.Places(max_tickets), list(keys), {}
+    for batch in places.batches(rest):
+        issues, said = get_tickets(rk.twg_run_json, site, batch)
+        places.give_back(sum(map(is_unknown, said.values())))
+        why.update(said)
         for issue in issues:
             url = f"https://{site}/browse/{issue['key']}"
             with acc.one_of_many(str(issue["key"]), url):
                 save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
                 _ingest_json_data(acc, {"data": [issue]}, ref=url)
-        for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
-            reason = f"over the limit max_jira_issues={max_tickets}" if key not in wanted else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
-            acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
+    for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
+        reason = f"over the limit max_jira_issues={max_tickets}" if key in rest else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
+        acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
 
     links = [read_link(str(row["ref"])) for row in acc.unread.values()]
     pages = dict.fromkeys([*(str(p).strip() for p in explicit_page_ids), *(link.name for link in links if link.is_page and link.host == site)])
-    for n, page_id in enumerate(page for page in pages if page.isdigit()):
+    places = rk.Places(max_pages)
+    for page_id in filter(str.isdigit, pages):
         url = f"https://{site}/wiki/pages/{page_id}"
-        if n >= max_pages:
+        if not places.left:
             acc.add_unavailable("confluence", url, f"over the limit max_confluence_pages={max_pages}")
             continue
+        places.left -= 1
         with acc.one_of_many(page_id, url):
             page, why_not = get_page(rk.twg_run_json, site, page_id)
             if page is None:
+                places.give_back(is_unknown(why_not))
                 acc.add_unavailable("confluence", url, f"{why_not}; an Atlassian MCP may be able to read it")
                 continue
             kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}

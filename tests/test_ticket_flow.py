@@ -706,6 +706,7 @@ class BoardTests(TicketTestCase):
         self.assertEqual(rows, {
             "Jira PAY-7: Payment limit": ("parsed", None), "Orders of PAY-7 (902)": ("parsed_empty", "background"),
             "Order export": ("unavailable", None), "Orders of PAY-7, part 903": ("unavailable", "background"), "Old tool": ("unavailable", "background"),
+            f"pages below {page_url(901)}": ("unavailable", "background"), f"pages below {page_url(903)}": ("unavailable", "background"),
         })
 
     def marked(self, *rows: Dict[str, Any], **output: Any) -> List[str]:
@@ -1221,15 +1222,19 @@ class SpecCommandTests(TicketTestCase):
         self.assertIn("above 500 USD", texts)
         self.assertIn("Every payment has a receipt", texts)
 
-    def test_every_page_that_was_asked_for_is_read_or_named(self) -> None:
-        self.limit(max_confluence_pages=2)
+    def test_every_ticket_and_page_that_was_asked_for_is_read_or_named(self) -> None:
+        self.limit(max_jira_issues=2, max_confluence_pages=2)
         for n in (1, 3, 4):
+            self.twg.add_issue(f"PAY-{n}", f"Ticket {n}", f"Rule {n} of the shop.")
             self.twg.add_page(str(900 + n), f"Page {n}", f"Rule {n} of the bank.")
-        self.spec("--fetch-atlassian", *(f"--confluence-id={900 + n}" for n in range(1, 5)))
-        self.assertEqual([d["title"] for d in self.contract()["documents"]], ["Page 1 (901)"])
-        reasons = list(self.unread().values())
-        self.assertIn("page 902 not found", reasons[0])
-        self.assertEqual(reasons[1:], ["over the limit max_confluence_pages=2"] * 2)
+        for how in ("--fetch-atlassian", "--investigate"):
+            for why, read in (({}, [1, 3]), (dict.fromkeys(("PAY-2", "902"), "HTTP 403: Forbidden"), [1])):
+                self.twg.why_not = why
+                self.spec(how, *(f"--jira-key=PAY-{n}" for n in range(1, 5)), *(f"--confluence-id={900 + n}" for n in range(1, 5)))
+                self.assertEqual([d["title"] for d in self.contract()["documents"]], [*(f"Jira PAY-{n}: Ticket {n}" for n in read), *(f"Page {n} (90{n})" for n in read)], how)
+                unread = {int(name[-1]): "over the limit" in why for name, why in self.unread().items()}
+                self.assertEqual(unread, {n: n != 2 for n in range(2, 5) if n not in read}, how)
+                self.assertEqual(len(self.unread()), 2 * len(unread), "of both kinds")
 
     def test_what_is_missing_from_the_contract_is_printed(self) -> None:
         doc = self.write("notes.md", "# Notes\n\nNothing decided yet.\n")

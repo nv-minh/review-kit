@@ -56,7 +56,7 @@ def error_in(answer: Any) -> str:
     return _said(said) or "the answer is an error without a reason"
 
 
-_UNKNOWN_RE = re.compile(r"\bnot exist\b|\b(?:can)?not (?:be )?found\b|\bno longer exists\b|\bthere is no \w+ with\b|\b404\b", re.IGNORECASE)
+_UNKNOWN_RE = re.compile(r"\bnot exist\b|\b(?:can)?not (?:be )?found\b|\bno longer exists\b|\bthere is no \w+ with\b|\bdid not return it\b|\b404\b", re.IGNORECASE)
 
 
 def is_unknown(why: str) -> bool:
