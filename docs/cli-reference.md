@@ -105,6 +105,14 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
+
 A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
 
 `rk verify` prints a warning when a lens left out its required answer: `data_sources` of `rk-biz`, or `input_limits` of `rk-audit`. The verdict does not depend on it.

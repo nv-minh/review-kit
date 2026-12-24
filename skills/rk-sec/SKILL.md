@@ -52,3 +52,17 @@ Emit valid `review-kit.lens.v1` (`lens: "security"`) with grounded `findings[]` 
 - Exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence` (`>= 65`), and polite English `draft_comment` (`comment_kind: "blocking"|"question"|"suggestion"|"nit"`).
 
 Every finding needs `id` (for example `S-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
+
+Write the file also when there is nothing to report:
+
+```json
+{"schema": "review-kit.lens.v1", "lens": "security", "findings": []}
+```

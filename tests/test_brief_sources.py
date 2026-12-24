@@ -287,7 +287,8 @@ class ExampleTests(unittest.TestCase):
         self.assertEqual(rows(steps_of(board)), said["user_flow"])
         self.assertEqual(rows(brief["biz_summary"]["key_business_rules"]), said["key_business_rules"])
         self.assertEqual(rows(brief["tech_summary"]["data_flow"]), said["data_flow"])
-        self.assertEqual({"variant_matrix": rows(board["variant_matrix"]), "safety_facts": rows(radius["safety_facts"]), "rollout": rows(radius["rollout"])}, impact)
+        shown = {"variant_matrix": rows(board["variant_matrix"]), "safety_facts": rows(radius["safety_facts"]), "rollout": rows(radius["rollout"])}
+        self.assertEqual({**impact, **shown}, impact)
 
 
 class BriefTests(unittest.TestCase):

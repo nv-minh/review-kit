@@ -28,6 +28,15 @@ Follow each change to where a search for its name stops: the JSON key that a cli
 Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (exact `repo`, `file`, `line` in diff, `severity`, `category: "IMPACT"|"SECURITY"|"CORRECTNESS"`, `evidence_tier`, `confidence`, `draft_comment`), and optional `codebase_memory_traces[]`.
 
 Every finding needs `id` (for example `I-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+`rule_id` names the kind of defect, the same in every review: `IMPACT-OLD-CLIENT`.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
 
 The file also has these three lists, max 6 rows each. The page shows them next to the findings. A `source_ref` is `path:line`; a removed line has its old number with a minus, `path:-12`; outside the diff the path begins with the repo: `shop-web/src/api/me.ts:4`.
 
@@ -37,6 +46,9 @@ The file also has these three lists, max 6 rows each. The page shows them next t
 
 ```json
 {
+  "schema": "review-kit.lens.v1",
+  "lens": "impact",
+  "findings": [],
   "safety_facts": [
     {"fact": "No other repo reads `users.lang`.", "tier": "T4", "proof": "git grep -n -F lang in shop-web and shop-jobs: 0 hits"},
     {"fact": "The mobile app ignores fields that it does not know.", "tier": "T1", "proof": ""}

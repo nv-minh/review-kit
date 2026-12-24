@@ -47,6 +47,14 @@ A document often describes more than this change, for example every screen of a 
 
 Every finding needs `id` (for example `B-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
 
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
+
 `data_sources` is required: without it `rk verify` prints a warning. `[]` says that the change reads and writes nothing.
 
 The rows have exactly these fields. Write a `note` only for what the other fields do not say.

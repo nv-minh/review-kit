@@ -16,6 +16,7 @@ from core.tool_answers import error_in
 
 TEXTS = {path.parent.name if path.name == "SKILL.md" else path.stem: path.read_text(encoding="utf-8") for path in sorted([*rk.KIT_ROOT.glob("skills/*/SKILL.md"), *rk.KIT_ROOT.glob("agents/*.md")])}
 PACKS = {"llm-pack": "core/context_pack.py", "spec-pack": "core/spec_pack.py"}
+LENSES = ("rk-audit", "rk-biz", "rk-impact", "rk-quality", "rk-sec")
 
 
 def fields_named(text: str) -> Iterator[Tuple[str, str]]:
@@ -58,6 +59,20 @@ class SkillTextTests(unittest.TestCase):
         for skill, text in TEXTS.items():
             for command in re.findall(r"(?:^|`)\s*rk ([a-z]+)", text, re.MULTILINE):
                 self.assertIn(command, {*SUBCOMMANDS, "profile", "doctor"}, skill)
+
+    def test_a_severity_means_the_same_everywhere(self) -> None:
+        """In one review a lens called a defect LOW because two documents disagree. So nobody saw it, and nobody asked the author."""
+        texts = {**{name: TEXTS[name] for name in (*LENSES, "rk-judge")}, "docs": (rk.KIT_ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")}
+        scales = {name: re.findall(r"^`severity` says [^\n]+\n\n(?:- `[A-Z]+`: [^\n]+\n)+", text, re.MULTILINE) for name, text in texts.items()}
+        self.assertEqual({name: len(found) for name, found in scales.items()}, dict.fromkeys(texts, 1))
+        self.assertEqual(len({found[0] for found in scales.values()}), 1)
+        self.assertEqual(re.findall(r"^- `([A-Z]+)`", scales["docs"][0], re.MULTILINE), list(rk.SEVERITY_ORDER))
+
+    def test_the_example_of_each_lens_is_a_file_that_the_kit_takes(self) -> None:
+        """A lens without findings has to write a file too, and one agent asked what is in there."""
+        for skill in LENSES:
+            with self.subTest(skill):
+                self.assertEqual(rk.validate_lens_output(self.example(skill)), [])
 
     def test_the_example_of_rk_biz_has_each_table_with_the_fields_that_the_page_shows(self) -> None:
         """In one review the skill named the tables and not their fields. The rows had other names, and most of their cells were empty on the page."""

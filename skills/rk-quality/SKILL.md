@@ -26,3 +26,17 @@ Review **non-mechanical** code quality and design craftsmanship that determinist
 Emit valid `review-kit.lens.v1` (`lens: "quality"`) with grounded `findings[]` (`category: "QUALITY"|"TEST"`, `rule_id: "QUAL-..."`, `evidence_tier`, `confidence`, polite 1–2 sentence English `draft_comment`, `comment_kind: "blocking"|"question"|"suggestion"|"nit"`).
 
 Every finding needs `id` (for example `Q-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
+
+Write the file also when there is nothing to report:
+
+```json
+{"schema": "review-kit.lens.v1", "lens": "quality", "findings": []}
+```

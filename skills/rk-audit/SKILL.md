@@ -25,6 +25,15 @@ Hunt for **real production bugs and security vulnerabilities** in the changed co
 Emit valid `review-kit.lens.v1` (`lens: "audit"`) with grounded `findings[]` (`category: "CORRECTNESS"|"SECURITY"|"TEST"`, exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence`, polite English `draft_comment`, `comment_kind: "blocking"|"question"|"suggestion"|"nit"`). Drop speculative guesses (`confidence < 50`).
 
 Every finding needs `id` (for example `A-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+`rule_id` names the kind of defect, the same in every review: `AUDIT-NO-TIMEOUT`.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
 
 The file also has the list `input_limits`. It is required: without it `rk verify` prints a warning. One row for each entry point in the change (request, job, consumer, migration) whose work grows with its input. `[]` says that there is none.
 
@@ -35,6 +44,9 @@ The file also has the list `input_limits`. It is required: without it `rk verify
 
 ```json
 {
+  "schema": "review-kit.lens.v1",
+  "lens": "audit",
+  "findings": [],
   "input_limits": [
     {"entry_point": "job nightly-invoices", "work": "It sends one mail after another for all open invoices.", "code_evidence": "src/jobs/invoices.ts:22", "largest_input": "40,000 open invoices (Invoice design, Volumes)", "time_limit": "15 min (serverless.yml:12)", "status": "DRIFT", "finding_ids": ["A-02"], "note": "40,000 mails in 15 min are 45 mails a second; a mail takes about 0.2 s, so one after another they take more than 2 hours."},
     {"entry_point": "GET /audit-log/export", "work": "It returns the path of the log, and the gateway reads that whole file into the same answer.", "code_evidence": "src/audit/export.ts:17, gateway/src/download.ts:40", "largest_input": "", "time_limit": "30 s (CONV-API-04)", "status": "UNVERIFIABLE", "finding_ids": [], "note": "No document says how large the log of a tenant can be."}
