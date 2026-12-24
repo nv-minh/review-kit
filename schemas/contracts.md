@@ -98,7 +98,11 @@ The board has its own names for the fields of these two tables. `rk verify` also
 | `business_truth_table[]` | `case_label`, `rule_name`, `input_condition`, `spec_expected`, `code_actual`, `evidence` | `case`, `scenario` or `boundary`; `rule`, `condition`, `expected`, `actual`, `code_evidence` |
 | `field_mapping_checks[]` | `screen_item`, `db_target`, `required_spec`, `code_mapping`, `evidence` | `field`, `expected`, `actual`, `code_evidence` |
 
-A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+A row of `spec_coverage[]` needs only a `req_id`, the `id` of the requirement in the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+
+- `REQ-2`, `req 02` and `PAY-7 REQ-02 (rows)` mean `REQ-02`. When the spec has both `REQ-2` and `REQ-02`, only the exact one counts. One row can have several (`REQ-02, REQ-03`) or a range (`REQ-02–REQ-05`).
+- A row with another id answers no requirement. When some have no answer, `rk verify` prints a warning with both.
+- The `status` in all five tables is one of `MATCH`, `DRIFT`, `MISSING`, `PARTIAL`, `SCOPE_CREEP`, `UNTESTED`, `UNVERIFIABLE` and `OUT_OF_SCOPE`. Any other one, or none, becomes `UNVERIFIABLE`, with a warning.
 
 A document often describes more than one screen or operation. `rk-biz` writes a row for each requirement that is about the change, and names the others in one list:
 
@@ -112,8 +116,9 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 
 - `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements, with the reason as its `note`. They are not part of the business score, and no open point.
 - What a ticket of the change asks cannot be set aside. Such a requirement stays `UNVERIFIABLE`, with the reason, also when the lens writes the row itself. When the lens sets the whole ticket aside, the verdict is `APPROVE_WITH_NOTES` at most.
+- Only the whole name of a document sets it aside. `Refund (900), section Mails` is a part of one: its fields are still counted.
 - A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
-- Fields are only counted. When no result names some fields of the documents, the last row of `field_mapping_checks[]` says how many, and has the first 25 names.
+- Fields are only counted. When no result compares some fields of the documents, the last row of `field_mapping_checks[]` says how many, and names 25 of them, the closest to the change first. A row compares the fields that it names by id, by column (`refunds.total`), by their lines (`confluence:900#L7-L9`), or by a name that only one column has.
 - A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either. Its address (`confluence:900`), its link, `(900)` and the id of a requirement in it name a document anywhere, and `figma:Shop:1:2` names each design that has this layer. Its title does so only in `documents` and at the beginning of a `source_ref`. A name that two documents have names none of them.
 
 ## How the business score is made

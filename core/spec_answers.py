@@ -2,7 +2,8 @@
 """What the results of `rk-biz` say about the documents of a review (`review-kit.spec.v1` and `review-kit.lens.v1` in).
 
 A document often describes more than one change, so `rk-biz` may say that a part of it is about something else. This module knows what cannot be
-set aside, and what the lens says nothing about. A person has to see both: a gap in the comparison looks the same as a clean result.
+set aside, and what the lens says nothing about. A person has to see both: a gap in the comparison looks the same as a clean result. So what
+nobody can tell for sure stays open.
 
 Python 3.9+ standard library only.
 """
@@ -11,12 +12,17 @@ from __future__ import annotations
 
 import math
 import re
-from collections import Counter, defaultdict
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Set
+import unicodedata
+from collections import defaultdict
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set
 
 from core import rk_common as rk
-from core.doc_links import read_link
-from core.document_text import split_place
+from core.document_places import Documents, plain
+
+_LISTED_RE = re.compile(r" ?[,;/&+|、‐–—-]? ?(?:and|và)? ?")  # between two ids of a list
+_TO = r"(?:[‐–—~〜]|\.\.+|to|đến)"
+# `ac1-ac5` and `ac1 to 5`. The number in `ac1 – 100 rows` is no id.
+_RANGE_RE = re.compile(rf"(?<![\w.-])([^\W\d_][\w.-]*?)(\d{{1,9}}) ?(?:(?:-|{_TO}) ?\1(\d{{1,9}})(?![\w-]|\.\d)|{_TO} ?(\d{{1,9}})(?= ?(?:$|[,;:/&+|、])))")
 
 
 class SpecAnswers:
@@ -24,129 +30,145 @@ class SpecAnswers:
 
     def __init__(self, spec_data: Optional[Dict[str, Any]], outputs: Sequence[Dict[str, Any]], is_en: bool = False) -> None:
         spec = spec_data or {}
-        self._is_en = is_en
-        self._outputs = outputs
-        self._documents = [d for d in spec.get("documents") or [] if d.get("src") and "source" in d]
-        self._sources = spec.get("sources") or []
+        self._documents = Documents([d for d in spec.get("documents") or [] if d.get("src") and "source" in d], spec.get("sources") or [])
         self._fields = spec.get("field_mappings") or []
-        self._said = _plain("\n".join(rk.texts_in(outputs)))
-        with_address = Counter(map(_address, self._documents))
-        self._places = {d["source"]: _places_in(d) for d in self._documents if with_address[_address(d)] > 1}  # two designs in one file of Figma
-        self._names = self._names_of_each()
-        stated = [row for table in rk.SPEC_LISTS for row in spec.get(table) or [] if row.get("id")]
-        self._ids = {d["source"]: [_plain(row["id"]) for row in stated if self._is_in(row.get("source_ref"), d)] for d in self._documents}
-        self._owners: Dict[str, Set[int]] = defaultdict(set)  # of each title, with and without the number of the page or the layer: two can share one
-        for d in self._documents:
-            title = _title(self._source_of(d).get("title"))
-            for name in {title, re.sub(r" \(i?\d[\di:;]*\)$", "", title)} - {""}:
-                self._owners[name].add(d["source"])
-        self._tickets = {d["source"]: d for d in self._documents if self._source_of(d).get("type") in rk.TICKETS and not d.get("from")}
-        self.set_aside = [row for output in outputs for row in output.get("not_about_this_change") or []]
+        self._requirements = _Ids(spec.get("requirements") or [])
+        self._field_rows = [row for output in outputs for row in output.get("field_mapping_checks") or []]
         self.aside: Dict[int, str] = {}
-        for row in self.set_aside:
+        self.requirements_aside: Dict[int, str] = {}  # each by its `id()`
+        self.unknown_ids: List[str] = []  # what the lens sets aside as a requirement, and is none
+        stated = _Ids(row for table in rk.SPEC_LISTS for row in spec.get(table) or [])
+        self._named = [row for output in outputs for check in output.get("spec_coverage") or [] for row in stated.listed_in(check.get("req_id"))]
+        for row in (row for output in outputs for row in output.get("not_about_this_change") or []):
+            why = str(row.get("why") or "").strip() or ("rk-biz gives no reason" if is_en else "rk-biz không nêu lý do")
             for name in rk.as_str_list(row.get("documents")):
-                for n in _named_in(_plain(name), self._names) | self._owner_of(_title(name)):
-                    self.aside.setdefault(n, self.reason(row))
+                for n in self._documents.only_names(name):
+                    self.aside.setdefault(self._source_of(n), why)
+            for name in rk.as_str_list(row.get("requirements")):
+                found = stated.listed_in(name)
+                self._named += found
+                self.unknown_ids += [] if found else [name]
+                for requirement in self.requirements_in(name):
+                    self.requirements_aside.setdefault(id(requirement), why)
+        places = dict.fromkeys([*_source_refs(outputs), *(name for output in outputs for row in output.get("not_about_this_change") or [] for name in rk.as_str_list(row.get("documents")))])
+        texts = dict.fromkeys(rk.texts_in(outputs))
+        self._named += stated.in_text("\n".join(texts))
+        self._mentions = [mention for text in texts for mention in self._documents.mentions(text)]
+        self._mentions += [mention for place in places for mention in self._documents.mentions(place, by_title=True)]
 
-    def reason(self, row: Dict[str, Any]) -> str:
-        """Why the lens sets something aside."""
-        return str(row.get("why") or "").strip() or ("rk-biz gives no reason" if self._is_en else "rk-biz không nêu lý do")
+    def requirements_in(self, text: Any) -> List[Dict[str, Any]]:
+        """The requirements that a `req_id` means."""
+        return self._requirements.listed_in(text)
+
+    def names_a_document(self, place: Any) -> bool:
+        return bool(self._documents_in(place))
 
     def is_asked_by_the_ticket(self, *places: Any) -> bool:
         """Whether one of these places is in a ticket of the change. What it asks for is about the change, whatever a lens says."""
-        return any(self._is_in(place, ticket) for place in places for ticket in self._tickets.values())
+        return any(self._is_a_ticket(n) for place in places for n in self._documents_in(place))
+
+    def is_about_the_change(self, place: Any) -> bool:
+        """Whether a place is in no document that only stands around the change."""
+        return all(rk.is_of_the_change(self._documents.documents[n]) for n in self._documents_in(place))
 
     def tickets_aside(self) -> List[str]:
         """The titles of the tickets of the change that the lens calls not about it."""
-        return [str(self._source_of(ticket).get("title")) for n, ticket in self._tickets.items() if n in self.aside]
+        return [str(source.get("title")) for n, source in enumerate(self._documents.sources) if self._is_a_ticket(n) and self._source_of(n) in self.aside]
 
     def not_named(self) -> Set[int]:
-        """The documents to compare that no result names: not by address, not by the id of what they state, and not by title where a place stands.
+        """The documents to compare that no result names: not by a name of their own, and not by the id of what they state.
 
         The lens got their text. When it does not even say that one is about something else, nobody knows whether it compared the change with it.
         """
-        named = set(self.aside) | _named_in(self._said, self._names) | _named_in(self._said, self._ids)
-        # `Refund` can be the title of a page and a word of any sentence, so a title counts only where a place begins, and something else than a word is behind it.
-        titles = "|".join(map(re.escape, sorted(self._owners, key=len, reverse=True)))
-        for place in _source_refs(self._outputs):
-            for found in re.finditer(rf"(?:^|[,;]) ?({titles})(?= ?(?:$|[^\w ]|[lr]?\d))", _title(place)) if titles else ():
-                named |= self._owner_of(found[1])
-        return {d["source"] for d in self._documents if rk.is_of_the_change(d)} - named
+        named = {mention.document for mention in self._mentions}.union(*(self._documents_in(row.get("source_ref")) for row in self._named))
+        return {self._source_of(n) for n, d in enumerate(self._documents.documents) if rk.is_of_the_change(d) and n not in named} - set(self.aside)
 
-    def fields_left_out(self) -> List[Dict[str, Any]]:
-        """The fields in the documents to compare that no result names, the closest to the change first."""
-        checked = {_letters(row.get(key)) for output in self._outputs for row in output.get("field_mapping_checks") or [] for key in ("field", "screen_item", "db_target")}
-        elsewhere = [d for d in self._documents if not rk.is_of_the_change(d) or d["source"] in self.aside and d["source"] not in self._tickets]
+    def fields_left_out(self) -> List[str]:
+        """The fields in the documents to compare that no result compares, the closest to the change first. A name that several of them have comes with the column.
 
-        def is_left_out(field: Dict[str, Any]) -> bool:
-            names = {_letters(name) for name in (field.get("screen_item"), field.get("db_column"), db_target(field))} - {""}
-            keys = [_plain(field[key]) for key in ("source_ref", "id") if field.get(key)]
-            return not names & checked and not any(rk.mentions_key(self._said, key) for key in keys) and not any(self._is_in(field.get("source_ref"), d) for d in elsewhere)
+        A result names a field by its id, its line or its column. A name alone does only when no other column has it.
+        """
+        columns = [_letters(db_target(field)) if "." in db_target(field) else f"#{n}" for n, field in enumerate(self._fields)]
+        meant: Dict[str, Set[str]] = defaultdict(set)  # the columns that have a name
+        for field, column in zip(self._fields, columns):
+            for name in (field.get("screen_item"), field.get("db_column")):
+                meant[_letters(name)].add(column)
+        cells = [str(row.get(key) or "") for row in self._field_rows for key in ("field", "screen_item", "db_target")]
+        names = {_letters(name) for cell in cells for name in (cell, *re.split(r"[,;/+&、\n]", cell))} - {""}
+        compared = (names & set(columns)).union(*(meant[name] for name in names if len(meant[name]) == 1))
+        # A row about the table of a page cites many lines of it, and compares its fields only when it is a row about fields.
+        places = [place for mention in self._mentions for place in mention.places if place.first and place.first == place.last]
+        places += [place for ref in _source_refs(self._field_rows) for mention in self._documents.mentions(ref, by_title=True) for place in mention.places if place.first]
+        by_id = {id(row) for row in self._named}
+        elsewhere = {n for n, d in enumerate(self._documents.documents) if not rk.is_of_the_change(d) or self._source_of(n) in self.aside and not self._is_a_ticket(n)}
+        to_compare = []
+        for field, column in zip(self._fields, columns):
+            found = self._documents.mentions(field.get("source_ref"))
+            if not elsewhere.intersection(mention.document for mention in found):
+                to_compare.append((field, column))
+            if id(field) in by_id or any(place.holds(line) for mention in found for line in mention.places for place in places):
+                compared.add(column)
+        left = sorted((field for field, column in to_compare if column not in compared), key=lambda field: field.get("rank") or math.inf)
+        names_left = [(str(field.get("screen_item") or db_target(field)), db_target(field) or field.get("source_ref")) for field in left]
+        return [f"{name} ({column})" if len(meant[_letters(name)]) > 1 else name for name, column in names_left]
 
-        return sorted(filter(is_left_out, self._fields), key=lambda field: field.get("rank") or math.inf)
+    def _source_of(self, n: int) -> int:
+        return int(self._documents.documents[n]["source"])
 
-    def _source_of(self, document: Dict[str, Any]) -> Dict[str, Any]:
-        return next(iter(self._sources[document["source"]:]), {})
+    def _is_a_ticket(self, n: int) -> bool:
+        return self._documents.sources[n].get("type") in rk.TICKETS and not self._documents.documents[n].get("from")
 
-    def _is_in(self, place: Any, document: Dict[str, Any]) -> bool:
-        """Whether the `source_ref` of a row is a place in this document."""
-        places = self._places.get(document["source"])
-        return rk.mentions_key(str(place or ""), _address(document)) and (places is None or _plain(place) in places)
+    def _documents_in(self, place: Any) -> Set[int]:
+        return {mention.document for mention in self._documents.mentions(place, by_title=True)}
 
-    def _names_of_each(self) -> Dict[int, List[str]]:
-        """What means each document wherever it stands. A name that several of them have means none, and then their places tell them apart."""
-        names = {d["source"]: self._names_of(d) for d in self._documents}
-        count = Counter(name for own in names.values() for name in set(own))
-        used = {n for n, places in self._places.items() if any(name in self._said for name in names[n])}  # a design can have thousands of layers
-        return {n: [*(name for name in own if count[name] == 1), *(self._places[n] if n in used else ())] for n, own in names.items()}
 
-    def _names_of(self, document: Dict[str, Any]) -> List[str]:
-        source, (kind, _, name) = self._source_of(document), _address(document).partition(":")
-        names = [_address(document), source.get("ref"), source.get("url"), *re.findall(r"#\d+$", name)]
-        if name.isdigit():
-            names += [f"pages/{name}", f"pageId={name}", f"({name})"]
-        elif kind == "figma":  # `Shop` is the name of the file, and not of the design in it
-            names.append(read_link(str(source.get("url") or "")).name.partition("/")[2])
-        else:
-            names.append(name)
-        return [_plain(key) for key in names if key]
+class _Ids:
+    """What a spec states, by its id. `REQ-01` and `req 1` are one, unless the spec has both `REQ-1` and `REQ-01`: then only the exact one is meant."""
 
-    def _owner_of(self, title: str) -> Set[int]:
-        owners = self._owners.get(title, set())
-        return owners if len(owners) == 1 else set()
+    def __init__(self, rows: Iterable[Dict[str, Any]]) -> None:
+        self._rows: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+        for row in rows:
+            if row.get("id"):
+                self._rows[rk.plain_req_id(row["id"])].append(row)
+
+    def in_text(self, text: str) -> List[Dict[str, Any]]:
+        """All that a text names. An id without a number can be any word there."""
+        return self._meant_by((found[0] for found in self._find(text) if re.search(r"[^\W\d_].*\d", found[0])), text)
+
+    def listed_in(self, text: Any) -> List[Dict[str, Any]]:
+        """What a field for ids means: the first id in it, and those of a list or a range that begins with it. `AC1 (see AC2)` says nothing about AC2."""
+        text = re.sub(r"\([^()]*\)", " ", unicodedata.normalize("NFKC", str(text or "")))
+        names: List[str] = []
+        end = 0
+        for found in self._find(text):
+            if names and not _LISTED_RE.fullmatch(found.string, end, found.start()):
+                break
+            names.append(found[0])
+            end = found.end()
+        return self._meant_by(names, text)
+
+    def _find(self, text: str) -> Iterator["re.Match[str]"]:
+        """Where a text has an id, with all those between the two ends of a range. The longest one counts.
+
+        `req1` is not in `req1.2`, `req1-b` and `new-req1`, but it is in `pay7-req1`.
+        """
+        said = _RANGE_RE.sub(self._all_between, rk.plain_req_id(plain(text)))
+        names = "|".join(map(re.escape, sorted(filter(said.__contains__, self._rows), key=len, reverse=True)))
+        return re.finditer(rf"(?<![a-z0-9_])(?<![^\W\d_]-)(?:{names})(?![a-z0-9_]|\.\d|-\w)", said) if names else iter(())
+
+    def _all_between(self, ends: "re.Match[str]") -> str:
+        numbers = {name: name[len(ends[1]) :] for name in self._rows if name.startswith(ends[1])}
+        return ", ".join(name for name, number in numbers.items() if number.isdecimal() and int(ends[2]) <= int(number) <= int(ends[3] or ends[4])) or ends[0]
+
+    def _meant_by(self, names: Iterable[str], text: str) -> List[Dict[str, Any]]:
+        rows: List[Dict[str, Any]] = []
+        for alike in (self._rows[name] for name in dict.fromkeys(names)):
+            rows += alike if len(alike) == 1 else [row for row in alike if rk.mentions_key(text.lower(), str(row["id"]).lower())]
+        return rows
 
 
 def db_target(field: Dict[str, Any]) -> str:
     return str(field.get("db_path") or f"{field.get('db_table', '')}.{field.get('db_column', '')}".strip("."))
-
-
-def _address(document: Dict[str, Any]) -> str:
-    """`confluence:900`, `gh:acme/shop#70` or `xlsx:Rules.xlsx`, without the sign in front of a place."""
-    return str(document["src"])[:-1]
-
-
-def _places_in(document: Dict[str, Any]) -> Set[str]:
-    return {_plain(document["src"] + split_place(document["src"], line)[0]) for line in document.get("text") or []}
-
-
-def _named_in(text: str, names: Dict[int, List[str]]) -> Set[int]:
-    """Those of these documents that a text names. The longest name counts: `New rules.xlsx` does not name `rules.xlsx`."""
-    owners: Dict[str, Set[int]] = defaultdict(set)
-    for n, own in names.items():
-        for name in own:
-            if name in text:
-                owners[name].add(n)
-    pattern = "|".join(map(rk.key_pattern, sorted(owners, key=len, reverse=True)))
-    return {n for found in re.finditer(pattern, text) for n in owners[found[0]]} if owners else set()
-
-
-def _plain(text: Any) -> str:
-    """Capital letters, zeros in front of a number, and the ways to write a row (`confluence:900!R7`, `confluence:900#L7`) make no difference."""
-    return re.sub(r"[!#][lr](?=\d)", "#r", rk.plain_req_id(text))
-
-
-def _title(text: Any) -> str:
-    return " ".join(_plain(str(text or "").replace("`", "")).split())
 
 
 def _letters(text: Any) -> str:
@@ -157,7 +179,7 @@ def _letters(text: Any) -> str:
 def _source_refs(value: Any) -> Iterator[str]:
     """Each `source_ref` in nested rows."""
     if isinstance(value, dict):
-        yield str(value.get("source_ref") or "")
+        yield from rk.as_str_list(value.get("source_ref"))
     if isinstance(value, (dict, list, tuple)):
         for part in value.values() if isinstance(value, dict) else value:
             yield from _source_refs(part)

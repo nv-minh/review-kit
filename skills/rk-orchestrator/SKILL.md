@@ -78,6 +78,7 @@ rk verify \
 3. When `rk verify` prints one of these warnings, correct the file and run it again:
    - `Judge verdict ... was not applied`: the `lens` / `finding_id` in `judge-verdicts.json`.
    - `Lens biz: ... is missing` or `Lens audit: ... is missing`: the lens left out its required answer. Start it again only for this list, which it adds to its file.
+   - `Lens biz: the spec has no requirement ...`, or a status that `rk` does not know: the `req_id` or the `status` of these rows in `lens-biz.json`. The lens does not have to run again.
    - `Lens biz: no result names ...`: start that lens again only for these documents, and name them in its message. It looks the names of the change up in them with `rk find "$RUN" --in "<title>" <name>`. Then it adds rows and findings to its file, or the titles to `not_about_this_change`.
    - `... names a source that does not exist`: the `source_ref` of that row, in `ticket-brief.json` for `Brief:` or in `lens-impact.json` for `Lens impact:`. Look the place up again, and delete a row that nothing supports.
 

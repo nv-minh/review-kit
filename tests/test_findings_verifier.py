@@ -1302,7 +1302,7 @@ class LensResultTests(unittest.TestCase):
         ids = {f["title"]: f["id"] for f in board["findings"]}
         self.assertEqual(board["business_truth_table"], [
             {"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "spec_expected": "refused", "code_actual": "accepted", "evidence": "export.py:42", "status": "DRIFT", "finding_ids": [ids["Refunds twice"]]},
-            {"scenario": "none", "case_label": "No refund", "finding_ids": []},
+            {"scenario": "none", "case_label": "No refund", "status": "UNVERIFIABLE", "finding_ids": []},
         ])
         self.assertEqual(board["field_mapping_checks"], [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "export.py:43", "status": "MATCH", "finding_ids": []}])
 
@@ -1326,7 +1326,7 @@ class LensResultTests(unittest.TestCase):
         rows = [{"req_id": "REQ-1", "status": "MATCH"}, {"req_id": "req-2", "status": "MATCH"}]
         board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
         self.assertEqual([(r["req_id"], r["requirement"], r["status"]) for r in board["spec_coverage"]], [
-            ("REQ-1", "100 rows", "MATCH"), ("req-2", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
+            ("REQ-1", "100 rows", "MATCH"), ("REQ-02", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
         ])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
@@ -1374,7 +1374,7 @@ class LensResultTests(unittest.TestCase):
 
     def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
         rows, board = self.coverage("req-1", "REQ-02, REQ-03")
-        self.assertEqual(rows, [("req-1", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
+        self.assertEqual(rows, [("REQ-01", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
         self.assertEqual(board["spec_coverage"][-1]["code_evidence"], "Không có trong kết quả của rk-biz", "the lens did run")
         self.assertEqual(self.coverage("REQ-1", "REQ-2/REQ-3", "REQ-10 (AC 4)")[0][3:], [], "nothing was skipped")
 
@@ -1417,10 +1417,67 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual([[(row["screen_item"], row["code_mapping"]) for row in rows] for rows in checks[:2]], [[("Total", "Pending rk-biz")]] * 2)
         self.assertEqual([(row["note"], row["code_mapping"]) for row in checks[2]], [("Total", "")], "one row counts those that the lens left out")
 
-    def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
-        self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
-        aside = [{"why": "Another screen.", "requirements": ["REQ-2"]}]
-        self.assertEqual(self.coverage("AC1", "AC2", not_about_this_change=aside)[0], [("AC1", "MATCH"), ("AC2", "MATCH"), ("REQ-02", "OUT_OF_SCOPE")], "but what it calls not about this change has a reason to show")
+    def test_a_requirement_stays_open_when_the_rows_have_other_ids(self):
+        """Such rows once hid all requirements, and a review that compared nothing looked clean."""
+        aside = [{"why": "Another screen.", "requirements": ["REQ-2", "MAIL-4"]}]
+        rows, board = self.coverage("AC1", "`PAY-7`", not_about_this_change=aside)
+        self.assertEqual(rows, [("AC1", "MATCH"), ("`PAY-7`", "MATCH"), ("REQ-01", "UNVERIFIABLE"), ("REQ-02", "OUT_OF_SCOPE"), ("REQ-03", "UNVERIFIABLE"), ("REQ-10", "UNVERIFIABLE")])
+        self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
+        said = [w for w in board["warnings"] if "no requirement" in w]
+        self.assertEqual(said, ["Lens rk-biz: the spec has no requirement `MAIL-4`, `AC1`, `PAY-7`, and nothing is said about `REQ-01`, `REQ-03`, `REQ-10`. Write the `id` from `requirements` into `req_id`."])
+
+    def test_ids_of_its_own_need_no_correction_when_each_requirement_has_an_answer(self):
+        self.assertNotIn("nothing is said about", str(self.coverage("REQ-01–REQ-10", "A boundary of its own")[1].get("warnings")))
+        self.assertNotIn("nothing is said about", str(self.coverage("REQ-01")[1].get("warnings")), "one that was left out is open, and no id is wrong")
+
+    def test_a_row_says_which_requirement_it_is_about(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": f"REQ-0{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": f"md:spec.md#L{n}"} for n in range(1, 7)]}
+        rows = [{"id": "REQ-1", "status": "MATCH"}, {"requirement_id": "PAY-7 REQ-02 (rows)", "status": "MATCH"}, {"req_id": "REQ-03–REQ-06", "status": "MATCH"}, {"status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("req_id"), r.get("requirement"), r.get("source_ref")) for r in board["spec_coverage"]], [
+            ("REQ-01", "t1 — s1", "md:spec.md#L1"), ("REQ-02", "t2 — s2", "md:spec.md#L2"),
+            ("REQ-03–REQ-06", "t3 — s3; t4 — s4; t5 — s5; +1", "md:spec.md#L3, md:spec.md#L4, md:spec.md#L5, md:spec.md#L6"), (None, None, None),
+        ])
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows[1:])], spec_data=spec)
+        self.assertIn("Lens rk-biz: a row has no `req_id`, and nothing is said about `REQ-01`. Write", str(board["warnings"]))
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=[*rows[1:], {"req_id": "AC1", "status": "MATCH"}])], spec_data=spec)
+        self.assertIn("Lens rk-biz: the spec has no requirement `AC1`, and a row has no `req_id`, and nothing is said about `REQ-01`.", str(board["warnings"]))
+
+    def test_only_what_is_surely_in_another_document_is_out_of_scope(self):
+        ticket, page = ({"source": n, "title": title, "src": src, "text": ["L1 Some words."]} for n, (title, src) in enumerate((("Jira PAY-7: Refunds", "jira:PAY-7#"), ("Mails (900)", "confluence:900#"))))
+        sources = [{"type": kind, "title": d["title"], "ref": d["src"], "status": "parsed"} for kind, d in (("jira", ticket), ("confluence", page))]
+        reqs = [{"id": name, "title": "t", "statement": "s", "source_ref": f"{d['src']}L1"} for name, d in (("AC1", ticket), ("REQ-02", page))]
+        spec = {"sources": sources, "documents": [ticket, page], "requirements": reqs}
+        for (req_id, source_ref), status in {
+            ("REQ-02", ""): "OUT_OF_SCOPE", ("REQ-02", "the design"): "OUT_OF_SCOPE", ("Another one", "Mails (900)"): "OUT_OF_SCOPE",
+            ("AC1", ""): "UNVERIFIABLE", ("AC1, REQ-02", ""): "UNVERIFIABLE", ("REQ-02", "PAY-7"): "UNVERIFIABLE", ("Another one", ""): "UNVERIFIABLE", ("Another one", "Jira PAY-7: Refunds"): "UNVERIFIABLE", ("Another one", "the design"): "UNVERIFIABLE",
+        }.items():
+            with self.subTest((req_id, source_ref)):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=[{"req_id": req_id, "source_ref": source_ref, "status": "OUT_OF_SCOPE"}])])
+                self.assertEqual(board["spec_coverage"][0]["status"], status)
+
+    def test_behavior_that_no_document_asks_for_answers_no_requirement(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        rows = [{"req_id": "REQ-01", "status": "SCOPE_CREEP"}, {"requirement": "A mail that nobody asked for", "status": "SCOPE_CREEP"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("req_id"), r["status"]) for r in board["spec_coverage"]], [("REQ-01", "SCOPE_CREEP"), (None, "SCOPE_CREEP"), ("REQ-01", "UNVERIFIABLE")])
+        self.assertNotIn("nothing is said about", str(board.get("warnings")))
+
+    def test_a_status_that_nobody_knows_is_an_open_point(self):
+        """`N/A` stopped the whole command, and a row without a status looked like a clean one with the grade F."""
+        known = {"MATCH": "MATCH", "match (see note)": "MATCH", "Out of scope": "OUT_OF_SCOPE", "scope-creep": "SCOPE_CREEP", "PASS": "PASS", "gap": "GAP", "UNTESTED: no test": "UNTESTED"}
+        unknown = ("N/A", "NOT_APPLICABLE", "no match", "MATCH or DRIFT", "DRIFTED", "", None, 3, ["MATCH", "DRIFT"])
+        for status, meant in {**known, **{str(status): "UNVERIFIABLE" for status in unknown}}.items():
+            with self.subTest(status):
+                self.assertEqual(fv._read_status(status) or "UNVERIFIABLE", meant)
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        for status in unknown:
+            output = lens(name="rk-biz", spec_coverage=[{"req_id": "REQ-01", "status": status}], data_sources=[{"source": "orders", "status": status}])
+            board = verify(self.s, self.p, spec_data=spec, lens_outputs=[output])
+            self.assertEqual([row["status"] for row in (*board["spec_coverage"], *board["data_sources"])], ["UNVERIFIABLE"] * 2)
+            self.assertEqual((board["verdict"]["status"], rk.validate_review_payload(board)), ("APPROVE_WITH_NOTES", []))
+            named = "none in `spec_coverage`, none in `data_sources`" if not status else f"`{status}` in `spec_coverage`, `{status}` in `data_sources`"
+            self.assertIn(f"Lens rk-biz: a row has a status that `rk` does not know: {named}. It can be `MATCH`, `DRIFT`,", str(board["warnings"]))
 
     def test_behaviour_that_no_document_asks_for_says_nothing_about_the_requirements(self):
         """Its row has a name of its own, but that does not mean that the lens numbers the requirements its own way."""

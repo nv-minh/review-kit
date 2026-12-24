@@ -1568,8 +1568,9 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
 
 
 def plain_req_id(value: Any) -> str:
-    """`REQ-01` and `req-1` are the same requirement, unless a spec has both."""
-    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
+    """`REQ-01`, `req 1` and `REQ1` are the same requirement, unless a spec has two of them. The page has the same rule, in `plainId`."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().lower()
+    return re.sub(r"(?<!\d)0+(?=\d)", "", re.sub(r"(?<=[^\W\d_])[-_ #]+(?=\d)", "", text))
 
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.

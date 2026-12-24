@@ -37,11 +37,11 @@ class _Lines(NamedTuple):
 def _patterns(words: str, letters: str, to: str) -> _Lines:
     """`words` always mean a line of this kind of document. `letters` do so only behind a sign or another line: `R2` can be the name of a rule."""
     line, dash = rf"(?:(?:{words}) ?|{letters})", rf"(?:[-‐–—~〜{to}]|\.\.)"
-    end = rf"(?:(?: ?{dash} ?| to | đến ){line}(\d+)|{dash}(\d+))?(?![a-z0-9_]|[.-][a-z0-9])"
+    end = rf"(?:(?: ?{dash} ?| to | đến ){line}(\d{{1,9}})|{dash}(\d{{1,9}}))?(?![a-z0-9_]|[.-][a-z0-9])"
     return _Lines(
-        re.compile(rf" ?[#!:](?: ?{line})?(\d+){end}"),
-        re.compile(rf" ?(?:[,;/&+]|and |và ) ?#?{line}?(\d+){end}(?= ?(?:$|[,;/&+()\[\]]|and |và ))"),
-        re.compile(rf"(?<![a-z0-9_.-])(?:{words}) ?(\d+){end}"),
+        re.compile(rf" ?[#!:](?: ?{line})?(\d{{1,9}}){end}"),
+        re.compile(rf" ?(?:[,;/&+]|and |và ) ?#?{line}?(\d{{1,9}}){end}(?= ?(?:$|[,;/&+()\[\]]|and |và ))"),
+        re.compile(rf"(?<![a-z0-9_.-])(?:{words}) ?(\d{{1,9}}){end}"),
     )
 
 
@@ -173,12 +173,12 @@ class Documents:
 def plain(text: Any) -> str:
     """Capital letters, quotation marks, the wide signs of Japanese and zeros in front of a number make no difference. A new line is a `;`."""
     lines = unicodedata.normalize("NFKC", str(text or "")).translate(dict.fromkeys(map(ord, "`\"'“”‘’*"))).splitlines()
-    return " ".join(rk.plain_req_id("; ".join(lines)).split())
+    return re.sub(r"(?<!\d)0+(?=\d)", "", " ".join("; ".join(lines).lower().split()))
 
 
 def _key_of(src: str, place: str) -> Tuple[str, int]:
     """The part and the number of a place: `L12`, `Order list!R5`, and `12:480` for a layer."""
-    row = None if src.startswith("figma:") else re.fullmatch(r"(?:(.+)!)?[lr](\d+)", plain(place))
+    row = None if src.startswith("figma:") else re.fullmatch(r"(?:(.+)!)?[lr](\d{1,9})", plain(place))
     return (row[1] or "", int(row[2])) if row else (plain(place), 0)
 
 

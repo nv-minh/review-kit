@@ -12,6 +12,7 @@ import unicodedata
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core import rk_common as rk
 from core.document_text import split_place
 from core.file_changes import FileChange
 
@@ -34,8 +35,7 @@ _AROUND = " \t\n.,:*_\"'“”‘’()[]{}<>"
 
 def _plain(name: Any) -> str:
     """`REQ-01`, `req 1` and `REQ1` are the same requirement, and `#L7-L9` begins at `#L7`."""
-    text = re.sub(r"(#l\d+)\s*[-–]\s*l?\d+", r"\1", unicodedata.normalize("NFKC", str(name or "")).strip().lower())
-    return re.sub(r"(?<!\d)0+(?=\d)", "", re.sub(r"(?<=[^\W\d_])[-_ #]+(?=\d)", "", text))
+    return rk.plain_req_id(re.sub(r"(#l\d+)\s*[-–]\s*l?\d+", r"\1", unicodedata.normalize("NFKC", str(name or "")), flags=re.IGNORECASE))
 
 
 class _File(NamedTuple):

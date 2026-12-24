@@ -355,6 +355,7 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
 MATCHED = ("MATCH", "PASS", "COVERED")  # the status of a row in which the code does what the spec says
 OUT_OF_SCOPE = "OUT_OF_SCOPE"  # the spec states it, and about something else than this change
+STATUSES = (*rk.SPEC_STATUSES, *MATCHED[1:], "GAP")
 MOST_FIELD_NAMES = 25  # of the fields that no result names
 COST_OF_A_ROW = {"MISSING": 22, "GAP": 22, "DRIFT": 18, "SCOPE_CREEP": 8}
 COST_OF_A_CHECK = {"MISSING": 10, "DRIFT": 10}
@@ -362,6 +363,13 @@ COST_OF_A_CHECK = {"MISSING": 10, "DRIFT": 10}
 
 def _status(row: Dict[str, Any]) -> str:
     return str(row.get("status") or "").strip().upper()
+
+
+def _read_status(said: Any) -> str:
+    """The status that a lens means with `out of scope` or `MATCH (see note)`. Empty when it can be none of them, or two."""
+    words = re.sub(r"[\s_-]+", "_", str(said or "").strip().upper())
+    named = set(re.findall(rf"(?<![A-Z])(?:{'|'.join(STATUSES)})(?![A-Z])", words))
+    return named.pop() if len(named) == 1 and words.startswith(tuple(named)) else ""
 
 
 def _categories(card: Dict[str, Any]) -> List[str]:
@@ -1643,7 +1651,7 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
 
 
 def _questions_about_files(
-    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", said: Sequence[Dict[str, Any]]
+    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, said: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """What to ask the author when a document names a file for this change, and the review does not say that the new code has another one.
 
@@ -1654,10 +1662,9 @@ def _questions_about_files(
     if not named or not results.of_business_lens:
         return []
     sources = [str(row.get("source") or "") for row in results.data_sources]
-    elsewhere = [str(d["src"])[:-1] for d in (spec_data or {}).get("documents") or [] if not rk.is_of_the_change(d)]
-    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if not any(rk.mentions_key(str(n.get("source_ref") or ""), address) for address in elsewhere)]
+    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if answers.is_about_the_change(n.get("source_ref"))]
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
-    differences = [row for table in tables for row in table if not _status(row).startswith(MATCHED) and id(row) not in results.not_checked]
+    differences = [row for table in tables for row in table if _status(row) not in MATCHED and id(row) not in results.not_checked]
     words = {word.strip(".-").lower() for text in rk.texts_in([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
     open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
@@ -1672,8 +1679,9 @@ def _questions_about_files(
     }]
 
 
-# What lenses call the fields of a row, and what the board calls them. `rk-biz` prescribes no names for these two tables.
+# What lenses call the fields of a row, and what the board calls them.
 ROW_FIELDS = {
+    "spec_coverage": {"requirement_id": "req_id", "id": "req_id"},
     "business_truth_table": {
         "rule": "rule_name", "case": "case_label", "scenario": "case_label", "boundary": "case_label", "condition": "input_condition",
         "expected": "spec_expected", "actual": "code_actual", "code_evidence": "evidence",
@@ -1729,16 +1737,22 @@ class _LensResults:
         for n, output in enumerate(lens_outputs, 1):
             name = _lens_name(output, n)
             dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
+            unknown: Dict[str, None] = {}
             for table in ("spec_coverage", "business_truth_table", "field_mapping_checks", "data_sources", "input_limits"):
                 for row in output.get(table) or []:
                     named = rk.as_str_list(row.get("finding_ids"))
                     ids = [cards.get((name, fid), fid) for fid in named if fid not in dropped]
                     shown = {**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))}
+                    shown["status"] = _read_status(row.get("status")) or "UNVERIFIABLE"
+                    if not _read_status(row.get("status")):
+                        unknown[f"`{row['status']}` in `{table}`" if row.get("status") else f"none in `{table}`"] = None
                     # The judge cannot drop what `rk-biz` finds, so the rows of that lens stay as they are.
                     reasons = [disproved.get((name, fid), "") for fid in named] if table == "input_limits" else []
                     if reasons and all(reasons) and str(row.get("status")).upper() not in ("MATCH", "UNVERIFIABLE"):
                         shown.update(status="DISPROVED", reason=" ".join(dict.fromkeys(reasons)))
                     getattr(self, table).append(shown)
+            if unknown:
+                self.warnings.append(f"Lens {name}: a row has a status that `rk` does not know: {', '.join(rk.first_of(list(unknown), 5))}. It can be {', '.join(f'`{s}`' for s in rk.SPEC_STATUSES)}.")
             for lens, (field, gap) in REQUIRED_ANSWERS.items():
                 if lens in _lens_names(name) and output.get(field) is None:
                     self.warnings.append(f"Lens {name}: `{field}` is missing, so {gap}. Write `[]` when there are none.")
@@ -1775,42 +1789,41 @@ class _LensResults:
         """
         refused = "rk-biz says that this is not about the change" if is_en else "rk-biz cho rằng điều này không thuộc thay đổi"
         requirements = spec_data.get("requirements", [])
-        same_id: Dict[str, List[Dict[str, Any]]] = defaultdict(list)  # mostly one: a ticket can have `REQ-1` and a page `REQ-01`
-        for req in requirements:
-            same_id[rk.plain_req_id(req["id"])].append(req)
 
-        def words_of(req: Dict[str, Any]) -> Dict[str, str]:
-            text = f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"]
-            return {"requirement": text, "source_ref": req.get("source_ref", "")}
+        def words_of(*reqs: Dict[str, Any]) -> Dict[str, str]:
+            texts = [f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"] for req in reqs]
+            return {"requirement": "; ".join(rk.first_of(texts, 3)), "source_ref": ", ".join(dict.fromkeys(req.get("source_ref", "") for req in reqs))}
 
+        unknown = dict.fromkeys(answers.unknown_ids)
+        reported: Set[int] = set()  # by `id()`, as in `answers.requirements_aside`
         for row in self.spec_coverage:
-            req_id = str(row.get("req_id") or "").lower()
-            alike = same_id.get(rk.plain_req_id(req_id), [])
-            meant = alike if len(alike) == 1 else [r for r in alike if r["id"].lower() == req_id]
-            row.update({name: text for req in meant for name, text in words_of(req).items() if not row.get(name)})
+            meant = answers.requirements_in(row.get("req_id"))
             places = [row.get("source_ref"), *(req.get("source_ref") for req in meant)]
-            if _status(row) == OUT_OF_SCOPE:
-                is_open = not any(places) or answers.is_asked_by_the_ticket(*places)
-                row.update({"status": "UNVERIFIABLE", "code_evidence": row.get("code_evidence") or refused} if is_open else {"status": OUT_OF_SCOPE})
+            if meant:
+                row.update({name: text for name, text in words_of(*meant).items() if not row.get(name)}, **({"req_id": meant[0]["id"]} if len(meant) == 1 else {}))
+            if row["status"] == "SCOPE_CREEP":  # no document asks for that
+                continue
+            reported |= {id(req) for req in meant}
+            unknown.update({} if meant else {str(row.get("req_id") or "").replace("`", ""): None})
+            if row["status"] == OUT_OF_SCOPE and (answers.is_asked_by_the_ticket(*places) or not meant and not answers.names_a_document(row.get("source_ref"))):
+                row.update(status="UNVERIFIABLE", code_evidence=row.get("code_evidence") or refused)
 
-        def is_named(req: Dict[str, Any], ids: Iterable[str]) -> bool:
-            text, is_only_one = " ".join(ids).lower(), len(same_id[rk.plain_req_id(req["id"])]) == 1
-            req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(text)) if is_only_one else (req["id"].lower(), text)
-            return bool(re.search(rf"(?<![\w-]){re.escape(req_id)}(?![\w-]|\.\d)", text))
-
-        reported = [str(row.get("req_id") or "") for row in self.spec_coverage if _status(row) != "SCOPE_CREEP"]  # no document asks for that
-        open_ones = [r for r in requirements if not is_named(r, reported)]
+        open_ones = [req for req in requirements if id(req) not in reported]
+        without = [f"`{req['id']}`" for req in open_ones if id(req) not in answers.requirements_aside]
+        if unknown and without and self.of_business_lens:
+            wrong = [f"the spec has no requirement {', '.join(rk.first_of([f'`{name}`' for name in unknown if name], 5))}"] if any(unknown) else []
+            wrong += ["a row has no `req_id`"] if "" in unknown else []
+            self.warnings.append(
+                f"Lens {_lens_name(self.of_business_lens[0], 1)}: {', and '.join(wrong)}, and nothing is said about {', '.join(rk.first_of(without, 10))}. "
+                "Write the `id` from `requirements` into `req_id`."
+            )
         if self.spec_coverage or self.of_business_lens:
             hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
         else:
             hint = "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động"
-        # A lens that names none of the requirements numbers them its own way: nobody can say which ones it left out.
-        knows_the_ids = not reported or len(open_ones) < len(requirements)
         for req in open_ones:
-            why = next((answers.reason(row) for row in answers.set_aside if is_named(req, rk.as_str_list(row.get("requirements")))), "")
+            why = answers.requirements_aside.get(id(req), "")
             is_open = not why or answers.is_asked_by_the_ticket(req.get("source_ref"))
-            if not why and not knows_the_ids:
-                continue
             self.spec_coverage.append(
                 {
                     "req_id": req["id"],
@@ -1826,7 +1839,6 @@ class _LensResults:
             self.not_checked |= {id(self.spec_coverage[-1])} if is_open else set()
         left_out = answers.fields_left_out() if self.of_business_lens else []
         if left_out:
-            names = dict.fromkeys(str(field.get("screen_item") or db_target(field)) for field in left_out)
             said = "{} field(s) of the spec are not in the results of rk-biz" if is_en else "{} trường của spec không có trong kết quả của rk-biz"
             self.field_mapping_checks.append(
                 {
@@ -1835,7 +1847,7 @@ class _LensResults:
                     "required_spec": "",
                     "code_mapping": "",
                     "status": "UNVERIFIABLE",
-                    "note": ", ".join(rk.first_of(list(names), MOST_FIELD_NAMES)),
+                    "note": ", ".join(rk.first_of(list(dict.fromkeys(left_out)), MOST_FIELD_NAMES)),
                 }
             )
         if not self.field_mapping_checks and not self.of_business_lens:
@@ -2142,7 +2154,7 @@ def verify_and_assemble(
     )
     brief = merge_ticket_brief(brief, brief_data)
     asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
-    asked = [*_questions_about_files(slice_data, spec_data, results, [*shown, *asked]), *asked]
+    asked = [*_questions_about_files(slice_data, spec_data, results, answers, [*shown, *asked]), *asked]
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}

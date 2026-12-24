@@ -108,6 +108,12 @@ class PlaceTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(shown(READER, text), places)
 
+    def test_a_number_that_no_line_can_have_is_no_place(self) -> None:
+        """Python refuses to read one with more than 4300 digits."""
+        for text in ("md:refund.md#L{}", "md:refund.md#L3-L{}", "md:refund.md line {}", f"{BOOK}!A{{}}"):
+            with self.subTest(text):
+                self.assertEqual(shown(READER, text.format("9" * 5000)), shown(READER, text.format("x")))
+
     def test_what_is_like_a_name_names_nothing(self) -> None:
         for text in NOTHING:
             with self.subTest(text):

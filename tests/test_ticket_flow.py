@@ -640,7 +640,7 @@ class BoardTests(TicketTestCase):
     """What the page can tell a person about the documents: which ones the review is made of, and what nobody read."""
 
     PROSE = "When the buyer goes back to the list, the screen shows the last order again and keeps its filter. " * 4
-    MET = {"req_id": "REQ-01", "requirement": "The limit", "status": "MATCH", "source_ref": "jira:PAY-7#L3"}
+    MET = {"req_id": "BIZ-01", "requirement": "The limit", "status": "MATCH", "source_ref": "jira:PAY-7#L3"}
 
     def board(self, *rows: Dict[str, Any], **output: Any) -> Dict[str, Any]:
         """The board after `rk-biz` reported these rows; without any, the lens did not run."""
