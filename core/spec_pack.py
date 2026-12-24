@@ -65,6 +65,7 @@ def build(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -
                 "id": r.get("id"),
                 "title": r.get("title") if str(r.get("title") or "") not in str(r.get("statement") or "") else "",
                 "stmt": r.get("statement"),
+                "criteria": r.get("acceptance_criteria"),
                 "src": r.get("source_ref"),
                 "from": sources[r["source"]].get("from") if isinstance(r.get("source"), int) and r["source"] < len(sources) else None,
             }
@@ -75,7 +76,9 @@ def build(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -
                 "id": b.get("id"),
                 "name": b.get("rule_name"),
                 "cond": b.get("condition") if b.get("condition") != b.get("rule_name") else "",
+                "inputs": b.get("inputs"),
                 "expect": b.get("expected_outcome"),
+                "cases": b.get("boundary_cases"),
                 "src": b.get("source_ref"),
             }
             for b in rows["business_rules"]

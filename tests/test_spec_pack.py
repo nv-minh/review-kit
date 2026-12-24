@@ -303,6 +303,15 @@ class SpecPackTests(PipelineTestCase):
             for spec in (contract, written):
                 self.assertEqual([rule["expect"] for rule in spec_pack.build(spec).pack["business_rules"]], ["At most 500 USD", "No refund"], place)
 
+    def test_what_somebody_wrote_below_a_requirement_or_a_rule_is_there(self) -> None:
+        """A contract that is written by hand has no text besides its rows."""
+        row = {"id": "AC1", "title": "Refund list", "statement": "The list is limited", "acceptance_criteria": ["At most 100 rows", "Only for an admin"], "source_ref": "wiki"}
+        rule = {"rule_name": "Limit", "condition": "rows > 100", "expected_outcome": "Show 100 rows", "inputs": ["rows"], "boundary_cases": ["exactly 100 rows"], "source_ref": "wiki"}
+        written = {"schema": "review-kit.spec.v1", "requirements": [row], "business_rules": [rule]}
+        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[self.write("spec.json", json.dumps(written))], slice_data=CHANGE, rules=RULES, discover_external=False)
+        pack = spec_pack.build(contract).pack
+        self.assertEqual((pack["requirements"][0]["criteria"], pack["business_rules"][0]["inputs"], pack["business_rules"][0]["cases"]), (row["acceptance_criteria"], ["rows"], ["exactly 100 rows"]))
+
     def test_a_rule_stays_when_there_was_no_room_for_its_requirement(self) -> None:
         path = self.write("spec.md", "## Acceptance Criteria\n- A refund must be <= 500 USD\n")
         contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[path], slice_data=CHANGE, rules=RULES, discover_external=False)
