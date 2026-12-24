@@ -82,10 +82,15 @@ _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F
 _WORD_RE = re.compile(r"[A-Za-z]{1,15}\d{0,3}|\d{1,4}")
 # Japanese and Chinese have no spaces, so the sentence may go on right behind a password.
 _TYPED_RE = re.compile(r"[^\u2e80-\U0010ffff]+")
-# What a rule about passwords is made of: `A-Za-z0-9`, and words and numbers with these signs between them.
+# What a rule about passwords is made of: `A-Za-z0-9`, or words and numbers with these signs between them. Such words can be a password as well, so one of them has to say how a password looks, or where it is.
 _RANGES_RE = re.compile(r"(?:A-[ZF]|a-[zf]|[01]-9)+")
 _BETWEEN_RULES_RE = re.compile(r"[|,;=+.:/()\[\]_-]+")
 _RULE_WORD_RE = re.compile(r"(?:[A-Z]?[a-z]{2,}|[A-Z]{2,})(?:[A-Z][a-z]+){0,5}\d{0,4}|\d{1,5}[a-z]{0,8}")
+_SAYS_HOW_RE = re.compile(
+    r"(?<![a-z])(?:(?:min|max|len|[gl]te?)(?:length)?(?:[:=]|(?=\d{1,3}(?!\d)))\d|required|nullable|optional|string(?![a-z])|varchar|alpha_?num|httponly|samesite|max-?age|expires|bearer|jwt|[rhe]s256|sha256|bcrypt|argon2)"
+    r"|^[a-z]+[./][a-z]*(?:password|token|secret)[a-z]*$",
+    re.IGNORECASE,
+)
 _CAMEL_NAME_RE = re.compile(r"[A-Za-z][a-z]{2,14}\d{0,2}(?:[A-Z][a-z]{2,14}\d{0,2}){2,}")
 
 _MAX_ASSIGN_LINE = 4000
@@ -132,15 +137,15 @@ def _is_machine_key(value: str) -> bool:
 
 
 def _is_rule(value: str) -> bool:
-    """`required|min:8|max:64`, `HttpOnly;Secure`, `users.passwordHash`: what a document or a form says about a password. Two words with a dash between them may be one."""
-    words = list(filter(None, _BETWEEN_RULES_RE.split(value)))
-    is_said = len(words) > 2 or not re.search(r"[\d_-]", value)
-    return is_said and all(map(_RULE_WORD_RE.fullmatch, words))
+    """`required|min:8|max:64`, `HttpOnly;Secure`, `users.passwordHash`: what a document or a form says about a password. One word such as `AuthService` is a name."""
+    is_said = value.isalpha() or _SAYS_HOW_RE.search(value)
+    return bool(is_said) and all(map(_RULE_WORD_RE.fullmatch, filter(None, _BETWEEN_RULES_RE.split(value))))
 
 
-def _is_password(value: str) -> bool:
-    said = _RANGES_RE.sub("", value)
-    if not re.search(r"[!-~]{8}", said) or _is_rule(said):
+def _is_password(value: str, sentence: str) -> bool:
+    """`sentence` is all that stands there without a space: the value, and Japanese words right behind it. Its signs count, too, so `abc12345、必須` has a password."""
+    typed = _RANGES_RE.sub("", value)
+    if not re.search(r"[!-~]{8}", typed) or _is_rule(typed):
         return False
     if _TEMPLATED_VALUE_RE.search(value) or PLACEHOLDER_RE.search(value) or _is_label(value):
         return False
@@ -150,9 +155,9 @@ def _is_password(value: str) -> bool:
         any(c.islower() for c in value),
         any(c.isupper() for c in value),
         any(c.isdigit() for c in value),
-        any(not c.isalnum() for c in value),
+        any(not c.isalnum() for c in sentence),
     )
-    return sum(classes) >= 3 and shannon_entropy(value) >= 3.0
+    return sum(classes) >= 3 and shannon_entropy(sentence) >= 3.0
 
 
 class AssignedCredential(NamedTuple):
@@ -162,14 +167,14 @@ class AssignedCredential(NamedTuple):
 
 def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCredential]:
     """The first credential that `line` assigns to a name such as `api_key`. `plain`: also without quotes."""
-    for machine, patterns, is_secret in (
-        (True, (_MACHINE_QUOTED_RE, _MACHINE_DEFAULT_RE, _MACHINE_PLAIN_RE), _is_machine_key),
-        (False, (_HUMAN_QUOTED_RE, _HUMAN_DEFAULT_RE, _HUMAN_PLAIN_RE), _is_password),
+    for machine, patterns in (
+        (True, (_MACHINE_QUOTED_RE, _MACHINE_DEFAULT_RE, _MACHINE_PLAIN_RE)),
+        (False, (_HUMAN_QUOTED_RE, _HUMAN_DEFAULT_RE, _HUMAN_PLAIN_RE)),
     ):
         for rx in patterns if plain else patterns[:-1]:
             for m in rx.finditer(line):
                 for value in _TYPED_RE.findall(m.group(1)):
-                    if is_secret(value):
+                    if _is_machine_key(value) if machine else _is_password(value, m.group(1)):
                         return AssignedCredential(value, machine)
     return None
 
