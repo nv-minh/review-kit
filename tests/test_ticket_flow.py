@@ -156,21 +156,22 @@ class JiraTicketTests(TicketTestCase):
         self.assertEqual([i["key"] for i in self.contract()["jira_context"]["primary_issues"]], ["PAY-7"])
 
     def test_a_screen_in_the_title_is_no_ticket_that_nobody_read(self) -> None:
-        screen, refused = ticket_url("SCR-012"), "twg was refused (HTTP 403)"
+        refused = "twg was refused (HTTP 403)"
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
-        for name, body, error, gaps in (
-            ("the description names the ticket", "For PAY-7", "", []),
-            ("Jira knows no such ticket", "", "", []),
-            ("nobody could ask Jira", "", refused, [screen]),
-            ("nobody could ask, and the description names the ticket", "For PAY-7", refused, [ticket_url("PAY-7")]),
-        ):
-            with self.subTest(name):
-                self.twg.error = error
-                for old in (self.tmp / "run/specs").glob("*.json"):
-                    old.unlink()
-                self.review(title="SCR-012 Orders", body=body, twg=True)
-                self.assertEqual([ref for ref in self.unread() if "/browse/" in ref], gaps)
-                self.assertIn(error or "SCR-012 does not exist", {**self.unread(), **self.unread_around()}[screen], "it is listed all the same")
+        for word in ("SCR-012", "API-12"):
+            for name, body, error, gaps in (
+                ("the description names the ticket", "For PAY-7", "", []),
+                ("Jira knows no such ticket", "", "", []),
+                ("nobody could ask Jira", "", refused, [ticket_url(word)]),
+                ("nobody could ask, and the description names the ticket", "For PAY-7", refused, [ticket_url("PAY-7")]),
+            ):
+                with self.subTest(name, word=word):
+                    self.twg.error = error
+                    for old in (self.tmp / "run/specs").glob("*.json"):
+                        old.unlink()
+                    self.review(title=f"{word} Orders", body=body, twg=True)
+                    self.assertEqual([ref for ref in self.unread() if "/browse/" in ref], gaps)
+                    self.assertIn(error or f"{word} does not exist", {**self.unread(), **self.unread_around()}[ticket_url(word)], "it is listed all the same")
 
     def test_commits_for_the_ticket_are_not_foreign_when_the_title_names_a_screen(self) -> None:
         for title, foreign in (("SCR-012 Orders", 0), ("PAY-3 Orders", 5)):
@@ -199,6 +200,18 @@ class JiraTicketTests(TicketTestCase):
         ):
             with self.subTest(answer):
                 self.assertEqual(rk.read_twg_answer(0, json.dumps(answer)), (answer, said))
+        for answer, said in (({"data": [1]}, ""), ({"data": [1], "skipped": ["google-drive"]}, ": google-drive")):
+            self.assertEqual(rk.read_twg_answer(3, json.dumps(answer), "PAY-8 timed out"), (answer, f"twg returned partial results{said}: PAY-8 timed out"))
+
+    def test_a_long_answer_is_read_from_the_file_that_twg_names(self) -> None:
+        saved = self.write("answer.json", json.dumps({"data": [1]}))
+        summary = f'The output is too long.\nfiles:\n  stdout: "{saved}"\n'
+        self.assertEqual(rk.read_twg_answer(0, summary), ({"data": [1]}, None))
+        saved.unlink()
+        for said in (summary, "It is too long."):
+            data, why = rk.read_twg_answer(0, said)
+            self.assertEqual((data, str(why)[:29]), (None, "could not locate JSON payload"))
+        self.assertEqual(rk.read_twg_answer(1, "Not logged\n in"), (None, "twg exited 1: Not logged in"))
 
     def test_the_reason_twg_gives_is_shown(self) -> None:
         self.twg.error = "twg exited 1: not logged in"

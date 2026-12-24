@@ -272,6 +272,30 @@ class SplitUnifiedDiffTests(unittest.TestCase):
         self.assertEqual(ds.split_unified_diff("\n\n"), [])
 
 
+class NamesInAChangeTests(unittest.TestCase):
+    """What the investigation searches for when nothing links the documents of a change."""
+
+    def test_each_kind_of_name_is_found(self):
+        for name, line, kind, said in (
+            ("web/screens/SCR-012.tsx", "x", "screen_ids", ["SCR-012"]),
+            ("web/pay.tsx", "// SCR-013", "screen_ids", ["SCR-013"]),
+            ("services/billing/api.go", "x", "services", ["billing"]),
+            ("orders-service/history/api.go", "x", "services", ["history"]),
+            ("web/features/checkout/form.tsx", "x", "routes", ["checkout"]),
+            ("web/gql/orderList.ts", "x", "graphql_ops", ["orderList"]),
+            ("web/orders.ts", "query OrderHistory($id: ID!) {", "graphql_ops", ["OrderHistory"]),
+            ("web/orders.ts", "query Result {", "graphql_ops", []),
+            ("api/orders.graphqls", "  orderHistory(id: ID!): Order", "graphql_ops", ["orderHistory"]),
+            ("api/orders.proto", "  rpc CreateOrder(Request) returns (Reply);", "rpc_ops", ["CreateOrder"]),
+            ("db/orders.sql", "SELECT id FROM order_items", "db_tables", ["order_items"]),
+            ("web/orders.tsx", "<p>支払い上限</p>", "ui_labels_ja", ["支払い上限"]),
+        ):
+            with self.subTest(name, line=line):
+                diff = f"diff --git a/{name} b/{name}\nnew file mode 100644\n--- /dev/null\n+++ b/{name}\n@@ -0,0 +1 @@\n+{line}\n"
+                found = ds.extract_pr_signals([{"id": "shop#5", "title": "Change"}], ds.split_unified_diff(diff), rules=rk.load_rules(profile="default"))
+                self.assertEqual(found[kind], said)
+
+
 class RunCmdDecodingTests(unittest.TestCase):
     def test_non_utf8_output_does_not_crash(self):
         proc = rk.run_cmd([sys.executable, "-c", "import sys; sys.stdout.buffer.write(b'caf\\xe9\\n')"])

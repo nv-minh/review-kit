@@ -334,13 +334,14 @@ class ListBudgetTests(unittest.TestCase):
         def changed(name: str, status: str = "added", lines: int = 0, **more: Any) -> Dict[str, Any]:
             return {"filename": name, "status": status, "additions": lines, "deletions": 0, "changes": lines, **more}
 
-        files = [changed("svc/orders.py", lines=3000), changed("svc/report.py", binary=True), changed("docs/orders.docx", binary=True), changed("svc/new.py", "renamed", previous_filename="svc/old.py"), changed("svc/__init__.py")]
+        files = [changed("svc/orders.py", lines=3000), changed("svc/report.py", binary=True), changed("docs/orders.docx", binary=True), changed("docs/rules.md", cut=True), changed("svc/new.py", "renamed", previous_filename="svc/old.py"), changed("svc/__init__.py")]
         pr = {"owner": "acme", "repo": "shop", "number": 5, "id": "shop#5", "sha": "a" * 40, "title": "Change", "body": "", "author": "dev"}
         pack = build([], sliced=diff_slicer.slice_entries([(pr, files)], RULES))
         self.assertEqual({d["file"]: (d.get("patch"), d["patch_omitted"]) for d in pack["prod_diffs"]}, {
             "svc/orders.py": (None, "GitHub sends no diff of it: too many changed lines"),
             "svc/report.py": (None, "a diff does not show what is in it: binary content"),
             "docs/orders.docx": (None, "a diff does not show what is in it: binary content"),
+            "docs/rules.md": (None, "GitHub sends no diff of it: too many changed lines"),
             "svc/new.py": (None, "only its name changed; it was svc/old.py"),
             "svc/__init__.py": (None, "no line of it changed"),
         })
