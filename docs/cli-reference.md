@@ -25,7 +25,7 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk audit summary\|export\|note\|status` | Audit monthly review volume, token efficiency, rule precision/noise, firewall health, missed-bug notes & action plan | `--month YYYY-MM`, `--last <N>[d]`, `--all`, `--profile`, `--format text\|markdown\|json\|html`, `--out`, `--open`, `--redact-titles`, `--kind`, `--text` |
 | `rk eval` | Run golden regression eval suite with Precision / Recall / F1 / F2 / false-discovery-rate scoring; `--strict` fails on any failing case | `--profile`, `--cases <dir>`, `--strict`, `--min-precision`, `--min-recall`, `--out` |
 | `rk clean` | Prune old run directories under `$REVIEW_KIT_STATE_DIR/runs` (dry-run by default) | `--runs-dir`, `--keep N`, `--protect <name>`, `--apply` |
-| `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
+| `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links. Claude Code also gets the agent `rk-lens`, which runs one lens with only the tools it needs | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
 
 ## Exit Codes
 

@@ -50,7 +50,7 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 | **4-Layer Hybrid Security** | Built-in OWASP/CWE/Secrets/Supply-Chain & L8 Lockfile diff probes + zero-install OSV.dev diff-scoped SCA + optional external SAST/Secrets scanners & universal SARIF 2.1.0 ingestion (`rk security`) + adaptive `rk-sec` IDOR/Authz lens + `rk-judge` Exploitability Proof. |
 | **Interactive Cockpit, MD & SARIF** | Single-file HTML Cockpit in one frame: the list of findings, the code at the line of the open finding, and the decision next to it (`j`/`k` to move, `/` to search, light and dark). Plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
 | **Monthly Audit & Continuous Improvement** | Local-only append-only monthly ledger (`audit/events-YYYY-MM.jsonl`), `rk audit summary --format html --open` dashboard, `rk audit note` (missed-bug tracking), and prioritized monthly action plans. |
-| **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
+| **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills and a lean agent for the lenses (`~/.claude/skills/rk-*`, `~/.claude/agents/rk-lens.md`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
 
 ---
 

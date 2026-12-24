@@ -67,6 +67,33 @@ class StaleLinkTests(unittest.TestCase):
         self.assertTrue((self.cli / "rk").is_symlink(), "foreign link must survive unlink")
 
 
+class LensAgentTests(unittest.TestCase):
+    """Claude Code also gets the agent that runs one lens with only the tools it needs."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="rk-inst-test-")).resolve()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.agent = self.tmp / "claude" / "agents" / "rk-lens.md"
+        self.where = dict(cli_dir=self.tmp / "bin", claude_dir=self.tmp / "claude", ag_plugins_dir=self.tmp / "ag")
+
+    def links(self):
+        return [str(path.relative_to(self.tmp)) for path in self.tmp.rglob("*") if path.is_symlink()]
+
+    def test_the_agent_is_linked_and_unlinked_with_the_skills(self):
+        code, lines = installer.link_targets(["claude"], apply=True, **self.where)
+        self.assertEqual((code, self.agent.is_symlink(), self.agent.resolve()), (0, True, KIT_ROOT / "agents" / "rk-lens.md"), lines)
+        self.assertEqual({row["state"] for row in installer.inspect_target("claude", **self.where)}, {"linked"})
+        installer.unlink_targets(["claude"], apply=True, **self.where)
+        self.assertEqual(self.links(), [])
+
+    def test_an_agent_that_the_user_wrote_stays(self):
+        self.agent.parent.mkdir(parents=True)
+        self.agent.write_text("mine", encoding="utf-8")
+        self.assertEqual((installer.link_targets(["claude"], apply=True, **self.where)[0], self.links()), (2, []))
+        installer.unlink_targets(["claude"], apply=True, **self.where)
+        self.assertEqual(self.agent.read_text(encoding="utf-8"), "mine")
+
+
 class LauncherLayoutTests(unittest.TestCase):
     def setUp(self):
         self.tmp = Path(tempfile.mkdtemp(prefix="rk-launch-test-")).resolve()

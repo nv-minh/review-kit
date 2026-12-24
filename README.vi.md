@@ -50,7 +50,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 | **Bảo mật 4 lớp** | Rule có sẵn cho OWASP/CWE, secret, supply chain và lockfile + tra CVE của dependency thay đổi trên OSV.dev + kết quả từ scanner ngoài hoặc file SARIF (`rk security`) + lens `rk-sec` cho IDOR/phân quyền, và `rk-judge` kiểm tra khả năng khai thác. |
 | **Cockpit, Markdown & SARIF CI** | Cockpit HTML gói trong một khung: danh sách finding, code ở đúng dòng của finding đang mở, và nút quyết định ngay bên cạnh (`j`/`k` để chuyển, `/` để tìm, sáng và tối `t`), cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
 | **Audit Định Kỳ Hàng Tháng (`rk audit`)** | Tự ghi nhật ký cục bộ an toàn theo tháng (`audit/events-YYYY-MM.jsonl`), sinh Dashboard HTML Light/Dark đo độ chính xác/nhiễu của từng rule, ghi nhận bug bị sót (`rk audit note`) và đề xuất kế hoạch cải thiện cho tháng sau. |
-| **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
+| **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`, cùng agent gọn cho các lens `~/.claude/agents/rk-lens.md`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
 
 ---
 
