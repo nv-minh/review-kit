@@ -66,7 +66,8 @@ class TicketKeys(unittest.TestCase):
             with self.subTest(head):
                 self.assertEqual(possible(head), keys)
         self.assertEqual(possible("feature/task_12", {"signals": {"ticket_key_pattern": r"\bTASK_\d+\b"}}), ["TASK_12"])
-        self.assertEqual(possible("feature/pay-7-orders", {}), [], "the project says nothing about tickets")
+        for how, keys in (({}, []), ({"enabled": True}, ["PAY-7"]), ({"site": "acme"}, ["PAY-7"])):
+            self.assertEqual(possible("feature/pay-7-orders", {"trackers": {"atlassian": how}}), keys, "only a project that says that it has tickets")
         self.assertEqual((possible("feature/pay-7-orders", title="MAIL-4 Orders"), possible("feature/MAIL-4-and-pay-7")), ([], []), "the ticket is there")
         self.assertEqual((possible("feature/pay-7-orders", title="SCR-012 Orders"), possible("feature/pay-7-orders", body="After MAIL-4")), (["PAY-7"], ["PAY-7"]))
 

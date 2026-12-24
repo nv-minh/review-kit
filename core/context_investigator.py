@@ -985,7 +985,7 @@ class _Investigation:
         """The Jira tickets of the pull request and their parents, then the tickets around them: those that the pull request or its ticket names or links, and its sub-tasks."""
         primary = self._read_ticket_batch(self.signals["possible_jira_keys"], "primary_issues", "Hydrate what may be the ticket in the branch", is_sure=False)
         for name in ("primary_jira_keys", "jira_keys"):
-            self.signals[name] += [ticket["key"] for ticket in primary if ticket["key"] not in self.signals[name]]
+            self.signals[name] = list(dict.fromkeys([*self.signals[name], *(ticket["key"] for ticket in primary)]))
         if not self.signals["jira_keys"] and self.has_twg:
             self._find_ticket_by_search()
         own = self.own_tickets

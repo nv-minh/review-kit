@@ -134,7 +134,7 @@ def _is_machine_key(value: str) -> bool:
 def _is_rule(value: str) -> bool:
     """`required|min:8|max:64`, `HttpOnly;Secure`, `users.passwordHash`: what a document or a form says about a password. Two words with a dash between them may be one."""
     words = list(filter(None, _BETWEEN_RULES_RE.split(value)))
-    is_said = len(words) > 2 or len(words) == 2 and not re.search(r"[\d_-]", value)
+    is_said = len(words) > 2 or not re.search(r"[\d_-]", value)
     return is_said and all(map(_RULE_WORD_RE.fullmatch, words))
 
 
