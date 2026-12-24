@@ -617,7 +617,7 @@ class SpecAccumulator:
     def read_before(self, text: str, title: str) -> str:
         """The title of an earlier document with the same text. Empty when there was none; then this one is remembered."""
         words = " ".join(text.split())
-        if words and words in self._texts_read:
+        if words in self._texts_read:
             return self._texts_read[words]
         self._texts_read[words] = title
         return ""
@@ -629,7 +629,7 @@ class SpecAccumulator:
         link = read_link(ref, self._owners)
         if link.host.endswith(".atlassian.net") and self.site and link.host != self.site:
             return f"{link.host} {link.key}"
-        return link.key or f"{src_type}:{link.name or ref}"
+        return link.key or f"{src_type}:{link.host and link.name or ref}"  # only an address can have several forms
 
     def mark_read(self, name: str) -> None:
         """Take a document off the list of unread ones. `name` is a `Link.key`, such as `confluence:900` or `jira:PAY-7`."""
@@ -2367,7 +2367,7 @@ def ingest_investigation_data(
                 }
             )
             cp = str(iss.get("cached_path") or "")
-            if not cp or not Path(cp).is_file():
+            if not Path(cp).is_file():
                 reason = f"found ({hop_label}), but not fetched; {HOW_TO_READ['jira']}"
                 acc.add_unavailable("jira", str(iss.get("url") or iss.get("key") or ""), reason, title=str(iss.get("summary") or ""), background=bucket != "primary_issues")
             elif cp not in seen_cached:
@@ -2380,7 +2380,7 @@ def ingest_investigation_data(
             pid = str(cp_obj.get("page_id") or "")
             cached = str(cp_obj.get("cached_path") or "")
             rel_score = int(cp_obj.get("relevance_score") or 50)
-            fetched = bool(cp_obj.get("fetched")) and bool(cached) and Path(cached).is_file()
+            fetched = bool(cp_obj.get("fetched")) and Path(cached).is_file()
             acc.discovery_lineage.append(
                 {
                     "hop": int(cp_obj.get("hop") or 2),

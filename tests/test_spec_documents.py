@@ -320,6 +320,8 @@ class WorkbookTests(DocumentTestCase):
                 self.assertEqual((contract["documents"], contract["sources"]), ([], []))
                 (row,) = contract["unavailable_sources"]
                 self.assertIn(reason, row["reason"])
+        several = self.compile(*(self.file(name, f"<!-- {name} -->") for name in ("one.md", "two.md")))
+        self.assertEqual(([Path(row["ref"]).name for row in several["unavailable_sources"]], several["sources"]), (["one.md", "two.md"], []), "they do not say the same")
 
     def test_a_quote_in_a_table_that_never_ends_does_not_hide_the_rest(self) -> None:
         text = self.text_of(self.file("orders.csv", 'Item,Rows\nOrder,"100\n' + "Mail,5\n" * 30000))

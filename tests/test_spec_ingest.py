@@ -825,6 +825,16 @@ class PagesAroundThePullRequestTests(unittest.TestCase):
             with self.subTest(names=names), mock.patch.object(self, "CHANGE", change):
                 self.assertEqual(self.read(f"{names} を使う。\n\n{limit}\n")["limits_in_prose"], wanted)
 
+    def test_a_short_japanese_word_says_what_a_change_is_about(self):
+        with mock.patch.object(self, "CHANGE", {"prs": [{"id": "shop#5", "title": "返金の一覧"}], "logic_files": []}):
+            p = self.read("返金は最大 500,000 件です。\n\n在庫は最大 2 GB です。\n")
+        self.assertEqual([n["text"] for n in p["limits_in_prose"]], ["[Page 1] 返金は最大 500,000 件です。"])
+
+    def test_what_the_ticket_says_too_is_not_from_a_found_page(self):
+        said = "# Page 1\n\nThe preview has at most 1000 rows."
+        (limit,) = self.read(said, own=[said])["limits_in_prose"]
+        self.assertEqual((limit["source_ref"], "from" in limit), ("inline:1#L3", False))
+
     def test_the_title_says_more_about_a_change_than_its_code(self):
         """The code of a large change has some words of almost every sentence."""
         code = '@@ -0,0 +1,3 @@\n+func load() {\n+\tjob.saves(accounts, totals)\n+\topen("full.csv")'

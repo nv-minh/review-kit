@@ -534,15 +534,15 @@ class PullRequestTextTests(TicketTestCase):
         self.assertEqual(len(pr["comments"]) + pr["comments_left_out"], 121)
 
     def test_what_github_does_not_show_is_named(self) -> None:
-        for path, what in (
-            ("/repos/acme/shop/issues/5/comments", "comments"), ("/repos/acme/shop/pulls/5/comments", "review comments"), ("/repos/acme/shop/pulls/5/reviews", "reviews"),
-            ("/repos/acme/shop/pulls/5/commits", "commit messages"), ("graphql", "linked issues"),
-        ):
-            with self.subTest(what):
-                self.gh.errors = {path: "API rate limit exceeded (HTTP 403)"}
+        parts = {
+            "/repos/acme/shop/issues/5/comments": "comments", "/repos/acme/shop/pulls/5/comments": "review comments", "/repos/acme/shop/pulls/5/reviews": "reviews",
+            "/repos/acme/shop/pulls/5/commits": "commit messages", "graphql": "linked issues",
+        }
+        for refused in (*([path] for path in parts), list(parts)):
+            with self.subTest(refused):
+                self.gh.errors = dict.fromkeys(refused, "API rate limit exceeded (HTTP 403)")
                 self.review()
-                ((ref, reason),) = self.unread().items()
-                self.assertEqual((ref, "HTTP 403" in reason), (f"acme/shop#5 {what}", True))
+                self.assertEqual(self.unread(), {f"acme/shop#5 {parts[path]}": "gh: API rate limit exceeded (HTTP 403)" for path in refused})
 
     def test_what_only_a_commit_names_is_the_spec_when_nothing_else_names_one(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
