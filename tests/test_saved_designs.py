@@ -394,6 +394,8 @@ class WhichDesignTests(SavedDesignTestCase):
             self.save(f"figma-items-{name[-1]}.json", design(name, "Pay now"))
         contract = self.read(link("1:2"), link("3:4"), limits={"max_figma_nodes": 0})
         self.assertEqual((len(texts(contract)), unread(contract)), (2, {link("3:4"): "over the limit max_figma_nodes=0"}), "there is nothing to ask for")
+        self.assertEqual(unread(self.read(link("1:2"), link("3:4"), link("5:6"), limits={"max_figma_nodes": 1}))[link("5:6")], "over the limit max_figma_nodes=1")
+        self.assertNotIn("over the limit", unread(self.read(link("1:2"), link("3:4"), limits={"max_figma_nodes": 1}))[link("3:4")])
 
     def test_the_design_of_an_earlier_review_is_not_about_this_change(self) -> None:
         """Two pull requests were reviewed in the same folder."""

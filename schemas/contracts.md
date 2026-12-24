@@ -108,7 +108,7 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | `documents[].text[]` | One line of the document after its place: `L12` is line 12, and `R5` is row 5 of a table. `src` and the place together are a source that a finding can name. The first 400,000 characters of a document are here. |
 | `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. |
 | `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |
-| `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`). |
+| `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`), another pull request (`type: "github_pr"`), and a file that a document links by its place (`type: "file"`). |
 | `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. |
 | `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
 | `sources[].url` | The link of the document |

@@ -408,6 +408,12 @@ def read_design(path: Path) -> Dict[str, Any]:
     return {**design, "status": "ok", "has_words": design["has_words"] or says_all}
 
 
+def words_of(design: Dict[str, Any]) -> str:
+    """All that a design says, in one text."""
+    rows = [row for name in _LISTS for row in design[name] or ()]
+    return "\n".join([*words_in(rows), *(words for _, words in design["lines"])])
+
+
 def how_much(design: Dict[str, Any]) -> str:
     """What there is of a design, in numbers."""
     return ", ".join(filter(None, (counted(len(design[rows] or ()), what) for rows, what in (("items", "label"), ("states", "state"), ("comments", "comment"), ("lines", "other line")))))

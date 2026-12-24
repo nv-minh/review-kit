@@ -108,6 +108,17 @@ class DocumentsOfTheChangeTests(TicketTestCase):
         self.bring({"filename": "docs/orders.csv", "status": "added"}, docs=[self.write("clone/docs/orders.csv", "Item,Required\nName,yes\n")])
         self.assertEqual(self.unread_around(), {})
 
+    def test_what_a_new_line_of_code_links_is_named(self) -> None:
+        sheet, note = "https://docs.google.com/spreadsheets/d/AbCdEfGh/edit", "https://www.notion.so/acme/Orders-1f"
+        self.bring({"filename": "svc/orders.py", "patch": f"@@ -1,1 +1,1 @@\n-# {note}x\n+# {sheet} {note}"})
+        self.assertEqual((self.unread(), sorted(self.unread_around())), ({}, [sheet, note]))
+
+    def test_a_document_that_a_new_one_links_by_its_place_is_named(self) -> None:
+        links = "See [rules](../rules.md), [mails](mails.md), [all](/README.md), [out](../../../x.md) and [code](../../svc/pay.py)"
+        added = [{"filename": f"docs/pay/{name}.md", "status": "added", "patch": f"@@ -0,0 +1,1 @@\n+{text}"} for name, text in (("orders", links), ("mails", "One mail."))]
+        self.bring(*added)
+        self.assertEqual((self.unread(), list(self.unread_around())), ({}, [f"{self.BLOB}/{5:040d}/{name}" for name in ("docs/rules.md", "README.md")]))
+
     def test_a_link_to_a_new_document_of_the_change_is_no_gap(self) -> None:
         new, changed = f"{self.BLOB}/feature/docs/orders.md", f"{self.BLOB}/main/docs/rules.md"
         self.bring(

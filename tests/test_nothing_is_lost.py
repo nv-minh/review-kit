@@ -294,7 +294,7 @@ class NothingIsLostTests(PipelineTestCase):
         pack = (self.tmp / "run/llm-pack.json").read_text(encoding="utf-8")
         self.assertEqual({word: document for word, document in self.words.items() if word not in pack}, {})
         unread = [row for row in self.artifact("spec-contract.json")["unavailable_sources"] if not any(self.about(document, [row]) for document in self.unreadable)]
-        self.assertEqual([(row["type"], row["ref"].partition(" Confluence")[0]) for row in unread], [("search", "pages below")], "nothing else is unread")
+        self.assertEqual([(row["type"], row["ref"][: len("pages below")]) for row in unread], [("search", "pages below")], "nothing else is unread")
 
     def test_an_agent_with_an_mcp_brings_the_same_documents(self) -> None:
         self.words = {word: document for word, document in self.words.items() if word not in self.not_in_an_mcp}

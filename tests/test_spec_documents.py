@@ -477,10 +477,44 @@ class UnreadDocumentTests(DocumentTestCase):
 
     def test_a_link_that_nothing_here_knows_is_a_quiet_row(self) -> None:
         page = "https://rules.acme.io/orders"
-        text = f"See [Rules]({page}), {page}#limits, https://acme.io, https://localhost:3000/orders, https://github.com/acme/shop/pull/5 and https://example.com/a."
+        text = f"See [Rules]({page}), {page}#limits, https://acme.io, https://localhost:3000/orders, https://github.com/acme/shop/commit/ab12 and https://example.com/a."
         (row,) = self.compile(texts=[text])["unavailable_sources"]
         self.assertEqual((row["type"], row["ref"], row["title"], row["from"]), ("web", page, "Rules", "background"))
         self.assertEqual(self.unread(pages=[text]), [], "a page of a wiki links half of the web")
+
+    def test_a_link_without_the_site_is_a_link_too(self) -> None:
+        ticket = self.file("ticket.json", {"key": "PAY-7", "summary": "Preview", "description": "See [the mail](/browse/PAY-8)"})
+        contract = self.compile(ticket, pages=["See [the rules](/wiki/pages/901)"])
+        self.assertEqual([u["ref"] for u in contract["unavailable_sources"]], [f"{WIKI}/pages/901"])
+        rules = {**RULES, "trackers": {"atlassian": {"site": "acme"}}}
+        contract = si.ingest_specs(spec_id="t", doc_paths=[ticket], slice_data=None, rules=rules, discover_external=False)
+        self.assertEqual([u["ref"] for u in contract["unavailable_sources"]], ["https://acme.atlassian.net/browse/PAY-8"])
+
+    def test_another_pull_request_is_a_quiet_row(self) -> None:
+        other, own = "https://github.com/acme/api/pull/12", "https://github.com/acme/shop/pull/5"
+        pr = {"id": "shop#5", "owner": "acme", "repo": "shop", "number": 5, "title": "Preview", "body": f"With [the API]({other}/files), after {own}#discussion_r1"}
+        (row,) = self.compile(change={"prs": [pr]})["unavailable_sources"]
+        self.assertEqual((row["type"], row["ref"], row["title"], row["from"]), ("github_pr", f"{other}/files", "the API", "background"))
+        self.assertIn("--pr", row["reason"])
+        self.assertEqual(self.unread(pages=[f"Done with {other}"]), [], "a page names many of them")
+
+    def test_a_file_that_a_document_links_is_listed_when_it_is_there(self) -> None:
+        limits = self.file("limits.csv", "Row,Limit\nOrders,100\n")
+        links = "[the limits](limits.csv)", "[the old ones](old/limits.csv)", "[the code](orders.py)"
+        html = '<p>See <a href="limits.csv">the limits</a>, <a href="old/limits.csv">the old ones</a> and <a href="orders.py">the code</a>.</p>'
+        self.file("orders.py", "rows = 1")
+        page = write_workbook(self.folder / "rules.xlsx", {"Rules": [["Rule"], ["Limit"], ["Old limit"]]}, links={"Rules": {"A2": "limits.csv", "A3": "old/limits.csv"}})
+        for rules in (self.file("rules.md", f"# Rules\n\nSee {', '.join(links)}."), self.file("rules.html", html), page):
+            with self.subTest(rules.name):
+                contract = self.compile(rules)
+                (row,) = contract["unavailable_sources"]
+                self.assertEqual((row["type"], row["ref"], row.get("from")), ("file", str(limits.resolve()), None))
+                self.assertIn("--doc", row["reason"])
+                self.assertEqual(contract["sources"][0].get("missing"), ["what it links only by a name: old/limits.csv"])
+                self.assertEqual(self.compile(self.file("long.md", f"[Limits]({'a' * 280}.md)"))["unavailable_sources"], [], "no file has such a name")
+                self.assertEqual(self.compile(rules, limits, texts=["The [limits](limits.csv)"])["sources"][-1]["missing"], ["what it links only by a name: limits.csv"], "a text is no file")
+                for files in ((rules, limits), (limits, rules)):
+                    self.assertEqual(self.compile(*files)["unavailable_sources"], [], "somebody gave it too")
 
 
 class IsThereASpecTests(DocumentTestCase):
@@ -531,6 +565,17 @@ class SpecFolderTests(DocumentTestCase):
         self.assertEqual(self.found(contract), [("PAY-7.md", None), ("pay/PAY-7/notes.txt", None), ("pay/PAY-7/rows.csv", None), ("pay/title.md", None)])
         self.assertEqual(contract["documents"][1]["src"], "slice:pay/PAY-7/notes.txt#")
         self.assertEqual(contract["unavailable_sources"], [])
+
+    def test_what_a_file_of_the_ticket_links_in_the_folder_is_read(self) -> None:
+        contract = self.discover({
+            "specs/PAY-7.md": "# Preview\n\nSee [the limits](data/limits.md), [the flow](flow.pdf) and [the secret](../secret.txt)", "specs/data/limits.md": "The [banks](banks.csv)", "specs/data/banks.csv": "Bank,Limit\nA,1",
+            "specs/data/other.md": "Something else", "specs/flow.pdf": b"%PDF-1.7", "secret.txt": "a word",
+        })
+        self.assertEqual(self.found(contract), [("PAY-7.md", None), ("data/limits.md", "background"), ("data/banks.csv", "background")])
+        rows = {Path(u["ref"]).name: u["reason"] for u in contract["unavailable_sources"]}
+        self.assertEqual(list(rows), ["flow.pdf", "secret.txt"])
+        self.assertIn("PDF", rows["flow.pdf"])
+        self.assertIn("--doc", rows["secret.txt"], "it is outside the folder that the profile names")
 
     def test_the_ticket_may_be_named_anywhere_in_the_change(self) -> None:
         for where, said in (("a comment", {"comments": [{"body": "for PAY-7"}]}), ("a remark in the code", {"review_comments": [{"body": "see PAY-7"}]}), ("a commit", {"commit_messages": ["PAY-7 limit"]}), ("the branch", {"head": "PAY-7-limit"})):

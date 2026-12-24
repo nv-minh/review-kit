@@ -981,6 +981,11 @@ def get_file_hunks(fentry: Dict[str, Any]) -> List[Dict[str, Any]]:
     return parse_patch_hunks(str(patch))
 
 
+def new_lines(fentry: Dict[str, Any]) -> str:
+    """The lines that a change adds to a file."""
+    return "\n".join(str(line.get("text") or "") for hunk in get_file_hunks(fentry) for line in hunk.get("added") or [])
+
+
 def is_generated_file(filename: str, rules: Dict[str, Any]) -> bool:
     for pattern in rules.get("generated_patterns", []):
         if _compile_regex(pattern).search(filename):

@@ -38,9 +38,9 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
-from core.doc_links import find_links, link_titles, read_link, site_host
+from core.doc_links import find_links, link_titles, read_link, site_host, with_site
 from core.document_text import Unreadable, fields_of, figma_text, related_tickets, still_valid, ticket_to_markdown, unheard_in
-from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in
+from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -64,7 +64,8 @@ SIGNAL_NAMES = (
 
 # How relevant a page is that a ticket links. What another ticket links is mostly about other work.
 # A page that a search finds for the ticket or the screen of the change has 55 and more.
-LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 50}
+LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 50, "code": 50}
+OF_THE_CHANGE = 100  # so relevant is what belongs to the change itself: its ticket, its issue, and the pages and designs that these link
 
 FIGMA_STATE_KEYWORDS = (
     ("empty", ("empty", "no data", "0件", "データがありません", "空")),
@@ -562,6 +563,7 @@ class _Investigation:
         refresh: bool,
         workspace_root: Optional[Path],
         twg_runner: Optional[Callable[[Sequence[str]], TwgAnswer]],
+        files: Sequence[Dict[str, Any]] = (),
     ) -> None:
         trackers = rules.get("trackers") or {}
         self.atlassian = trackers.get("atlassian") or {}
@@ -570,11 +572,16 @@ class _Investigation:
         self.rules, self.signals = rules, signals
         self.cache_dir, self.use_cache, self.refresh, self.offline = cache_dir, use_cache, refresh, offline
         self.workspace_root = workspace_root
+        # Of the code and the documents that the change brings itself, by file. In a test a link may be an example, so `rk spec` only lists it.
+        self.new_lines = {str(file.get("filename") or ""): rk.new_lines(file) for file in files if not rk.is_test_file(str(file.get("filename") or ""))}
         self.site = site_host(str(site or self.atlassian.get("site") or self.registry.get("site") or ""))
         self.space_key = str(self.atlassian.get("space_key") or self.registry.get("space_key") or "").strip()
         self.figma_files: Dict[str, str] = dict(self.figma.get("files") or self.registry.get("figma_files") or {})
         self.max_jira = self.limit("max_jira_issues", 10)
+        self.max_issues = self.limit("max_github_issues", 8)
+        self.max_trees = max(0, self.limit("max_tree_expansions", AT_ONCE))
         self.max_figma = self.limit("max_figma_nodes", 6)
+        self.max_pages = self.limit("max_confluence_pages", 15)
         self.min_score = self.limit("min_relevance_score", 45)
 
         self.transports = rk.detect_transports(profile=rules, workspace_root=workspace_root)
@@ -585,12 +592,20 @@ class _Investigation:
 
         self.discovery_log: List[Dict[str, Any]] = []
         self.handoffs: List[Dict[str, Any]] = []
+        self.links_atlassian = False  # whether something of the change links a page or a ticket there
         self.github_issues: List[Dict[str, Any]] = []
+        self.issues_tried: Set[str] = set()
+        self.issues_around: Dict[str, Dict[str, Any]] = {}  # the ones that a document of the change links
+        self.fetch_issue: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None
         self.tickets: Dict[str, List[Dict[str, Any]]] = {"primary_issues": [], "parent_epics": [], "linked_issues": []}
         self.tickets_read: Set[str] = set()
         self.tickets_tried: Set[str] = set()
-        self.tickets_around: Dict[str, str] = {}  # the ones that the change or its ticket names, with their titles
+        self.tickets_around: Dict[str, str] = {}  # the ones that the change or a document of it links, with their titles
+        self.tickets_mentioned: List[str] = []  # by the documents given for this review and by the issues of the change
         self.pages: Dict[str, Dict[str, Any]] = {}
+        self.pages_tried: Set[str] = set()
+        self.trees_tried: Set[str] = set()  # the pages below which somebody looked
+        self.pages_below: Set[str] = set()  # and what they found there
         self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it
         self.designs: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.drive_links: Dict[str, Dict[str, Any]] = {}
@@ -652,7 +667,7 @@ class _Investigation:
 
     def add_screens(self, screen_ids: Sequence[str], relevance: int) -> None:
         """What another ticket is about only helps when the change and its own ticket name no screen."""
-        if relevance >= 100 or not self.signals["screen_ids"]:
+        if relevance >= OF_THE_CHANGE or not self.signals["screen_ids"]:
             self.signals["screen_ids"].extend(s for s in screen_ids if s not in self.signals["screen_ids"])
 
     def register_page(
@@ -713,22 +728,27 @@ class _Investigation:
         relevance: int = 100,
         title_hint: str = "",
         screen_context: str = "",
+        in_code: bool = False,
     ) -> None:
-        """Add what a link leads to: a Confluence page, a ticket, a design or a Google Drive file. `rk spec` lists the links to everything else.
+        """Add what a link leads to: a Confluence page, a ticket, an issue, a design or a Google Drive file. `rk spec` lists the links to everything else.
 
-        `relevance` is the score of a page linked in hop 1: 100 when the pull request, its ticket or its issue has the link.
-        In hop 3 it is the score of the page that has the link. A design that a document with 100 links is a part of the spec.
+        `relevance` is that of the text which has the link. What a text of the change itself links is a part of the spec, wherever it is.
+        A new line of the code (`in_code`) counts less than its documents, and it does not say which site is the project's.
         """
         link = read_link(url)
-        in_a_page = hop > 1  # a page of a wiki links much that is not about the change
+        in_a_page = hop == 3  # a page of a wiki links much that is not about the change
+        is_near = relevance >= OF_THE_CHANGE or in_code  # what other documents link is mostly about other work
         if link.host.endswith(".atlassian.net"):
+            if not self.site and in_code:
+                return
+            self.links_atlassian |= relevance >= OF_THE_CHANGE
             if not self.site:
                 self.site = link.host  # no site in the profile: the first one linked is the project's
             elif link.host != self.site and self.site.endswith(".atlassian.net"):
                 # Page ids and ticket keys are only unique within one site.
                 if link.kind:
                     reason = f"it is on {link.host}, and this review reads {self.site}"
-                    self.log_lookup(link.kind, url, "unavailable", reason, title=title_hint, background=in_a_page or relevance < 100)
+                    self.log_lookup(link.kind, url, "unavailable", reason, title=title_hint, background=in_a_page or relevance < OF_THE_CHANGE)
                 return
         on_our_site = link.host == self.site or link.host.endswith(".atlassian.net")
         if link.is_page and on_our_site:
@@ -742,8 +762,11 @@ class _Investigation:
                 how_found=f"Embedded link in {found_in}",
                 score_override=None if in_a_page else relevance,
             )
-        elif link.kind == "jira" and on_our_site and relevance >= 100 and not in_a_page:
+        elif link.kind == "jira" and on_our_site and is_near:
             self.tickets_around.setdefault(link.name, title_hint)
+        elif link.kind == "github_issue" and is_near:
+            for ref in gh_tracker.extract_github_issue_refs({"prs": [{"body": url}]}):
+                self.issues_around.setdefault(ref["key"].lower(), {**ref, "is_spec": False})
         elif link.kind == "figma":
             context = f"{screen_context}\n{title_hint}\n{found_in}"
             self._register_design(url, found_in=found_in, hop=hop, screen_context=context, relevance=relevance)
@@ -796,14 +819,9 @@ class _Investigation:
         self._add_design(key, about, screen_hint=design["screen"] or about["file_name"] or key[0], found_in=f"the saved file {path.name}", hop=4, relevance=max(near, default=80))
         self.designs[key]["items_json_path"] = str(path)
 
-    def best_designs(self) -> List[Dict[str, Any]]:
-        """The designs to read: those of the change first. The ones over the limit are listed. What somebody has saved counts for no limit."""
-        ranked = sorted(self.designs.values(), key=lambda d: -d["relevance"])
-        too_many = [design for design in ranked if not design["items_json_path"]][self.max_figma:]
-        for design in too_many:
-            reason = f"over the limit max_figma_nodes={self.max_figma}"
-            self.log_lookup("figma", design["url"], "unavailable", reason, hop=design["hop"], title=design["file_name"], background=not design["is_spec"])
-        return [design for design in ranked if design not in too_many]
+    def ranked_designs(self) -> List[Tuple[Tuple[str, str], Dict[str, Any]]]:
+        """Those of the change first."""
+        return sorted(self.designs.items(), key=lambda row: -row[1]["relevance"])
 
     def register_drive_file(self, url: str, *, title: str, found_in: str, note: str, is_spec: bool) -> bool:
         """False when the file is already known."""
@@ -816,25 +834,25 @@ class _Investigation:
 
     # --- hop 1: links and tickets of the pull request -----------------------
 
-    def follow_given_links(self, confluence_ids: Sequence[str]) -> None:
-        """Links in the pull request, page ids from the command line, and links in the project's `external_sources`."""
+    def follow_given_links(self, confluence_ids: Sequence[str], docs: Sequence[Path], prs: Sequence[Dict[str, Any]]) -> None:
+        """Links in the pull request, page ids from the command line, and what the documents link that are already there."""
         for url in self.signals["explicit_urls"]:
             self.register_url(url, found_in="PR metadata/comments", hop=1)
         for page_id in confluence_ids:
             self.register_page(str(page_id), hop=1, how_found="Explicit --confluence-id argument", explicit=True)
 
-        listed = str((self.rules.get("ssot") or {}).get("external_sources") or "").strip()
-        path = rk.resolve_workspace_path(listed, self.rules, workspace_root=self.workspace_root) if listed else None
-        if path is None or not path.is_file() or not self.signals["jira_keys"]:
-            return
-        active_key: Optional[str] = None
-        for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-            if line.startswith("## "):
-                active_key = next((k for k in self.signals["jira_keys"] if rk.mentions_key(line, k)), None)
-            elif active_key:
-                relevance = LINK_RELEVANCE["primary_issues" if active_key in self.own_tickets else "linked_issues"]
-                for url in find_links(line):
-                    self.register_url(url, found_in=f"external-sources.md ({active_key})", hop=1, relevance=relevance, title_hint=link_titles(line).get(url, ""))
+        from core import spec_ingest  # which imports this module
+
+        local, self.tickets_mentioned = spec_ingest.read_local_documents(
+            docs, site=self.site, prs=prs, rules=self.rules, tickets=self.signals["jira_keys"], own_tickets=self.own_tickets, workspace_root=self.workspace_root
+        )
+        for name, row in local.unread.items():
+            relevance = LINK_RELEVANCE["linked_issues" if row.get("from") else "primary_issues"]
+            self.register_url(row["ref"], found_in=local.linked_in[name], hop=1, relevance=relevance, title_hint=row.get("title", ""))
+
+    def follow_links_in_the_code(self) -> None:
+        for name, text in self.new_lines.items():
+            self.follow_links(text, found_in=name, hop=1, relevance=LINK_RELEVANCE["code"], in_code=True)
 
     @property
     def own_tickets(self) -> List[str]:
@@ -845,23 +863,26 @@ class _Investigation:
         self, fetcher: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]]
     ) -> None:
         """The issues that the pull request names, then the ones that its own issues name."""
-        config = (self.rules.get("trackers") or {}).get("github_issues") or {"enabled": True}
         refs = self.signals["github_issues"]
-        if not config.get("enabled", True) or not refs:
-            return
         if self.offline and fetcher is None:
             # A bare `#45` in a commit subject is usually a pull request, and offline nobody can tell.
             refs = [r for r in refs if r.get("closing", True)]
             fetcher = lambda *_ref: (None, self.offline_note)  # noqa: E731
-        most = self.limit("max_github_issues", 8)
-        self._read_issue_batch(refs, most, most, fetcher)
-        known = {ref["key"].lower() for ref in refs}
+        self.fetch_issue = fetcher
+        self._read_issue_batch(refs)
         named = gh_tracker.extract_github_issue_refs({"prs": [issue for issue in self.github_issues if issue["is_spec"]]})
-        around = [{**ref, "is_spec": False} for ref in named if ref["key"].lower() not in known]
-        self._read_issue_batch(around, max(0, most - len(refs)), most, fetcher)
+        self._read_issue_batch([{**ref, "is_spec": False} for ref in named])
 
-    def _read_issue_batch(self, refs: Sequence[Dict[str, Any]], room: int, most: int, fetcher: Any) -> None:
-        issues, log = gh_tracker.hydrate_github_issues(refs[:room], cache_dir=self.cache_dir if self.use_cache else None, gh_fetcher=fetcher, refresh=self.refresh)
+    def read_linked_issues(self) -> int:
+        """The issues that a document of the change links, as far as those of the pull request leave room for them. How many are new."""
+        return self._read_issue_batch(list(self.issues_around.values()))
+
+    def _read_issue_batch(self, refs: Sequence[Dict[str, Any]]) -> int:
+        config = (self.rules.get("trackers") or {}).get("github_issues") or {}
+        refs = [ref for ref in refs if ref["key"].lower() not in self.issues_tried] if config.get("enabled", True) else []
+        most, room = self.max_issues, max(0, self.max_issues - len(self.issues_tried))
+        self.issues_tried.update(ref["key"].lower() for ref in refs)
+        issues, log = gh_tracker.hydrate_github_issues(refs[:room], cache_dir=self.cache_dir if self.use_cache else None, gh_fetcher=self.fetch_issue, refresh=self.refresh)
         self.github_issues += issues
         self.discovery_log.extend(log)
         for ref in refs[room:]:
@@ -875,10 +896,13 @@ class _Investigation:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
             relevance = LINK_RELEVANCE["primary_issues" if issue["is_spec"] else "linked_issues"]
-            self._follow_links(combined, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
+            self.follow_links(combined, found_in=f"GitHub Issue {issue['key']}", hop=1, relevance=relevance)
             self.add_screens(rk.extract_screen_ids(combined, profile=self.rules), relevance)
+            self.tickets_mentioned += rk.extract_jira_keys(combined, profile=self.rules) if issue["is_spec"] else []
+        return len(refs)
 
-    def _follow_links(self, text: str, **found: Any) -> None:
+    def follow_links(self, text: str, **found: Any) -> None:
+        """Add what a text links. Every document that is read comes through here, so that none of its links is lost."""
         titles = link_titles(text)
         for url in find_links(text):
             self.register_url(url, title_hint=titles.get(url, ""), **found)
@@ -893,11 +917,18 @@ class _Investigation:
         self._read_ticket_batch([t["parent_key"] for t in primary], "parent_epics", "Hydrate parent Epic for overarching biz & Figma links")
 
         in_the_change = [key for key in self.signals["jira_keys"] if key not in own]
+        in_the_code = rk.extract_jira_keys(*self.new_lines.values(), profile=self.rules)  # many a constant looks like the key of another project
         in_the_ticket = [key for t in primary for key in t["named_keys"]]
-        sure = [*(k for k in in_the_change if k.rpartition("-")[0] in projects), *self.tickets_around, *(k for k in in_the_ticket if k.rpartition("-")[0] in projects)]
+        sure = [*(k for k in in_the_change if k.rpartition("-")[0] in projects), *self.tickets_around, *(k for k in [*in_the_ticket, *in_the_code] if k.rpartition("-")[0] in projects)]
         reason = "Hydrate the tickets around it"
         self._read_ticket_batch(sure, "linked_issues", reason)
-        self._read_ticket_batch([*in_the_change, *in_the_ticket], "linked_issues", reason, is_sure=False)
+        self._read_ticket_batch([*in_the_change, *in_the_ticket, *self.tickets_mentioned], "linked_issues", reason, is_sure=False)
+
+    def read_linked_tickets(self) -> int:
+        """The tickets that a document of the change links, as far as there is room for them. How many are new."""
+        before = len(self.tickets_tried)
+        self._read_ticket_batch(list(self.tickets_around), "linked_issues", "Hydrate the tickets that its documents link")
+        return len(self.tickets_tried) - before
 
     def _find_ticket_by_search(self) -> None:
         """The pull request names no ticket: search Jira for its screen or operation."""
@@ -1022,11 +1053,11 @@ class _Investigation:
         text, _ = ticket_to_markdown(issue)
         self.add_screens(rk.extract_screen_ids(text), relevance)
         around = related_tickets(issue)
-        if relevance >= 100:
+        if relevance >= OF_THE_CHANGE:
             for ticket in around:
                 if ticket.relation != "parent":
                     self.tickets_around.setdefault(ticket.key, ticket.summary)
-        self._follow_links(text, found_in=f"jira:{key}", hop=1, relevance=relevance, screen_context=summary)
+        self.follow_links(with_site(text, self.site), found_in=f"jira:{key}", hop=1, relevance=relevance, screen_context=summary)
 
         copy = self.cache_dir / f"twg-jira-{key}.json" if self.cache_dir else None
         return {
@@ -1189,8 +1220,12 @@ class _Investigation:
         """The most relevant pages first. Pages that count alike stay in the order in which they were found."""
         return sorted(self.pages.values(), key=lambda p: (-p["relevance_score"], p["hop"]))
 
-    def _best_pages(self) -> List[Dict[str, Any]]:
-        return [p for p in self.ranked_pages() if p["relevance_score"] >= self.min_score]
+    def _best_pages(self, at_least: int = 0) -> List[Dict[str, Any]]:
+        return [p for p in self.ranked_pages() if p["relevance_score"] >= max(at_least, self.min_score)]
+
+    def _pages_not_opened_up(self, at_least: int = 0) -> List[Dict[str, Any]]:
+        """The best pages below which nobody looked. What stands below another page came with those below it."""
+        return [p for p in self._best_pages(at_least) if p["page_id"] not in self.trees_tried | self.pages_below and (self.has_twg or p["fetched"])]
 
     def add_saved_pages(self) -> None:
         """Without `twg` the searches are handed to the agent too; the pages it picked are the ones it saved here."""
@@ -1200,14 +1235,10 @@ class _Investigation:
                 if page_id.isdigit() and self.pages.get(page_id, {}).get("relevance_score", 0) < self.min_score:
                     self.register_page(page_id, how_found="Page saved in the run folder", score_override=80)
 
-    def add_child_pages(self) -> None:
-        """The pages below the best ones: worth reading, after all that name something of the change."""
-        most = max(0, self.limit("max_tree_expansions", AT_ONCE)) if self.has_twg else 0
-        best = [p for p in self._best_pages() if self.has_twg or self.saved_page(p["page_id"])[0]]
-        parents, others = best[:most], [p["title"] for p in best[most:]]
-        if others:
-            why = f"over the limit max_tree_expansions={most}" if self.has_twg else self.no_twg
-            self.log_lookup("search", f"pages below {_some(others)}", "unavailable", f"not looked for: {why}", hop=3, background=True)
+    def add_child_pages(self, at_least: int) -> int:
+        """The pages below the best ones: worth reading, after all that name something of the change. How many of these are new."""
+        parents = self._pages_not_opened_up(at_least)[: self.max_trees - len(self.trees_tried)] if self.has_twg else []
+        self.trees_tried.update(p["page_id"] for p in parents)
 
         def fetch_tree(parent: Dict[str, Any]) -> TwgAnswer:
             return self.run_twg(["confluence", "tree", "--target", parent["page_id"], "--depth", "2", "--site", self.site, "-o", "json"])
@@ -1231,41 +1262,48 @@ class _Investigation:
                         how_found=f"Child page under `{parent['title']}` ({parent['page_id']})",
                         at_least=self.min_score,
                     )
+                    self.pages_below.add(child_id)
                     added.append(child_id)
             self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")
             if error:
                 self.log_lookup("search", f"pages below {parent['url']}", "unavailable", _why_incomplete(data, error).why, hop=3, background=True)
+        return len(parents)
 
     def _miss_board(self, url: str, title: str) -> None:
         self.log_lookup("confluence", url, "unavailable", "the kit does not read whiteboards and databases; export it, and pass that with `--doc`", hop=3, title=title, background=True)
 
-    def read_pages(self, most: int) -> None:
-        """Read the best pages, then the best of those that they link to, until nothing is left or the limit is reached. The others are listed."""
-        tried: Set[str] = set()
-        while len(tried) < most:
-            batch = self._next_pages(tried)[: min(AT_ONCE, most - len(tried))]  # each of them may link a better one
-            if not batch:
-                break
+    def read_pages(self, at_least: int) -> int:
+        """Read the best pages, then the best of those that they link to, until nothing is left or the limit is reached. How many are new."""
+        before = len(self.pages_tried)
+        while batch := self._next_pages(at_least)[: min(AT_ONCE, max(0, self.max_pages - len(self.pages_tried)))]:  # each of them may link a better one
             for page, (content, why, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch)):
-                tried.add(page["page_id"])
+                self.pages_tried.add(page["page_id"])
                 if content is None:
                     self._report_unread_page(page, why)
                 else:
                     self._take_page(page, content, why, from_copy)
-        for page in self.ranked_pages():
-            if page["page_id"] not in tried:
-                worth_it = page["relevance_score"] >= self.min_score or page["page_id"] in self.linked_by
-                self._miss_page(page, f"over the limit max_confluence_pages={most}" if worth_it else "a search found it, but its title and the lines shown there name nothing of this change")
+        return len(self.pages_tried) - before
 
-    def _next_pages(self, tried: Set[str]) -> List[Dict[str, Any]]:
+    def _next_pages(self, at_least: int) -> List[Dict[str, Any]]:
         """The pages that seem to be about the change. When there are none left: what the pages link that were read, those of the best page first."""
-        waiting = [p for p in self.ranked_pages() if p["page_id"] not in tried]
-        linked = [p for p in waiting if p["page_id"] in self.linked_by]
-        return [p for p in waiting if p["relevance_score"] >= self.min_score] or sorted(linked, key=lambda p: -self.linked_by[p["page_id"]])
+        best = [p for p in self._best_pages(at_least) if p["page_id"] not in self.pages_tried]
+        linked = [p for p in self.ranked_pages() if p["page_id"] in self.linked_by and p["page_id"] not in self.pages_tried] if not (best or at_least) else []
+        return best or sorted(linked, key=lambda p: -self.linked_by[p["page_id"]])
+
+    def name_unread_pages(self) -> None:
+        """List the pages below which nobody looked for others, and those that nobody tried to read."""
+        not_opened_up = [p["title"] for p in self._pages_not_opened_up()]
+        if not_opened_up:
+            why = f"over the limit max_tree_expansions={self.max_trees}" if self.has_twg else self.no_twg
+            self.log_lookup("search", f"pages below {_some(not_opened_up)}", "unavailable", f"not looked for: {why}", hop=3, background=True)
+        for page in self.ranked_pages():
+            if page["page_id"] not in self.pages_tried:
+                worth_it = page["relevance_score"] >= self.min_score or page["page_id"] in self.linked_by
+                self._miss_page(page, f"over the limit max_confluence_pages={self.max_pages}" if worth_it else "a search found it, but its title and the lines shown there name nothing of this change")
 
     def _miss_page(self, page: Dict[str, Any], why: str) -> None:
         title = "" if page["title"] == f"Confluence {page['page_id']}" else page["title"]
-        self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=title, background=page["relevance_score"] < 100)
+        self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=title, background=page["relevance_score"] < OF_THE_CHANGE)
 
     def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, bool]:
         """Return the page, why it was not fetched, and whether it is a saved copy."""
@@ -1295,7 +1333,7 @@ class _Investigation:
         page["fetched"] = True
 
         found = {"hop": 3, "relevance": page["relevance_score"], "screen_context": page["title"]}
-        self._follow_links(text, found_in=f"confluence:{page_id}", **found)
+        self.follow_links(with_site(text, self.site), found_in=f"confluence:{page_id}", **found)
         for url in _extract_shorthand_figma_urls(text, self.figma_files):
             self.register_url(url, found_in=f"confluence:{page_id} (shorthand)", **found)
 
@@ -1338,6 +1376,8 @@ class _DesignReader:
         self.comments_planned: Set[str] = set()
         in_folder = inv.cache_dir.glob("figma-*.json") if inv.cache_dir else ()
         self.saved = [_saved_design(path) for path in sorted(in_folder)]
+        self.tried: Set[Tuple[str, str]] = set()
+        self.places_left = inv.max_figma  # for designs that nobody has saved
 
     @staticmethod
     def _was_asked_for(saved: _SavedDesign, design: Dict[str, Any]) -> bool:
@@ -1358,17 +1398,36 @@ class _DesignReader:
         linked = list(self.inv.designs.values())
         files = {design["file_key"] for design in linked}
         for saved in self.saved:
-            owners = [design for design in linked if self._is_about(saved, design)]
-            for design in owners:
-                if saved.design and not self._was_asked_for(saved, design):
-                    design["items_json_path"] = str(saved.path)
+            if any(self._is_about(saved, design) for design in linked):
+                continue
             asked_for = _FIGMA_ANSWER_RE.match(saved.path.name)
             is_old = bool(self.inv.refresh and asked_for and asked_for[1] not in files)
-            if saved.design and not owners and not is_old:
+            if saved.design and not is_old:
                 self.inv.add_saved_design(saved.path, saved.key, saved.design)
-            elif not owners:
+            else:
                 reason = "an earlier run saved it, and nothing in this change links it" if is_old else saved.why_not
                 self.inv.log_lookup("figma", _figma_url(*saved.key) if saved.key[0] else str(saved.path), "unavailable", reason, hop=4, background=True)
+
+    def read_designs(self, at_least: int) -> int:
+        """Read the designs that nobody tried yet, as far as the limit allows. What somebody has saved counts for no limit. How many are new."""
+        before = len(self.tried)
+        for key, design in self.inv.ranked_designs():
+            if key in self.tried or design["relevance"] < at_least:
+                continue
+            by_hand = [saved for saved in self.saved if saved.design and self._is_about(saved, design) and not self._was_asked_for(saved, design)]
+            if by_hand:
+                design["items_json_path"] = str(by_hand[0].path)
+            if design["items_json_path"] or self.places_left > 0:
+                self.places_left -= not design["items_json_path"]
+                self.tried.add(key)
+                self.read(design)
+        return len(self.tried) - before
+
+    def name_unread_designs(self) -> None:
+        for key, design in self.inv.ranked_designs():
+            if key not in self.tried:
+                reason = f"over the limit max_figma_nodes={self.inv.max_figma}"
+                self.inv.log_lookup("figma", design["url"], "unavailable", reason, hop=design["hop"], title=design["file_name"], background=not design["is_spec"])
 
     def read(self, target: Dict[str, Any]) -> None:
         self._plan_calls(target)
@@ -1381,6 +1440,9 @@ class _DesignReader:
             if copy:
                 files, is_old = [_saved_design(copy), *(saved for saved in files if not self._was_asked_for(saved, target))], False
         design = self._use(target, files, failed)
+        if design:
+            found_in = f"figma:{target['file_key']}/{target['normalized_node_id']}"
+            self.inv.follow_links(words_of(design), found_in=found_in, hop=4, relevance=target["relevance"], screen_context=target["screen_hint"])
         if design and is_old:
             self.inv.log_lookup("figma", target["url"], "stale", failed or "it can only be read through the Figma MCP", hop=4)
         self._hand_over(target, design)
@@ -1565,29 +1627,34 @@ def investigate_context(
     fm_home: Optional[Path] = None,
     workspace_root: Optional[Path] = None,
     gh_issue_fetcher: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None,
+    doc_paths: Sequence[Path] = (),
 ) -> Dict[str, Any]:
     """Execute the 4-Hop Autonomous Context Investigation Pipeline (GitHub Issues + Atlassian + Figma).
 
+    What is found is read, and what that links is found too, until nothing is new. `doc_paths` are documents given for this review, besides those in the slice.
     Copies saved in `cache_dir` (by an earlier run, or by an agent that used an MCP) are read before the network.
     With `refresh` it is the other way round: a copy is only used for what cannot be fetched, and marked `stale`.
     """
-    signals = _collect_signals(slice_data or {}, rules, explicit_jira_keys, explicit_figma_urls)
+    slice_data = slice_data or {}
+    signals = _collect_signals(slice_data, rules, explicit_jira_keys, explicit_figma_urls)
     inv = _Investigation(
         rules, signals, site=site, cache_dir=cache_dir, offline=offline, use_cache=use_cache, refresh=refresh,
-        workspace_root=workspace_root or fm_home, twg_runner=twg_runner,
+        workspace_root=workspace_root or fm_home, twg_runner=twg_runner, files=slice_data.get("logic_files") or (),
     )
-    inv.follow_given_links(explicit_confluence_ids)
+    if max_pages_override is not None:
+        inv.max_pages = int(max_pages_override)
+    docs = dict.fromkeys(Path(doc) for doc in [*doc_paths, *((slice_data.get("given") or {}).get("docs") or ())])
+    inv.follow_given_links(explicit_confluence_ids, list(docs), slice_data.get("prs") or [])
     inv.read_github_issues(gh_issue_fetcher)
     asked_for = inv.atlassian.get("enabled") or site or explicit_jira_keys or explicit_confluence_ids
-    uses_atlassian = bool(inv.site and (asked_for or any("atlassian.net" in str(u).lower() for u in signals["explicit_urls"])))
+    uses_atlassian = bool(inv.site and (asked_for or inv.links_atlassian))
     if uses_atlassian:
         inv.read_tickets()
     inv.add_service_pages()
     if uses_atlassian:
         inv.search_pages()
+    inv.follow_links_in_the_code()
     inv.add_saved_pages()
-    inv.add_child_pages()
-    inv.read_pages(int(max_pages_override if max_pages_override is not None else inv.limit("max_confluence_pages", 15)))
     if figma_token is None:
         figma_token = os.environ.get("FIGMA_ACCESS_TOKEN") or os.environ.get("FIGMA_TOKEN") or ""
     reader = _DesignReader(
@@ -1597,18 +1664,26 @@ def investigate_context(
         download=image_downloader or _default_download_binary,
         include_variables=include_figma_vars,
     )
+
+    def read_what_is_new(at_least: int) -> None:
+        while sum((inv.add_child_pages(at_least), inv.read_pages(at_least), reader.read_designs(at_least), inv.read_linked_tickets(), inv.read_linked_issues())):
+            pass  # each of them may link others
+
+    read_what_is_new(OF_THE_CHANGE)  # first, so that the limits hit the documents around it
+    read_what_is_new(0)
     reader.add_saved_designs()
-    designs = inv.best_designs()
-    for target in designs:
-        reader.read(target)
+    read_what_is_new(0)
+    inv.name_unread_pages()
+    reader.name_unread_designs()
 
     pages = inv.ranked_pages()
+    designs = [design for key, design in inv.ranked_designs() if key in reader.tried]
     first_issue = inv.github_issues[0]["key"] if inv.github_issues else "context-investigation"
     first_key = signals["jira_keys"][0] if signals["jira_keys"] else ""
     payload = {
         "schema": "review-kit.investigation.v1",
         "profile_id": str(rules.get("id") or "default"),
-        "investigation_id": str((slice_data or {}).get("review_id") or first_key or first_issue),
+        "investigation_id": str(slice_data.get("review_id") or first_key or first_issue),
         "generated_at": dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "site": inv.site,
         "transports": inv.transports,

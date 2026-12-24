@@ -63,7 +63,8 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
   - The files of `--doc` were gone when an agent ran `rk spec` once more.
   - The documents with the rules of the team were named with a path that a lens could not open.
-  - Links in tables, the short links of Confluence (`/wiki/x/…`), and links that Google, Outlook or Slack had wrapped were not followed.
+  - Whether a linked document was read depended on where the link stood. Links in a design, in a file of `--doc` or of `ssot.local_spec_dirs`, and in the new lines of the diff were not followed. Now a link counts everywhere, and the documents of the change itself come first when a limit is reached.
+  - Links in tables, the short links of Confluence (`/wiki/x/…`), links without the name of the site (`/wiki/…`, `/browse/…`), and links that Google, Outlook or Slack had wrapped were not followed. A file that a document links by its place, such as `../limits.md`, was not named.
   - A name right next to a Japanese word was not found: `詳細はPAY-7を参照` named no ticket, `画面SCR-012を開く` no screen, and `#70です` no issue. The patterns of a profile had the same problem.
 - **Ticket keys with digits, such as `P2P-34`, are recognised,** and so is a name such as `API-12` at the beginning of the title. A screen such as `SCR-012` no longer takes the place of the ticket.
 - **A value in a document stays what it is.** 10⁶ was read as `106`, a date in a workbook as `46366`, and `30 days` as `30` when the format of the cell has the unit. Words that people struck out no longer become requirements.

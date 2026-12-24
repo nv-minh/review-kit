@@ -70,6 +70,23 @@ def link_titles(text: str) -> Dict[str, str]:
     return titles
 
 
+def with_site(text: str, site: str) -> str:
+    """A page or a ticket may link others of its own site without naming it: `[Rules](/wiki/x/tgM)`."""
+    return re.sub(r"(\]\(<?)/(?!/)", rf"\1https://{site}/", text) if site else text
+
+
+# A document that is linked by its place, as in `[Limits](../limits.md)`, and in the way the cells of a workbook are shown.
+_PLACE_RE = re.compile(
+    r"(?:(?<![A-Za-z0-9_`\\])\[(?:[^\[\]\n]|\[[^\[\]\n]{0,100}\]){1,300}\]\(<?|\[link on [A-Z0-9:]+\] )(?!#|//|[A-Za-z][\w+.-]*:)([^()<>\"\n]{1,300}(?:\([^()\n]{0,100}\)[^()<>\"\n]{0,200})?)"
+)
+
+
+def find_places(text: str) -> List[str]:
+    """The documents that a text links by their place next to it, each one once."""
+    places = (unquote(_clean(re.split("[#?]", place)[0].strip())) for place in _PLACE_RE.findall(text))
+    return list(dict.fromkeys(filter(is_document, places)))
+
+
 def read_link(url: str, owners: Iterable[str] = ()) -> Link:
     """The document that an address leads to.
 
@@ -158,7 +175,11 @@ def _google(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
 
 DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xmb]?|docx?|pptx?|pdf|rtf|od[tsp]|csv|tsv|msg|eml|mht(?:ml)?|drawio|vsdx?)$", re.IGNORECASE)
 _TEXT_FILE_RE = re.compile(r"\.(?:mdx?|markdown|txt|adoc|rst|ya?ml|json|html?|puml|mmd)$", re.IGNORECASE)
-_REPO_PAGE_RE = re.compile(r"^/([^/]+)/([^/]+)/(?:(issues|discussions)/(\d+)|(wiki)(?:/(.+))?|(?:blob|raw|edit|tree)/[^/]+/(.+))$")
+_REPO_PAGE_RE = re.compile(r"^/([^/]+)/([^/]+)/(?:(issues|discussions|pull)/(\d+)(?:(?<=\d)/.*)?|(wiki)(?:/(.+))?|(?:blob|raw|edit|tree)/[^/]+/(.+))$")
+
+
+def is_document(name: str) -> bool:
+    return bool(_TEXT_FILE_RE.search(name) or DOCUMENT_FILE_RE.search(name))
 
 
 def _github(host: str, path: str, owners: Iterable[str]) -> Link:
@@ -170,10 +191,10 @@ def _github(host: str, path: str, owners: Iterable[str]) -> Link:
     if not page:
         return Link()
     owner, repo, what, number, wiki, title, file = page.groups()
-    if what == "issues":
-        return Link("github_issue", f"{owner}/{repo}#{number}".lower(), host)
+    if what in ("issues", "pull"):
+        return Link("github_issue" if what == "issues" else "github_pr", f"{owner}/{repo}#{number}".lower(), host)
     is_folder = path.split("/")[3] == "tree"
-    if file and not (is_folder or _TEXT_FILE_RE.search(file) or DOCUMENT_FILE_RE.search(file)):
+    if file and not (is_folder or is_document(file)):
         return Link()
     name = file or "/".join(filter(None, (what or wiki, number or title)))
     return Link("" if is_folder or owner.lower() not in owners else "github", f"{owner}/{repo}/{name}", host)

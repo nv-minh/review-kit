@@ -36,16 +36,18 @@ class InvestigationTestCase(PipelineTestCase):
         *,
         atlassian: Optional[Dict[str, Any]] = None,
         figma: Optional[Dict[str, Any]] = None,
+        issue_tracker: Optional[Dict[str, Any]] = None,
         limits: Optional[Dict[str, int]] = None,
         twg: bool = True,
+        files: Sequence[Dict[str, Any]] = (),
         options: Optional[Dict[str, Any]] = None,
         **signals: List[str],
     ) -> Dict[str, Any]:
         rules = rk.load_rules(profile="default")
-        rules["trackers"] = {"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY", **(atlassian or {})}, "figma": figma or {}}
+        rules["trackers"] = {"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY", **(atlassian or {})}, "figma": figma or {}, "github_issues": issue_tracker or {}}
         rules["discovery_limits"] = {**rules.get("discovery_limits", {}), **(limits or {})}
         return ci.investigate_context(
-            slice_data={"review_id": "shop-5", "prs": [], "signals": signals},
+            slice_data={"review_id": "shop-5", "prs": [], "signals": signals, "logic_files": files},
             rules=rules,
             cache_dir=self.tmp / "specs",
             twg_runner=self.twg.run if twg else None,
@@ -74,6 +76,131 @@ def unread(inv: Dict[str, Any]) -> Dict[str, str]:
 def unread_around(inv: Dict[str, Any]) -> Dict[str, str]:
     """What was found and not read, but is no gap: only a search or another document leads there."""
     return {u.get("title") or u["ref"]: u["reason"] for u in inv["unavailable_sources"] if u.get("from") == "background"}
+
+
+class LinkTests(InvestigationTestCase):
+    """What the documents of a change link is read like what the pull request links itself."""
+
+    def new_file(self, name: str, text: str) -> Dict[str, Any]:
+        return {"filename": name, "patch": f"@@ -0,0 +1,1 @@\n+{text}"}
+
+    def add_design(self, node: str, says: str) -> str:
+        """Somebody saved it. The address of the design."""
+        self.write(f"specs/figma-items-{FIGMA_KEY}_{node.replace('-', '_')}.json", json.dumps({"status": "ok", "items": [{"label": says}], "missing": []}))
+        return design_url(node)
+
+    def add_found_pages(self, *numbers: int) -> None:
+        """Pages that a search for the ticket finds."""
+        for n in numbers:
+            self.add_page(n, f"PAY-7 part {n}")
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(n), "title": f"PAY-7 part {n}"} for n in numbers]
+
+    def test_what_belongs_to_the_change_has_its_place_before_the_others(self) -> None:
+        self.add_found_pages(51, 52, 53)
+        self.add_page(42, "Rules")
+        design = self.add_design("1-2", f"The rules are in {page_url(42)}")
+        inv = self.investigate(explicit_urls=[design], jira_keys=["PAY-7"], limits={"max_confluence_pages": 2})
+        self.assertEqual(read_pages(inv), ["42", "51"], "a page that a design of the change links, then the best one of the search")
+        self.assertEqual([(p["how_found"], p["hop"]) for p in inv["confluence_pages"][:1]], [(f"Embedded link in figma:{FIGMA_KEY}/1:2", 4)])
+
+    def test_a_design_of_the_change_has_its_place_before_the_others(self) -> None:
+        self.add_page(42, "Rules", design_url("3-4"))
+        design, files = self.add_design("1-2", page_url(42)), [self.new_file("svc/orders.py", f"# {design_url('5-6')}")]
+        inv = self.investigate(explicit_urls=[design], files=files, limits={"max_figma_nodes": 2})
+        self.assertEqual([t["normalized_node_id"] for t in inv["figma_targets"]], ["1:2", "3:4"])
+        self.assertEqual(unread_around(inv), {"Shop": "over the limit max_figma_nodes=2"})
+
+    def test_links_are_followed_to_the_end(self) -> None:
+        for n in range(1, 8):
+            self.add_page(n, f"Page {n}", self.add_design(f"{n}-1", page_url(n + 1)))
+        self.add_page(8, "The last one")
+        self.assertEqual(len(read_pages(self.investigate(explicit_urls=[page_url(1)], limits={"max_figma_nodes": 9}))), 8)
+
+    def test_what_a_given_document_or_an_issue_of_the_change_names_is_read(self) -> None:
+        for n in (1, 2, 3, 4):
+            self.twg.add_issue(f"SHOP-{n}", "Limit", "text")
+        given = self.write("SHOP-1/rules.md", f"# Rules for SHOP-2\n\n{'The rules. ' * 60}\n\nNot as in SHOP-3")
+
+        def fetch(owner: str, repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+            return {"title": "Orders", "body": "As in SHOP-3" if number == 70 else "As in SHOP-4"}, None
+
+        issues = [{"owner": "acme", "repo": "shop", "number": n, "key": f"acme/shop#{n}", "url": "", "closing": n == 70, "is_spec": n == 70} for n in (70, 71)]
+        for signals, options, keys in (({}, {"doc_paths": [given]}, ["SHOP-1", "SHOP-2"]), ({"github_issues": issues}, {"gh_issue_fetcher": fetch}, ["SHOP-3"])):
+            inv = self.investigate(options=options, **signals)
+            self.assertEqual([t["key"] for t in inv["jira_context"]["linked_issues"]], keys)
+
+    def test_a_link_of_the_change_to_atlassian_is_enough_to_ask_there(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "text")
+        self.add_page(42, "Rules")
+        code = [self.new_file("svc/orders.py", page_url(42))]
+        for urls, files, tickets in (([page_url(42)], [], ["PAY-7"]), ([], code, []), ([], [], [])):
+            inv = self.investigate(explicit_urls=urls, files=files, jira_keys=["PAY-7"], atlassian={"enabled": False})
+            self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], tickets)
+
+    def test_a_page_that_is_found_late_is_opened_up_too(self) -> None:
+        design = self.add_design("1-2", f"The rules are in {page_url(42)}")
+        for n, title in ((41, "Checkout"), (42, "Rules"), (43, "Limits")):
+            self.add_page(n, title)
+        self.twg.children["42"] = [{"type": "page", "id": "43", "title": "Limits"}]
+        links = [design, page_url(41)]
+        self.assertEqual(read_pages(self.investigate(explicit_urls=links)), ["41", "42", "43"])
+        inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
+        self.assertEqual((read_pages(inv), unread_around(inv)), (["41", "42"], {"pages below Rules": "not looked for: over the limit max_tree_expansions=1"}))
+
+    def test_a_page_or_a_ticket_may_link_others_without_the_site(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "See [the rules](/wiki/spaces/PAY/pages/41/Rules)")
+        self.twg.add_issue("PAY-8", "Mail", "One mail")
+        self.twg.add_page("41", "Rules", "text", html='<p>See <a href="/wiki/spaces/PAY/pages/42/Limits">the limits</a> and <a href="/browse/PAY-8">the mail</a></p>')
+        self.add_page(42, "Limits")
+        inv = self.investigate(jira_keys=["PAY-7"])
+        self.assertEqual((read_pages(inv), [t["key"] for t in inv["jira_context"]["linked_issues"]]), (["41", "42"], ["PAY-8"]))
+        given = self.write("given/page.json", json.dumps({"id": "40", "title": "Orders", "body": {"view": {"value": '<a href="/wiki/x/KQ">Rules</a>'}}}))
+        inv = self.investigate(options={"doc_paths": [given]})
+        self.assertEqual([(p["page_id"], p["how_found"], p["relevance_score"]) for p in inv["confluence_pages"][:1]], [("41", "Embedded link in confluence:40", 50)])
+
+    def test_a_link_in_the_code_is_read_after_what_a_search_finds(self) -> None:
+        self.add_found_pages(51)
+        self.add_page(42, "Rules")
+        files = [self.new_file("svc/orders.py", f"# {page_url(42)}")]
+        for most, pages in ((2, ["51", "42"]), (1, ["51"])):
+            inv = self.investigate(files=files, jira_keys=["PAY-7"], limits={"max_confluence_pages": most})
+            self.assertEqual(read_pages(inv), pages)
+        self.assertEqual(unread_around(inv), {page_url(42): "over the limit max_confluence_pages=1"})
+
+    def test_a_link_in_the_code_does_not_say_which_site_is_ours(self) -> None:
+        self.add_page(42, "Rules")
+        for name in ("svc/orders.py", "docs/orders.md"):
+            inv = self.investigate(files=[self.new_file(name, page_url(42))], atlassian={"enabled": False, "site": "", "space_key": ""})
+            self.assertEqual((inv["site"], self.twg.calls), ("", []), name)
+
+    def test_a_ticket_of_the_project_that_a_new_line_names_is_read(self) -> None:
+        for key in ("PAY-8", "PAY-9", "SHOP-3"):
+            self.twg.add_issue(key, "Limit", "text")
+        files = [self.new_file("svc/orders.py", "# The limit of PAY-8, not of SHOP-3"), self.new_file("tests/test_orders.py", 'KEY = "PAY-9"')]
+        for own, read in (("PAY-7", ["PAY-8"]), ("WEB-7", [])):
+            inv = self.investigate(files=files, jira_keys=[own])
+            self.assertEqual([t["key"] for t in inv["jira_context"]["linked_issues"]], read)
+
+    def test_a_link_in_a_test_may_be_an_example(self) -> None:
+        inv = self.investigate(files=[self.new_file("tests/test_orders.py", f'LINK = "{page_url(42)}"')])
+        self.assertEqual(inv["confluence_pages"], [])
+
+    def test_an_issue_that_a_document_links_is_read_within_the_limit(self) -> None:
+        asked: List[str] = []
+
+        def fetch(owner: str, repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+            asked.append(f"{owner}/{repo}#{number}")
+            return {"title": f"Issue {number}", "body": "https://github.com/acme/shop/issues/99"}, None
+
+        self.twg.add_issue("PAY-7", "Limit", " ".join(f"https://github.com/acme/shop/issues/{n}" for n in (71, 72, 71)))
+        for most, read in ((8, ["acme/shop#71", "acme/shop#72"]), (1, ["acme/shop#71"])):
+            asked.clear()
+            inv = self.investigate(jira_keys=["PAY-7"], limits={"max_github_issues": most}, options={"gh_issue_fetcher": fetch, "refresh": True})
+            self.assertEqual((asked, [issue["is_spec"] for issue in inv["github_issues"]]), (read, [False] * len(read)), "and not what such an issue links")
+        self.assertEqual(unread_around(inv), {"acme/shop#72": "over the limit max_github_issues=1"})
+        asked.clear()
+        self.investigate(jira_keys=["PAY-7"], issue_tracker={"enabled": False}, options={"gh_issue_fetcher": fetch, "refresh": True})
+        self.assertEqual(asked, [])
 
 
 class FindPagesTests(InvestigationTestCase):
@@ -241,8 +368,8 @@ class TicketTests(InvestigationTestCase):
         text = f"Same rules as PAY-3 and MAIL-4, hashed by GPT-5. Old: https://{SITE}/browse/PAY-2 and {page_url(41)}"
         self.twg.add_issue("PAY-7", "Limit", text, parent={"key": "PAY-1"}, subtasks=[{"key": "PAY-20"}], issuelinks=links, issuetype={"name": "Story"}, status={"name": "Open"})
         self.add_page(41, "Rules", f"All of it: https://{SITE}/browse/PAY-30")
-        around = ["PAY-6", "PAY-20", "PAY-8", "PAY-9", "PAY-10", "PAY-2", "PAY-3", "MAIL-4"]
-        for key in ("PAY-1", "PAY-30", *around):
+        around = ["PAY-6", "PAY-20", "PAY-8", "PAY-9", "PAY-10", "PAY-2", "PAY-3", "MAIL-4", "PAY-30"]  # the last one is linked in a page of the ticket
+        for key in ("PAY-1", *around):
             self.twg.add_issue(key, f"About {key}", "text")
         for limit, linked in ((11, around), (3, around[:1])):
             inv = self.investigate(primary_jira_keys=["PAY-7"], jira_keys=["PAY-7", "PAY-6"], limits={"max_jira_issues": limit})
@@ -251,7 +378,7 @@ class TicketTests(InvestigationTestCase):
             self.assertEqual([i["key"] for i in context["parent_epics"]], ["PAY-1"])
             self.assertEqual([i["key"] for i in context["linked_issues"]], linked)
             self.assertEqual(unread(inv), {})
-            left_out = {"Mail" if key == "PAY-10" else f"https://{SITE}/browse/{key}": "over the limit max_jira_issues=3" for key in around[1:7]}
+            left_out = {"Mail" if key == "PAY-10" else f"https://{SITE}/browse/{key}": "over the limit max_jira_issues=3" for key in around[1:] if key != "MAIL-4"}
             left_out["MAIL-4, GPT-5"] = "only mentioned, and not read: over the limit max_jira_issues=3"
             self.assertEqual(unread_around(inv), {} if limit == 11 else left_out, "nobody misses what Jira does not know")
 
@@ -362,9 +489,9 @@ class ReadPagesTests(InvestigationTestCase):
         links = [page_url(n) for n in (41, 42, 43)]
         self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Checkout 41", "body": "text"}))
         inv = self.investigate(twg=False, explicit_urls=links)
-        self.assertEqual(unread_around(inv), {"pages below Confluence 41": "not looked for: `twg` is not installed"}, "the other pages are gaps themselves")
+        self.assertEqual(unread_around(inv), {"pages below Checkout 41": "not looked for: `twg` is not installed"}, "the other pages are gaps themselves")
         inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
-        self.assertEqual(unread_around(inv), {"pages below Confluence 42, Confluence 43": "not looked for: over the limit max_tree_expansions=1"})
+        self.assertEqual(unread_around(inv), {"pages below Checkout 42, Checkout 43": "not looked for: over the limit max_tree_expansions=1"})
         self.assertEqual(unread_around(self.investigate(explicit_urls=links)), {})
 
     def test_a_page_comes_before_the_pages_below_it(self) -> None:

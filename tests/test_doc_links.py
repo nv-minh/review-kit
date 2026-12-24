@@ -56,6 +56,24 @@ class FindLinksTests(unittest.TestCase):
         self.assertEqual(doc_links.link_titles(text), {f"{WIKI}/x/1": "Order_export", f"{WIKI}/x/2": "Rows"})
 
 
+    def test_a_link_without_its_site_is_made_whole(self) -> None:
+        text = "[Rules](/wiki/x/1), [PAY-7](/browse/PAY-7 \"tip\"), [here](#rules), [b](//cdn.acme.io/x), [c](https://acme.io/c), rows (/wiki/x/3), [d](d.md)"
+        whole = doc_links.with_site(text, "acme.atlassian.net")
+        self.assertEqual(doc_links.find_links(whole), [f"{WIKI}/x/1", "https://acme.atlassian.net/browse/PAY-7", "https://acme.io/c"])
+        self.assertEqual(whole.count("acme.atlassian.net"), 2)
+        self.assertEqual(doc_links.with_site(text, ""), text)
+
+    def test_a_document_may_be_linked_by_its_place(self) -> None:
+        for text, places in (
+            ("[Limits](limits.csv)", ["limits.csv"]), ("[Limits](./a/Order%20limits.md#part)", ["./a/Order limits.md"]), ("[Limits](<Order limits.md>)", ["Order limits.md"]),
+            ("[Limits](../limits.xlsx \"tip\") and [Limits](../limits.xlsx)", ["../limits.xlsx"]), ("[Limits](limits (1).docx)", ["limits (1).docx"]), ("詳細は[上限](上限.md)を参照", ["上限.md"]),
+            ("[link on C2] files/limits.csv", ["files/limits.csv"]), ("[link on C2:D3] https://acme.io/limits.csv", []),
+            ("[a](#part), [b](https://acme.io/b.md), [c](mailto:pm@acme.io), [d](//acme.io/d.md), rows[0](limits.csv)", []), ("[Code](orders.py), ![flow](flow.png), [Folder](docs/)", []),
+        ):
+            with self.subTest(text):
+                self.assertEqual(doc_links.find_places(text), places)
+
+
 class ReadLinkTests(unittest.TestCase):
     def test_every_address_of_a_document_names_the_same_document(self) -> None:
         for kind, name, urls in (
@@ -76,6 +94,7 @@ class ReadLinkTests(unittest.TestCase):
             ("google_sheets", "s1", ("https://docs.google.com/spreadsheets/d/s1/edit#gid=0", "https://docs.google.com/spreadsheets/u/0/d/s1/")),
             ("google_drive", "d1", ("https://docs.google.com/document/d/d1/edit", "https://drive.google.com/file/d/d1/view?usp=sharing", "https://drive.google.com/open?id=d1")),
             ("github_issue", "acme/shop#70", ("https://github.com/acme/shop/issues/70", "https://github.com/acme/shop/issues/70#issuecomment-1")),
+            ("github_pr", "acme/shop#5", ("https://github.com/acme/shop/pull/5", "https://github.com/Acme/shop/pull/5/files#diff-1", "https://github.com/acme/shop/pull/5#discussion_r1")),
             ("github", "acme/shop/docs/orders.md", ("https://github.com/acme/shop/blob/main/docs/orders.md?plain=1", "https://raw.githubusercontent.com/acme/shop/main/docs/orders.md")),
             ("github", "acme/shop/docs/rules.xlsx", ("https://github.com/acme/shop/blob/main/docs/rules.xlsx",)), ("github", "acme/shop/wiki", ("https://github.com/acme/shop/wiki",)),
             ("github", "acme/shop/wiki/Orders", ("https://github.com/acme/shop/wiki/Orders",)), ("github", "acme/shop/discussions/7", ("https://github.com/acme/shop/discussions/7",)),
@@ -106,7 +125,7 @@ class ReadLinkTests(unittest.TestCase):
 
     def test_other_links_are_no_documents(self) -> None:
         for url in (
-            "https://acme.io", "https://acme.io/#prices", "https://github.com/acme/shop/pull/5", "https://github.com/acme/shop/commit/ab12", "https://github.com/acme/shop/blob/main/svc/a.py", "https://github.com/acme",
+            "https://acme.io", "https://acme.io/#prices", "https://github.com/acme/shop/commit/ab12", "https://github.com/acme/shop/blob/main/svc/a.py", "https://github.com/acme",
             "https://notion.example.com/a", "http://localhost:3000/a", "https://10.0.0.4/a", "https://miro.com/", "https://app.diagrams.net/", "https://help.miro.com/hc/1", "https://acme.atlassian.net/",
             "https://docs.google.com/document/u/0/", "https://github.com/user-attachments/assets/1", "http://[broken", "https://www.figma.com/api/mcp/asset/1f2e3d4c-aa", "https://www.figma.com/blog/abc", "https://www.figma.com/community/file/1",
         ):

@@ -45,7 +45,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
+from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, links_without_address, numbered_lines, office_xml, page_to_markdown, pages_in,
     read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
@@ -286,9 +286,11 @@ HOW_TO_READ = {
     "confluence": "read it with the Atlassian MCP or export it as Markdown, and pass that with `--doc`",
     "jira": "read it with the Atlassian MCP or export it as JSON, and pass that with `--doc`",
     "github_issue": "name it in the description of the pull request, or save it and pass that with `--doc`",
+    "github_pr": "it is not part of this review; when both belong together, review them together with `--prs`",
     "figma": "read it with the Figma MCP into a figma-items.json",
     "google_sheets": "export it as .xlsx, and pass that with `--doc`",
     "google_drive": "export it as .docx or .xlsx, and pass that with `--doc`",
+    "file": "a document links it, and nobody gave it for this review; pass it with `--doc` too",
     "web": "nothing here opens web pages; if it is about the change, save it as a file, and pass that with `--doc`",
 }
 NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `--doc`"
@@ -567,6 +569,7 @@ class SpecAccumulator:
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
         self.unread: Dict[str, Dict[str, Any]] = {}  # the documents that were found and not read, by what they are
+        self.linked_in: Dict[str, str] = {}  # the first text that names each of them
         self.old_copies: Dict[str, str] = {}  # why only the copy of an earlier run is there, by what the document is
         self.comments_missed: Dict[str, List[str]] = {}  # why nobody read what people wrote on some pages -> the titles of these pages
         self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
@@ -590,6 +593,7 @@ class SpecAccumulator:
         self._assigned = 0  # so many requirements belong to a document that was read to its end
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
+        self.folder: Optional[Path] = None  # where that document stands, when it is a file
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
         self._pr_body_counts: Dict[str, int] = {}
@@ -634,7 +638,7 @@ class SpecAccumulator:
         self._read.add(name)
         self.unread.pop(name, None)
 
-    def add_unavailable(self, src_type: str, ref: str, reason: str, *, title: str = "", background: Optional[bool] = None) -> None:
+    def add_unavailable(self, src_type: str, ref: str, reason: str, *, title: str = "", background: Optional[bool] = None, linked_in: str = "") -> None:
         """List a document that was found and not read, once and with the first reason that somebody found by a try.
 
         `from: background` stands there while only documents around the pull request link it. Unless `background` says so,
@@ -643,6 +647,7 @@ class SpecAccumulator:
         name = self._name_of(src_type, ref)
         if name in self._read:
             return
+        self.linked_in.setdefault(name, linked_in or self._text.src.rstrip(":#!"))
         row = self.unread.setdefault(name, {"type": src_type, "ref": ref, "reason": reason, "from": "background"})
         if row["reason"] == HOW_TO_READ.get(row["type"], NOT_FETCHED):
             row["reason"] = reason
@@ -654,16 +659,30 @@ class SpecAccumulator:
     def note_links(self, text: str, background: Optional[bool] = None) -> None:
         """List the documents that `text` links to as not read yet. Reading one takes it off the list.
 
-        Of the addresses that nobody here knows, only those in a document of the change itself are listed, and never as a gap.
+        Other pull requests and the addresses that nobody here knows are only listed for a document of the change itself, and never as a gap.
         """
         links = find_links(text) if "://" in text else []
         titles = link_titles(text) if links else {}
         around = self._limit is not None if background is None else background
         for url in links:
             link = read_link(url, self._owners)
-            kind = link.kind or ("web" if link.name and not around else "")
-            if kind:
-                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or kind == "web")
+            kind = link.kind or ("web" if link.name else "")
+            is_aside = kind in ("web", "github_pr")
+            if kind and not (is_aside and around):
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or is_aside)
+
+    def note_files(self, text: str) -> List[str]:
+        """List the files that `text` links by their place, as in `[Limits](../limits.md)`. The result are those that are not there."""
+        gone = []
+        for place in find_places(text):
+            if self.folder and os.path.isfile(self.folder / place):  # `Path.is_file` fails when a name is too long
+                self.add_unavailable("file", str((self.folder / place).resolve()), HOW_TO_READ["file"])
+            else:
+                gone.append(place)
+        return gone
+
+    def is_unread(self, path: Path) -> bool:
+        return self._name_of("file", str(path.resolve())) in self.unread
 
     @contextlib.contextmanager
     def reading(self, url: str, limit: Optional[int]) -> Iterator[None]:
@@ -706,14 +725,17 @@ class SpecAccumulator:
         room = MOST_DOCUMENT_CHARS - sum(len(line) for _, line in text.lines)
         left_out: Set[str] = set()
         is_page = src.startswith("confluence:") or None  # a page of a wiki links much that is not about the change, even when the ticket names the page
+        only_names: Dict[str, None] = {}
         for place, words in lines:
             self.note_links(words, background=is_page)
+            only_names.update(dict.fromkeys([*links_without_address(words), *self.note_files(words)]))
             room -= len(words)
             if room >= 0:
                 text.lines.append((place, words))
             else:
                 left_out.add(place)
-        self.note_missing(counted(len(left_out), "more line"))
+        by_name = f"what it links only by a name: {', '.join(rk.first_of(list(only_names), 10))}" if only_names else ""
+        self.note_missing(by_name, counted(len(left_out), "more line"))
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
@@ -1776,8 +1798,7 @@ def parse_markdown_text(
     valid = still_valid(text)  # the text of the document shows what is struck out, and no requirement comes from it
     if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
-        without_address = ", ".join(rk.first_of(links_without_address(text), 10))
-        acc.note_missing(counted(count_pictures(text), "picture"), f"what it links only by a name: {without_address}" if without_address else "")
+        acc.note_missing(counted(count_pictures(text), "picture"))
         for number, above, words in _blocks(valid):
             acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
 
@@ -2048,6 +2069,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
         return False
     acc.add_tickets(key)
     text, missing = ticket_to_markdown(issue)
+    text = with_site(text, acc.site)
     summary = text.partition("\n")[0][len(f"# {key}: "):]
     acc.note_missing(*missing)
     parse_markdown_text(
@@ -2071,7 +2093,7 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
     acc.note_missing(*what_a_page_lacks(page))
     parse_markdown_text(
         acc,
-        f"# {title}\n\n{page_to_markdown(page)}",
+        f"# {title}\n\n{with_site(page_to_markdown(page), acc.site)}",
         src_type="confluence",
         title=f"{title} ({pid})",
         ref=f"confluence:{pid}",
@@ -2175,7 +2197,7 @@ def discover_external_sources(
                 for url in find_links(ln):
                     kind = read_link(url).kind
                     reason = f"[{active_key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
-                    acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys)
+                    acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys, linked_in=f"{ext_path.name} ({active_key})")
 
     background = int((rules.get("discovery_limits") or {}).get("max_reqs_per_background_doc", 15))
     for rel_dir in ssot.get("local_spec_dirs") or []:
@@ -2188,8 +2210,8 @@ def discover_external_sources(
         no_words: List[str] = []
         others: List[str] = []
         is_about_it = False
-        for path in _files_below(folder):
-            name = path.relative_to(folder).as_posix()
+        files = {path: path.relative_to(folder).as_posix() for path in _files_below(folder)}
+        for path, name in files.items():
             text = _words_in_file(path)
             is_own = any(rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", k) for k in own_keys)
             if is_own or any(rk.mentions_key(f"{name}\n{text}", k) for k in acc.jira_keys):
@@ -2200,10 +2222,33 @@ def discover_external_sources(
                 no_words.append(name)
             elif text:
                 others.append(name)
+        linked: Set[Path] = set()  # by the files about the ticket, and by what these link
+        while more := [path for path in files if path not in linked and acc.is_unread(path)]:
+            linked.update(more)
+            for path in more:
+                with acc.reading(str(path), background):
+                    parse_file(acc, path, name=files[path], src_type="slice_spec")
+        no_words = [name for name in no_words if folder / name not in linked]
         reasons = [f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}"] if no_words else []
         reasons += [f"no ticket of this change is named in {', '.join(rk.first_of(others, 10))}"] if others and not is_about_it else []
         if reasons:
             acc.add_unavailable("file", str(folder), "; ".join(reasons), background=True)
+
+
+def read_local_documents(
+    docs: Sequence[Path], *, site: str, prs: Sequence[Dict[str, Any]], rules: Dict[str, Any], tickets: Sequence[str], own_tickets: Sequence[str], workspace_root: Optional[Path]
+) -> Tuple[SpecAccumulator, List[str]]:
+    """Read what is there before anybody looks something up: the documents given for this review, and what the profile names for its tickets.
+
+    An investigation follows the links in them, which are the `unread` ones here. The second result are the tickets that the given documents are about.
+    """
+    acc = SpecAccumulator("local", slice_data={"prs": list(prs)}, site=site, rules=rules)
+    acc.add_tickets(*tickets)
+    there = [doc for doc in docs if doc.is_file()]
+    for doc in there:
+        parse_file(acc, doc)
+    discover_external_sources(acc, rules=rules, ticket_keys=own_tickets, workspace_root=workspace_root)
+    return acc, rk.extract_jira_keys(*(f"{doc.parent.name}/{doc.name}\n{_words_in_file(doc)[:FIRST_CHARS]}" for doc in there), profile=rules)
 
 
 FIRST_CHARS = 400  # A file that names a ticket here, or in its path, is about this ticket.
@@ -2435,25 +2480,38 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
         ".csv": parse_csv_file, ".tsv": parse_csv_file, ".json": parse_json_file, ".xml": parse_markup_file, ".tsx": parse_markup_file, ".jsx": parse_markup_file,
     }
     name = name or path.name
+    acc.folder = path.parent
     try:
         reader = reader or (parse_xlsx_file if _is_workbook(path) else readers.get(path.suffix.lower()))
         if reader:
             reader(acc, path, name)
         else:
             _parse_text(acc, path, read_file(path), name, src_type)
+        acc.mark_read(acc._name_of("file", str(path.resolve())))
     except Unreadable as exc:
         acc.add_broken(path, str(exc))
     except Exception as exc:
         acc.add_broken(path, f"it cannot be read here ({type(exc).__name__}: {exc})")
+    finally:
+        acc.folder = None
 
 
 def note_changed_files(acc: SpecAccumulator, pr: Dict[str, Any], files: Sequence[Dict[str, Any]], given: Sequence[Path]) -> None:
-    """The documents that a pull request brings itself. The diff shows a new one, so it is read. What a diff cannot show is named, unless somebody gives the file."""
+    """The documents that a pull request brings itself, and those that its new lines link. The diff shows a new one, so it is read. What a diff cannot show is named, unless somebody gives the file."""
+
+    def address_of(name: str) -> str:
+        return f"https://github.com/{pr.get('owner')}/{pr.get('repo')}/blob/{pr.get('sha') or 'HEAD'}/{quote(name)}" if pr.get("url") else name
+
     for file in files:
-        name = str(file.get("filename") or "")
+        name, text = str(file.get("filename") or ""), rk.new_lines(file)
+        acc.note_links(text, background=True)
+        for place in find_places(text):
+            other = posixpath.normpath(posixpath.join(posixpath.dirname(name), place)).lstrip("/")
+            if not other.startswith("../"):  # that is outside the repository
+                acc.add_unavailable("github", address_of(other), HOW_TO_READ.get("github", NOT_FETCHED), background=True)
         if file.get("status") == "removed":
             continue
-        address = f"https://github.com/{pr.get('owner')}/{pr.get('repo')}/blob/{pr.get('sha') or 'HEAD'}/{quote(name)}" if pr.get("url") else name
+        address = address_of(name)
         link = read_link(address, [str(pr.get("owner") or "")])
         if file.get("patch") and file.get("status") == "added":
             acc.mark_read(link.key)
@@ -2520,6 +2578,8 @@ def ingest_specs(
         discover_external_sources(acc, rules=rules, ticket_keys=ticket_keys, workspace_root=ws)
 
     for pr in prs:
+        acc.mark_read(f"github_pr:{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')}".lower())
+    for pr in prs:
         for _, said in rk.pr_texts(pr):
             acc.note_links(rk.strip_html_comments(said))
         for what, why in (pr.get("not_read") or {}).items():
@@ -2539,6 +2599,7 @@ def ingest_specs(
                 explicit_confluence_ids=confluence_ids,
                 cache_dir=cache_dir or Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="rk-specs-"))),  # the texts are read from there
                 workspace_root=ws,
+                doc_paths=doc_paths,
             )
             ingest_investigation_data(acc, inv_payload, rules=rules)
     elif fetch_atlassian and resolved_site:

@@ -244,8 +244,8 @@ These are the defaults. A profile only needs the ones that it changes.
 
 | Key | Default | At most so many |
 |---|---|---|
-| `max_jira_issues` | 10 | Jira tickets: those of the pull request, then the epic, then the tickets that these name or link, and sub-tasks |
-| `max_github_issues` | 8 | GitHub issues: those that the pull request names, then the ones that its own issues name |
+| `max_jira_issues` | 10 | Jira tickets: those of the pull request, then the epic, then sub-tasks and the tickets that these name, then those that another document or a new line of the code links |
+| `max_github_issues` | 8 | GitHub issues: those that the pull request names, then the ones that its own issues name, then those that another document or a new line of the code links |
 | `max_search_queries` | 12 | searches for pages |
 | `max_tree_expansions` | 4 | pages whose child pages are looked up, two levels deep |
 | `max_confluence_pages` | 15 | Confluence pages that are read |
