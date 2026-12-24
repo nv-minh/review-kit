@@ -318,8 +318,8 @@ class ListBudgetTests(unittest.TestCase):
 
     def test_a_document_of_the_change_is_shown_itself(self) -> None:
         """Nothing else in the pack says what stands in it, or in the settings and templates that no layer has. A test is only listed, and so is its data."""
-        shown_files = ("README.md", "docs/orders.txt", "docs/unit-test/orders_test.md", "test/plan.md", "docs/orders.html", "specs/orders.feature", "locales/ja.json", "templates/mail.txt", "config.yaml", "jobs/clean.hql")
-        listed = ("tests/test_orders.py", "svc/orders_test.go", "testdata/orders.json", "tests/data/orders.csv", "tests/fixtures/page.html", "testdata/golden.txt")
+        shown_files = ("README.md", "docs/orders.txt", "docs/unit-test/orders_test.md", "test/plan.md", "docs/orders.html", "specs/orders.feature", "locales/ja.json", "templates/mail.txt", "config.yaml", "jobs/clean.hql", "docs/spec/limits.csv", "spec/orders.yaml")
+        listed = ("tests/test_orders.py", "svc/orders_test.go", "testdata/orders.json", "tests/data/orders.csv", "tests/fixtures/page.html", "testdata/golden.txt", "spec/fixtures/orders.yml")
         pack = build([new_file(name, f"The order of {name}") for name in ("svc/orders.py", *shown_files, *listed)])
         self.assertEqual({name: patch_of(pack, name).splitlines()[-1] for name in shown_files}, {name: f"+The order of {name}" for name in shown_files})
         self.assertEqual({entry["file"] for entry in pack["test_index"]}, set(listed))

@@ -1151,13 +1151,28 @@ def classify_file_layer(
     return by_id["L7"]
 
 
-_TEST_FILE_RE = re.compile(r"(?:^|/)(?:(?:contract-test|pact)/|test_[^/]+$)|(?:_test|\.test|\.spec|Test)\.\w+$")
+_CODE_FILE_RE = re.compile(
+    r"\.(?:go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|exs?|lua|ps1|[cm]?[jt]s|[jt]sx|vue|svelte|css|scss|less)$"
+)
 _PROSE_FILE_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|feature)$", re.IGNORECASE)
+_DOCS_FOLDER_RE = re.compile(r"(?:^|/)docs?/")
+_TEST_NAME_RE = re.compile(r"(?:^|/)test_[^/]+$|(?:_test|\.test|Test)\.\w+$")
+_TEST_CODE_RE = re.compile(r"\.spec\.\w+$|(?:^|/)spec/")
+_TEST_DATA_RE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|e2e|(?:component|integration|contract)-test|pact|fixtures|testdata)/"
+    r"|(?:^|/)spec/(?:.*/)?(?:fixtures?|factories|cassettes|support|dummy|__snapshots__)/"
+)
 
 
 def is_test_file(filename: str) -> bool:
-    """A test, or data of a test. The layer of the tests also has all that is no code: documents, settings, templates."""
-    return not _PROSE_FILE_RE.search(filename) and bool(_TEST_FOLDER_RE.search(filename) or _TEST_FILE_RE.search(filename))
+    """A test, or data of a test. The layer of the tests also has all that is no code: documents, settings, templates.
+
+    The lenses get only the name of a test, so a file is none in doubt: a folder `spec` may have tests or the specification, and one below `docs` what a team wants to test.
+    """
+    is_code = bool(_CODE_FILE_RE.search(filename))
+    if _PROSE_FILE_RE.search(filename) or (_DOCS_FOLDER_RE.search(filename) and not (is_code and _TEST_NAME_RE.search(filename))):
+        return False
+    return bool(_TEST_NAME_RE.search(filename) or _TEST_DATA_RE.search(filename) or (is_code and _TEST_CODE_RE.search(filename)))
 
 
 def estimate_review_minutes(layer: Dict[str, Any], real_loc: int) -> float:
