@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
-from core.doc_links import find_links, link_titles, read_link, site_host, with_site
+from core.doc_links import Link, find_links, link_titles, read_link, site_host, with_site
 from core.document_text import dicts_in, fields_of, figma_text, goes_on, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
     MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
@@ -549,6 +549,17 @@ TwgAnswer = Tuple[Optional[Any], Optional[str]]
 _PAGE_ID_RE = re.compile(r"(?:ari:.*:(?:page|blogpost|content)/)?(\d+)")
 
 
+def _page_number(*rows: Dict[str, Any]) -> str:
+    """The number of a Confluence page, from the first of these rows that has one."""
+    ids = (_PAGE_ID_RE.fullmatch(str(row.get(name) or "").strip()) for row in rows for name in ("id", "pageId", "contentId"))
+    return next((found[1] for found in ids if found), "")
+
+
+def _words(rows: Any) -> str:
+    """The first words of an answer, for a person who wants to know what it was about."""
+    return ", ".join(words_in(rows))[:MOST_WORDS]
+
+
 class Incomplete(NamedTuple):
     """Why a search did not find all that there is, so that it does not look like one that found nothing."""
 
@@ -790,11 +801,9 @@ class _Investigation:
             self.links_atlassian |= relevance >= OF_THE_CHANGE
             if not self.site:
                 self.site = link.host  # no site in the profile: the first one linked is the project's
-            elif link.host != self.site and self.site.endswith(".atlassian.net"):
-                # Page ids and ticket keys are only unique within one site.
+            elif self._is_on_another_site(link):
                 if link.kind:
-                    reason = f"it is on {link.host}, and this review reads {self.site}"
-                    self.log_lookup(link.kind, url, "unavailable", reason, title=title_hint, background=in_a_page or relevance < OF_THE_CHANGE)
+                    self._miss_other_site(link, url, title_hint, background=in_a_page or relevance < OF_THE_CHANGE)
                 return
         on_our_site = link.host == self.site or link.host.endswith(".atlassian.net")
         if link.is_page and on_our_site:
@@ -824,6 +833,13 @@ class _Investigation:
                 note="Export workbook as .xlsx or .csv locally and pass via `--doc` if detailed sheet rows are needed.",
                 is_spec=relevance >= 100,
             )
+
+    def _is_on_another_site(self, link: Link) -> bool:
+        """Page ids and ticket keys are only unique within one site."""
+        return link.host != self.site and link.host.endswith(".atlassian.net") and self.site.endswith(".atlassian.net")
+
+    def _miss_other_site(self, link: Link, url: str, title: str, *, background: bool) -> None:
+        self.log_lookup(link.kind, url, "unavailable", f"it is on {link.host}, and this review reads {self.site}", title=title, background=background)
 
     def _register_design(self, url: str, *, found_in: str, hop: int, screen_context: str, relevance: int) -> None:
         parsed = rk.parse_figma_url(url)
@@ -997,8 +1013,9 @@ class _Investigation:
         rows = rows_in(data) or []
         links = [read_link(str(row.get("url") or "")) for row in rows]
         found = list(dict.fromkeys(link.name for link in links if link.kind == "jira"))
-        if error:
-            self.ticket_search_failed = (terms[0], _why_incomplete(data, error))
+        nameless = [row for row in rows if not row.get("url")]
+        if error or nameless:
+            self.ticket_search_failed = (terms[0], _why_incomplete(data, error) if error else Incomplete(f"what the search found has no address: {_words(nameless)}", False))
         note = error or "PR omitted Jira key; inferred candidate ticket(s) from screen/op signals"
         self.log_query(1, "twg.rovo.jira_fallback", terms[0], len(found), found[:2], note)
         signals["jira_keys"].extend(found[:2])
@@ -1227,7 +1244,7 @@ class _Investigation:
             with _or(functools.partial(self._miss_hits, search, is_gap=True)):
                 selected += filter(None, [take(row, search)])
         if rows and not selected and not self.has_twg:
-            data, error = None, f"the answer that was saved names no page: {', '.join(words_in(rows))[:MOST_WORDS]}"
+            data, error = None, f"the answer that was saved names no page: {_words(rows)}"
         if data is None and not self.has_twg:
             query = self._cql(self._space(), search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
             asked = {"cql": query, "limit": search.most}
@@ -1249,8 +1266,7 @@ class _Investigation:
         words = "\n".join(words_in(row))
         links = [(url, read_link(url)) for url in find_links(words)]
         addresses = {link.name: url for url, link in links if link.is_page and link.host == self.site}
-        named = _PAGE_ID_RE.fullmatch(str(content.get("id") or content.get("pageId") or content.get("contentId") or row.get("id") or "").strip())
-        page_id = named[1] if named else next(iter(addresses), "")
+        page_id = _page_number(content, row) or next(iter(addresses), "")
         url = addresses.get(page_id, "")
         self.register_page(
             page_id,
@@ -1263,22 +1279,30 @@ class _Investigation:
         return page_id
 
     def _take_rovo_row(self, row: Dict[str, Any], search: _Search) -> str:
-        """Register the page, file or ticket of a Rovo search result and return its id; empty when it is not used."""
-        source, url = str(row.get("source") or "").lower(), str(row.get("url") or "")
-        title, snippet = str(row.get("title") or ""), str(row.get("snippet") or row.get("text") or "")
+        """Register the page, file or ticket of a Rovo search result and return its id; empty when it is not used.
+
+        Its address says what it is. What `twg` calls the place where it found something can change.
+        """
+        url, title, snippet = str(row.get("url") or ""), str(row.get("title") or ""), str(row.get("snippet") or row.get("text") or "")
         link = read_link(url)
-        if source == "confluence" and link.is_page:
+        if link.kind and self._is_on_another_site(link):
+            self._miss_other_site(link, url, title, background=True)
+        elif link.is_page:
             self.register_page(link.name, title=title, url=url, folder_kind="rovo", how_found=search.label, excerpt=snippet)
             return link.name
-        if source == "confluence" and link.kind:
+        elif link.kind == "confluence":
             self._miss_board(url, title)
-        if source == "google-drive" and url:
+        elif link.kind in ("google_sheets", "google_drive"):
             found_in, note = f"Rovo search ({search.query})", snippet[:180] or "Discovered via Rovo Google Drive connector"
             return (title[:40] or url) if self.register_drive_file(url, title=title or "Google Drive document", found_in=found_in, note=note, is_spec=False) else ""
-        if source == "jira" and link.kind == "jira" and link.name not in self.tickets_tried:
+        elif link.kind == "jira" and link.name not in self.tickets_tried:
             self.tickets_around.setdefault(link.name, title)
             self._read_ticket_batch([link.name], "linked_issues", f"Discovered via Rovo ({search.query})")
             return link.name if link.name in self.tickets_read else ""
+        elif not url:
+            self._miss_hits(search, f"a hit of the search has no address: {_words(row)}", is_gap=False)
+        elif link.kind != "jira" and not link.host.endswith(".atlassian.net"):  # a board or a filter of Jira is no document
+            self.log_lookup("search", url, "unavailable", "only a search found it, and the kit does not read this kind of document", hop=2, title=title, background=True)
         return ""
 
     # --- hop 3: read the best pages, and what they link to ------------------
@@ -1319,8 +1343,10 @@ class _Investigation:
                 error = why_unreadable(exc)
             added: List[str] = []
             for child in below or []:
-                child_id = str(child.get("id") or "").strip()
-                if not child_id.isdecimal() or child_id == parent["page_id"]:
+                child_id = _page_number(child)
+                if not child_id and _words(child):
+                    error = error or f"a page in the answer has no number: {_words(child)}"
+                if child_id in ("", parent["page_id"]):
                     continue
                 title, kind = str(child.get("title") or ""), str(child.get("type") or "").lower()
                 if kind in ("whiteboard", "database", "embed"):

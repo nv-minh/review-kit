@@ -57,6 +57,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - Pages about the screens and operations of a change were only searched for when the profile has a `space_key` or `folders`, and nothing said so. A profile of `rk init` has neither. Now the whole site is searched then.
   - The search for the key of a ticket stopped after 8 hits, and one for a screen after 6. Nothing said that there may be more. The first one takes 20 now, and a search that may have more says so.
   - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
+  - A hit of a search counted only when `twg` called its source `confluence`, `jira` or `google-drive`. Now its address says what it is, and a hit that the kit cannot use is named.
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, the arrows of a board, the names of sections and screens such as "Refund, managers only", the variant of a component, and what a comment said that is resolved now.
   - One damaged workbook, one address such as `http://[acme`, one value in an answer of Jira, Confluence or Figma that nobody expects, or `null` as a limit in the profile stopped the whole review. Now it costs only the document that it is about, and that one is named.

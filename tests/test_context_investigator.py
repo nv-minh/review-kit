@@ -406,6 +406,32 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual([d["title"] for d in inv["google_drive_links"]], ["Limits sheet"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["linked_issues"]], ["PAY-8"])
 
+    def test_the_address_of_a_hit_says_what_it_is(self) -> None:
+        """`twg` can call the place where it found something by another name, and it can find something else."""
+        for key in ("PAY-7", "PAY-8"):
+            self.twg.add_issue(key, "Limit", "text")
+        self.add_page(16, "PAY-7 limits")
+        self.twg.found['"PAY-7"'] = [
+            {"app": "Confluence", "url": page_url(16), "title": "PAY-7 limits"},
+            {"source": "drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
+            {"source": "jira-work-item", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"},
+            {"source": "jira", "url": f"https://{SITE}/jira/software/projects/PAY/boards/1", "title": "Board of PAY-7"},
+            {"source": "confluence", "url": "https://other.atlassian.net/wiki/spaces/PAY/pages/17/Rules", "title": "Other site"},
+            {"source": "chat", "url": "https://acme.slack.com/archives/C1/p17", "title": "Talk about PAY-7"},
+            {"source": "confluence", "title": "Notes on PAY-7"},
+        ]
+        inv = self.investigate(jira_keys=["PAY-7"])
+        self.assertEqual((read_pages(inv), [d["title"] for d in inv["google_drive_links"]], [i["key"] for i in inv["jira_context"]["linked_issues"]]), (["16"], ["Limits sheet"], ["PAY-8"]))
+        missed = unread_around(inv)
+        self.assertEqual(list(missed), ["Other site", "Talk about PAY-7", "pages about PAY-7"], "a board is no document")
+        self.assertIn("it is on other.atlassian.net", missed["Other site"])
+        self.assertIn("does not read this kind of document", missed["Talk about PAY-7"])
+        self.assertIn("has no address: confluence, Notes on PAY-7", missed["pages about PAY-7"])
+
+    def test_a_search_for_tickets_that_finds_something_without_an_address_says_so(self) -> None:
+        self.twg.found['"SCR-012"'] = [{"issue": "PAY-7", "title": "Checkout screen"}]
+        self.assertIn("has no address: PAY-7, Checkout screen", unread_around(self.investigate(screen_ids=["SCR-012"]))["tickets about SCR-012"])
+
     def test_the_database_pages_of_a_changed_service_are_read(self) -> None:
         self.add_page(21, "Billing ERD")
         self.add_page(22, "Billing columns")
@@ -541,6 +567,11 @@ class TicketTests(InvestigationTestCase):
         inv = self.investigate(jira_keys=["PAY-7"])
         self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, [f"https://{SITE}/browse/PAY-{n}" for n in (1, 3, 8)]))
         self.assertEqual(sum("PAY-8" in call for call in self.twg.calls), 1, "it is not asked for twice")
+        for n in (1, 3, 8):
+            self.twg.add_issue(f"PAY-{n}", "Rules", "text")
+        self.twg.calls.clear()
+        self.assertEqual(unread_around(self.investigate(jira_keys=["PAY-7"])), {})
+        self.assertEqual(sum("PAY-8" in call for call in self.twg.calls), 1, "one call for all tickets is enough")
 
     def test_without_twg_the_agent_gets_the_tickets_too(self) -> None:
         self.write("specs/twg-jira-PAY-7.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "As PAY-3, by GPT-5", "issuelinks": [{"outwardIssue": {"key": "PAY-8"}}]}}))
@@ -603,6 +634,15 @@ class ReadPagesTests(InvestigationTestCase):
         inv = self.investigate(explicit_urls=[page_url(41)])
         self.assertEqual((sorted(read_pages(inv)), list(unread_around(inv))), (["41", "42", "43"], ["Talk"]))
 
+    def test_a_page_below_is_found_in_whatever_form_its_number_has(self) -> None:
+        for n in (41, 42, 43):
+            self.add_page(n, f"Checkout {n}")
+        rows = [{"id": "41", "title": "Checkout 41"}, {"pageId": 42, "title": "Checkout 42"}, {"id": "ari:cloud:confluence:c0f:page/43", "title": "Checkout 43"}]
+        for more, missed in (([], {}), ([{"title": "Rules"}], {f"pages below {page_url(41)}": "the search is not complete: a page in the answer has no number: Rules"})):
+            self.twg.children["41"] = [*rows, *more]
+            inv = self.investigate(explicit_urls=[page_url(41)])
+            self.assertEqual((sorted(read_pages(inv)), unread_around(inv)), (["41", "42", "43"], missed))
+
     def test_pages_below_that_nobody_looked_for_are_said(self) -> None:
         for n in (41, 42, 43):
             self.add_page(n, f"Checkout {n}")
@@ -637,7 +677,7 @@ class ReadPagesTests(InvestigationTestCase):
 
     def test_a_short_answer_that_goes_on_says_so(self) -> None:
         self.add_page(41, "Checkout")
-        self.add_page(42, "SCR-012 rules", found_by='"SCR-012"')
+        self.add_page(42, "SCR-012 rules", found_by='~ "SCR-012"')
         self.twg.left_out = {"tree --target 41": {"_links": {"next": "/x"}}, "search": {"hasMore": True}}
         inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"])
         self.assertEqual((read_pages(inv), unread(inv)), (["41", "42"], {}))
