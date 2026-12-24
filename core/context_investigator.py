@@ -679,12 +679,12 @@ class _Investigation:
 
     # --- what was looked up -------------------------------------------------
 
-    def log_lookup(self, source: str, target: str, status: str, note: str, hop: int = 1, *, title: str = "", background: bool = False) -> None:
-        """`unavailable`: could not be read; `background` when the change itself does not link it.
+    def log_lookup(self, source: str, target: str, status: str, note: str, hop: int = 1, *, title: str = "", background: bool = False, elsewhere: bool = False) -> None:
+        """`unavailable`: could not be read; `background` when the change itself does not link it, `elsewhere` when it links it for another screen.
 
         `stale`: could not be read again, so the saved copy is used.
         """
-        more = {"title": title, "from": "background" if background else ""}
+        more = {"title": title, "from": "background" if background or elsewhere else "", "of_another_screen": elsewhere}
         self.discovery_log.append({"hop": hop, "source": source, "target": target, "status": status, "note": note, **{k: v for k, v in more.items() if v}})
 
     def log_query(self, hop: int, tool: str, query: str, hits: int, selected: List[str], note: str) -> None:
@@ -922,7 +922,7 @@ class _Investigation:
         screens = {screen for mention in mentions for screen in self._screens_in(f"{mention.words}\n{mention.around}")}
         is_elsewhere = self.knows_the_screen and bool(screens) and not screens & set(self.signals["screen_ids"])
         title = next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or design["file_name"]
-        self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=title, background=is_elsewhere or not design["is_spec"])
+        self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=title, background=not design["is_spec"], elsewhere=is_elsewhere)
 
     def register_drive_file(self, url: str, *, title: str, found_in: str, is_spec: bool) -> bool:
         """False when the file is already known."""
@@ -1871,7 +1871,7 @@ def investigate_context(
         "google_drive_links": list(inv.drive_links.values()),
         "discovery_log": inv.discovery_log,
         "unavailable_sources": [
-            {"type": e["source"], "ref": e["target"], "reason": e["note"], **{k: e[k] for k in ("title", "from") if k in e}}
+            {"type": e["source"], "ref": e["target"], "reason": e["note"], **{k: e[k] for k in ("title", "from", "of_another_screen") if k in e}}
             for e in inv.discovery_log
             if e.get("status") == "unavailable"
         ],

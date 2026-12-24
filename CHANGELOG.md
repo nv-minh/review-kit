@@ -64,7 +64,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 ### Changed
 
 - **What is closest to the change gets the places first,** when the documents state more requirements than there is room for. It is compared by the names of the new code, and by the words of the title, the files and the functions. Before, the places went by the order of reading, so that a long page of an older ticket could push out the whole design. The ticket of the pull request stays in any case.
-- **The same holds for the pages and designs that are read.** Before, their places went to the first links of a document, whatever screen these were for. Of a workbook with many screens, the designs in the rows of this screen are read first.
+- **The same holds for the pages and designs that are read.** Before, their places went to the first links of a document, whatever screen these were for. Of a workbook with many screens, the designs in the rows of this screen are read first. Those of the other screens are no gap in the spec when nobody reads them.
 - **A requirement that several documents state in the same words belongs to the closest one,** the ticket first. Before, it belonged to the one that was read first. `also_in` in the contract names the others.
 - A design has the name of its frame and the number of its layer, such as `Figma Shop: Checkout (1:2)`. All designs of one Figma file had the name of the file before.
 - Two files with one name have their folders in it: `buyer/spec.md` and `admin/spec.md`.

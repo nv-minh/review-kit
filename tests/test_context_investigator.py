@@ -54,6 +54,11 @@ class InvestigationTestCase(PipelineTestCase):
             **(options or {}),
         )
 
+    @staticmethod
+    def compile(inv: Dict[str, Any], *docs: Path) -> Dict[str, Any]:
+        """The contract of what an investigation found, and of the files that it was given."""
+        return spec_ingest.ingest_specs(spec_id="t", doc_paths=docs, inline_texts=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=inv)
+
     def add_page(self, page_id: int, title: str, text: str = "text", found_by: str = "") -> None:
         """A Confluence page, which every search whose query contains `found_by` finds."""
         self.twg.add_page(str(page_id), title, text)
@@ -418,8 +423,7 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["16"])
         self.assertEqual([d["title"] for d in inv["google_drive_links"]], ["Limits sheet"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["linked_issues"]], ["PAY-8"])
-        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=inv)
-        reasons = {u["title"]: u["reason"] for u in contract["unavailable_sources"]}
+        reasons = {u["title"]: u["reason"] for u in self.compile(inv)["unavailable_sources"]}
         self.assertEqual(reasons, {"Limits sheet": spec_ingest.HOW_TO_READ["google_sheets"]}, "the words that a search found are no reason")
 
     def test_the_address_of_a_hit_says_what_it_is(self) -> None:
@@ -949,6 +953,9 @@ class ClosestFirstTests(InvestigationTestCase):
         self.assertEqual([(t["normalized_node_id"], t["screen_hint"]) for t in inv["figma_targets"]], [("12:1", "SCR-012"), ("12:2", "SCR-012"), ("12:3", "SCR-012")])
         over = "over the limit max_figma_nodes=3"
         self.assertEqual((unread(inv), unread_around(inv)), ({}, {"List": over, "Empty list": over, "Mail": over}), "the designs of other screens are no gaps")
+        contract = self.compile(inv, self.tmp / "screens.xlsx")
+        self.assertEqual([u["title"] for u in rk.unread_specs(contract) if u["reason"] == over], [], "also when the file that links them is read once more")
+        self.assertEqual(unread_around(contract), {"List": over, "Empty list": over, "Mail": over})
         inv = self.investigate(options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 5})
         self.assertEqual(unread(inv), {design_url("13-1"): "over the limit max_figma_nodes=5"}, "nobody knows the screen of the change")
 

@@ -621,6 +621,7 @@ class SpecAccumulator:
         self._files: Dict[Path, Tuple[str, ...]] = {}  # the folders and the name of each local file that is known here
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
+        self._of_other_screens: Set[str] = set()  # and for the designs that no document links for the screen of the change
         self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
@@ -695,7 +696,9 @@ class SpecAccumulator:
             row["reason"] = reason
         if title and not row.get("title"):
             row["title"] = title
-        if not (self._limit is not None if background is None else background):
+        if name in self._of_other_screens:
+            row["from"] = "background"
+        elif not (self._limit is not None if background is None else background):
             row.pop("from", None)
 
     def note_links(self, text: str, background: Optional[bool] = None) -> None:
@@ -858,6 +861,8 @@ class SpecAccumulator:
         """Take over the unread documents that an investigation or another contract lists. What a contract around the change lists is around it too."""
         for row in rows:
             around = self._limit is not None or row.get("from") == "background"
+            if row.get("of_another_screen"):
+                self._of_other_screens.add(self._name_of(str(row.get("type")), str(row.get("ref"))))
             self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=around)
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:

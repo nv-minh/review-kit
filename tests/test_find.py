@@ -68,6 +68,8 @@ class FindTests(PipelineTestCase):
         self.assertIn("The limit is 2GB", other[1])
         self.assertEqual(how, "(`…` is a cut: the place, such as `md:orders.md#L3`, shows the whole line)")
         self.assertEqual("".join(self.find("md:orders.md#L3", "--around", "0")[1:]).count("words."), 120)
+        self.compile(orders="# Orders\n\n" + f"{'Some words. ' * 60}`orders.csv`\n\n" * 3)
+        self.assertEqual(["is a cut" in line for line in self.find("orders.csv")], [False, False, False, False, True], "once is enough")
 
     def test_what_is_not_shown_is_counted(self) -> None:
         rows = "".join(f"The currency number {n}.\n\n" for n in range(9))
