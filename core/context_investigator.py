@@ -40,10 +40,10 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk, spec_ingest
-from core.doc_links import Link, Mention, find_links, link_titles, mentions_in, read_link, site_host, with_site
-from core.document_text import dicts_in, fields_of, figma_text, goes_on, is_longer, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
+from core.doc_links import Link, Mention, find_links, link_titles, mentions_in, read_link, site_host, struck_links, with_site
+from core.document_text import dicts_in, fields_of, figma_text, goes_on, is_longer, is_picture, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
-    MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
+    MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_gone, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
 )
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
@@ -1022,10 +1022,10 @@ class _Investigation:
         return len(refs)
 
     def follow_links(self, text: str, **found: Any) -> None:
-        """Add what a text links. Every document that is read comes through here, so that none of its links is lost."""
-        titles = link_titles(text)
+        """Add what a text links. Every document that is read comes through here, so that none of its links is lost. What is struck out there is no longer a part of the spec."""
+        titles, struck, old = link_titles(text), struck_links(text), {**found, "relevance": min(found["relevance"], LINK_RELEVANCE["linked_issues"])}
         for mention in mentions_in(("", line) for line in text.splitlines()):
-            self.register_url(mention.url, title_hint=titles.get(mention.url, ""), mention=mention, **found)
+            self.register_url(mention.url, title_hint=titles.get(mention.url, ""), mention=mention, **(old if mention.url in struck else found))
 
     def read_tickets(self) -> None:
         """The Jira tickets of the pull request and their parents, then the tickets around them: those that the pull request or its ticket names or links, and its sub-tasks."""
@@ -1547,6 +1547,8 @@ class _DesignReader:
         self.saved = [_saved_design(path) for path in sorted(in_folder)]
         self.tried: Set[Tuple[str, str]] = set()
         self.places_left = inv.max_figma  # for designs that nobody has saved
+        self.gone_left = inv.max_figma  # so many designs that no longer exist give their place to the next one
+        self.full_plans_back = 0  # and so many of them were to be read in full
 
     @staticmethod
     def _was_asked_for(saved: _SavedDesign, design: Dict[str, Any]) -> bool:
@@ -1590,6 +1592,10 @@ class _DesignReader:
                 self.places_left -= not design["items_json_path"]
                 self.tried.add(key)
                 self.read(design)
+                if self.gone_left > 0 and design["status"] != "parsed" and is_gone(design["reason"]):
+                    self.gone_left -= 1
+                    self.places_left += 1
+                    self.full_plans_back += not design["outline_only"]
         return len(self.tried) - before
 
     def name_unread_designs(self) -> None:
@@ -1598,8 +1604,8 @@ class _DesignReader:
                 self.inv.name_unread_design(design, f"over the limit max_figma_nodes={self.inv.max_figma}")
 
     def read(self, target: Dict[str, Any]) -> None:
-        self._plan_calls(target)
         files = [saved for saved in self.saved if self._is_about(saved, target)]
+        self._plan_calls(target, is_new=not files)
         is_old = self.inv.refresh and any(saved.design and self._was_asked_for(saved, target) for saved in files)
         can_fetch = bool(self.token and not self.inv.offline and target["kind"] in ("design", "file", "proto", "board"))
         failed = ""
@@ -1631,7 +1637,7 @@ class _DesignReader:
         design = joined([saved.design for saved in usable])
         target.update(status="parsed", saved_files=[str(saved.path) for saved in usable], items_json_path=str(usable[0].path))
         picture = self.inv.cache_dir / _figma_answer_file("get_screenshot", target["file_key"], target["normalized_node_id"]) if self.inv.cache_dir else None
-        target["screenshot_path"] = design["screenshot"] or (str(picture) if picture and picture.is_file() else "")
+        target["screenshot_path"] = design["screenshot"] or (str(picture) if picture and picture.is_file() and is_picture(picture.read_bytes()) else "")
         target["reason"] = target["reason"] or f"Read from what was saved ({how_much(design) or 'no words'})"
 
         missing = design["missing"]
@@ -1652,11 +1658,13 @@ class _DesignReader:
             target["missing"] = missing
         return design
 
-    def _plan_calls(self, target: Dict[str, Any]) -> None:
-        """Only the first designs get the expensive `get_design_context`; the comments of a whole file are read once."""
+    def _plan_calls(self, target: Dict[str, Any], *, is_new: bool) -> None:
+        """Only the first designs get the expensive `get_design_context`, and new ones in the place of those that are gone; the comments of a whole file are read once."""
         file_key, node = target["file_key"], target["normalized_node_id"]
-        in_full = bool(node and self.full_plans_left > 0)
-        self.full_plans_left -= in_full
+        is_first = bool(node and self.full_plans_left > 0)
+        in_full = is_first or bool(node and is_new and self.full_plans_back > 0)
+        self.full_plans_left -= is_first
+        self.full_plans_back -= in_full and not is_first
         target["outline_only"] = bool(node) and not in_full
         if not file_key:
             return  # nobody knows its address
@@ -1720,7 +1728,7 @@ class _DesignReader:
     def _hand_over(self, target: Dict[str, Any], design: Optional[Dict[str, Any]]) -> None:
         """Ask the agent to call its Figma MCP for what nobody has saved yet, or say what is missing."""
         transport = self.inv.transports["figma"]
-        by_mcp = transport["kind"] == "mcp"
+        by_mcp = transport["kind"] == "mcp" and not (design is None and is_gone(target["reason"]))
         is_there = bool(design and design["has_words"])
         for call in target["mcp_calls"] if by_mcp else ():
             was_saved = Path(call["save_as"]).is_file()

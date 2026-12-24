@@ -97,7 +97,10 @@ REFUSALS: Dict[str, Tuple[Any, str]] = {
     "only what the tool says about its answer": (AFTER_AN_OUTLINE, "has no text of it"),
     "an empty file": ("", "is empty"), "an empty object": ({}, "is empty"),
     "an error object": ({"error": {"message": "No access"}}, "is an error: No access"),
+    "no access to its file": ("This figma file could not be accessed. Check that you can open it.", "is an error: This figma file could not be accessed"),
+    "nothing selected": ("You currently have nothing selected. Select a layer first.", "is an error: You currently have nothing selected"),
 }
+GONE = "The provided node ID was not found in the file. The node may have been deleted, or the ID was extracted incorrectly."
 
 
 class SavedDesignTestCase(PipelineTestCase):
@@ -398,6 +401,26 @@ Keep a width > 320 px.''')
         self.save("figma-items-checkout.json", GOOD)
         self.assertEqual(self.read(link("1:2"), limits={"max_figma_design_context_nodes": 0})["sources"][0].get("missing"), None, "a person wrote it down")
 
+    def test_for_a_design_that_is_gone_the_next_one_is_read(self) -> None:
+        """In one review half of the designs had been deleted. The kit read their errors as designs, and four that are there stayed unread."""
+        links = [link(f"{n}:1") for n in range(1, 7)]
+
+        def review(*gone: int) -> Tuple[List[str], List[str], Dict[str, str]]:
+            """The designs that are read, those that are asked for, and why the others are neither."""
+            for n in gone:
+                self.save(f"figma-items-{KEY}_{n}_1.json", GONE)
+                self.save(f"figma-comments-{KEY}_{n}_1.json", "The node ID provided was invalid. Please ensure the node ID was extracted correctly from the URL.")
+            contract = self.read(*links, limits={"max_figma_nodes": 2})
+            asked = [f"{call['tool']} {call['arguments']['nodeId']}" for call in self.investigation["mcp_handoff_queries"] if call["tool"] in ("get_design_context", "get_metadata")]
+            return list(texts(contract)), asked, {ref[-3:]: reason for ref, reason in unread(contract).items() if "Ready for" not in reason}
+
+        is_gone, no_room = f"the answer that was saved is an error: {GONE}", "over the limit max_figma_nodes=2"
+        self.save(f"figma-items-{KEY}_2_1.json", design("2:1", *WORDS))
+        self.assertEqual(review(1), ([links[1]], ["get_design_context 3:1"], {"1-1": is_gone, "4-1": no_room, "5-1": no_room, "6-1": no_room}))
+        self.assertEqual([(t["status"], t["normalized_node_id"]) for t in self.investigation["figma_targets"]], [("unavailable", "1:1"), ("parsed", "2:1"), ("pending_mcp", "3:1")])
+        self.assertEqual(review(3), ([links[1]], ["get_design_context 4:1"], {"1-1": is_gone, "3-1": is_gone, "5-1": no_room, "6-1": no_room}))
+        self.assertEqual(review(4), ([links[1]], [], {"1-1": is_gone, "3-1": is_gone, "4-1": is_gone, "5-1": no_room, "6-1": no_room}), "there is an end: as many again as the limit allows")
+
     def test_a_design_without_words_does_not_look_like_a_whole_one(self) -> None:
         self.save(self.FILE, design("1:2"))
         contract = self.read(link("1:2"))
@@ -434,7 +457,9 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
         self.assertEqual(self.asked_for(), {tool: (name, False) for tool, name in self.FILES.items()})
         self.assertEqual([Path(call["save_as"]).name for call in self.investigation["figma_targets"][0]["mcp_calls"]], list(self.FILES.values()))
         self.assertEqual(self.outcome({"comments": [{"message": "Use the red one", "user": {"handle": "ux"}}]}), (["root [comment by ux] Use the red one"], []))
-        self.save(self.FILES["get_screenshot"], "PNG")
+        self.save(self.FILES["get_screenshot"], GONE)
+        self.assertEqual(self.read(link("1:2"))["figma_targets"][0]["screenshot_path"], "", "an error is no picture")
+        self.save(self.FILES["get_screenshot"], "").write_bytes(b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR")
         contract = self.read(link("1:2"))
         (target,) = contract["figma_targets"]
         self.assertEqual((self.asked_for(), target["status"], Path(target["screenshot_path"]).name), ({}, "parsed", self.FILES["get_screenshot"]))

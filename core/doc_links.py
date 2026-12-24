@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import SplitResult, parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
+from core.document_text import still_valid
 
 # People leave out `https://` before a site that everybody knows, and a phone writes `Https://`.
 _START = r"(?:(?i:https?)://|(?<![A-Za-z0-9_./:@%=-])(?=(?:[A-Za-z0-9-]+\.atlassian\.net|(?:www\.)?figma\.com|(?:docs|drive)\.google\.com)/))"
@@ -58,8 +59,8 @@ def site_host(site: str) -> str:
 
 
 def _clean(url: str) -> str:
-    """Without the end of the sentence, and without the signs that a Markdown converter puts before `_` and `-`."""
-    return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*\\")).replace("&amp;", "&")
+    """Without the end of the sentence and of what is struck out there, and without the signs that a Markdown converter puts before `_` and `-`."""
+    return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*~\\")).replace("&amp;", "&")
 
 
 # Google, Outlook and Slack put an address of their own around a link, and a design is embedded like this.
@@ -88,6 +89,11 @@ def find_links(text: str) -> List[str]:
     return list(dict.fromkeys(address for forms in _LINK_RE.findall(text) for address in _addresses("".join(forms))))
 
 
+def struck_links(text: str) -> Set[str]:
+    """The links that stand only in words that are struck out. What they lead to is no longer a part of the document."""
+    return set(find_links(text)) - set(find_links(still_valid(text))) if "~~" in text else set()
+
+
 def link_titles(text: str) -> Dict[str, str]:
     """The words of the Markdown links in a text, by address."""
     titles: Dict[str, str] = {}
@@ -112,7 +118,7 @@ _CELL_LINK_RE = re.compile(r"\[link on [A-Z0-9:]+\]")
 
 
 def _without_links(line: str) -> str:
-    words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ")
+    words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ").replace("~~", "")
     return " ".join(words.strip(" #*+->").split())[:MOST_OF_A_LINE]
 
 

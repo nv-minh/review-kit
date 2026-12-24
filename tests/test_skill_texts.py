@@ -12,6 +12,7 @@ import pipeline_support  # noqa: F401  (puts the repo on sys.path)
 
 from core import findings_verifier as fv, installer, rk_common as rk
 from core.cli import SUBCOMMANDS
+from core.tool_answers import error_in
 
 TEXTS = {path.parent.name if path.name == "SKILL.md" else path.stem: path.read_text(encoding="utf-8") for path in sorted([*rk.KIT_ROOT.glob("skills/*/SKILL.md"), *rk.KIT_ROOT.glob("agents/*.md")])}
 PACKS = {"llm-pack": "core/context_pack.py", "spec-pack": "core/spec_pack.py"}
@@ -68,6 +69,12 @@ class SkillTextTests(unittest.TestCase):
             row = fv._row_for_board(table, example[table][0])
             self.assertEqual([name for name in row if not re.search(rf"\.{name}\b", page)], [], table)
             self.assertTrue({"status", "finding_ids"} <= row.keys(), table)
+
+    def test_what_an_agent_saves_of_a_failed_call_is_an_error_for_the_kit(self) -> None:
+        """In one review it saved only the words, as the skill said. They looked like the text of a design."""
+        saved = re.search(r"The call failed: save `(.*?)`", TEXTS["rk-spec"])
+        assert saved
+        self.assertEqual(error_in(json.loads(saved[1])), "<what the tool said>")
 
     def test_the_agent_that_the_orchestrator_starts_comes_with_the_kit(self) -> None:
         self.assertIn(f"`{installer.AGENTS[0]}`", TEXTS["rk-orchestrator"])

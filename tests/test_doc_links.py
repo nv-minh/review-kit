@@ -21,7 +21,7 @@ class FindLinksTests(unittest.TestCase):
     def test_a_link_ends_where_the_text_goes_on(self) -> None:
         for text in (
             f"See {WIKI}/x/1.", f"([page]({WIKI}/x/1))", f"<{WIKI}/x/1>", f'"{WIKI}/x/1"', f"`{WIKI}/x/1`", f"{WIKI}/x/1を参照", f"（{WIKI}/x/1）", f"{WIKI}/x/1、他", f"| {WIKI}/x/1 |",
-            f"**{WIKI}/x/1**", f"{WIKI}/x/1\\\n", f"[{WIKI}/x/1|{WIKI}/x/1]",
+            f"**{WIKI}/x/1**", f"~~{WIKI}/x/1~~", f"{WIKI}/x/1\\\n", f"[{WIKI}/x/1|{WIKI}/x/1]",
         ):
             with self.subTest(text):
                 self.assertEqual(doc_links.find_links(text), [f"{WIKI}/x/1"])

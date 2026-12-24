@@ -927,6 +927,13 @@ class ClosestFirstTests(InvestigationTestCase):
         inv = self.investigate(explicit_urls=[page_url(41)], files=self.CODE, limits={"max_confluence_pages": 3})
         self.assertEqual(sorted(read_pages(inv)), ["41", "63", "65"], "the heading counts, and the rest of the line")
 
+    def test_a_link_that_is_struck_out_comes_last(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Designs": [["Old list", design_url("1-2")], ["List", design_url("1-3")]]}, looks={"Designs": {"A1": "strike", "B1": "strike"}})
+        self.twg.add_issue("PAY-7", "Orders", f"- ~~[Old row]({design_url('1-4')})~~\n- [Row]({design_url('1-5')})")
+        inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
+        self.assertEqual({t["normalized_node_id"] for t in inv["figma_targets"]}, {"1:3", "1:5"})
+        self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Old list", "Old row"]), "and it is no gap in the spec")
+
     def test_the_places_for_designs_go_to_the_screen_of_the_change(self) -> None:
         write_workbook(self.tmp / "screens.xlsx", {
             "SCR-011 List": [["List", design_url("11-1")], ["Empty list", design_url("11-2")], ["Row", "SCR-012", design_url("12-1")]],
@@ -1177,6 +1184,15 @@ class DesignTests(InvestigationTestCase):
             target = self.investigate(options=token_options, explicit_urls=[design_url("1-2")])["figma_targets"][0]
             self.assertEqual(target["status"], "unavailable")
             self.assertIn(reason, target["reason"])
+
+    def test_with_a_token_the_next_design_is_read_at_once_when_one_is_gone(self) -> None:
+        def fetch(endpoint: str, token: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+            node = endpoint.rpartition("=")[2].replace("%3A", ":")
+            return {"nodes": {node: None if node == "1:2" else {"document": {"id": node, "type": "TEXT", "name": "Pay", "characters": "Pay now"}}}}, None
+
+        result = self.investigate(options={"figma_token": "t", "figma_fetcher": fetch}, limits={"max_figma_nodes": 1}, explicit_urls=[design_url("1-2"), design_url("1-3"), design_url("1-4")])
+        self.assertEqual([(t["normalized_node_id"], t["status"]) for t in result["figma_targets"]], [("1:2", "unavailable"), ("1:3", "parsed")])
+        self.assertEqual(unread(result)[design_url("1-4")], "over the limit max_figma_nodes=1")
 
     def test_an_answer_that_the_agent_saved_is_used(self) -> None:
         for status, expected in (("ok", "parsed"), ("unavailable", "unavailable")):

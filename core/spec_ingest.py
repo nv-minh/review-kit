@@ -45,7 +45,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
+from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, struck_links, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
@@ -702,16 +702,17 @@ class SpecAccumulator:
         """List the documents that `text` links to as not read yet. Reading one takes it off the list.
 
         Other pull requests and the addresses that nobody here knows are only listed for a document of the change itself, and never as a gap.
+        A link that is struck out is no gap either.
         """
         links = find_links(text)
-        titles = link_titles(text) if links else {}
+        titles, struck = (link_titles(text), struck_links(text)) if links else ({}, set())
         around = self._limit is not None if background is None else background
         for url in links:
             link = read_link(url, self._owners)
             kind = link.kind or ("web" if link.name else "")
             is_aside = kind in ("web", "github_pr")
             if kind and not (is_aside and around):
-                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or is_aside)
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or is_aside or url in struck)
 
     def note_files(self, text: str) -> List[str]:
         """List the files that `text` links by their place, as in `[Limits](../limits.md)`. The result are those that are not there."""
