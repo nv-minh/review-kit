@@ -690,6 +690,10 @@ class BoardTests(TicketTestCase):
         (stated,) = self.contract()["requirements"]
         self.assertEqual((stated["id"], self.marked({"req_id": "BIZ-1", "status": "MATCH"})), ("BIZ-01", ["Order export (901)"]))
         self.assertEqual(self.marked(data_sources=[]), ["Jira PAY-7: Payment limit", "Order export (901)"])
+        asked = [d["title"] for d in self.artifact("spec-pack.json")["documents"] if d.get("compare")]
+        self.assertEqual(sorted(asked), ["Jira PAY-7: Payment limit", "Order export (901)"], "the lens can see before it writes what `rk verify` will ask for")
+        aside = [{"why": "It is about the export.", "documents": ["Order export (901)"]}]
+        self.assertEqual(self.marked(self.MET, not_about_this_change=aside), [], "that it is about something else is an answer")
         self.assertEqual(self.marked(), [], "the lens did not run")
 
     def test_a_design_that_only_a_search_found_is_marked_too(self) -> None:

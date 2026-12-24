@@ -179,7 +179,7 @@ def _list_documents(spec_data: Dict[str, Any], room: int) -> Tuple[List[Dict[str
             name = f"{len(files) + 1:02d}-{re.sub(r'[^A-Za-z0-9]+', '-', document['src']).strip('-')[:60]}.txt"
             files[name] = _whole_text(document)
             left_out = len(lines) - len(shown)
-            row.update(src=document["src"], file=name, lines=len(lines), names=document.get("names"), lines_left_out=left_out or None)
+            row.update(src=document["src"], file=name, compare=rk.is_of_the_change(document) or None, lines=len(lines), names=document.get("names"), lines_left_out=left_out or None)
             row["sections"] = _sections(lines) if left_out and not source.get("from") else None
         else:
             row["status"] = source.get("status")

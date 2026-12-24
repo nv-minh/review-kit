@@ -57,6 +57,7 @@ SPEC_STATUSES = [
     "SCOPE_CREEP",
     "UNTESTED",
     "UNVERIFIABLE",
+    "OUT_OF_SCOPE",
 ]
 REVIEW_TIERS = ["quick", "standard", "deep"]
 REVIEW_PERSPECTIVES = ["peer", "self"]
@@ -1478,6 +1479,11 @@ SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "
 PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
 
 
+def is_of_the_change(document: Dict[str, Any]) -> bool:
+    """Whether a review has to compare the change with a document: with its own ones, and with one in the background that names its new code."""
+    return bool(document.get("names_the_code") or not document.get("from"))
+
+
 def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
     """Whether some document says what the change must do. What its author writes in the pull request is a claim, and not a spec.
 
@@ -1487,7 +1493,7 @@ def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
     return (
         any(not str(row.get("source_ref") or "").startswith("pr:") for name in SPEC_LISTS for row in spec.get(name) or [])
         or any(s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or [])
-        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if d.get("names_the_code") or not d.get("from"))
+        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if is_of_the_change(d))
     )
 
 # What a lens can report besides findings, and what the lists contain.
@@ -1497,6 +1503,7 @@ LENS_LISTS = {
     "field_mapping_checks": dict,
     "data_sources": dict,
     "input_limits": dict,
+    "not_about_this_change": dict,
     "variant_matrix": dict,
     "reading_tour_patches": dict,
     "human_must_check": str,

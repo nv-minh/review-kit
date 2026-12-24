@@ -84,7 +84,7 @@ The other fields of a finding are optional.
 
 - `rk verify` prints a warning when the lens ran and its list is missing. An empty list is an answer: there is nothing to compare.
 - `status` is `MATCH`, `DRIFT` or `UNVERIFIABLE`. In `data_sources`, `DRIFT` says that the spec names another source for this step. In `input_limits`, it says that the largest input does not finish in time.
-- Each `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
+- A `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
 - When the judge drops all findings of a `DRIFT` row in `input_limits`, `rk verify` changes its status to `DISPROVED` and writes the note of the judge as `reason`.
 - `largest_input` and `time_limit` are empty when no document and no line of code states the number. `rk verify` then adds a question for the author to `ticket_brief.reviewer_questions[]`. Entry points that lack the same number share one question.
 
@@ -98,6 +98,25 @@ The board has its own names for the fields of these two tables. `rk verify` also
 | `field_mapping_checks[]` | `screen_item`, `db_target`, `required_spec`, `code_mapping`, `evidence` | `field`, `expected`, `actual`, `code_evidence` |
 
 A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+
+A document often describes more than one screen or operation. `rk-biz` writes a row for each requirement that is about the change, and names the others in one list:
+
+```json
+{
+  "not_about_this_change": [
+    {"why": "They describe the order list. This change is the refund dialog.", "requirements": ["REQ-04", "REQ-05"], "documents": ["Order list (900)"]}
+  ]
+}
+```
+
+- `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements. They are not part of the business score, and no open point.
+- A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
+- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either.
+
+## How the business score is made
+
+- It starts with the requirements about the change: `MATCH` counts 1, `UNTESTED` 0.7, `PARTIAL` 0.5, the others 0. `UNVERIFIABLE` and `SCOPE_CREEP` are left out.
+- Each defect lowers it once. A finding and the rows that name it in `finding_ids` are one defect, which costs as much as the worst of them: 22 for a requirement that is `MISSING`, 18 for `DRIFT`, 8 for `SCOPE_CREEP`, 10 for a row of another table, and for the finding half of what its severity costs in the code. A row without a finding is a defect of its own.
 
 ## What the spec contract says about its documents
 
@@ -129,7 +148,7 @@ A document in the background counts when it has at least three names of the new 
 - `spec-pack.json`, for the lenses that compare the change with the documents (`rk-biz` and `rk-brief`):
   - `requirements[]`: all requirements of the contract.
   - `business_rules[]`, `field_mappings[]`, `ui_states[]`, `names_not_in_diff[]`: at most 25, 25, 20 and 12 rows. Of a longer list, only those with a `rank` are here. `omitted` counts the others.
-  - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines` and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
+  - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines`, `compare: true` when it is of the change itself or names its new code, and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
   - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.
 - `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place. A lens searches here for a name of the code that it checks.
 

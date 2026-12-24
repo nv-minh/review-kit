@@ -1193,12 +1193,12 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual([(m["db_target"], m["required_spec"], m["status"]) for m in board["field_mapping_checks"]],
                          [("orders.total", spec_word, "UNVERIFIABLE") for spec_word in ("MUST", "OPTIONAL", "—")])
 
-    def coverage(self, *req_ids):
+    def coverage(self, *req_ids, **output):
         """The rows of a board with four requirements when `rk-biz` reports only `req_ids`, all as met."""
         requirements = [{"id": f"REQ-{n:02d}", "title": f"t{n}", "statement": f"s{n}", "category": "functional", "source_ref": "x"} for n in (1, 2, 3, 10)]
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": requirements}
         rows = [{"req_id": req_id, "requirement": "r", "status": "MATCH"} for req_id in req_ids]
-        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows, **output)])
         return [(r["req_id"], r["status"]) for r in board["spec_coverage"]], board
 
     def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
@@ -1206,6 +1206,27 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(rows, [("req-1", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
         self.assertNotIn("rk-biz to verify", board["spec_coverage"][-1]["code_evidence"], "the lens did run")
         self.assertEqual(self.coverage("REQ-1", "REQ-2/REQ-3", "REQ-10 (AC 4)")[0][3:], [], "nothing was skipped")
+
+    def test_what_is_about_something_else_is_no_open_point(self):
+        """A workbook describes each screen of a product, and a change is about one of them."""
+        aside = [{"why": "They are about the order list.", "requirements": ["REQ-1", "REQ-02"]}, {"why": "It is about the mail.", "requirements": ["REQ-03"]}]
+        rows, board = self.coverage("REQ-01", not_about_this_change=aside)
+        self.assertEqual(rows, [("REQ-01", "MATCH"), ("REQ-02", "OUT_OF_SCOPE"), ("REQ-03", "OUT_OF_SCOPE"), ("REQ-10", "UNVERIFIABLE")], "a row counts more than the list")
+        self.assertEqual([(r["requirement"], r["note"]) for r in board["spec_coverage"][1:3]], [("t2 — s2", "They are about the order list."), ("t3 — s3", "It is about the mail.")])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((card["matched_reqs"], card["total_reqs"], card["unverified_reqs"], card["out_of_scope_reqs"]), (1, 2, 1, 2))
+        self.assertIn("1/2 REQ", card["summary"])
+
+    def test_documents_that_are_all_about_something_else_are_no_spec(self):
+        _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01", "REQ-02", "REQ-03", "REQ-10"]}])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((card["status"], card["score"], card["total_reqs"], card["out_of_scope_reqs"]), ("NO_SPEC", None, 0, 4))
+        self.assertIn("không yêu cầu nào", card["summary"])
+        self.assertNotIn("rk-biz", card["summary"], "it did run")
+
+    def test_fields_wait_for_the_business_lens_only_when_it_did_not_run(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [], "field_mappings": [{"screen_item": "Total", "db_path": "orders.total"}]}
+        self.assertEqual([len(verify(self.s, self.p, spec_data=spec, lens_outputs=outputs)["field_mapping_checks"]) for outputs in ([], [lens()], [lens(name="rk-biz")])], [1, 1, 0])
 
     def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
         self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
@@ -1365,6 +1386,22 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn("2", card["summary"].split("·")[-1])
         half = self.business("MATCH", "PARTIAL", "UNVERIFIABLE")
         self.assertEqual((half["score"], half["partial_reqs"]), (75, 1))
+
+    def test_one_defect_costs_once(self):
+        """A lens writes the same defect into each table that it fits, and has a finding for it."""
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}]}
+        met = [{"req_id": f"REQ-{n}", "status": "MATCH"} for n in range(2, 30)]
+        drift, missing, other = ({"status": "DRIFT", "finding_ids": ["B-01"]}, {"status": "MISSING", "finding_ids": ["B-01"]}, {"status": "DRIFT", "finding_ids": ["B-02"]})
+        found = finding(id="B-01", severity="HIGH", category="BIZ", rule_id="BIZ-LIMIT", req_ids=["REQ-01"])
+
+        def score(coverage, *checks, findings=(found,)):
+            return fv.compute_scorecards(list(findings), spec, [*met, *coverage], list(checks), [])["business_accuracy"]["score"]
+
+        self.assertEqual(score([]), 95, "half of what the same finding costs in the code")
+        self.assertEqual(score([], drift, drift, drift), 90, "the highest cost of its rows")
+        self.assertEqual(score([{"req_id": "REQ-1", **drift}], drift, missing), 82)
+        self.assertEqual(score([{"req_id": "REQ-1", "status": "DRIFT"}], drift), 82, "the finding names the requirement")
+        self.assertEqual(score([], drift, other, {"status": "DRIFT"}, {"status": "DRIFT"}), 60, "a row without a finding is a defect of its own")
 
     def test_behaviour_outside_the_spec_alone_costs_only_its_own_penalty(self):
         card = self.business("SCOPE_CREEP")

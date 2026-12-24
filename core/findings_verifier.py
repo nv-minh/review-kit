@@ -329,6 +329,27 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
 
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
 MATCHED = ("MATCH", "PASS", "COVERED")  # the status of a row in which the code does what the spec says
+OUT_OF_SCOPE = "OUT_OF_SCOPE"  # the spec states it, and about something else than this change
+COST_OF_A_ROW = {"MISSING": 22, "GAP": 22, "DRIFT": 18, "SCOPE_CREEP": 8}
+COST_OF_A_CHECK = {"MISSING": 10, "DRIFT": 10}
+
+
+def _status(row: Dict[str, Any]) -> str:
+    return str(row.get("status") or "").strip().upper()
+
+
+def _cost_of_the_defects(findings: Sequence[Dict[str, Any]], coverage: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> int:
+    """What the differences from the spec cost. A finding and the rows that name it are one defect, which costs as much as the worst of them."""
+    finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in findings for req_id in rk.as_str_list(f.get("req_ids"))}
+    costs: Dict[str, int] = defaultdict(int)
+    for f in findings:
+        costs[str(f.get("id"))] = SEVERITY_PENALTY.get(f["severity"], 0) // 2
+    for table, cost_of in ((coverage, COST_OF_A_ROW), (checks, COST_OF_A_CHECK)):
+        for row in table:
+            named = [*rk.as_str_list(row.get("finding_ids")), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
+            defect = next(filter(None, named), None) or f"row {id(row)}"
+            costs[defect] = max(costs[defect], cost_of.get(_status(row), 0))
+    return sum(costs.values())
 
 
 def _business_card(
@@ -338,15 +359,18 @@ def _business_card(
     business_truth_table: Sequence[Dict[str, Any]],
     field_mapping_checks: Sequence[Dict[str, Any]],
 ) -> Dict[str, Any]:
-    """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
+    """How much of an independent spec the change meets. What nobody could verify does not lower the score, and what is about something else does not count."""
     biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
     documents = [s for s in (spec_data or {}).get("sources", []) if str(s.get("status")).startswith("parsed") and s.get("type") != "pr_body"]
-    count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
+    rows = [row for row in spec_coverage if _status(row) != OUT_OF_SCOPE]
+    outside = len(spec_coverage) - len(rows)
+    count = Counter(map(_status, rows))
     matched = sum(count[status] for status in MATCHED)
     missing = count["MISSING"] + count["GAP"]
     drift, partial, scope_creep, unverified = (count[s] for s in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"))
-    checks_failed = sum(str(r.get("status", "")).upper() in ("DRIFT", "MISSING") for r in (*business_truth_table, *field_mapping_checks))
-    total = len(spec_coverage) or len((spec_data or {}).get("requirements", []))
+    checks = [*business_truth_table, *field_mapping_checks]
+    checks_failed = sum(_status(row) in COST_OF_A_CHECK for row in checks)
+    total = len(rows) if spec_coverage else len((spec_data or {}).get("requirements", []))
 
     def card(status: str, summary: str, grade: str = "N/A", score: Optional[int] = None) -> Dict[str, Any]:
         return {
@@ -361,11 +385,14 @@ def _business_card(
             "missing_reqs": missing,
             "partial_reqs": partial,
             "unverified_reqs": unverified,
+            "out_of_scope_reqs": outside,
             "scope_creep_count": scope_creep,
             "failed_checks": checks_failed,
         }
 
-    if unverified == len(spec_coverage) and not biz_findings and not checks_failed:
+    if unverified == len(rows) and not biz_findings and not checks_failed:
+        if outside and not rows:
+            return card("NO_SPEC", f"Đã đọc {len(documents)} tài liệu, không yêu cầu nào trong đó nói về thay đổi này.")
         if spec_coverage or rk.has_spec(spec_data):
             stated = f" ({total} REQ)" if total else ""
             return card("PENDING_AUDIT", f"Đã đọc {len(documents)} tài liệu{stated}, chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`.")
@@ -373,12 +400,10 @@ def _business_card(
         total = 0
         return card("NO_SPEC", "Chưa có tài liệu nào nói thay đổi này phải làm gì.")
 
-    compared = len(spec_coverage) - scope_creep - unverified
+    compared = len(rows) - scope_creep - unverified
     # When nothing was compared, only the findings below can lower the score.
     base = round((matched + 0.5 * partial + 0.7 * count["UNTESTED"]) / compared * 100) if compared else 100
-    penalty = drift * 18 + missing * 22 + scope_creep * 8 + checks_failed * 10
-    penalty += sum(SEVERITY_PENALTY.get(f["severity"], 0) // 2 for f in biz_findings)
-    score = max(0, min(base, 100 - penalty))
+    score = max(0, min(base, 100 - _cost_of_the_defects(biz_findings, rows, checks)))
     severities = {f["severity"] for f in biz_findings}
     best = "D" if missing or "BLOCKER" in severities else "C" if drift or "CRITICAL" in severities else "A"
     grade = _letter_grade(score, max_grade=best)
@@ -1597,7 +1622,7 @@ def _questions_about_files(
 def _not_named(spec_data: Dict[str, Any], outputs: Sequence[Dict[str, Any]]) -> Set[int]:
     """The documents of the change, by their place in `sources`, that no result names: not by title or address, and not by the id of a requirement.
 
-    The lens got their text. When nothing of what it found refers to one, nobody knows whether it compared the change with it.
+    The lens got their text. When it does not even say that one is about something else, nobody knows whether it compared the change with it.
     """
     said = rk.plain_req_id("\n".join(_texts(outputs)))
     stated = [row for table in rk.SPEC_LISTS for row in spec_data.get(table) or []]
@@ -1605,7 +1630,7 @@ def _not_named(spec_data: Dict[str, Any], outputs: Sequence[Dict[str, Any]]) -> 
     for document in spec_data.get("documents") or []:
         address = str(document["src"])[:-1]  # `confluence:900`, `gh:acme/shop#70`, `xlsx:Rules.xlsx`
         name = address.partition(":")[2]
-        if document.get("from") and not document.get("names_the_code"):
+        if not rk.is_of_the_change(document):
             continue
         source = spec_data["sources"][document["source"]]
         names = [address, f"/pages/{name}" if name.isdigit() else name, *re.findall(r"#\d+$", name), re.sub(r" \(\d+\)$", "", source["title"]), source["ref"], source.get("url")]
@@ -1653,6 +1678,7 @@ class _LensResults:
         self.field_mapping_checks: List[Dict[str, Any]] = []
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
+        self.not_about_this_change: List[Dict[str, Any]] = [row for output in lens_outputs for row in output.get("not_about_this_change") or []]
         self.warnings: List[str] = []
         self.of_business_lens = [output for n, output in enumerate(lens_outputs, 1) if "biz" in _lens_names(_lens_name(output, n))]
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
@@ -1726,14 +1752,14 @@ class _LensResults:
             alike = same_id.get(rk.plain_req_id(req_id), [])
             meant = alike if len(alike) == 1 else [r for r in alike if r["id"].lower() == req_id]
             row.update({name: text for req in meant for name, text in words_of(req).items() if not row.get(name)})
-        reported = " ".join(str(row.get("req_id") or "").lower() for row in self.spec_coverage)
 
-        def is_reported(req: Dict[str, Any]) -> bool:
-            is_only_one = len(same_id[rk.plain_req_id(req["id"])]) == 1
-            req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(reported)) if is_only_one else (req["id"].lower(), reported)
+        def is_named(req: Dict[str, Any], ids: Iterable[str]) -> bool:
+            text, is_only_one = " ".join(ids).lower(), len(same_id[rk.plain_req_id(req["id"])]) == 1
+            req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(text)) if is_only_one else (req["id"].lower(), text)
             return bool(re.search(rf"(?<![\w-]){re.escape(req_id)}(?![\w-]|\.\d)", text))
 
-        open_ones = [r for r in requirements if not is_reported(r)]
+        reported = [str(row.get("req_id") or "") for row in self.spec_coverage]
+        open_ones = [r for r in requirements if not is_named(r, reported)]
         if self.spec_coverage:
             hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
         else:
@@ -1741,19 +1767,20 @@ class _LensResults:
         # A lens that names none of the requirements numbers them its own way: nobody can say which ones it left out.
         if not self.spec_coverage or len(open_ones) < len(requirements):
             for req in open_ones:
+                why = next((str(row.get("why") or "") for row in self.not_about_this_change if is_named(req, rk.as_str_list(row.get("requirements")))), None)
                 self.spec_coverage.append(
                     {
                         "req_id": req["id"],
                         "category": req.get("category", "functional"),
                         **words_of(req),
-                        "status": "UNVERIFIABLE",
-                        "code_evidence": hint,
+                        "status": "UNVERIFIABLE" if why is None else OUT_OF_SCOPE,
+                        "code_evidence": hint if why is None else "",
                         "test_evidence": "—",
                         "finding_ids": [],
-                        "note": f"Priority: {req.get('priority', 'MUST')}",
+                        "note": f"Priority: {req.get('priority', 'MUST')}" if why is None else why,
                     }
                 )
-        if not self.field_mapping_checks:
+        if not self.field_mapping_checks and not self.of_business_lens:
             for fm in spec_data.get("field_mappings", []):
                 self.field_mapping_checks.append(
                     {
@@ -1994,7 +2021,7 @@ def verify_and_assemble(
         counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources]
     )
     biz_card = scorecards["business_accuracy"]
-    if biz_card["status"] == "NO_SPEC":
+    if biz_card["status"] == "NO_SPEC" and not biz_card["out_of_scope_reqs"]:
         biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
     gaps = len(rk.unread_specs(spec_data))
     unread_note = [f"{gaps} linked document(s) could not be read" if is_en else f"{gaps} tài liệu được liên kết chưa đọc được"] if gaps else []
@@ -2052,7 +2079,7 @@ def verify_and_assemble(
     if not_named:
         titles = ", ".join(f"`{read[n]['title']}`" for n in sorted(not_named))
         results.warnings.append(
-            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with their texts in `spec-texts`."
+            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with their texts in `spec-texts`, or name them in `not_about_this_change`."
         )
     surface = cp.compute_security_surface(slice_data, probe_data, security_data)
     if not lens_outputs:

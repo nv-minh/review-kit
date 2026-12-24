@@ -204,7 +204,7 @@ class DocumentTests(unittest.TestCase):
     def test_the_whole_text_is_there_with_the_place_of_each_line(self) -> None:
         pack = self.pack("A bank sends the file.\n\n- AC-1: one mail\n\n![flow.png]()")
         self.assertEqual(pack["documents"], [
-            {"title": "Inline Spec #1", "type": "inline_text", "src": "inline:1#", "file": "01-inline-1.txt", "lines": 3, "missing": ["1 picture"], "text": ["L1 A bank sends the file.", "L3 - AC-1: one mail", "L5 ![flow.png]()"]},
+            {"title": "Inline Spec #1", "type": "inline_text", "src": "inline:1#", "file": "01-inline-1.txt", "compare": True, "lines": 3, "missing": ["1 picture"], "text": ["L1 A bank sends the file.", "L3 - AC-1: one mail", "L5 ![flow.png]()"]},
         ])
         self.assertNotIn("omitted", pack)
 

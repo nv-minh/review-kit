@@ -202,6 +202,16 @@ class ListTests(CockpitTestCase):
         self.assertEqual(result["hit"], "k = 1")
         self.assertIn("Requirement 3", back["note"])
 
+    def test_requirements_about_something_else_stand_apart(self) -> None:
+        rows = [{"req_id": f"REQ-{n}", "requirement": f"Requirement {n}", "status": status, "note": "It is about the order list."} for n, status in enumerate(("OUT_OF_SCOPE", "MATCH", "DRIFT", "OUT_OF_SCOPE"), 1)]
+        start, result = self.play([], [("key", "2"), ("click", "Requirement 4")], board={**self.board, "spec_coverage": rows})
+        self.assertIn("1/2 khớp", start["home"])
+        self.assertEqual(result["rows"], ["Requirement 3", "Requirement 2", "Requirement 1", "Requirement 4"])
+        self.assertIn("Yêu cầu1/2 khớp", result["list"])
+        self.assertIn("Không thuộc thay đổi này2", result["list"])
+        self.assertIn("It is about the order list.", result["note"])
+        self.assertNotIn("Nên hỏi author", result["note"])
+
     def test_the_code_next_to_a_requirement_is_its_evidence(self) -> None:
         cases = [{"case_label": "Two refunds", "status": "DRIFT", "evidence": "see b.py:11, not checked"}, {"case_label": "No refund", "status": "MATCH", "evidence": "web.py:3"}]
         two, none = self.play([("key", "2"), ("key", "j")], [("key", "2"), ("key", "k")], board={**self.board, "business_truth_table": cases})
