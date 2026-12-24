@@ -43,6 +43,16 @@ def _results(board):
     return exporters.export_sarif(board)["runs"][0]["results"]
 
 
+class MarkdownTests(unittest.TestCase):
+    def test_what_the_page_folds_is_named(self):
+        folded = [_f(id=f"Q-{n}", severity="LOW", category="QUALITY", title=f"Style {n}", line=n) for n in range(1, 8)]
+        text = exporters.export_markdown({**_board([_f()]), "low_omitted_count": 7, "low_omitted": folded})
+        self.assertIn("### Verified Findings (1)", text)
+        self.assertIn("7 more LOW remarks: Style 1 (`app/main.py:1`), ", text)
+        self.assertIn("Style 5 (`app/main.py:5`), +2", text)
+        self.assertNotIn("more LOW", exporters.export_markdown(_board([_f()])))
+
+
 class SarifTests(unittest.TestCase):
     def test_two_findings_of_one_rule_in_one_file_get_distinct_line_hashes(self):
         res = _results(_board([_f(id="F-1", line=10), _f(id="F-2", line=40)]))

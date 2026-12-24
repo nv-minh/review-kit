@@ -1566,11 +1566,11 @@ def _load_previous_board(path: Optional[Path], delta_context: Optional[Dict[str,
 
 
 def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
-    """Sort key: the most important finding first, and what the judge disproved last."""
+    """Sort key: the most important finding first, and what the judge disproved last. What can go wrong comes before how the code reads."""
     return (
         bool(f.get("disproved")),
         rk.SEVERITY_RANK.get(f["severity"], 9),
-        0 if f["category"] == "BIZ" else 1,
+        {"BIZ": 0, "QUALITY": 2, "TEST": 2}.get(f["category"], 1),
         -int(f.get("confidence", 0)),
         f["repo"],
         f["file"],
@@ -2117,7 +2117,9 @@ def verify_and_assemble(
         f.update({name: places for name, places in {"also_in": rk.also_in(f)}.items() if places})
 
     low_cap = int(rules.get("low_cap", 5))
-    omitted = [f for f in findings if f["severity"] == "LOW"][low_cap:]
+    low = [f for f in findings if f["severity"] == "LOW"]
+    small = [f for f in low if rk.may_be_folded(f)]
+    omitted = small[max(0, low_cap - len(low) + len(small)) :]
     omitted_ids = {f["id"] for f in omitted}
     shown = [f for f in findings if f["id"] not in omitted_ids]
     counted = [f for f in findings if not f.get("disproved")]
@@ -2241,7 +2243,7 @@ def verify_and_assemble(
         "findings": shown,
         "suppressed_findings": firewall.suppressed,
         "low_omitted_count": len(omitted),
-        "low_omitted": [{k: f[k] for k in ("title", "repo", "file", "line")} for f in omitted[:MAX_OMITTED_FINDINGS]],
+        "low_omitted": omitted[:MAX_OMITTED_FINDINGS],
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
         "spec_sources": [*({**source, **answer_about.get(n, {})} for n, source in enumerate(read)), *unread],

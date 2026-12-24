@@ -1349,6 +1349,14 @@ def needs_judge(finding: Dict[str, Any], tier: str) -> bool:
     return SEVERITY_RANK.get(str(finding.get("severity")), len(SEVERITY_RANK)) <= SEVERITY_RANK[least]
 
 
+def may_be_folded(finding: Dict[str, Any]) -> bool:
+    """Whether a finding gives way when there are many LOW ones: a remark about style or tests, and what a scanner reports.
+
+    The others say what can go wrong. Who does not see such a finding does not know that somebody found it.
+    """
+    return finding.get("severity") == "LOW" and (finding.get("origin") == "tool" or infer_finding_category(finding) in ("QUALITY", "TEST"))
+
+
 def coerce_line(value: Any, default: int = 1) -> int:
     """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
     if isinstance(value, (list, tuple)):
@@ -1833,7 +1841,7 @@ def validate_review_payload(payload: Dict[str, Any], low_cap: int = 5) -> List[s
         sev = f.get("severity")
         if sev not in SEVERITY_ORDER:
             errors.append(f"findings[{idx}].severity invalid: {sev!r}")
-        if sev == "LOW":
+        if may_be_folded(f):
             low_count += 1
         tier = f.get("evidence_tier")
         if tier not in EVIDENCE_TIERS:

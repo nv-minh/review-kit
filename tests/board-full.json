@@ -1252,7 +1252,7 @@
  ],
  "low_omitted_count": 3,
  "low_omitted": [
-  {"title": "Chữ của nút Refund chưa theo kiểu viết của trang", "repo": "orders-web", "file": "src/components/RefundDialog.tsx", "line": 31}
+  {"title": "Chữ của nút Refund chưa theo kiểu viết của trang", "repo": "orders-web", "file": "src/components/RefundDialog.tsx", "line": 31, "id": "Q-07", "severity": "LOW", "category": "QUALITY", "why": "Các nút khác của trang viết hoa chữ đầu.", "action": "Đổi thành kiểu của các nút khác.", "draft_comment": "Could we write this label like the other buttons of the page?"}
  ],
  "blast_radius": {
   "cross_repo_consumers": [

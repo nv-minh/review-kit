@@ -387,6 +387,14 @@ class OverviewTests(CockpitTestCase):
         self.assertIn("Cần tự kiểm tra thêm 3 mục" + "".join(checks[5:]), page["home"])
         self.assertIn("S-12, +3", page["home"])
 
+    def test_a_folded_finding_can_be_opened(self) -> None:
+        home = self.play([], board=self.full)[0]["home"]
+        self.assertIn("3 nhận xét nhỏ khác", home)
+        for text in ("Chữ của nút Refund", "Các nút khác của trang viết hoa", "Đổi thành kiểu của các nút khác", "Could we write this label", "+2"):
+            self.assertIn(text, home)
+        old = {**self.full, "low_omitted": [{"title": "Only a title", "repo": "orders-web", "file": "src/a.ts", "line": 3}], "low_omitted_count": 1}
+        self.assertIn("Only a title a.ts:3", self.play([], board=old)[0]["home"].replace("`", ""), "a board of an older kit")
+
     def test_the_reason_of_the_verdict_is_whole(self) -> None:
         def home(status: str, headline: str) -> str:
             return self.play([], board={**self.board, "verdict": {**self.board["verdict"], "status": status, "headline": headline}})[0]["home"]

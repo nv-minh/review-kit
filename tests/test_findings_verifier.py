@@ -24,6 +24,7 @@ from core import (  # noqa: E402
     findings_verifier as fv,
     probe_runner as pr_mod,
     profile_loader as pl,
+    render_board,
     rk_common as rk,
 )
 
@@ -1655,12 +1656,26 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(intent(lens_outputs=[lens(finding(category="BIZ"))]), "DRIFT_DETECTED")
         self.assertEqual(intent(body="export limit"), "SPARSE_PR_DESC")
 
-    def test_only_a_few_low_findings_are_shown(self):
-        lows = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"t{n}") for n in range(8)]
-        board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
-        self.assertEqual([f["severity"] for f in board["findings"]], ["MEDIUM"] + ["LOW"] * RULES["low_cap"])
-        self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (8 - RULES["low_cap"], 8))
-        self.assertEqual(board["low_omitted"], [{"title": f"t{n}", "repo": "svc", "file": "src/billing/export.py", "line": 42} for n in range(RULES["low_cap"], 8)])
+    def test_only_remarks_about_style_give_way_to_the_limit(self):
+        """Who does not see what can go wrong does not know that somebody found it. How the code reads can wait."""
+        style = [finding(id=f"Q-{n}", severity="LOW", category=("QUALITY", "TEST")[n % 2], rule_id=f"R{n}", title=f"style {n}", confidence=95 - n) for n in range(6)]
+        wrong = [finding(id=f"A-{n}", severity="LOW", category=kind, rule_id=f"W{n}", title=f"wrong {n}", confidence=55 - n) for n, kind in enumerate(("CORRECTNESS", "IMPACT", "BIZ"))]
+        board = verify(self.s, self.p, lens_outputs=[lens(*style, *wrong, finding(id="M", severity="MEDIUM", rule_id="M", title="medium"))])
+        self.assertEqual([f["title"] for f in board["findings"]], ["medium", "wrong 2", "wrong 0", "wrong 1", "style 0", "style 1"])
+        self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (4, 9))
+        self.assertEqual([(f["title"], f["why"], f["action"], f["line"]) for f in board["low_omitted"]], [(f"style {n}", "amount*qty can overflow", "use Decimal", 42) for n in range(2, 6)])
+
+    def test_what_can_go_wrong_is_shown_however_much_it_is(self):
+        wrong = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"wrong {n}") for n in range(9)]
+        board = verify(self.s, self.p, lens_outputs=[lens(*wrong, finding(id="Q", severity="LOW", category="QUALITY", rule_id="Q", title="style"))])
+        self.assertEqual((len(board["findings"]), [f["title"] for f in board["low_omitted"]]), (9, ["style"]))
+        self.assertIn("wrong 8", render_board.render_html(board)[0], "the page takes such a board")
+
+    def test_the_many_low_reports_of_a_scanner_give_way_too(self):
+        reports = [finding(id=f"S-{n}", severity="LOW", category="SECURITY", rule_id=f"SCA-{n}", title=f"advisory {n}", confidence=95) for n in range(9)]
+        board = verify(self.s, self.p, security_data={"findings": reports}, lens_outputs=[lens(finding(severity="LOW", rule_id="W", title="wrong", confidence=55))])
+        titles = [f["title"] for f in board["findings"]]
+        self.assertEqual((len(titles), "wrong" in titles, board["low_omitted_count"]), (RULES["low_cap"], True, 5))
 
     def test_findings_get_their_own_ids(self):
         pair = [finding(id="A-01", rule_id="R1", title="a"), finding(id="A-01", rule_id="R2", title="b"), finding(id="", rule_id="R3", title="c")]

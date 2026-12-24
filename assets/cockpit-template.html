@@ -387,7 +387,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI kiểm lại cách khai thác",
       "scores.triggers": "Lý do phải soi bảo mật",
       "filtered": "Finding không hiện",
-      "filtered.low": "{0} finding mức Low không có trên trang này",
+      "filtered.low": "{0} nhận xét nhỏ khác (mức Low)",
       "filtered.dropped": "Bị loại khi kiểm chứng",
       "filtered.resolved": "Đã hết từ vòng trước",
       "filtered.warnings": "Kết quả của AI cần xem lại",
@@ -619,7 +619,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI check of the exploits",
       "scores.triggers": "Why security needs a look",
       "filtered": "Findings that are not shown",
-      "filtered.low": "{0} Low finding(s) are not on this page",
+      "filtered.low": "{0} more small remark(s) (Low)",
       "filtered.dropped": "Dropped when they were checked",
       "filtered.resolved": "Gone since the last round",
       "filtered.warnings": "Results of the AI to look at again",
@@ -1154,9 +1154,10 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       block(t("scores.scanners"), facts([...list(security.scanners).map((scanner) => [scanner.scanner, outcome(scanner.status)]), [t("scores.lens"), ran(security.ai_sec_lens_ran)], [t("scores.judge"), ran(security.exploit_judge_ran)], [t("scores.triggers"), list(security.triggers).join(", ")]])));
   }
   function filteredSection() {
-    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``, low = data.low_omitted_count > 0 && t("filtered.low", data.low_omitted_count);
+    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``, low = data.low_omitted_count > 0 && t("filtered.low", data.low_omitted_count), folded = list(data.low_omitted);
+    const whole = (f) => (f.why ? h("details", {}, h("summary", {}, say(`${f.title} ${where(f)}`)), h("div", { className: "section" }, para(f.why), block(t("action"), para(f.action)), block(word("label", "comment"), para(f.draft_comment)))) : `${f.title} ${where(f)}`);
     return section(t("filtered"),
-      block(low, bullets(list(data.low_omitted).map((f) => `${f.title} ${where(f)}`))) || para(low),
+      block(low, bullets([...folded.map(whole), ...others(data.low_omitted_count - folded.length)])) || para(low),
       block(t("filtered.dropped"), bullets(list(data.suppressed_findings).map((f) => `${f.title} ${where(f)}: ${f.challenge_note || word("", f.drop_reason)}`))),
       block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))),
       block(t("filtered.warnings"), bullets(list(data.warnings))));
