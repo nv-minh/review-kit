@@ -125,11 +125,9 @@ def _description(board: Dict[str, Any]) -> List[str]:
 def _unread(board: Dict[str, Any]) -> List[str]:
     """The documents of the change that nobody could read, by reason. The Cockpit also has those that only a document around it links."""
     unread = [doc for doc in board.get("spec_sources") or [] if doc.get("status") == "unavailable" and doc.get("from") != "background"]
-    by_reason: Dict[str, List[str]] = {}
-    for doc in unread:
-        title, ref = str(doc.get("title") or ""), str(doc.get("ref") or "")
-        by_reason.setdefault(" ".join(str(doc.get("note") or "").split()), []).append(f"[{title}]({ref})" if title not in ("", ref) else ref)
-    rows = [f"- {reason}: {', '.join(rk.first_of(names, 5))}" for reason, names in by_reason.items()]
+    names = [(str(doc.get("title") or ""), str(doc.get("ref") or "")) for doc in unread]
+    told = rk.by_reason((f"[{title}]({ref})" if title not in ("", ref) else ref, doc.get("note")) for doc, (title, ref) in zip(unread, names))
+    rows = [f"- {reason}: {', '.join(rk.first_of(docs, 5))}" for reason, docs in told]
     return ["", f"### Documents That Nobody Read ({len(unread)})", *rows[:15], *_more(rows, 15)] if rows else []
 
 

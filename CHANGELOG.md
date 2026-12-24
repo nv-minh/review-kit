@@ -65,6 +65,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.
 - The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
+- The first thing to check names each reason once why documents were not read. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
 - In `ticket_key_pattern` and `screen_id_patterns` of a profile, `\w` and `\b` know ASCII letters only, so that a name can stand next to a Japanese word. And `\b` is also between a name and an underscore.
 
 ### Fixed

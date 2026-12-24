@@ -577,9 +577,9 @@ def compute_scorecards(
 def _say_unread(spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
     unread = rk.describe_unread_specs(spec_data)
     return (
-        f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
+        f"Linked documents that nobody read: {unread}. Fix the access, raise the limit in the profile, or pass them with `--doc`, then run `rk prepare` again."
         if is_en
-        else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
+        else f"Tài liệu được liên kết mà chưa ai đọc: {unread}. Sửa quyền truy cập, nâng giới hạn trong profile, hoặc truyền chúng bằng `--doc`, rồi chạy lại `rk prepare`."
     )
 
 

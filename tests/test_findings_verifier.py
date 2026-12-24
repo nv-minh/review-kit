@@ -1493,6 +1493,22 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
             self.assertIn(text, got["headline"])
 
+    def test_each_reason_that_a_document_was_not_read_is_named_once(self):
+        """Many designs over the limit came first, and hid the page of the ticket that nobody may open."""
+        s, p = make_slice()
+        over = "over the limit max_figma_nodes=6"
+        designs = [{"type": "figma", "ref": f"https://www.figma.com/design/AbCdEf/Shop?node-id=1-{n}", "reason": over} for n in range(20)]
+        page = {"type": "confluence", "ref": "https://acme.atlassian.net/wiki/spaces/SHOP/pages/900", "reason": "HTTP 403"}
+        found = {"type": "confluence", "ref": "page 901", "reason": "found by a search", "from": "background"}
+        for lang, ways in (("en", ("Fix the access", "raise the limit", "`--doc`")), ("vi", ("Sửa quyền truy cập", "nâng giới hạn", "`--doc`"))):
+            rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+            spec = {"sources": [], "requirements": [], "unavailable_sources": [*designs, page, found]}
+            said = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0]
+            self.assertIn(f"pages/900 (HTTP 403); {designs[0]['ref']}, {designs[1]['ref']}, {designs[2]['ref']}, +17 ({over}). ", said)
+            self.assertEqual([way in said for way in ways] + ["901" in said], [True, True, True, False], said)
+        many = [{**page, "ref": f"page {n}", "reason": f"error {n}"} for n in range(9)]
+        self.assertTrue(rk.describe_unread_specs({"unavailable_sources": [*designs, *many]}).endswith("page 4 (error 4); +24"), "all that is not named is counted")
+
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()
         s["stats"]["prod_loc"] = 500

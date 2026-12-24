@@ -441,9 +441,22 @@ def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
 
 
-def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
-    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none."""
-    return "; ".join(first_of([f"{u.get('ref')} ({u.get('reason')})" for u in unread_specs(spec_data)], limit))
+OVER_A_LIMIT = "over the limit "  # so begins the reason when the kit had no place left for a document
+
+
+def by_reason(unread: Iterable[Tuple[str, Any]]) -> List[Tuple[str, List[str]]]:
+    """The names of documents that nobody read, by the reason. Those over a limit are many, and the kit read the closest ones: they come last."""
+    names: Dict[str, List[str]] = {}
+    for name, reason in unread:
+        names.setdefault(" ".join(str(reason or "").split()), []).append(name)
+    return sorted(names.items(), key=lambda told: told[0].startswith(OVER_A_LIMIT))
+
+
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]]) -> str:
+    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none."""
+    told = by_reason((str(u.get("ref")), u.get("reason")) for u in unread_specs(spec_data))
+    more = sum(len(refs) for _, refs in told[5:])
+    return "; ".join([*(f"{', '.join(first_of(refs, 3))} ({reason})" for reason, refs in told[:5]), *([f"+{more}"] if more else [])])
 
 
 def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:
