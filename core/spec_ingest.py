@@ -47,7 +47,7 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
 from core.document_text import (
-    DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, has_a_name, is_an_export, is_longer, join_runs,
+    DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
     page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, why_unreadable, without_data,
 )
@@ -738,7 +738,8 @@ class SpecAccumulator:
         left_out: Set[str] = set()
         is_page = src.startswith("confluence:") or None  # a page of a wiki links much that is not about the change, even when the ticket names the page
         only_names: Dict[str, None] = {}
-        for place, words in lines:
+        for place, line in lines:
+            words = " ".join(line.splitlines())  # a line end in a value, such as a list in a workbook, would move all rows behind it
             self.note_links(words, background=is_page)
             only_names.update(dict.fromkeys([*links_without_address(words), *self.note_files(words)]))
             room -= len(words)
@@ -2182,9 +2183,16 @@ def discover_external_sources(
         return [rk.resolve_workspace_path(str(path).strip(), rules, workspace_root=ws) for path in ([given] if isinstance(given, str) else given)]
 
     for ext_path in named("external_sources"):
-        text = decode(ext_path.read_bytes()) if ext_path.is_file() else ""
+        text, is_about_it = "", False
+        if not ext_path.is_file():
+            acc.add_unavailable("file", str(ext_path), "`ssot.external_sources` in the profile names this file, and there is none")
+            continue
+        try:
+            text = read_file(ext_path)
+        except Exception as exc:
+            acc.add_unavailable("file", str(ext_path), f"`ssot.external_sources` in the profile names this file: {why_unreadable(exc)}")
+            continue
         titles = link_titles(text)
-        is_about_it = False
         for key, url in _links_by_ticket(text, [*own_keys, *acc.jira_keys], rules):
             is_about_it = True
             acc.about.setdefault(key, False)
@@ -2192,9 +2200,7 @@ def discover_external_sources(
             if url and not (kind == "jira" and read_link(url).name == key):
                 reason = f"[{key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
                 acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=key not in own_keys, linked_in=f"{ext_path.name} ({key})")
-        if not text:
-            acc.add_unavailable("file", str(ext_path), "`ssot.external_sources` in the profile names this file, and there is none")
-        elif not is_about_it:
+        if not is_about_it:
             reason = "no ticket of this change is named in it" if acc.jira_keys else "nobody looked in it: the change names no ticket"
             acc.add_unavailable("file", str(ext_path), reason, background=True)
 
@@ -2208,7 +2214,7 @@ def discover_external_sources(
         no_words: List[str] = []
         others: List[str] = []
         is_about_it = False
-        there, elsewhere = _files_below(folder, ws or folder)
+        there, not_entered = _files_below(folder, ws or folder)
         files = {path: path.relative_to(folder).as_posix() for path in there}
         for path, name in files.items():
             text = _words_in_file(path)
@@ -2230,7 +2236,7 @@ def discover_external_sources(
         no_words = [name for name in no_words if folder / name not in linked]
         reasons = [f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}"] if no_words else []
         reasons += [f"no ticket of this change is named in {', '.join(rk.first_of(others, 10))}"] if others and not is_about_it else []
-        reasons += [f"nobody looked in {', '.join(elsewhere)}: it leads out of the workspace; name that folder itself in `ssot.local_spec_dirs`"] if elsewhere else []
+        reasons += not_entered
         if reasons:
             acc.add_unavailable("file", str(folder), "; ".join(reasons), background=True)
 
@@ -2261,23 +2267,27 @@ _PROJECT_FILES = frozenset("package.json go.mod composer.json pom.xml build.grad
 
 
 def _files_below(folder: Path, workspace: Path) -> Tuple[List[Path], List[str]]:
-    """The files in a folder and in the folders below it, without hidden ones and what tools put there. The second result are the folders in there that are links out of the workspace."""
+    """The files in a folder and in the folders below it, without hidden ones and what tools put there. The second result says which other folders nobody looked in."""
     found: List[Path] = []
-    elsewhere: List[str] = []
+    not_entered: List[str] = []
     seen = {folder.resolve()}
-    for base, folders, names in os.walk(folder, followlinks=True):
+
+    def closed(exc: OSError) -> None:
+        not_entered.append(f"nobody could look in {Path(str(exc.filename)).relative_to(folder).as_posix()} ({exc.strerror})")
+
+    for base, folders, names in os.walk(folder, onerror=closed, followlinks=True):
         by_tools = {"node_modules", *(("vendor", "dist", "build") if _PROJECT_FILES & {*names, *folders} else ())}
         inside = sorted(Path(base, name) for name in folders if not name.startswith(".") and name not in by_tools)
         folders.clear()
         for path in inside:
             real = path.resolve()
             if path.is_symlink() and workspace.resolve() not in (real, *real.parents):
-                elsewhere.append(path.relative_to(folder).as_posix())
+                not_entered.append(f"nobody looked in {path.relative_to(folder).as_posix()}: it leads out of the workspace; name that folder itself in `ssot.local_spec_dirs`")
             elif real not in seen:
                 seen.add(real)
                 folders.append(path.name)
         found += [Path(base, name) for name in names if not name.startswith((".", "~$")) and name.lower() not in ("thumbs.db", "desktop.ini")]
-    return sorted(found), elsewhere
+    return sorted(found), not_entered
 
 
 def _words_in_file(path: Path) -> str:
@@ -2494,6 +2504,7 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
     name = name or path.name
     acc.folder = path.parent
     try:
+        acc.note_missing(doubt_about_letters(path.read_bytes()))
         reader = reader or (parse_xlsx_file if _is_workbook(path) else readers.get(path.suffix.lower()))
         if reader:
             reader(acc, path, name)

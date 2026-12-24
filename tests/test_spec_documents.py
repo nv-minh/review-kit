@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import sys
 import tempfile
@@ -309,6 +310,13 @@ class WorkbookTests(DocumentTestCase):
         spaces = 'xmlns:x14="http://schemas.microsoft.com/office/spreadsheetml/2009/9/main" xmlns:xm="http://schemas.microsoft.com/office/excel/2006/main"'
         with_other_words(path, ("</worksheet>", f"<extLst><ext><x14:dataValidations {spaces}>{rule}</x14:dataValidations></ext></extLst></worksheet>"))
         self.assertEqual(self.text_of(path)[-1], "Items!R2 [allowed in B2:B9] Lists!$A$1:$A$3")
+
+    def test_a_line_end_in_a_value_moves_no_other_row(self) -> None:
+        rows = [["Item", "Rows"], ["Order", "OPEN"], ["Mail", "100"], ["Fax", "200"]]
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": rows}, allowed={"Items": {"B2": '"OPEN,\nCLOSED,\nDONE"'}}, links={"Items": {"A2": "https://acme.io/a\nb"}})
+        self.assertEqual([line.partition("!")[2] for line in self.text_of(path)], [
+            "R1 | Item | Rows |", "R2 | Order | OPEN |", "R2 [link on A2] https://acme.io/a b", "R2 [allowed in B2] OPEN, CLOSED, DONE", "R3 | Mail | 100 |", "R4 | Fax | 200 |",
+        ])
 
     def test_arrows_and_frames_are_counted(self) -> None:
         path = write_workbook(self.folder / "flow.xlsx", {"Flow": [["Refund"]]}, shapes={"Flow": {2: "Check the order", 5: "Pay"}})
@@ -729,6 +737,16 @@ class SpecFolderTests(DocumentTestCase):
         self.assertIn("PDF", self.not_read(contract)[0]["reason"])
         self.assertTrue(self.not_read(contract)[1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
 
+    def test_letters_that_may_be_wrong_are_said(self) -> None:
+        odd = ["the right letters, if some look odd: nothing in the file says its encoding, so save it as UTF-8"]
+        for name, content, said in (
+            ("a.csv", "Feld;Größe\nPreis;5 €".encode("cp1252"), odd), ("b.md", "Don’t pay twice".encode("cp1252"), odd), ("c.json", '{"rule": "Größe 5"}'.encode("cp1252"), odd), ("d.md", "订单数量 5000".encode("gbk"), odd),
+            ("e.csv", "Feld;Größe".encode(), None), ("f.csv", "項目,上限の数".encode("cp932"), None), ("g.md", "上限は100件です。".encode("euc_jp"), None), ("h.csv", "Feld;Größe".encode("utf-16"), None),
+        ):
+            with self.subTest(name):
+                contract = self.compile(self.file(name, content))
+                self.assertEqual(contract["sources"][-1].get("missing"), said)
+
     def test_a_file_of_any_kind_without_words_is_listed(self) -> None:
         files = {"specs/PAY-7.md": "one", "specs/flow.rtf": b"{\\rtf1 PAY-7}", "specs/letter.msg": b"\xd0\xcf\x11\xe0PAY-7", "specs/plan.pages": b"PK\x03\x04PAY-7"}
         media = {f"specs/images/{name}": b"\x00\x01" for name in ("flow.PNG", "tour.mp4", "photo.jpeg", "Thumbs.db")}  # the texts of a folder use them
@@ -762,6 +780,25 @@ class SpecFolderTests(DocumentTestCase):
         both = f"## PAY-7\n\n{a}\n\n### Mails\n\n{b}\n\n| PAY-8 | {c} |"
         self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": both}, external_sources=["docs/sources.md"]))], [a, b, c], "all below the heading of the ticket")
 
+        for text in (f"PAY-7 Orders\n===\n\nAfter MAIL-4\n\n{a}\n\nOthers\n---\n\n{b}\n\n---\n\n{c}\n\nMails\n===\nhttps://tool.acme.io/d", f"PAY-7\n---\nAfter MAIL-4\n\n{a}\n\n---\n\n{b}\n\n{c}\n\nMails\n---\nhttps://tool.acme.io/d"):
+            self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))], [a, b, c], text)
+        for text in (f"- PAY-7: {a}\n\n# Others\n\n{b}", f"- PAY-8\n  - PAY-7: {a}\n- PAY-8\n  - {b}", f"- https://acme.atlassian.net/browse/PAY-7\n  - {a}"):
+            self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))], [a], text)
+
+    def test_the_list_of_the_project_names_other_tickets_of_the_change_too(self) -> None:
+        text = "## PAY-8\n\nhttps://acme.atlassian.net/wiki/x/1\n\n### PAY-7\n\nhttps://tool.acme.io/a, https://acme.atlassian.net/browse/PAY-7, https://acme.atlassian.net/browse/PAY-9"
+        rows = self.discover({"docs/sources.md": text}, body="After PAY-8", external_sources="docs/sources.md")["unavailable_sources"]
+        self.assertEqual([(u["type"], u["ref"].rpartition("/")[2], u.get("from")) for u in rows if "sources.md]" in u["reason"]], [("confluence", "1", "background"), ("external_link", "a", None), ("jira", "PAY-9", None)])
+
+    def test_a_list_of_the_project_that_nobody_can_read(self) -> None:
+        for name, content, reason in (("a.md", b"PK\x03\x04\x00", "it has no text that can be read here"), ("b.md", "", "the file is empty"), ("c.pdf", b"%PDF-1.7", "a PDF cannot be read here")):
+            (row,) = self.not_read(self.discover({name: content}, external_sources=name))
+            self.assertEqual((Path(row["ref"]).name, row.get("from")), (name, None))
+            self.assertIn(f"`ssot.external_sources` in the profile names this file: {reason}", row["reason"])
+        (row,) = self.not_read(self.discover({"a.html": "<html><body><table><tr><td>PAY-7</td><td><a href='https://tool.acme.io/a'>a</a></td></tr></table></body></html>"}, external_sources="a.html"))
+        self.assertEqual(row["ref"], "https://tool.acme.io/a")
+        self.assertEqual(self.not_read(self.discover({"a.md": "## PAY-7\n\nNothing yet"}, external_sources="a.md")), [], "it is about the ticket")
+
     def test_a_list_of_the_project_that_helps_nobody_is_said(self) -> None:
         for title, reason in (("PAY-7 Preview", "no ticket of this change is named in it"), ("Read the preview rows", "nobody looked in it: the change names no ticket")):
             (row,) = self.not_read(self.discover({"docs/sources.md": "## PAY-8\n\nhttps://tool.acme.io/a"}, title=title, external_sources="docs/sources.md"))
@@ -782,6 +819,28 @@ class SpecFolderTests(DocumentTestCase):
         self.assertEqual([title for title, _ in self.found(contract)], ["PAY-7.md", "shared/PAY-7-shared.md"])
         (row,) = self.not_read(contract)
         self.assertEqual((row["from"], row["reason"]), ("background", "nobody looked in other: it leads out of the workspace; name that folder itself in `ssot.local_spec_dirs`"))
+
+    def test_folders_that_lead_into_each_other_are_read_once(self) -> None:
+        self.discover({"specs/pay/PAY-7.md": "one"})
+        for place, target in (("specs/pay/all", "specs/pay"), ("specs/pay/up", "specs"), ("specs/same", "specs/pay")):
+            (self.folder / place).symlink_to(self.folder / target, target_is_directory=True)
+        self.assertEqual([title for title, _ in self.found(self.discover({}))], ["pay/PAY-7.md"])
+
+    def test_a_folder_outside_of_the_workspace_that_the_profile_names_itself(self) -> None:
+        with tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "pay").mkdir()
+            Path(elsewhere, "pay", "PAY-7.md").write_text("one", encoding="utf-8")
+            contract = self.discover({}, local_spec_dirs=[elsewhere])
+        self.assertEqual((self.found(contract), self.not_read(contract)), ([("pay/PAY-7.md", None)], []))
+
+    @unittest.skipIf(not hasattr(os, "geteuid") or os.geteuid() == 0, "root may enter every folder")
+    def test_a_folder_that_nobody_may_enter_is_said(self) -> None:
+        self.discover({"specs/PAY-7.md": "one", "specs/pay/PAY-7-limits.md": "two"})
+        closed = self.folder / "specs" / "pay"
+        closed.chmod(0)
+        self.addCleanup(closed.chmod, 0o700)
+        contract = self.discover({})
+        self.assertEqual([(u["reason"], u["from"]) for u in self.not_read(contract)], [("nobody could look in pay (Permission denied)", "background")])
 
 
 class PartTests(DocumentTestCase):

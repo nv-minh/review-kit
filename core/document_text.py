@@ -6,6 +6,7 @@ Nothing gets lost in silence. What is not known here keeps its text, what has no
 
 from __future__ import annotations
 
+import codecs
 import contextlib
 import datetime as dt
 import email
@@ -15,6 +16,7 @@ import itertools
 import json
 import posixpath
 import re
+import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
@@ -1136,6 +1138,14 @@ def _render_page_link(tag: _Tag) -> str:
 # ---------------------------------------------------------------------------
 
 _MARKUP_RE = re.compile(r"\s*(?:<\?xml[^>]*>\s*|<!--.*?-->\s*)*<(?:!doctype\s+)?(html|svg)\b", re.IGNORECASE | re.DOTALL)
+_ENCODING_RE = re.compile(rb"(?:charset|encoding)\s*=\s*[\"']?(?:x-)?([A-Za-z][\w.:-]{2,30})")
+_AS_A_WINDOWS_READS_IT = {"shift_jis": "cp932", "gb2312": "gb18030", "gbk": "gb18030", "iso8859-1": "cp1252"}  # what browsers take these names for
+_KANA_RE = re.compile(r"[\u3041-\u3096\u30a1-\u30fa]")
+_LETTERS_OF_A_JAPANESE_WINDOWS_RE = re.compile(rb"(?:[\x81-\x9f][\x40-\x7e\x80-\xfc]){2}")
+# What `é` or `’` of another Windows look like in Japanese: signs that are none, or one letter alone in a Latin word.
+_NOT_JAPANESE_RE = re.compile(r"[\x80-\xa0\ue000-\uf8ff]|(?<=[A-Za-z])[^\x00-\x7f]{1,2}(?=[A-Za-z])|(?<=[a-z])[^\x00-\x7f](?![^\x00-\x7f])|(?<![^\x00-\x7f])[^\x00-\x7f](?=[a-z])")
+_VIETNAMESE_RE = re.compile(rb"[\xc2\xc3\xca\xd4\xd5\xdd\xe2\xe3\xea\xf4\xf5\xfd][\xcc\xd2\xde\xec\xf2]")  # a tone behind a letter such as `ê` or `ơ`; no other language has that
+LETTERS = "the right letters, if some look odd: nothing in the file says its encoding, so save it as UTF-8"
 _HALF_WIDTH_RE = re.compile(r"[\x00-\x7f\uff61-\uff63\uff66-\uff9f]*")  # without ､ and ･, which a Windows shows for each ひらがな and カタカナ of a Unix
 _LINK_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _LINK_FIELD_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"')
@@ -1191,24 +1201,39 @@ def decode(raw: bytes) -> str:
         raise Unreadable("it has a password, or an old Office wrote it; save it without a password as .docx or .xlsx, and pass that with `--doc`")
     if b"\x00" in raw[:8192] or raw.startswith(b"PK\x03\x04"):
         raise Unreadable("it has no text that can be read here; save it as text, Word or Excel (.docx, .xlsx), and pass that with `--doc`")
-    return without_data(_decoded(raw))
+    return without_data(_decoded(raw)[0])
 
 
-def _decoded(raw: bytes) -> str:
+def doubt_about_letters(raw: bytes) -> str:
+    """Why some letters of a file may be wrong here. Empty when it says its encoding, or when its letters do."""
+    no_text = b"\x00" in raw[:8192] or raw.startswith((b"\xff\xfe", b"\xfe\xff", b"\xd0\xcf\x11\xe0", b"PK\x03\x04", b"%PDF-", b"{\\rtf"))
+    return LETTERS if not no_text and not _is_mail(raw) and _decoded(raw)[1] else ""
+
+
+def _decoded(raw: bytes) -> Tuple[str, bool]:
+    """The text, and whether its encoding is only a guess."""
     if b"\x1b$" in raw and raw.isascii():
-        return raw.decode("iso2022_jp", errors="replace")
+        return raw.decode("iso2022_jp", errors="replace"), False
+    with contextlib.suppress(UnicodeDecodeError):
+        return raw.decode("utf-8-sig"), False
+    named = _ENCODING_RE.search(raw[:1024])
+    if named:
+        with contextlib.suppress(UnicodeDecodeError, LookupError):
+            name = codecs.lookup(named[1].decode()).name
+            return raw.decode(_AS_A_WINDOWS_READS_IT.get(name, name)), False
     texts: Dict[str, str] = {}
-    for encoding in ("utf-8-sig", "cp932", "euc_jp"):
+    for encoding in ("cp932", "euc_jp"):
         with contextlib.suppress(UnicodeDecodeError):
             texts[encoding] = raw.decode(encoding)
-            if encoding == "utf-8-sig":
-                return texts[encoding]
-    if "euc_jp" in texts and not _HALF_WIDTH_RE.fullmatch(texts.get("cp932", "\ufffd")):
-        return texts["euc_jp"]  # for a Windows such a text is a mix of ｶﾀｶﾅ and rare letters
-    if "cp932" in texts:
-        return texts["cp932"]
+    is_unix = "euc_jp" in texts and not _HALF_WIDTH_RE.fullmatch(texts.get("cp932", "\ufffd"))  # for a Windows such a text is a mix of ｶﾀｶﾅ and rare letters
+    text = texts["euc_jp"] if is_unix else texts.get("cp932", "")
+    is_japanese = bool(_KANA_RE.search(text) or (text and not is_unix and _LETTERS_OF_A_JAPANESE_WINDOWS_RE.search(raw)))
+    if is_japanese or (text and not _NOT_JAPANESE_RE.search(text)):
+        return text, not is_japanese
     text = raw.decode("utf-8-sig", errors="replace")  # a file that was cut, or with a broken letter
-    return text if text.count("\ufffd") * 10 < sum(letter > "\x7f" for letter in text) else raw.decode("latin-1")
+    if text.count("\ufffd") * 10 < sum(letter > "\x7f" for letter in text):
+        return text, False
+    return unicodedata.normalize("NFC", raw.decode("cp1258" if _VIETNAMESE_RE.search(raw) else "cp1252", errors="replace")), True
 
 
 # The same text in several forms: the one with tables and links first.
@@ -1243,8 +1268,9 @@ def _mail_parts(mail: Message) -> Iterator[str]:
         texts = ("\n\n".join(_mail_parts(part)) for part in sorted(parts, key=lambda part: order.get(part.get_content_type(), len(order))))
         yield next(filter(None, texts), "")
     elif mail.is_multipart():
-        for part in parts[:1] if kind == "multipart/related" else parts:  # what is related to a page are its pictures, and the page has their marks
-            yield from _mail_parts(part)
+        for n, part in enumerate(parts):
+            if not (n and kind == "multipart/related" and _is_a_look(part)):
+                yield from _mail_parts(part)
     else:
         name, raw, text = _mail_header(mail.get_filename() or ""), mail.get_payload(decode=True), ""
         with contextlib.suppress(Unreadable):
@@ -1255,6 +1281,12 @@ def _mail_parts(mail: Message) -> Iterator[str]:
         if name or not (text or kind.startswith("text/")):
             text = f"## {name}\n\n{text}" if text else _mark(name or kind)
         yield text
+
+
+def _is_a_look(part: Message) -> bool:
+    """Whether a part that belongs to a page is only what the page looks like. Of its pictures the page itself has the marks."""
+    kind = part.get_content_type()
+    return bool(re.match(r"image/|font/|text/css|(?:text|application)/(?:x-)?javascript", kind)) or not (part.get_filename() or kind in ("text/html", "text/plain", "text/csv") or part.is_multipart())
 
 
 def office_xml(data: bytes) -> ET.Element:

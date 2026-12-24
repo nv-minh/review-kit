@@ -9,6 +9,7 @@ import re
 import sys
 import tempfile
 import time
+import unicodedata
 import unittest
 import zipfile
 from email.message import EmailMessage
@@ -602,6 +603,39 @@ class FileTests(unittest.TestCase):
             with self.subTest(text, encoding=encoding):
                 self.assertEqual(dt.read_file(self.file("spec.txt", text.encode(encoding))), text)
 
+    def test_a_text_that_does_not_say_its_encoding(self) -> None:
+        """An Excel or an editor of an older Windows saves such files. The bytes of `é` and the letter behind it are often one Japanese letter."""
+        def vietnamese(text: str) -> bytes:
+            """In code page 1258 the tone stands behind its letter."""
+            apart = (unicodedata.normalize("NFD", letter) for letter in text)
+            tones = str.maketrans("", "", "\u0300\u0301\u0303\u0309\u0323")
+            return "".join(unicodedata.normalize("NFC", letter.translate(tones)) + "".join(sign for sign in letter if ord(sign) in tones) for letter in apart).encode("cp1258")
+
+        for text, raw in (
+            *((text, text.encode("cp1252")) for text in ("Don’t pay twice", "Délai;Rémy;5", "Größe;Straße;5 €", "não;ação;España", "“Pay now” – it’s the limit…", "Può essere più lungo, così", "Ärger;Öl", "DÉLAI")),
+            *((text, vietnamese(text)) for text in ("Mục;Giới hạn\nĐơn hàng;500\nHoàn tiền;14 ngày", "Số lượng tối đa là 100 đơn hàng", "HOÀN TIỀN")),
+        ):
+            with self.subTest(text):
+                path = self.file("spec.txt", raw)
+                self.assertEqual((dt.read_file(path), dt.doubt_about_letters(raw)), (text, dt.LETTERS))
+        for text, encoding, doubt in (
+            ("件数,ﾌﾘｺﾐ,x軸", "cp932", ""), ("x軸の数", "cp932", ""), ("ﾌﾘｺﾐ,100", "cp932", dt.LETTERS), ("項目,必須", "cp932", ""), ("項目,必須", "euc_jp", dt.LETTERS), ("上限は100", "euc_jp", ""), ("Größe", "utf-8", ""), ("Größe", "utf-16", ""), ("plain", "ascii", ""), ("上限", "iso2022_jp", ""),
+        ):
+            with self.subTest(text, encoding=encoding):
+                raw = text.encode(encoding)
+                self.assertEqual((dt.read_file(self.file("spec.txt", raw)), dt.doubt_about_letters(raw)), (text, doubt))
+        for raw in (b"PK\x03\x04\xf6", b"\xd0\xcf\x11\xe0\xf6", b"%PDF-1.7\n\xf6", b"\x89PNG\x00\xf6", b"MIME-Version: 1.0\nContent-Type: text/plain; charset=latin1\n\nGr\xf6\xdfe"):
+            self.assertEqual(dt.doubt_about_letters(raw), "", raw)
+
+    def test_a_page_that_says_its_encoding(self) -> None:
+        for encoding, head, text in (
+            ("gbk", '<meta charset="gb2312">', "订单数量"), ("cp1251", "<meta http-equiv='Content-Type' content='text/html; charset=windows-1251'>", "Лимит"), ("cp1252", "<meta charset=iso-8859-1>", "5 €"),
+            ("cp932", '<meta charset="Shift_JIS">', "①項目"), ("cp932", '<meta charset="x-sjis">', "項目"), ("cp932", '<meta charset="utf-8">', "項目の数"), ("cp1252", '<meta charset="none-such">', "Größe"),
+        ):
+            with self.subTest(head):
+                raw = f"<html><head>{head}</head><body><p>{text}</p></body></html>".encode(encoding)
+                self.assertEqual((dt.read_file(self.file("a.html", raw)), dt.doubt_about_letters(raw)), (text, dt.LETTERS if "none" in head else ""))
+
     def test_what_a_file_is_does_not_depend_on_its_name(self) -> None:
         for name, content in (("spec.md", "BM25 ranks the rows"), ("spec.docx", "Only words"), ("zip.md", "A Word file has a part word/document.xml"), ("mail.md", "# The head of a mail\nMIME-Version: 1.0\n\nOne rule")):
             self.assertEqual(dt.read_file(self.file(name, content.encode())), content)
@@ -641,6 +675,14 @@ class FileTests(unittest.TestCase):
         mail.add_attachment("払い戻し".encode("cp932"), maintype="text", subtype="plain", filename="notes.txt")
         mail.add_attachment(other)
         self.assertEqual(dt.read_file(self.file("c.eml", mail.as_bytes())).partition("+0000\n\n")[2], "上限は100件です。\n\n![注文.xlsx]()\n\n## notes.txt\n\n払い戻し\n\nSubject: Old\n\nAt most 50.")
+        page = EmailMessage()
+        page.set_content("<p>See the limits <img src='cid:1'></p>", subtype="html")
+        page.add_related(b"\x89PNG", maintype="image", subtype="png", cid="<1>")
+        page.add_related("Item,Rows\nOrder,100\n".encode(), maintype="text", subtype="csv", filename="limits.csv")
+        page.add_related("body {color: red}", subtype="css", filename="a.css")
+        page.add_related("<p>The second sheet</p>", subtype="html")
+        page.add_related(b"%PDF-1.7", maintype="application", subtype="pdf", filename="rules.pdf")
+        self.assertEqual(dt.read_file(self.file("f.eml", page.as_bytes())), "See the limits ![img](cid:1)\n\n## limits.csv\n\nItem,Rows\nOrder,100\n\nThe second sheet\n\n![rules.pdf]()")
         parts = "".join(f"--x\nContent-Type: {kind}\nContent-Transfer-Encoding: base64\n\n{said}\n" for kind, said in (("text/plain", "T25l"), ("text/plain", ""), ("image/png", "iVBORw0KGgoAAAAN")))
         self.assertEqual(dt.read_file(self.file("d.eml", f"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=x\n\n{parts}--x--\n".encode())), "One\n\n![image/png]()")
 
