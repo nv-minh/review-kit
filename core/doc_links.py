@@ -118,6 +118,7 @@ class Mention(NamedTuple):
     words: str  # those of the Markdown link, or else the line
     around: str  # the line, its place, which may be the name of a sheet, and the heading above it. All without what belongs to other links
     title: str = ""  # that of the text which has the link
+    is_name: bool = False  # the words are those of the link, or its row in a table, and not a sentence such as `See …`
 
 
 _CELL_LINK_RE = re.compile(r"\[link on [A-Z0-9:]+\]")
@@ -125,7 +126,7 @@ _CELL_LINK_RE = re.compile(r"\[link on [A-Z0-9:]+\]")
 
 def _without_links(line: str) -> str:
     words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ").replace("~~", "")
-    return " ".join(words.strip(" #*+->").split())[:MOST_OF_A_LINE]
+    return " ".join(words.strip(" #*+->:：").split())[:MOST_OF_A_LINE]
 
 
 def mentions_in(lines: Iterable[Tuple[str, str]], title: str = "") -> Iterator[Mention]:
@@ -138,7 +139,7 @@ def mentions_in(lines: Iterable[Tuple[str, str]], title: str = "") -> Iterator[M
             words = _without_links(line if line == row[1] else f"{row[1]} {line}")
             heading = words if line.startswith("#") else heading
             titles, around = link_titles(line), f"{words}\n{place}\n{heading}"
-            yield from (Mention(url, titles.get(url) or words, around, title) for url in urls)
+            yield from (Mention(url, titles.get(url) or words, around, title, "|" in row[1] or bool(titles.get(url))) for url in urls)
 
 
 def with_site(text: str, site: str) -> str:

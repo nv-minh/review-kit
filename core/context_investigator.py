@@ -938,9 +938,11 @@ class _Investigation:
         return sorted(self.designs.items(), key=lambda row: (-row[1]["relevance"], self._place(read_link(row[1]["url"]).key)))
 
     def name_of_design(self, design: Dict[str, Any]) -> str:
-        """The words where it is linked. A file of Figma has many designs, so its name says little."""
+        """The words of its link, or its row in a table. A sentence says little, and so does the name of a file, which has many designs: so both together."""
         mentions = self.mentions.get(read_link(design["url"]).key, [])
-        return next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or str(design["file_name"])
+        name, sentence = (next((m.words[:MOST_WORDS] for m in mentions if m.words and m.is_name == is_name), "") for is_name in (True, False))
+        file_name = str(design["file_name"])
+        return name or (f"{file_name}: {sentence}" if file_name and sentence else file_name)
 
     def name_unread_design(self, design: Dict[str, Any], why: str) -> None:
         """A design that the documents only link for other screens is no gap in the spec of this one, when the change itself does not link it."""

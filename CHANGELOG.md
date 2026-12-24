@@ -74,7 +74,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Only a cut in a document of the pull request itself is a warning in the terminal.
 - The other lines of a problem stand next to its place, and in the comment for the author. Before, they stood only at the end of the reason, such as `(also on line 44)`.
 - The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
-- The first thing to check names each reason once why documents were not read. It has their titles, and not their addresses. A design has the words of its link as its name, there and in the list next to it. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
+- The first thing to check names each reason once why documents were not read. It has their titles, and not their addresses. A design has the words of its link or its row in a table as its name, there and in the list next to it. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
 - In `ticket_key_pattern` and `screen_id_patterns` of a profile, `\w` and `\b` know ASCII letters only, so that a name can stand next to a Japanese word. And `\b` is also between a name and an underscore.
 
 ### Fixed

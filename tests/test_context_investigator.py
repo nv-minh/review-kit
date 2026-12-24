@@ -1145,6 +1145,18 @@ class ClosestFirstTests(InvestigationTestCase):
         inv = self.investigate(screen_ids=["SCR-012"], explicit_urls=[design_url("13-1")], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 0})
         self.assertEqual({"13:1", "12:1"} & {ref.rpartition("=")[2].replace("-", ":") for ref in unread(inv)}, {"13:1", "12:1"}, "the pull request links this one itself, whatever the workbook says")
 
+    def test_a_design_that_nobody_read_has_a_name_that_tells_it_from_the_others(self) -> None:
+        """A sentence such as `See …` is no name, and neither is that of a file, which has many designs."""
+        write_workbook(self.tmp / "screens.xlsx", {"List": [["Orders"], ["Mail"]]}, links={"List": {"A1": design_url("1-1")}})
+        for text, name in (
+            (f"See {design_url('1-2')}", "Shop: See"), (f"- 一覧画面：{design_url('1-2')}", "Shop: 一覧画面"), (f"[Error]({design_url('1-2')})", "Error"),
+            (f"| SCR-012 | Orders | {design_url('1-2')} |", "SCR-012 Orders"), (f"See {design_url('1-2')}\n\n[Error]({design_url('1-2')})", "Error"),
+            (design_url("1-2"), "Shop"), (f"{design_url('1-2')}\n\nSee {design_url('1-2')}", "Shop: See"), (f"See {design_url('1-2').replace('/Shop', '')}", None), ("text", "Orders"),
+        ):
+            self.twg.add_issue("PAY-7", "Orders", text)
+            inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"], "use_cache": False}, limits={"max_figma_nodes": 0})
+            self.assertEqual([u.get("title") for u in inv["unavailable_sources"] if u["type"] == "figma"][0], name, text)
+
 
 class DesignTests(InvestigationTestCase):
     """Designs are read with a token, or by the agent through the Figma MCP."""
