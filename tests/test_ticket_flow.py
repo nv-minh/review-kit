@@ -341,31 +341,31 @@ class TooMuchToReadTests(TicketTestCase):
 
     def places(self) -> Dict[str, Dict[str, int]]:
         """How many requirements of each document are in the contract, and how many the lenses get."""
-        lists = {"contract": self.contract()["requirements"], "pack": self.artifact("llm-pack.json")["spec_digest"]["requirements"]}
+        lists = {"contract": self.contract()["requirements"], "pack": self.artifact("spec-pack.json")["requirements"]}
         return {name: dict(Counter((r.get("source_ref") or r.get("src")).split("#")[0] for r in rows)) for name, rows in lists.items()}
 
-    def test_the_ticket_and_its_page_get_three_of_four_places(self) -> None:
+    def test_the_ticket_and_its_page_are_whole_and_the_documents_around_share_the_other_places(self) -> None:
         self.review(title="PAY-7 Preview", twg=True)
         places = self.places()
-        self.assertEqual({name: sum(count.values()) for name, count in places.items()}, {"contract": 120, "pack": 80})
-        self.assertEqual({name: (count["jira:PAY-7"], count["confluence:900"]) for name, count in places.items()}, {"contract": (60, 23), "pack": (37, 23)})
-        pack = {s["title"]: (s.get("requirements_kept"), s.get("requirements_stated")) for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
-        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((37, 60), (None, None)), "a lens sees what is missing from its own list")
-        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40))
+        self.assertEqual(places["pack"], places["contract"], "a lens gets all requirements that are kept")
+        self.assertEqual((places["pack"].pop("jira:PAY-7"), places["pack"].pop("confluence:900"), sum(places["pack"].values())), (60, 23, 60 - 23))
+        pack = {d["title"]: (d.get("requirements_kept"), d.get("requirements_stated")) for d in self.artifact("spec-pack.json")["documents"]}
+        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((None, None), (None, None)))
+        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40), "and it sees what is missing")
         links = {s["title"]: s.get("url") for s in self.contract()["sources"]}
         self.assertEqual((links["Jira PAY-7: Preview"], links["Preview design (900)"]), (ticket_url("PAY-7"), page_url(900)))
         for line in self.DESIGN:
-            self.assertIn(line.replace("`", ""), json.dumps(self.artifact("llm-pack.json")).replace("`", ""))
+            self.assertIn(line.replace("`", ""), json.dumps(self.artifact("spec-pack.json")).replace("`", ""))
         self.assertEqual(self.warnings(), [], "that other tickets and old pages are cut is nothing to act on")
         cut = {s["title"]: (s["requirements_kept"], s["requirements_stated"]) for s in self.contract()["sources"] if "requirements_kept" in s}
         old_pages = {f"{topic} of last year ({page})": 80 for topic, page in (("Billing", 100), ("Mail", 200), ("Epic", 300))}
         self.assertEqual({title: stated for title, (_, stated) in cut.items()}, {"Jira PAY-1: Epic": 40, "Jira PAY-8: Billing": 40, "Jira PAY-9: Mail": 40, **old_pages})
-        self.assertEqual(sum(kept for kept, _ in cut.values()), 120 - 60 - 23)
+        self.assertEqual(sum(kept for kept, _ in cut.values()), 60 - 23)
 
     def test_the_lenses_get_the_files_that_only_the_design_names(self) -> None:
         self.twg.add_page("300", "Epic of last year", "The report reads `report.csv`")
         self.review(title="PAY-7 Preview", twg=True)
-        names = self.artifact("llm-pack.json")["spec_digest"]["names_not_in_diff"]
+        names = self.artifact("spec-pack.json")["names_not_in_diff"]
         self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
         self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
 
@@ -376,11 +376,10 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_page("456", "Export design", "## Files\n\nThe preview tab reads `preview.csv`.\n\nThe preview file has at most 1,000 rows.\n")
         self.review(title="PAY-7 Preview", twg=True)
         self.assertEqual([(p["page_id"], p["relevance_score"]) for p in self.artifact("investigation.json")["confluence_pages"]], [("456", 55)])
-        digest = self.artifact("llm-pack.json")["spec_digest"]
-        self.assertEqual(digest["names_not_in_diff"], [
+        self.assertEqual(self.artifact("spec-pack.json")["names_not_in_diff"], [
             {"name": "preview.csv", "kind": "file", "text": "[Files] The preview tab reads `preview.csv`.", "src": "confluence:456#L5", "from": "background"},
         ])
-        self.assertEqual(digest["limits_in_prose"], [{"text": "[Files] The preview file has at most 1,000 rows.", "src": "confluence:456#L7", "from": "background"}])
+        self.assertIn({"text": "[Files] The preview file has at most 1,000 rows.", "src": "confluence:456#L7", "from": "background"}, self.artifact("llm-pack.json")["spec"]["limits_in_prose"])
 
     def test_a_design_in_prose_is_a_spec_too(self) -> None:
         """It states no requirement, but the business lens has to compare the files that the change reads with it."""
@@ -399,9 +398,8 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
         self.twg.add_page("900", "Preview design", f"## Specification\n\n{criteria}- The gateway stops a request after 25 seconds\n- An upload may have up to 2 GB\n")
         self.review(title="PAY-7 Preview", twg=True)
-        digest = self.artifact("llm-pack.json")["spec_digest"]
-        self.assertEqual({r["id"][:3] for r in digest["requirements"]}, {"AC-"}, "criteria with an ID take all 80 places")
-        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Specification] The gateway stops a request after 25 seconds", "[Specification] An upload may have up to 2 GB"])
+        self.assertEqual({r["id"][:3] for r in self.artifact("spec-pack.json")["requirements"]}, {"AC-"}, "criteria with an ID take all places")
+        self.assertEqual([n["text"] for n in self.artifact("llm-pack.json")["spec"]["limits_in_prose"]], ["[Specification] An upload may have up to 2 GB", "[Specification] The gateway stops a request after 25 seconds"])
 
     def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
@@ -426,7 +424,7 @@ class GitHubIssueTests(TicketTestCase):
         board = self.artifact("review.json")
         self.assertIn("acme/shop#70", board["scorecards"]["business_accuracy"]["summary"])
         self.assertIn("acme/shop#70", " ".join(board["verdict"]["human_must_check"]))
-        self.assertIn("acme/shop#70", json.dumps(self.artifact("llm-pack.json")["spec_digest"]))
+        self.assertIn("acme/shop#70", json.dumps(self.artifact("spec-pack.json")["unavailable_sources"]))
 
     def test_an_unread_issue_counts_once_in_the_ledger(self) -> None:
         self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
@@ -467,7 +465,8 @@ class GitHubIssueTests(TicketTestCase):
             self.review(body=body, twg=True)
             return dict(Counter(r["source_ref"].split("#L")[0] for r in self.contract()["requirements"]))
 
-        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 85, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 80, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(self.warnings(), ["`GitHub Issue acme/shop#70: Preview`: only 80 of its 100 requirements are kept (a ticket has at most 80)"])
         self.assertEqual(self.contract()["names_not_in_diff"], [])
         both = kept("See #70 and #12.")
         self.assertEqual((both["gh:acme/shop#12"] > 15, [n["name"] for n in self.contract()["names_not_in_diff"]]), (True, ["billing.csv"]), "without a closing word nobody can say which one is the spec")
@@ -792,7 +791,7 @@ class StepAgainTests(TicketTestCase):
         documents = ["given.md", "PAY-7.md", "Jira PAY-7: Limit"]
         self.assertEqual([d["title"] for d in self.again(spec_ingest, "spec-contract.json")["documents"]], documents)
         pack = self.again(context_pack, "llm-pack.json")
-        self.assertEqual(([d["title"] for d in pack["spec_digest"]["documents"]], "rk-biz" in pack["routing"]["active_lenses"]), (documents, True))
+        self.assertEqual((sorted(d["title"] for d in self.artifact("spec-pack.json")["documents"]), "rk-biz" in pack["routing"]["active_lenses"]), (sorted(documents), True))
         board = self.again(findings_verifier, "review.json", "--probe", str(self.tmp / "run/probe.json"), "--no-audit-log")
         self.assertEqual(board["scorecards"]["business_accuracy"]["status"], "PENDING_AUDIT")
 
@@ -803,7 +802,8 @@ class StepAgainTests(TicketTestCase):
         self.assertEqual([page["page_id"] for page in found], ["3"])
         empty = {**self.contract(), "requirements": [], "documents": [], "sources": []}
         named = str(self.write("named.json", json.dumps(empty)))
-        self.assertNotIn("documents", self.again(context_pack, "llm-pack.json", "--spec", named).get("spec_digest") or {})
+        self.again(context_pack, "llm-pack.json", "--spec", named)
+        self.assertNotIn("documents", self.artifact("spec-pack.json"))
         old = {**self.artifact("investigation.json"), "unavailable_sources": [{"type": "confluence", "ref": page_url(1), "reason": "old"}]}
         self.write("run/investigation.json", json.dumps(old))
         for how, is_old in (([], True), (["--investigate"], False), (["--fetch-atlassian"], False)):
@@ -814,7 +814,7 @@ class StepAgainTests(TicketTestCase):
     def test_only_the_files_of_one_run_belong_together(self) -> None:
         by_hand = {key: value for key, value in self.artifact("slice.json").items() if key != "given"}
         self.write("run/slice.json", json.dumps(by_hand))
-        self.assertIsNone(self.again(context_pack, "llm-pack.json").get("spec_digest"))
+        self.assertNotIn("spec", self.again(context_pack, "llm-pack.json"))
 
 
 class FigmaTests(PipelineTestCase):
@@ -1110,7 +1110,7 @@ class WhichSiteTests(TicketTestCase):
                 board = self.artifact("review.json")
                 self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
                 self.assertIn("PAY-7", board["verdict"]["human_must_check"][0])
-                self.assertEqual(self.artifact("llm-pack.json")["spec_digest"]["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
+                self.assertEqual(self.artifact("spec-pack.json")["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
                 self.assertEqual(self.warnings()[0], f"linked spec not read: PAY-7 ({why})")
 
     def test_a_name_that_may_be_no_ticket_is_no_gap_when_nobody_can_ask(self) -> None:

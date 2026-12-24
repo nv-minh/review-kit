@@ -382,6 +382,21 @@ def estimated_tokens(text: str) -> int:
     return round((len(text) - signs) / 3.8 + signs)
 
 
+def prune_empty(obj: Any) -> Any:
+    """Drop empty strings, None, and empty lists/dicts to minimize LLM token waste."""
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            pv = prune_empty(v)
+            if pv is None or pv == "" or pv == [] or pv == {}:
+                continue
+            out[k] = pv
+        return out
+    if isinstance(obj, list):
+        return [prune_empty(x) for x in obj if x is not None and x != ""]
+    return obj
+
+
 def shorten(text: Any, limit: int) -> str:
     """`text`, with a sign at its end when it is cut."""
     said = str(text or "")

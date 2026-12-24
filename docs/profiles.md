@@ -251,8 +251,8 @@ These are the defaults. A profile only needs the ones that it changes.
 | `max_confluence_pages` | 30 | Confluence pages that are read |
 | `max_figma_nodes` | 6 | Figma designs. One that somebody has saved does not count |
 | `max_figma_design_context_nodes` | 2 | Figma designs that the agent reads in full. Of the others it gets an outline |
-| `max_document_chars` | 80000 | characters of all documents together in `llm-pack.json`. Every lens reads them |
-| `max_total_spec_requirements` | 120 | requirements in `spec-contract.json` |
+| `max_document_chars` | 24000 | characters of all documents together in `spec-pack.json`. Only `rk-biz` and `rk-brief` read them, and `spec-texts/` has each document as a whole |
+| `max_total_spec_requirements` | 60 | requirements in `spec-contract.json`, besides those of the ticket and those with an ID |
 | `max_reqs_per_primary_doc` | 45 | requirements of a page with a relevance of 80 to 99, or of a design that no document of the pull request links |
 | `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, an issue that is only mentioned, or any other page |
 
@@ -261,7 +261,7 @@ These are the defaults. A profile only needs the ones that it changes.
 What is over a limit is not lost in silence: the page and `spec-contract.json` name each document with the limit that stopped it, so you know which one to raise.
 
 The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages and designs that the ticket or the description links, and the files of `--doc`.
-Together they get three of four places in `max_total_spec_requirements` and in `max_document_chars`, and more when the other documents need fewer.
+Up to 80 requirements of the ticket itself are kept, whatever `max_total_spec_requirements` says. All other places go to what is closest to the change, wherever it comes from: a page that only a search found can say more about the change than a workbook with all screens.
 The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when the places run out.
 
 ## 10. Where Tickets, Documents and Team Rules Are (`trackers`, `signals`, `ssot`)

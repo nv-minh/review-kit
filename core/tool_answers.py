@@ -304,7 +304,7 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
     layers = _LAYER_RE.split(_with_struck_out(text[:end])) if re.search(r"</|/>", text) else []
     if len(layers) < 2:
         return numbered_lines(_TOOL_SAYS_RE.sub("", text))
-    rows, node = [("root", line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
+    rows, node = [(OUTSIDE, line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
     for part in layers[1:]:
         tag = _TAG_RE.match(part)
         head, words = (tag[0], part[tag.end():]) if tag else ("", part)
@@ -314,7 +314,7 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
         rows += [(node, f"[annotation] {_QUOTED_RE.sub(_WORDS, note) if note[0] == '{' else note[1:-1]}") for note in _ANNOTATION_RE.findall(head)]
         lines = _CLOSED_RE.sub("", _QUOTED_RE.sub(_WORDS, words)).splitlines()
         rows += [(node, f"[text] {line}" if node and tag else line) for line in lines if line.strip(_BRACKETS)]
-    rows += [("root", line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
+    rows += [(OUTSIDE, line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
     return [(place or "root", " ".join(unescape(words).split())) for place, words in rows if words.strip(_BRACKETS)]
 
 
@@ -326,6 +326,7 @@ def _is_outline(text: str) -> Optional[bool]:
 
 
 RESOLVED = "resolved comment"
+OUTSIDE = "outside"  # the place of what stands before and behind the layers of a design: imports, and what the tool says about its answer
 
 
 def _is_resolved(row: Any) -> bool:

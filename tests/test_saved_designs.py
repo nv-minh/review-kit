@@ -184,7 +184,7 @@ class FormTests(SavedDesignTestCase):
     def test_code_shows_its_words_and_names_and_not_how_it_looks(self) -> None:
         self.save(self.FILE, CODE)
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "root export default function Checkout() {", "1:2 [div] Checkout", "1:3 [annotation] Only for guests", "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
+            "outside export default function Checkout() {", "1:2 [div] Checkout", "1:3 [annotation] Only for guests", "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
         ])
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
@@ -209,7 +209,7 @@ class FormTests(SavedDesignTestCase):
 }}
 Keep a width > 320 px.''')
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "root export default function Checkout() {", "root <main>", f'1:3 <button {handler} data-node-id="1:3">Open', '1:4 <input placeholder="Fax" />', "1:4 [text] Close", "root Keep a width > 320 px.",
+            "outside export default function Checkout() {", "root <main>", f'1:3 <button {handler} data-node-id="1:3">Open', '1:4 <input placeholder="Fax" />', "1:4 [text] Close", "outside Keep a width > 320 px.",
         ])
 
     def test_what_is_struck_out_in_a_design_no_longer_holds(self) -> None:

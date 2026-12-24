@@ -1514,7 +1514,7 @@ def _number_in_english(text: str) -> str:
         return text
     place = re.search(r"\([^()]*\)$", text)
     stated = text[: place.start()] if place else text
-    quantity = next((m for m in spec_ingest.QUANTITY_RE.finditer(stated) if m["load"] or m["count"] or m["scale"]), None)
+    quantity = next((m for m in spec_ingest.QUANTITY_RE.finditer(stated) if m["size"] or m["time"] or m["count"] or m["scale"]), None)
     # Only the words between two numbers say which one is the limit: "3 file, mỗi file tối đa 2 GB".
     if not quantity or len(re.findall(r"\d+(?:[.,]\d+)*", stated)) > 1:
         return ""
@@ -2052,7 +2052,7 @@ def verify_and_assemble(
     if not_named:
         titles = ", ".join(f"`{read[n]['title']}`" for n in sorted(not_named))
         results.warnings.append(
-            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with the text in `spec_digest.documents`."
+            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with their texts in `spec-texts`."
         )
     surface = cp.compute_security_surface(slice_data, probe_data, security_data)
     if not lens_outputs:

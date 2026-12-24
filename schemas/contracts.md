@@ -16,7 +16,8 @@ for full backward compatibility.
 | `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow, uses in other repositories (`cross_repo_consumers`) and the repositories that nobody searched for them (`consumers_not_searched`) |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
-| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest` with the texts of the documents, `recommended_ssot_docs`) |
+| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack that every lens reads (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec` with the limits that the documents state, `recommended_ssot_docs`) |
+| `review-kit.spec-pack.v1` | *(new in v3.7)* | `rk pack` | What the documents say, for the lenses that compare the change with them: requirements, the passages closest to the change, and a list of all documents |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
 | `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings; a disproved finding of a `custom_rules[]` rule stays, but does not count) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
@@ -106,26 +107,33 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 |---|---|
 | `documents[]` | The text of a document that was read, without credentials: `source` (its place in `sources[]`), `title`, `src`, `from`, `text`, `parts` |
 | `documents[].text[]` | One line of the document after its place: `L12` is line 12, and `R5` is row 5 of a table. `src` and the place together are a source that a finding can name. The first 400,000 characters of a document are here. |
-| `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. |
+| `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. A part of a document in the background without a word of the change has no `rank`. |
+| `documents[].names` | The names of the new code that the document has, and how often each one is in it. The rarest come first. |
 | `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |
 | `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`), another pull request (`type: "github_pr"`), and a file that a document links by its place (`type: "file"`). |
-| `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. |
+| `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. `business_rules[]`, `field_mappings[]` and `ui_states[]` have a `rank` too when they share a word with the change. |
 | `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
 | `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
-| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
+| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times, large numbers and all others take turns, of each kind the closest to the change first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
 | `from` in all these lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. A document with `names_the_code` in the background counts nevertheless. |
 
-A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all" or `service`, is not enough. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
+A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all", `service` or the name of the product, is not enough. A document of the pull request counts double when `rk` compares how close two texts are to the change.
 
-`llm-pack.json` holds in `spec_digest`:
+## What the lenses get of the documents
 
-- the texts of the documents, up to 80,000 characters together (`max_document_chars` in the profile). Three of four places go to the documents of the pull request itself, and in each document the parts that are closest to the change stay. `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them.
-- the first 80 requirements, the first 12 names and the first 8 sentences. A sentence that one of these requirements states is not repeated. `sources[]` says how many requirements of each document are in the pack.
-- the first 60 documents that nobody read, by reason. `unavailable_count` counts all of them.
+`rk pack` writes three things into the folder of the run:
 
-`spec_digest.omitted` counts what is left out of each list. Under `documents`, it counts the documents that are not whole.
+- `llm-pack.json`, for every lens. It has no text of the documents. `spec.limits_in_prose` has the first 12 sentences with a limit, `spec.pack` and `spec.texts` are the names of the other two.
+- `spec-pack.json`, for the lenses that compare the change with the documents (`rk-biz` and `rk-brief`):
+  - `requirements[]`: all requirements of the contract.
+  - `business_rules[]`, `field_mappings[]`, `ui_states[]`, `names_not_in_diff[]`: at most 25, 25, 20 and 12 rows. Of a longer list, only those with a `rank` are here. `omitted` counts the others.
+  - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines` and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
+  - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.
+- `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place. A lens searches here for a name of the code that it checks.
+
+Without `--out`, `rk pack` prints all in one, with the spec pack under `spec`.
 
 On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
 

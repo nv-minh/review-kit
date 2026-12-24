@@ -38,6 +38,7 @@ from core import profile_loader as pl
 from core import rk_common as rk
 from core import security_scanner as sec_mod
 from core import spec_ingest as si
+from core import spec_pack
 
 
 def run_prepare_pipeline(
@@ -297,7 +298,9 @@ def run_prepare_pipeline(
 
     # 4. Compact LLM Pack
     t3 = time.monotonic()
-    pack = cp.build_llm_pack(
+    pack_path = out_dir / "llm-pack.json"
+    pack, pack_text, spec_text = cp.write_packs(
+        pack_path,
         slice_data=slice_data,
         rules=rules,
         probe_data=probe_data,
@@ -306,10 +309,9 @@ def run_prepare_pipeline(
         spec_data=spec_data,
         investigation_data=inv_data,
     )
-    pack_text = cp.pack_text(pack)
-    pack_path = out_dir / "llm-pack.json"
-    pack_path.write_text(pack_text + "\n", encoding="utf-8")
     artifacts["llm_pack"] = str(pack_path)
+    if spec_text:
+        artifacts["spec_pack"] = str(out_dir / spec_pack.FILE)
     timings_ms["pack"] = int((time.monotonic() - t3) * 1000)
 
     exit_code = 0
@@ -369,6 +371,7 @@ def run_prepare_pipeline(
         "project_conventions_count": len(pack.get("project_conventions") or []),
         "llm_pack_bytes": len(pack_text),
         "llm_pack_est_tokens": rk.estimated_tokens(pack_text),
+        "spec_pack_est_tokens": rk.estimated_tokens(spec_text),
         "static_findings_count": len(pack.get("static_findings") or []),
         "security_surface": pack.get("security_surface") or {},
         "delta_active": bool(slice_data.get("delta_context")),
@@ -492,12 +495,15 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         tm = receipt["timings_ms"]
         mcp = receipt["pending_mcp_handoffs"]
         ss = receipt.get("security_surface") or {}
+        spec_path = receipt["artifacts"].get("spec_pack")
+        spec_line = f"  spec-pack: {spec_path} (~{receipt['spec_pack_est_tokens']:,} tok, read by rk-biz and rk-brief)\n" if spec_path else ""
         print(
             f"prepare OK ({tm['total']}ms | profile={receipt['profile_id']} tier={rt['tier']} "
             f"langs={receipt['languages']} lenses={rt['active_lenses']})\n"
             f"  llm-pack: {receipt['artifacts']['llm_pack']} (~{receipt['llm_pack_est_tokens']:,} tok, "
             f"static_findings={receipt['static_findings_count']}, conventions={receipt['project_conventions_count']}, "
             f"delta={receipt['delta_active']})\n"
+            f"{spec_line}"
             f"  security: score={ss.get('score', 0)} triggers={ss.get('triggers', [])} "
             f"scanners={ss.get('scanners_ran', [])} static_sec={ss.get('static_security_findings', 0)}\n"
             f"  timings: slice={tm['slice']}ms parallel(inv={tm['investigate']}ms,probe={tm['probe']}ms,qual={tm['quality']}ms,sec={tm.get('security', 0)}ms)={tm['parallel_stage']}ms "

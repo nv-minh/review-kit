@@ -921,12 +921,10 @@ class PartTests(DocumentTestCase):
             self.assertIn("| Preview | at once |", best["text"][-1].partition(" ")[2] + " |")
             self.assertEqual(best["above"], above)
 
-    def test_the_documents_of_the_pull_request_come_first_and_take_turns(self) -> None:
+    def test_a_long_document_does_not_push_out_a_short_one(self) -> None:
         ticket, page = "One mail for each order.", "## Preview\n\n" + "The preview rows are sent.\n\n" * 200
-        with_background = self.compile(texts=[ticket, page], pages=[page + "Really."], relevance=55, change=CHANGE)
-        first = [part["document"] for part in self.parts(with_background)[:6]]
-        self.assertIn("Inline Spec #1", first, "a long document does not push out a short one")
-        self.assertEqual(first.count("Page 900 (900)"), 1, "three of four places are for the documents of the pull request itself")
+        first = [part["document"] for part in self.parts(self.compile(texts=[ticket, page], change=CHANGE))[:2]]
+        self.assertEqual(sorted(first), ["Inline Spec #1", "Inline Spec #2"])
 
 
 if __name__ == "__main__":

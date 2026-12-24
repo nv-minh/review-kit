@@ -53,7 +53,7 @@ from core.document_text import (
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import RESOLVED, how_much, joined, read_design, shows_layers, unwrapped
+from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -107,8 +107,8 @@ QUANTITY_RE = re.compile(
     rf"(?P<scale>[\s-]?(?:thousand|million|billion|nghìn|ngàn|triệu|tỷ){_WORD_END}|[千万億]+)?"
     rf"(?:[\s-]?(?:(?P<length>(?:characters?|digits?|ký tự){_WORD_END}|文字|桁)"
     rf"|(?P<price>(?:USD|EUR|JPY|VND|yen|dollars?|đồng){_WORD_END}|円|%)"
-    rf"|(?P<load>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?|m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}"
-    r"|(?:キロ|メガ|ギガ|テラ)?バイト|(?:ミリ)?秒|分(?!の))"
+    rf"|(?P<size>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?){_WORD_END}|(?:キロ|メガ|ギガ|テラ)?バイト)"
+    rf"|(?P<time>(?:m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}|(?:ミリ)?秒|分(?!の))"
     r"|(?P<count>(?:h|hours?|days?|weeks?|months?|years?|rows?|records?|lines?|items?|files?|requests?|users?|times"
     rf"|giờ|ngày|tuần|(?:tháng|năm)(?!\s?\d)|dòng|bản ghi|lần|người dùng){_WORD_END}"
     r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人(?![日月時])|名)(?!目))))?",
@@ -121,13 +121,19 @@ LABELED_TIME_RE = re.compile(
 )
 EFFORT_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:ETA|est|estimate[sd]?(?: (?:time|effort))?|efforts?|工数|見積(?:も?り)?|ước (?:tính|lượng)|công sức)\W*$", re.IGNORECASE)
 SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
+KINDS_OF_LIMITS = ("size", "time", "count", "other")
 # The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
 HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
-QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
-MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that its 80 requirements state
+QUANTITY_VALUE = 1.0  # a requirement with a size, a number or a time comes before another one that is as far from the change
+MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them
 MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is closest to the change
 SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
+OWN_VALUE = 2.0  # so much closer is a document of the pull request itself than the same words in a page that a search found
+NAME_VALUE = 1.0  # what each name of the new code adds to the closeness of a text
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
+MOST_CODE_NAMES = 8  # so many names of the new code are listed for a document, the rarest first
+TICKETS = ("jira", "github_issue")
+MOST_OF_A_TICKET = 80  # so many of its requirements are kept, whatever the limit for the other documents is
 MOST_DOCUMENT_CHARS = 400_000  # of the text of one document; the rest is only counted
 COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
 # Words of a title or a path that say nothing about what a change is about.
@@ -145,7 +151,6 @@ KEYWORD_RE = re.compile(
     r"\b(?:abstract|async|await|class|const|def|enum|export|extends|final|fn|func|function|impl|implements|import|interface|internal|let|override|package|private|promise|protected"
     r"|pub|readonly|return|self|static|string|struct|throws?|var|void)\b", re.IGNORECASE
 )
-OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
 DATA_FILE_RE = re.compile(
@@ -324,17 +329,18 @@ def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
 
 
 def _quantities(text: str) -> Iterator[Tuple[int, str]]:
-    """Where a text says how much or how long something is, and what: `length` of a text, `load` or `other`.
+    """Where a text says how much or how long something is, and what: `length` of a text, or one of `KINDS_OF_LIMITS`.
 
-    A size, a short time and a large number are a load. The others may be a long time, a price or a small count.
+    `time` is a short one and `count` a large number. A long time, a price and a small number are `other`. "0 rows" says that there are none.
     """
     for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
-        if m["length"] or m["price"]:
-            yield m.start(), "length" if m["length"] else "other"
-        elif m["load"] or m["scale"]:
-            yield m.start(), "load"
-        elif m["count"]:
-            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+        if not m["number"].strip("0.,"):
+            continue
+        kind = next((name for name in ("length", "price", "size", "time") if m[name]), "count" if m["scale"] or m["count"] else "")
+        if kind == "price" or kind == "count" and not m["scale"] and SMALL_NUMBER_RE.fullmatch(m["number"]):
+            kind = "other"
+        if kind:
+            yield m.start(), kind
 
 
 def _is_effort(text: str) -> bool:
@@ -370,7 +376,9 @@ class _Change:
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
                 self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
         text = "\n".join(new_code)
-        self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS if not word.isdigit()}
+        # The name of the product is in every path and on every page, so it does not say what this change is about.
+        product = _words(" ".join(f"{pr.get('owner')} {pr.get('repo')}" for pr in (slice_data or {}).get("prs") or []))
+        self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS - product if not word.isdigit()}
         self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
@@ -389,7 +397,11 @@ class _Change:
 
     def code_names_in(self, text: str) -> Set[str]:
         """The names of columns, functions and the like that a text and the new code share."""
-        return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names - COMMON_COLUMNS
+        return set(map(_flat, self.names_in(text)))
+
+    def names_in(self, text: str) -> "Counter[str]":
+        """How often a text has each of these names, as the text writes them."""
+        return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names - COMMON_COLUMNS)
 
 
 def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
@@ -450,9 +462,13 @@ class _Comparison:
         return _words(text) - rk.GENERAL_WORDS - DATA_FILE_TYPES
 
     def closeness(self, text: str) -> float:
-        """How much of a text is about the change. A long text is not closer because it has more words."""
+        """How much of a text is about the change. A long text is not closer because it has more words, but each name of the new code counts."""
         words = self._telling_words(text)
-        return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1)
+        return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1) + NAME_VALUE * len(self._change.code_names_in(text))
+
+    def distance(self, text: str, is_own: bool) -> Tuple[float, bool]:
+        """What to sort by, so that the closest text comes first. Of two that are as close, it is the one of the pull request itself."""
+        return -self.closeness(text) * (OWN_VALUE if is_own else 1), not is_own
 
     def is_design(self, document: str) -> bool:
         """Whether a document around the pull request has some names of the new code."""
@@ -481,8 +497,8 @@ class _Comparison:
                 sentences.setdefault(row["text"], row)
             best, *more = sentences.values()
             named = {"name": name, "kind": kind, **best, **({"more": more[:MORE_SENTENCES]} if more else {})}
-            rows.append(((kind != "file", distance - self.closeness(name)), not is_background, named))
-        return _share_places(rows)
+            rows.append(((kind != "file", (distance - self.closeness(name)) * (1 if is_background else OWN_VALUE), is_background), named))
+        return [named for _, named in sorted(rows, key=lambda row: row[0])]
 
     def _plans(self) -> Set[_Passage]:
         """The lines that add up to the time for the whole work: "Preview: 6h" and "Mail: 4h" next to "ETA: 10h"."""
@@ -497,12 +513,13 @@ class _Comparison:
         return plans
 
     def limits(self) -> List[Dict[str, Any]]:
-        """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change.
+        """The sentences with a size, a time or a number, of each kind the closest to the change first.
 
+        The kinds take turns: a lens needs to know how large an input can be and also how long the work may take.
         Last are the times that people seem to work on the ticket.
         """
         plans = self._plans()
-        found: Dict[str, Tuple[bool, bool, _Passage]] = {}
+        found: Dict[str, Tuple[bool, str, _Passage]] = {}
         for p in self._passages:
             for at, kind in _quantities(p.text):
                 sentence = p.sentence_at(at)
@@ -510,19 +527,11 @@ class _Comparison:
                 if kind == "length" or not self._counts(p, sentence):
                     continue
                 is_work = p in plans or _is_effort(_sentence_at(p.text, at))
-                _, is_small, first = found.get(sentence, (is_work, True, p))
-                found[sentence] = (is_work, is_small and kind != "load", p if p.is_own and not first.is_own else first)
-        limits, work = (
-            [((is_small, -self.closeness(sentence)), p.is_own, p.row(sentence)) for sentence, (is_work, is_small, p) in found.items() if is_work == wanted]
-            for wanted in (False, True)
-        )
-        return [*_share_places(limits), *_share_places(work)][:MAX_LIMITS_IN_PROSE]
-
-
-def _share_places(rows: Iterable[Tuple[Any, bool, Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Sort rows of `(rank, is_own, row)`. Three of four places go to the documents of the pull request itself, until they have no more."""
-    ranked = sorted(rows, key=lambda r: r[0])
-    return _in_turns([(OWN_SHARE, [row for _, is_own, row in ranked if is_own]), (1, [row for _, is_own, row in ranked if not is_own])])
+                _, other, first = found.get(sentence, (is_work, kind, p))
+                found[sentence] = (is_work, min(kind, other, key=KINDS_OF_LIMITS.index), p if p.is_own and not first.is_own else first)
+        ranked = sorted(found.items(), key=lambda row: self.distance(row[0], row[1][2].is_own))
+        limits = _in_turns([(1, [p.row(sentence) for sentence, (is_work, kind, p) in ranked if kind == wanted and not is_work]) for wanted in KINDS_OF_LIMITS])
+        return [*limits, *(p.row(sentence) for sentence, (is_work, _, p) in ranked if is_work)][:MAX_LIMITS_IN_PROSE]
 
 
 @dataclass
@@ -954,48 +963,42 @@ class SpecAccumulator:
         )
         return bid
 
-    def _by_importance(self) -> List[Dict[str, Any]]:
-        """The requirements that may be kept, in the order in which they get the places.
+    def _by_importance(self, compared: _Comparison) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The requirements of the ticket, and the others that may be kept, both in the order in which they get the places.
 
-        Three of four places go to the documents of the pull request: its ticket, the pages that the ticket links, given files.
-        They take turns. The other documents share the rest by their limits, and the description of the pull request comes last.
+        What has an ID comes first in a document of the pull request, and then what is closest to the change. These documents take turns, and
+        share the places evenly with the documents around them: a page that only a search found may be the one that describes the change.
+        The description of the pull request comes last.
         """
-        in_change = {r["id"]: _words(r["statement"]) & self._change.words for r in self.requirements}
-        frequency = Counter(word for words in in_change.values() for word in words)
+        def distance(r: Dict[str, Any]) -> float:
+            return -compared.closeness(r["statement"]) - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
 
-        def value(r: Dict[str, Any]) -> Tuple[bool, float]:
-            """What has an ID comes first, then rare words of the change and limits."""
-            rare = sum(math.log(1 + len(in_change) / frequency[word]) for word in in_change[r["id"]])
-            return r["id"] not in self._explicit_ids, -rare - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
-
+        of_ticket: List[Tuple[float, List[Dict[str, Any]]]] = []
         own: List[Tuple[float, List[Dict[str, Any]]]] = []
-        others: List[Tuple[float, List[Dict[str, Any]]]] = []
+        around: List[Dict[str, Any]] = []
         last = self.requirements[self._assigned:]
         for doc in self._documents.values():
-            best = sorted(doc.requirements, key=value)
+            if not doc.is_own:
+                around += sorted(doc.requirements, key=distance)[: doc.limit]
+                continue
+            best = sorted(doc.requirements, key=lambda r: (r["id"] not in self._explicit_ids, distance(r)))
             if doc.source["type"] == "pr_body":
                 last += best
-            elif doc.limit is None:  # its own
-                own.append((1, best))
             else:
-                with_id = sum(r["id"] in self._explicit_ids for r in best)
-                others.append((max(doc.limit, 1), best[: max(doc.limit, with_id)]))
-        return _in_turns([(OWN_SHARE, _in_turns(own)), (1, _in_turns(others))]) + last
+                (of_ticket if doc.source["type"] in TICKETS else own).append((1, best))
+        return _in_turns(of_ticket), _in_turns([(1, _in_turns(own)), (1, sorted(around, key=distance))]) + last
 
-    def _keep_requirements(self) -> List[Dict[str, Any]]:
+    def _keep_requirements(self, compared: _Comparison) -> List[Dict[str, Any]]:
         """The requirements that fit into the limits, in reading order.
 
         `rank` 1 is the one to keep first, and `source` is the place of its document in `sources`.
         """
-        ranked = self._by_importance()
-        rank = {r["id"]: n for n, r in enumerate(ranked, 1)}
-        always = {r["id"] for r in ranked if r["id"] in self._explicit_ids and not r["source_ref"].startswith("pr:")}
+        of_ticket, others = self._by_importance(compared)
+        rank = {r["id"]: n for n, r in enumerate([*of_ticket, *others], 1)}
+        own = {r["id"] for doc in self._documents.values() if doc.is_own and doc.source["type"] != "pr_body" for r in doc.requirements}
+        kept = own & self._explicit_ids | {r["id"] for r in (*of_ticket[:MOST_OF_A_TICKET], *others[: self.max_total_reqs])}
         source = {r["id"]: n for n, doc in enumerate(self._documents.values()) for r in doc.requirements}
-        return [
-            {**r, "rank": rank[r["id"]], "source": source.get(r["id"])}
-            for r in self.requirements
-            if r["id"] in rank and (rank[r["id"]] <= self.max_total_reqs or r["id"] in always)
-        ]
+        return [{**r, "rank": rank[r["id"]], "source": source.get(r["id"])} for r in self.requirements if r["id"] in kept]
 
     def _report_cuts(self, kept: Sequence[Dict[str, Any]]) -> List[str]:
         """Write next to each document how much of it is kept, if that is not all, and return the warnings.
@@ -1009,40 +1012,53 @@ class SpecAccumulator:
             if there < stated:
                 doc.source.update(requirements_kept=there, requirements_stated=stated)
                 if doc.limit is None and doc.source["type"] != "pr_body":
-                    warnings.append(
-                        f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept (max_total_spec_requirements={self.max_total_reqs})"
-                    )
+                    limit = f"a ticket has at most {MOST_OF_A_TICKET}" if doc.source["type"] in TICKETS else f"max_total_spec_requirements={self.max_total_reqs}"
+                    warnings.append(f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept ({limit})")
         return warnings
 
     def _whole_texts(self, compared: _Comparison) -> List[Dict[str, Any]]:
         """The text of each document, without credentials. Where all of it has no room, the `parts` with the lowest `rank` say the most about the change.
 
-        The documents of the pull request itself take turns, so that a long one does not push out a short one, and get three of four places.
+        The ticket comes first, and then one part of each other document of the pull request, because nobody can compare the words of another language
+        with the names of the code. A part of a document around it that has no word of the change has no rank.
+        `names` are the names of the new code that a document has, and how often. A search for them finds the places that are about this code.
         """
-        own: List[Tuple[float, List[Dict[str, Any]]]] = []
-        around: List[Tuple[Tuple[bool, float], Dict[str, Any]]] = []
         texts: List[Dict[str, Any]] = []
+        ranked: List[Tuple[Tuple[bool, bool, bool, float, bool], Dict[str, Any]]] = []
+        names = [self._change.names_in("\n".join(line for _, line in doc.text.lines)) for doc in self._documents.values()]
+        documents_with = Counter(name for here in names for name in set(map(_flat, here)))
         for n, doc in enumerate(self._documents.values()):
             if not doc.text.lines:
                 continue
             words = redact("\n".join(line for _, line in doc.text.lines)).split("\n")
             lines = [(place, line) for (place, _), line in zip(doc.text.lines, words)]
             parts = cut_into_parts(lines, doc.text.headers)
-            distance = [-compared.closeness("\n".join(words[p["first"]: p["first"] + p["count"]])) for p in parts]
-            ranked = sorted(zip(distance, parts), key=lambda row: row[0])
+            is_ticket, is_design = doc.source["type"] in TICKETS, doc.source["type"] == "figma"
+            closeness = [compared.closeness("\n".join(words[part["first"]: part["first"] + part["count"]])) for part in parts]
+            first = closeness.index(max(closeness)) if doc.is_own and not is_design else -1
+            for at, (part, near) in enumerate(zip(parts, closeness)):
+                is_outside = all(place == OUTSIDE for place, _ in lines[part["first"]: part["first"] + part["count"]])
+                if doc.is_own:
+                    ranked.append(((not is_ticket, at != first, is_outside, -near * OWN_VALUE, False), part))
+                elif near:
+                    ranked.append(((True, True, is_outside, -near, True), part))
             mark: Dict[str, Any] = {}
-            if doc.is_own:
-                own.append((1, [part for _, part in ranked]))
-            else:
-                is_design = compared.is_design(str(doc.source.get("url") or ""))
-                around += [((not is_design, far), part) for far, part in ranked]
-                mark = {"from": "background", **({"names_the_code": True} if is_design else {})}
+            if not doc.is_own:
+                mark = {"from": "background", **({"names_the_code": True} if compared.is_design(str(doc.source.get("url") or "")) else {})}
                 doc.source.update(mark)
+            rarest = sorted(names[n], key=lambda name: (documents_with[_flat(name)], names[n][name], name))[:MOST_CODE_NAMES]
+            mark.update({"names": {name: names[n][name] for name in rarest}} if rarest else {})
             texts.append({"source": n, "title": doc.source["title"], "src": doc.text.src, **mark, "text": [f"{place} {line}" for place, line in lines], "parts": parts})
-        others = [part for _, part in sorted(around, key=lambda row: row[0])]
-        for rank, part in enumerate(_in_turns([(OWN_SHARE, _in_turns(own)), (1, others)]), 1):
+        for rank, (_, part) in enumerate(sorted(ranked, key=lambda row: row[0]), 1):
             part["rank"] = rank
         return texts
+
+    @staticmethod
+    def _with_ranks(rows: List[Dict[str, Any]], said_in: Sequence[str], compared: _Comparison) -> List[Dict[str, Any]]:
+        """The same rows. Those that share a word with the change have a `rank`, and 1 is the closest."""
+        closeness = [compared.closeness(" ".join(str(row.get(name) or "") for name in said_in)) for row in rows]
+        rank = {n: place for place, n in enumerate(sorted((n for n in range(len(rows)) if closeness[n]), key=lambda n: -closeness[n]), 1)}
+        return [{**row, **({"rank": rank[n]} if n in rank else {})} for n, row in enumerate(rows)]
 
     def _how_found(self) -> List[Dict[str, Any]]:
         """How each document was found, with the address and the state that it has in the lists of read and unread ones."""
@@ -1056,12 +1072,12 @@ class SpecAccumulator:
     def to_payload(self) -> Dict[str, Any]:
         for why, titles in self.comments_missed.items():
             self.add_unavailable("search", f"comments on {', '.join(rk.first_of(titles, 20))}", f"nobody read them: {why}", background=True)
-        requirements = self._keep_requirements()
+        compared = _Comparison(self._passages, self._change)
+        requirements = self._keep_requirements(compared)
         warnings = self._report_cuts(requirements)
         if self._without_requirement:
             names = ", ".join(rk.first_of([f"`{title}`" for title in self._without_requirement], 5))
             warnings.insert(0, f"no requirement was recognised in {names} (parsed_empty): the lenses read the text, but the RTM has no row for it")
-        compared = _Comparison(self._passages, self._change)
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -1082,9 +1098,9 @@ class SpecAccumulator:
                 "business_rules_count": len(self.business_rules),
             },
             "requirements": requirements,
-            "field_mappings": self.field_mappings,
-            "ui_states": self.ui_states,
-            "business_rules": self.business_rules,
+            "field_mappings": self._with_ranks(self.field_mappings, ("screen_item", "db_path", "note"), compared),
+            "ui_states": self._with_ranks(self.ui_states, ("screen", "label", "expected_behavior"), compared),
+            "business_rules": self._with_ranks(self.business_rules, ("rule_name", "condition", "expected_outcome"), compared),
             "limits_in_prose": compared.limits(),
             "names_not_in_diff": compared.names_not_in_diff(),
             "discovery_lineage": self._how_found(),
@@ -2596,7 +2612,7 @@ def ingest_specs(
     )
     acc = SpecAccumulator(
         spec_id=spec_id,
-        max_total_reqs=rk.limit(rules, "max_total_spec_requirements", 120),
+        max_total_reqs=rk.limit(rules, "max_total_spec_requirements", 60),
         slice_data=slice_data,
         site=site_host(resolved_site),
         rules=rules,
