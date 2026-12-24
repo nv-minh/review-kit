@@ -2701,7 +2701,7 @@ def ingest_investigation_data(
             }
         )
         kind = read_link(str(gd["url"])).kind or "google_drive"
-        acc.add_unavailable(kind, str(gd["url"]), str(gd.get("note") or HOW_TO_READ[kind]), title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
+        acc.add_unavailable(kind, str(gd["url"]), HOW_TO_READ[kind], title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
 
 
 _Reader = Callable[[SpecAccumulator, Path, str], None]

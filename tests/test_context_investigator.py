@@ -11,7 +11,7 @@ from unittest import mock
 
 from pipeline_support import FakeTwg, PipelineTestCase, write_workbook
 
-from core import context_investigator as ci, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_investigator as ci, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.document_text import page_to_markdown  # noqa: E402
 
 SITE = "acme.atlassian.net"
@@ -410,7 +410,7 @@ class FindPagesTests(InvestigationTestCase):
         self.add_page(16, "PAY-7 limits")
         self.twg.found['"PAY-7"'] = [
             {"source": "confluence", "url": page_url(16), "title": "PAY-7 limits", "snippet": "s"},
-            {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
+            {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet", "snippet": "167 OK / 0 NG"},
             {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
             {"source": "jira", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"},
         ]
@@ -418,6 +418,9 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["16"])
         self.assertEqual([d["title"] for d in inv["google_drive_links"]], ["Limits sheet"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["linked_issues"]], ["PAY-8"])
+        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], inline_texts=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=inv)
+        reasons = {u["title"]: u["reason"] for u in contract["unavailable_sources"]}
+        self.assertEqual(reasons, {"Limits sheet": spec_ingest.HOW_TO_READ["google_sheets"]}, "the words that a search found are no reason")
 
     def test_the_address_of_a_hit_says_what_it_is(self) -> None:
         """`twg` can call the place where it found something by another name, and it can find something else."""

@@ -789,14 +789,13 @@ class _Investigation:
             if score > existing["relevance_score"]:
                 existing["relevance_score"] = score
                 existing["how_found"] = how_found or existing["how_found"]
-            if title and (not existing["title"] or existing["title"].startswith("Confluence ")):
-                existing["title"] = title
+            existing["title"] = existing["title"] or title
             if folder_kind and not existing["folder_kind"]:
                 existing["folder_kind"] = folder_kind
             return
         self.pages[pid] = {
             "page_id": pid,
-            "title": title or f"Confluence {pid}",
+            "title": title,  # empty when nobody knows it yet
             "url": full_url,
             "folder_kind": folder_kind,
             "hop": hop,
@@ -859,13 +858,7 @@ class _Investigation:
             said = [words for mention in self.mentions.get(link.key, ()) for words in (mention.words, mention.around)]
             self._register_design(url, found_in=found_in, hop=hop, screen_context="\n".join([*said, screen_context, title_hint, found_in]), relevance=relevance)
         elif link.kind in ("google_sheets", "google_drive"):
-            self.register_drive_file(
-                url,
-                title=title_hint or "Google Sheets / Drive spec",
-                found_in=found_in,
-                note="Export workbook as .xlsx or .csv locally and pass via `--doc` if detailed sheet rows are needed.",
-                is_spec=relevance >= 100,
-            )
+            self.register_drive_file(url, title=title_hint or "Google Sheets / Drive spec", found_in=found_in, is_spec=relevance >= 100)
 
     def _is_on_another_site(self, link: Link) -> bool:
         """Page ids and ticket keys are only unique within one site."""
@@ -931,13 +924,13 @@ class _Investigation:
         title = next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or design["file_name"]
         self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=title, background=is_elsewhere or not design["is_spec"])
 
-    def register_drive_file(self, url: str, *, title: str, found_in: str, note: str, is_spec: bool) -> bool:
+    def register_drive_file(self, url: str, *, title: str, found_in: str, is_spec: bool) -> bool:
         """False when the file is already known."""
         key = read_link(url).key or url
         if key in self.drive_links:
             self.drive_links[key]["is_spec"] |= is_spec
             return False
-        self.drive_links[key] = {"url": url, "title": title, "found_in": found_in, "note": note, "is_spec": is_spec}
+        self.drive_links[key] = {"url": url, "title": title, "found_in": found_in, "is_spec": is_spec}
         return True
 
     # --- hop 1: links and tickets of the pull request -----------------------
@@ -1348,8 +1341,8 @@ class _Investigation:
         elif link.kind == "confluence":
             self._miss_board(url, title)
         elif link.kind in ("google_sheets", "google_drive"):
-            found_in, note = f"Rovo search ({search.query})", snippet[:180] or "Discovered via Rovo Google Drive connector"
-            return (title[:40] or url) if self.register_drive_file(url, title=title or "Google Drive document", found_in=found_in, note=note, is_spec=False) else ""
+            is_new = self.register_drive_file(url, title=title or "Google Drive document", found_in=f"Rovo search ({search.query})", is_spec=False)
+            return (title[:40] or url) if is_new else ""
         elif link.kind == "jira" and link.name not in self.tickets_tried:
             self.tickets_around.setdefault(link.name, title)
             self._read_ticket_batch([link.name], "linked_issues", f"Discovered via Rovo ({search.query})")
@@ -1458,7 +1451,7 @@ class _Investigation:
 
     def name_unread_pages(self) -> None:
         """List the pages below which nobody looked for others, and those that nobody tried to read."""
-        not_opened_up = [p["title"] for p in self._pages_not_opened_up()]
+        not_opened_up = [p["title"] or p["url"] for p in self._pages_not_opened_up()]
         if not_opened_up:
             why = f"over the limit max_tree_expansions={self.max_trees}" if self.has_twg else self.no_twg
             self.log_lookup("search", f"pages below {_some(not_opened_up)}", "unavailable", f"not looked for: {why}", hop=3, background=True)
@@ -1470,8 +1463,7 @@ class _Investigation:
                 self._miss_page(page, f"over the limit max_confluence_pages={self.max_pages}" if worth_it else too_low)
 
     def _miss_page(self, page: Dict[str, Any], why: str) -> None:
-        title = "" if page["title"] == f"Confluence {page['page_id']}" else page["title"]
-        self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=title, background=page["relevance_score"] < OF_THE_CHANGE)
+        self.log_lookup("confluence", page["url"], "unavailable", why, hop=3, title=page["title"], background=page["relevance_score"] < OF_THE_CHANGE)
 
     def _fetch_page(self, page: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], str, bool]:
         """Return the page, why it was not fetched, and whether it is a saved copy."""
@@ -1493,7 +1485,7 @@ class _Investigation:
         page_id, name = page["page_id"], f"twg-confluence-{page['page_id']}.json"
         if from_copy and self.refresh:
             self.log_lookup("confluence", page["url"], "stale", why, hop=3)
-        kept = to_keep(content, page_id, page["title"])
+        kept = to_keep(content, page_id, page["title"] or f"Confluence {page_id}")
         text, page["title"] = kept["markdown"], kept["title"]
         if self.cache_dir:
             self.save(name, {"data": kept})

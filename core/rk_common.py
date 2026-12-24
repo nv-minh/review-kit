@@ -453,9 +453,15 @@ def by_reason(unread: Iterable[Tuple[str, Any]]) -> List[Tuple[str, List[str]]]:
     return sorted(names.items(), key=lambda told: told[0].startswith(OVER_A_LIMIT))
 
 
-def describe_unread_specs(spec_data: Optional[Dict[str, Any]]) -> str:
-    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none."""
-    told = by_reason((str(u.get("ref")), u.get("reason")) for u in unread_specs(spec_data))
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, by_title: bool = False) -> str:
+    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none.
+
+    `by_title` is for people: they get an address only where two documents have the same title, or none.
+    """
+    unread = unread_specs(spec_data)
+    titles = [shorten(" ".join(str(u.get("title") or "").split()), 40) for u in unread]
+    names = [title if by_title and title and titles.count(title) == 1 else str(u.get("ref")) for u, title in zip(unread, titles)]
+    told = by_reason((name, u.get("reason")) for u, name in zip(unread, names))
     more = sum(len(refs) for _, refs in told[5:])
     return "; ".join([*(f"{', '.join(first_of(refs, 3))} ({reason})" for reason, refs in told[:5]), *([f"+{more}"] if more else [])])
 

@@ -143,6 +143,9 @@ li { overflow-wrap: anywhere; }
 .home__grid .side { gap: 16px; font-size: 13.5px; }
 .side .sev { font-size: 17px; }
 .side .btn { justify-self: start; }
+.side details { margin-top: 5px; }
+.side summary { font-weight: 400; color: var(--ink-2); }
+.side details p { margin: 4px 0 8px 14px; }
 .ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .ask .btn { padding: 2px 9px; font-size: 13px; }
 .more { margin-top: 28px; border-top: 1px solid var(--line); }
@@ -314,7 +317,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.kept": "giữ {0}/{1} yêu cầu",
       "side.partly": "một phần",
       "side.not_named": "AI không nhắc tới",
-      "side.not_about": "AI cho là của phần khác",
+      "side.not_about": "{0} tài liệu AI cho là của phần khác",
+      "side.over": "{0} tài liệu vượt giới hạn của profile",
       "side.around": "{0} tài liệu xung quanh",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
@@ -546,7 +550,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.kept": "{0} of {1} requirements kept",
       "side.partly": "in part",
       "side.not_named": "no result names it",
-      "side.not_about": "set aside by the AI",
+      "side.not_about": "{0} set aside by the AI",
+      "side.over": "{0} over a limit of the profile",
       "side.around": "{0} around the change",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
@@ -1177,16 +1182,17 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       const key = source.url || source.ref || source.title;
       sources.set(key, { ...source, ...sources.get(key), status: source.status });  // `spec_sources` knows what was read in the end
     }
-    const documents = (isRead) => {
-      const all = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead), isAround = (source) => source.from === "background" && !source.names_the_code, around = all.filter(isAround);
-      const named = all.filter((source) => !isAround(source)).map((source) => {
-        const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named"), source.not_about && t("side.not_about")].filter(Boolean);
-        return [link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: [...missing, source.not_about].filter(Boolean).join("\n") }, ` (${notes.join(", ")})`)];
-      });
-      // What only stands around the change is a number: many names would hide the few that matter.
-      const others = around.length > 0 && h("span", { className: "muted", title: around.map((source) => source.title || source.ref).join("\n") }, t("side.around", around.length));
-      return [...named, others].filter(Boolean).map((part, i) => [i > 0 && ", ", part]);
-    };
+    // Many names would hide the few that matter: the others stand behind their number.
+    const groupOf = (source) => (source.from === "background" && !source.names_the_code ? "side.around" : source.not_about ? "side.not_about" : /^over the limit /.test(source.note) ? "side.over" : "");
+    const named = (some) => some.map((source, i) => {
+      const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
+      return [i > 0 && ", ", link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
+    });
+    const documents = (isRead) => ["", "side.not_about", "side.over", "side.around"].map((group) => {
+      const some = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead && groupOf(source) === group), reasons = [...new Set(some.map((source) => source.not_about))];
+      const lines = reasons.map((reason) => h("p", {}, named(some.filter((source) => source.not_about === reason)), reason && h("span", { className: "muted" }, say(`: ${reason}`))));
+      return group && lines.length ? h("details", {}, h("summary", {}, t(group, some.length)), lines) : lines;
+    });
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
       h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),

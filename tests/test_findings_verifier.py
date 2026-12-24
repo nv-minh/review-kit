@@ -1829,6 +1829,16 @@ class VerdictTests(unittest.TestCase):
         many = [{**page, "ref": f"page {n}", "reason": f"error {n}"} for n in range(9)]
         self.assertTrue(rk.describe_unread_specs({"unavailable_sources": [*designs, *many]}).endswith("page 4 (error 4); +24"), "all that is not named is counted")
 
+    def test_the_first_point_has_the_titles_of_unread_documents(self):
+        """Three long addresses of designs filled it, and nobody could see from them whether the designs matter."""
+        s, p = make_slice()
+        link = "https://www.figma.com/design/AbCdEf/Shop?node-id=1-"
+        designs = [{"type": "figma", "ref": f"{link}{n}", "title": title, "reason": "over the limit max_figma_nodes=6"} for n, title in enumerate(("Order list > Empty " * 4, "Shop", "Shop"))]
+        spec = {"sources": [], "requirements": [], "unavailable_sources": [*designs, {"type": "confluence", "ref": "page 900", "title": "Refunds", "reason": "HTTP 403"}]}
+        said = verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0]
+        self.assertIn(f"Refunds (HTTP 403); Order list > Empty Order list > Empty O…, {link}1, {link}2 (over the limit", said, "a title that two designs have names none of them")
+        self.assertIn(f"page 900 (HTTP 403); {link}0, ", rk.spec_warnings(spec)[0], "an agent needs the address")
+
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()
         s["stats"]["prod_loc"] = 500

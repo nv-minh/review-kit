@@ -585,7 +585,7 @@ def compute_scorecards(
 
 
 def _say_unread(spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
-    unread = rk.describe_unread_specs(spec_data)
+    unread = rk.describe_unread_specs(spec_data, by_title=True)
     return (
         f"Linked documents that nobody read: {unread}. Fix the access, raise the limit in the profile, or pass them with `--doc`, then run `rk prepare` again."
         if is_en
