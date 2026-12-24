@@ -56,6 +56,15 @@ class TicketTests(unittest.TestCase):
                 issues, unread = twg.get_tickets(FakeRun(("workitem", rows, error)), SITE, ["PAY-7", "PAY-8", "PAY-9"])
                 self.assertEqual((issues, unread), ([ticket("PAY-7")], {"PAY-8": "you cannot see it", "PAY-9": expected}))
 
+    def test_a_ticket_that_comes_back_under_its_new_key_did_come(self) -> None:
+        gone = {"key": "PAY-9", "error": "there is none"}
+        for keys, rows, expected in (
+            (["PAY-7", "PAY-9"], [ticket("WEB-3"), gone], {"PAY-9": "there is none"}),
+            (["PAY-7", "PAY-8", "PAY-9"], [ticket("WEB-3"), gone], {"PAY-7": PARTIAL, "PAY-8": PARTIAL, "PAY-9": "there is none"}),  # nobody can tell which of the two it is
+        ):
+            with self.subTest(keys):
+                self.assertEqual(twg.get_tickets(FakeRun(("workitem", rows, PARTIAL)), SITE, keys), ([ticket("WEB-3")], expected))
+
 
 class PageTests(unittest.TestCase):
     PAGE = {"id": "900", "title": "Orders", "body": {"format": "html", "value": "<p>The rows.</p>"}}

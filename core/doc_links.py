@@ -152,12 +152,13 @@ def _tiny_number(key: str) -> str:
 
 
 _TICKET_RE = re.compile(r"/(?:browse|issues|portal/\d+)/([A-Z][A-Z0-9_]+-\d+)(?:/|$)")
+_TYPED_TICKET_RE = re.compile(_TICKET_RE.pattern, re.IGNORECASE)  # Jira takes an address that somebody typed in small letters, too
 
 
 def _jira(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
-    ticket = _TICKET_RE.search(path)
+    ticket = (_TYPED_TICKET_RE if host.endswith(".atlassian.net") else _TICKET_RE).search(path)
     key = ticket.group(1) if ticket else query.get("selectedIssue", "")
-    return Link("jira", key, host) if key else None
+    return Link("jira", key.upper(), host) if key else None
 
 
 _DESIGN_RE = re.compile(r"^/(?!(?:api|blog|community|developers)/)[a-z]+/([0-9A-Za-z]+)(?:/branch/([0-9A-Za-z]+))?(?:/|$)")

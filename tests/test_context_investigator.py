@@ -498,12 +498,19 @@ class TicketTests(InvestigationTestCase):
         self.assertEqual([[i["key"] for i in context[bucket]] for bucket in ("primary_issues", "linked_issues")], [keys[:2], keys[2:]])
 
     def test_a_ticket_that_a_person_names_is_read_whatever_its_key_looks_like(self) -> None:
-        for given, asked, key in (("API-12", "API-12", "API-12"), (f"https://{SITE}/browse/PAY-7", "PAY-7", "PAY-7"), (" pay-7", "pay-7", "PAY-7")):
+        for given, key in (("API-12", "API-12"), (f"https://{SITE}/browse/PAY-7", "PAY-7"), (" pay-8", "PAY-8"), ("api-13", "API-13")):
             with self.subTest(given):
                 self.twg.add_issue(key, "Limit", "text")
                 inv = self.investigate(options={"explicit_jira_keys": [given]}, primary_jira_keys=["PAY-3"], jira_keys=["PAY-3"])
                 self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], [key])
-                self.assertEqual((inv["pr_signals"]["jira_keys"], list(unread(inv))), ([asked, "PAY-3"], [f"https://{SITE}/browse/PAY-3"]))
+                self.assertEqual((inv["pr_signals"]["jira_keys"], list(unread(inv))), ([key, "PAY-3"], [f"https://{SITE}/browse/PAY-3"]))
+
+    def test_a_ticket_that_comes_back_under_its_new_key_was_read(self) -> None:
+        self.twg.add_issue("WEB-3", "Limit", "text")
+        self.twg.issues["PAY-7"] = self.twg.issues["WEB-3"]
+        inv = self.investigate(primary_jira_keys=["PAY-7", "PAY-9"], jira_keys=["PAY-7", "PAY-9"])
+        self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], ["WEB-3"])
+        self.assertEqual(unread(inv), {f"https://{SITE}/browse/PAY-9": "PAY-9 does not exist"})
 
     def test_what_somebody_asks_for_is_looked_up_or_named(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", "text")

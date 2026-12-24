@@ -35,7 +35,7 @@ class DocumentTestCase(unittest.TestCase):
     def setUp(self) -> None:
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
-        self.folder = Path(folder.name)
+        self.folder = Path(folder.name).resolve()  # on a Mac, the way to it has a link
 
     def file(self, name: str, content: Any) -> Path:
         path = self.folder / name

@@ -8,6 +8,7 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -248,6 +249,26 @@ class OtherFileTests(DocumentTestCase):
             with self.subTest(more):
                 (row,) = [u for u in self.compile(self.file("file.json", {"issues": [ticket], **more}))["unavailable_sources"] if u["type"] == "file"]
                 self.assertEqual((row["title"], row["reason"]), ("the rest of file.json", "the list in it is longer: export all of it, and pass that with `--doc`"))
+
+    def test_each_ticket_in_an_export_is_a_document(self) -> None:
+        """In one document, the limit of the last ticket was one of the first."""
+        path = self.file("file.json", {"issues": [{"key": f"PAY-{n}", "summary": "Refund", "description": f"AC-{n}: at most {n} mails"} for n in (7, 8)]})
+        contract = self.compile(path)
+        self.assertEqual([(d["title"], d["src"], d["text"][1:]) for d in contract["documents"]], [(f"Jira PAY-{n}: Refund", f"jira:PAY-{n}#", [f"L3 AC-{n}: at most {n} mails"]) for n in (7, 8)])
+        self.assertEqual([s["ref"] for s in contract["sources"]], [f"{path}#PAY-{n}" for n in (7, 8)])
+        self.assertEqual([(r["id"], r["source_ref"]) for r in contract["requirements"]], [(f"AC-{n}", f"jira:PAY-{n}#L3") for n in (7, 8)])
+
+    def test_an_odd_ticket_in_an_export_costs_only_itself(self) -> None:
+        def read(ticket: Dict[str, Any]) -> Any:
+            if ticket["key"] == "PAY-8":
+                raise ValueError("nobody expected that")
+            return dt.ticket_to_markdown(ticket)
+
+        path = self.file("file.json", {"issues": [{"key": f"PAY-{n}", "summary": "Refund", "description": f"{n} mails"} for n in (7, 8, 9)]})
+        with mock.patch("core.spec_ingest.ticket_to_markdown", read):
+            contract = self.compile(path)
+        self.assertEqual([d["title"] for d in contract["documents"]], ["Jira PAY-7: Refund", "Jira PAY-9: Refund"])
+        self.assertEqual({u["ref"]: "nobody expected that" in u["reason"] for u in contract["unavailable_sources"]}, {f"{path}#PAY-8": True})
 
     def test_an_export_of_atlassian_is_one(self) -> None:
         page, ticket = {"id": "900", "title": "Rules", "body": "One mail"}, {"key": "PAY-7", "summary": "Refund", "description": "Two mails"}

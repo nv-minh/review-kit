@@ -288,8 +288,11 @@ def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None
 
 
 def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The tickets that a person names on the command line: a key, a link or a text with some. What has another form is taken as it is."""
-    return list(dict.fromkeys(key for text in given for key in extract_jira_keys(text, profile=profile) or [text.strip()] if key))
+    """The tickets that a person names on the command line: a key, also one typed in small letters, a link or a text with some. What has another form is taken as it is."""
+    keys: List[str] = []
+    for text in map(str.strip, given):
+        keys += extract_jira_keys(text, profile=profile) or [text.upper() if re.fullmatch(r"[A-Za-z]\w*-\d+", text, re.ASCII) else text]
+    return list(dict.fromkeys(filter(None, keys)))
 
 
 def mentions_key(text: str, key: str) -> bool:

@@ -2044,7 +2044,8 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         if rest:
             _parse_text(acc, path, json.dumps(rest, ensure_ascii=False, indent=1), f"the rest of {name}")
         if is_longer(data, len(tickets_in(data)) + len(pages_in(data))) and "://" not in acc._url:
-            acc.add_unavailable("file", str(path), "the list in it is longer: export all of it, and pass that with `--doc`", title=f"the rest of {name}")
+            # The file itself is read, and what has its name is not listed any more.
+            acc.add_unavailable("file", f"{path}#the rest", "the list in it is longer: export all of it, and pass that with `--doc`", title=f"the rest of {name}")
         return
 
     # Something else, such as the description of an API. It is a text too; one without line ends gets some.
@@ -2095,10 +2096,14 @@ def _ingest_json_data(acc: SpecAccumulator, data: Any, *, ref: str) -> bool:
     pages = [page for page in found if has_a_name(page)]
     if not tickets and len(pages) < len(found):
         return False
+    is_file = "://" not in (acc._url or ref)  # it may have many, and each is a document of its own
     for ticket in tickets:
-        _ingest_jira_obj(acc, ticket, ref)
+        place = f"{ref}#{ticket['key']}" if is_file else ref
+        with acc.one_of_many(str(ticket["key"]), acc._url or place):
+            _ingest_jira_obj(acc, ticket, place)
     for page in pages:
-        _ingest_confluence_obj(acc, page)
+        with acc.one_of_many(str(page["title"]), acc._url or (f"{ref}#{page['title']}" if is_file else ref)):
+            _ingest_confluence_obj(acc, page)
     return bool(tickets or pages)
 
 
@@ -2583,7 +2588,8 @@ def ingest_specs(
         rules=rules,
     )
     prs = (slice_data or {}).get("prs") or []
-    ticket_keys = [*rk.given_ticket_keys(jira_keys, rules), *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
+    jira_keys = rk.given_ticket_keys(jira_keys, rules)
+    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
     acc.add_tickets(*ticket_keys)
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
@@ -2646,7 +2652,7 @@ def ingest_specs(
             cache_dir=cache_dir,
         )
 
-    asked_for = [("jira", key) for key in rk.given_ticket_keys(jira_keys, rules)] + [("confluence", page) for page in confluence_ids]
+    asked_for = [("jira", key) for key in jira_keys] + [("confluence", page) for page in confluence_ids]
     for kind, name in asked_for:  # what was read is not listed, and a reason that somebody found by a try stays
         acc.add_unavailable(kind, name, f"nobody looked it up; {HOW_TO_READ[kind]}")
     own: Dict[str, bool] = {}  # the tickets of the change, and whether they are surely some

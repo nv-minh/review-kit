@@ -1072,10 +1072,9 @@ class _Investigation:
         copies = {k: self._saved_tickets(k) for k in keys}
         to_fetch = [k for k in keys if self.has_twg and (self.refresh or not copies[k][0])]
         issues, why = get_tickets(self.run_twg, self.site, to_fetch) if self.has_twg else ([], {k: copies[k][1] or self.no_twg for k in keys})
-        fetched = {str(i.get("key") or "").strip(): i for i in issues}
         mentioned: Dict[str, str] = {}
-        for key in keys if len(issues) < len(keys) else ():  # a moved ticket comes back under its new key
-            if key in fetched:
+        for key in keys:
+            if key in to_fetch and key not in why:
                 continue
             if copies[key][0]:
                 issues.extend(copies[key][0])

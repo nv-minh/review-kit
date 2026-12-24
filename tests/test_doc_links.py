@@ -125,6 +125,7 @@ class ReadLinkTests(unittest.TestCase):
             ("jira", "PAY-7", (
                 "https://acme.atlassian.net/browse/PAY-7", "https://acme.atlassian.net/browse/PAY-7?focusedCommentId=1", "https://acme.atlassian.net/jira/software/projects/PAY/boards/1?selectedIssue=PAY-7",
                 "https://acme.atlassian.net/jira/software/c/projects/PAY/issues/PAY-7", "https://jira.acme.co.jp/browse/PAY-7",
+                "https://acme.atlassian.net/browse/pay-7", "https://acme.atlassian.net/jira/software/projects/PAY/boards/1?selectedIssue=pay-7",
             )),
             ("figma", "abc/1:2", ("https://www.figma.com/design/abc/App?node-id=1-2&t=x", "https://figma.com/file/abc/App?node-id=1%3A2", "figma://abc/1:2")),
             ("figma", "abc/", ("https://www.figma.com/design/abc/App", "https://www.figma.com/file/abc", "figma://abc")),

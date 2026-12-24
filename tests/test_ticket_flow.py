@@ -990,6 +990,13 @@ class SpecCommandTests(TicketTestCase):
         self.spec("--fetch-atlassian", "--confluence-id=901")
         self.assertEqual(self.contract()["sources"][0]["missing"], ["what Markdown has no form for, such as status marks and macros"])
 
+    def test_a_key_may_be_typed_in_small_letters(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        for how in ("--fetch-atlassian", "--investigate"):
+            with self.subTest(how):
+                self.spec(how, "--jira-key= pay-7")
+                self.assertEqual(([d["title"] for d in self.contract()["documents"]], self.unread()), (["Jira PAY-7: Payment limit"], {}))
+
     def test_what_was_fetched_is_there_when_nobody_can_fetch_it_again(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
         self.twg.add_page("901", "Checkout", "The name is needed.")

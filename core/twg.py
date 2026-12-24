@@ -34,7 +34,11 @@ def get_tickets(run: Run, site: str, keys: Sequence[str]) -> Tuple[List[Dict[str
     if len(issues) >= len(keys):  # what the answer lacks is a part of these tickets
         return [{**issue, "missing": [error]} for issue in issues] if error else issues, {}
     read = {issue["key"] for issue in issues}
-    return issues, {key: said.get(key) or error or NOT_RETURNED for key in keys if key not in read}
+    unread = {key: said.get(key) or error or NOT_RETURNED for key in keys if key not in read}
+    without_a_word = unread.keys() - said.keys()
+    if len(without_a_word) == len(read - set(keys)):  # they are the tickets that came back under a new key
+        unread = {key: why for key, why in unread.items() if key in said}
+    return issues, unread
 
 
 def get_page(run: Run, site: str, page_id: str) -> Tuple[Optional[Dict[str, Any]], str]:
