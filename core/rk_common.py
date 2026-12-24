@@ -474,7 +474,7 @@ def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, by_title: bool
         names = [title if title and titles.count(title) == 1 else shorten_address(name, 60) for title, name in zip(titles, names)]
     told = by_reason((name, u.get("reason")) for u, name in zip(unread, names))
     more = sum(len(refs) for _, refs in told[5:])
-    said = [f"{', '.join(first_of(refs, 3))} ({shorten(reason, 100) if by_title else reason})" for reason, refs in told[:5]]
+    said = [f"{', '.join(first_of(refs, 3))} ({shorten(reason, 160) if by_title else reason})" for reason, refs in told[:5]]  # what the kit says itself is shorter
     return "; ".join([*said, *([f"+{more}"] if more else [])])
 
 

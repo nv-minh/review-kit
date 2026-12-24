@@ -1271,7 +1271,7 @@ class WhichSiteTests(TicketTestCase):
                 self.assertEqual((self.unread(), self.unread_around(), list(self.texts())), ({"PAY-7": why}, {}, ["rules.md"]))
                 board = self.artifact("review.json")
                 self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
-                self.assertIn("PAY-7", board["verdict"]["human_must_check"][0])
+                self.assertIn(f"PAY-7 ({why})", board["verdict"]["human_must_check"][0], "the way out stands at the end of the reason")
                 self.assertEqual(self.artifact("spec-pack.json")["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
                 self.assertEqual(self.warnings()[0], f"linked spec not read: PAY-7 ({why})")
 

@@ -1840,7 +1840,7 @@ class VerdictTests(unittest.TestCase):
         self.assertIn(f"page 900 (HTTP 403); {link}0, ", rk.spec_warnings(spec)[0], "an agent needs the address")
         why = "the answer that was saved is an error: The layer was not found. " + "It may have been deleted. " * 9
         spec["unavailable_sources"] = [{**designs[1], "reason": why}]
-        self.assertIn("Shop (the answer that was saved is an error: The layer was not found. It may have been deleted. It may ha…)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
+        self.assertIn(f"Shop ({why[:159].rstrip()}…)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
         self.assertIn(why.strip(), rk.spec_warnings(spec)[0])
         path = "/srv/" + "docs/" * 20 + "rules.md"
         spec["unavailable_sources"] = [{"type": "file", "ref": path, "reason": "there is no such file"}]
