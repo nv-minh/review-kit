@@ -428,6 +428,15 @@ class FindPagesTests(InvestigationTestCase):
         self.assertIn("does not read this kind of document", missed["Talk about PAY-7"])
         self.assertIn("has no address: confluence, Notes on PAY-7", missed["pages about PAY-7"])
 
+    def test_a_hit_without_a_number_or_an_address_is_named(self) -> None:
+        self.add_page(42, "SCR-012 rules")
+        rows = [{"content": {"id": "42", "title": "SCR-012 rules"}}, {"content": {"title": "SCR-012 limits"}}, {"content": {"id": None}}]
+        self.twg.found['~ "SCR-012"'] = rows
+        inv = self.investigate(screen_ids=["SCR-012"])
+        self.assertEqual((read_pages(inv), unread_around(inv)), (["42"], {"pages about SCR-012": "a hit of the search has no address: SCR-012 limits"}))
+        self.twg.found['~ "SCR-012"'] = rows[2:]
+        self.assertEqual(unread_around(self.investigate(screen_ids=["SCR-012"])), {}, "it says nothing at all")
+
     def test_a_search_for_tickets_that_finds_something_without_an_address_says_so(self) -> None:
         self.twg.found['"SCR-012"'] = [{"issue": "PAY-7", "title": "Checkout screen"}]
         self.assertIn("has no address: PAY-7, Checkout screen", unread_around(self.investigate(screen_ids=["SCR-012"]))["tickets about SCR-012"])

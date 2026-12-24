@@ -1240,9 +1240,14 @@ class _Investigation:
         rows = rows_in(data) or []
         take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
         selected: List[str] = []
+        nameless: List[Dict[str, Any]] = []
         for row in rows:
             with _or(functools.partial(self._miss_hits, search, is_gap=True)):
-                selected += filter(None, [take(row, search)])
+                name = take(row, search)
+                if name:
+                    selected.append(name)
+                elif name is None and _words(row):
+                    nameless.append(row)
         if rows and not selected and not self.has_twg:
             data, error = None, f"the answer that was saved names no page: {_words(rows)}"
         if data is None and not self.has_twg:
@@ -1252,6 +1257,8 @@ class _Investigation:
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
             self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)))
             return
+        if nameless:
+            self._miss_hits(search, f"a hit of the search has no address: {_words(nameless)}", is_gap=False)
         if error or len(rows) >= search.most or goes_on(data):
             self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {len(rows)} hits of the search", False)))
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
@@ -1260,8 +1267,8 @@ class _Investigation:
     def _miss_hits(self, search: _Search, why: str, is_gap: bool) -> None:
         self.searches_failed.setdefault(Incomplete(why, is_gap), {})[search.term] = None
 
-    def _take_page_row(self, row: Dict[str, Any], search: _Search) -> str:
-        """Register the page of a Confluence search result and return its id."""
+    def _take_page_row(self, row: Dict[str, Any], search: _Search) -> Optional[str]:
+        """Register the page of a Confluence search result and return its id; None when nobody can tell which one it is."""
         content = row["content"] if isinstance(row.get("content"), dict) else row
         words = "\n".join(words_in(row))
         links = [(url, read_link(url)) for url in find_links(words)]
@@ -1276,10 +1283,10 @@ class _Investigation:
             how_found=search.label,
             excerpt=str(row.get("excerpt") or row.get("text") or ""),
         )
-        return page_id
+        return page_id or None
 
-    def _take_rovo_row(self, row: Dict[str, Any], search: _Search) -> str:
-        """Register the page, file or ticket of a Rovo search result and return its id; empty when it is not used.
+    def _take_rovo_row(self, row: Dict[str, Any], search: _Search) -> Optional[str]:
+        """Register the page, file or ticket of a Rovo search result and return its id; empty when it is not used, None when nobody can tell what it is.
 
         Its address says what it is. What `twg` calls the place where it found something can change.
         """
@@ -1300,7 +1307,7 @@ class _Investigation:
             self._read_ticket_batch([link.name], "linked_issues", f"Discovered via Rovo ({search.query})")
             return link.name if link.name in self.tickets_read else ""
         elif not url:
-            self._miss_hits(search, f"a hit of the search has no address: {_words(row)}", is_gap=False)
+            return None
         elif link.kind != "jira" and not link.host.endswith(".atlassian.net"):  # a board or a filter of Jira is no document
             self.log_lookup("search", url, "unavailable", "only a search found it, and the kit does not read this kind of document", hop=2, title=title, background=True)
         return ""
