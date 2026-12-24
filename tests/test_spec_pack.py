@@ -63,6 +63,13 @@ class WhatIsAboutTheChangeTests(PipelineTestCase):
         self.assertIn("The refund has a header.", first[1])
         self.assertEqual([n["name"] for n in spec_ingest.files_for_the_change(CHANGE, [{"name": name, "kind": "file"} for name in ("shop_report.csv", "refund.csv")], ["orders.csv"])], ["refund.csv"])
 
+    def test_a_name_of_the_code_is_a_whole_word(self) -> None:
+        """A lens looks these names up, and finds no `ailServer`. Many pages name a product such as `BigQuery`, so a name of two words counts when the new code defines it."""
+        code = "+type MailServer struct{}\n+func (s *MailServer) SendMail() {\n+\treturn BigQuery{loadMail, OpenMailBox, mail_id, HTTPMailTimeout, ErrorCode}\n+}"
+        change = spec_ingest.Change({"logic_files": [{"filename": "a.go", "patch": f"@@ -0,0 +1,4 @@\n{code}"}]})
+        text = "The MailServer reads BigQuery with loadMail, `OpenMailBox`, SendMail, mail_idとHTTPMailTimeout, or gives an ErrorCode."
+        self.assertEqual(set(change.names_in(text)), {"MailServer", "loadMail", "OpenMailBox", "SendMail", "mail_id", "HTTPMailTimeout"})
+
     def test_the_requirements_around_the_change_share_the_places_evenly_with_those_of_the_pull_request(self) -> None:
         given = "## Requirements\n" + "".join(f"- The buyer can change the address number {n}\n" for n in range(30))
         page = "## Requirements\n" + "".join(f"- The mail number {n} goes to the bank\n" for n in range(9)) + "- `LoadRefundList` returns no rows when the order is not there\n"

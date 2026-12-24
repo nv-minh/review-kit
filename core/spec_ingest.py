@@ -160,8 +160,10 @@ DATA_FILE_RE = re.compile(
 FILE_ENDING_RE = re.compile(rf"""(?:(?<=%[a-z])|(?<=[}}"'`]))[_-][A-Za-z0-9_.-]{{0,100}}\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])""", re.IGNORECASE)
 PATH_RE = re.compile(r"(?<![^\s`|])[^\s`|/]*/[^\s`|]*[._{}:]\w[^\s`|]*")  # `s3://exports/{order_id}/preview.csv`, but not "and/or"
 _NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
-# `order_id`, `loadOrder` or `FindOpenOrder`, but no name of a product, such as GitHub or BigQuery.
-CODE_NAME_RE = re.compile(rf"{_SNAKE_NAME}|[a-z][a-z0-9]{{1,50}}[A-Z][A-Za-z0-9]{{0,100}}|(?:[A-Z][a-z0-9]{{1,50}}){{2,20}}[A-Z][A-Za-z0-9]{{0,100}}")
+# `order_id`, `loadOrder` or `FindOpenOrder`. A name of two words may be a product, such as GitHub or BigQuery, so the new code has to define it.
+CODE_NAME_RE = re.compile(rf"(?<![A-Za-z0-9])(?:{_SNAKE_NAME}|(?:[a-z][a-z0-9]{{1,50}}|[A-Z][A-Za-z0-9]{{0,50}}?[a-z0-9])[A-Z][A-Za-z0-9]{{0,100}})")
+TWO_WORDS_RE = re.compile(r"(?:[A-Z][a-z0-9]+|[A-Z]+)(?:[A-Z][a-z0-9]+|[A-Z]+)")
+DEFINED_NAME_RE = re.compile(r"\b(?:type|class|interface|struct|enum|message|service|rpc|trait|record|def|fn|func|function|const|var|val|let)\s+(?:\([^()\n]{0,100}\)\s*)?([A-Z][A-Za-z0-9]{1,100})")
 # "the table below" names nothing, so a table needs backticks or an underscore; what stands right before テーブル is always a name.
 TABLE_RE = re.compile(
     rf"(?:\b[Tt]ables?|テーブル|\b[Bb]ảng)\s?[:：]?\s?(?:`({_NAME})`|({_SNAKE_NAME})(?![A-Za-z0-9_]))"
@@ -384,7 +386,8 @@ class Change:
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
         self._file_endings = tuple({ending.lower() for ending in FILE_ENDING_RE.findall(text)})
         self._identifiers = " ".join({_flat(name) for name in IDENTIFIER_RE.findall(text)})
-        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text)}
+        defined = set(DEFINED_NAME_RE.findall(text))
+        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text) if name in defined or not TWO_WORDS_RE.fullmatch(name)}
 
     def __bool__(self) -> bool:
         return bool(self._identifiers)
