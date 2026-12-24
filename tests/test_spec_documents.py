@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -637,6 +638,25 @@ class SpecFolderTests(DocumentTestCase):
     def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
         return [(d["title"], d.get("from")) for d in contract["documents"]]
 
+    def not_read(self, contract: Dict[str, Any]) -> List[Dict[str, Any]]:
+        """What is listed about files and links. The ticket itself is listed too, because nobody asks Jira here."""
+        return [row for row in contract["unavailable_sources"] if row["type"] != "jira"]
+
+    def test_the_ticket_is_no_gap_when_a_file_is_about_it(self) -> None:
+        for files, ssot, listed in (
+            ({"specs/PAY-7.md": "one"}, {}, []), ({"specs/PAY-7/notes.md": "one"}, {}, []), ({"specs/PAY-7.pdf": b"%PDF-1.7"}, {}, []), ({"specs/orders.md": "# Orders\n\nTicket: PAY-7"}, {}, ["background"]),
+            ({"specs/orders.md": "# Orders\n\n" + "The bank sends a file.\n" * 40 + "\nSee PAY-7.\n"}, {}, [None]), ({"specs/PAY-70.md": "one"}, {}, [None]), ({}, {}, [None]),
+            ({"docs/sources.md": "## PAY-7\n\n- https://tool.acme.io/orders"}, {"external_sources": "docs/sources.md"}, ["background"]),
+        ):
+            with self.subTest(files=files):
+                shutil.rmtree(self.folder / "specs", ignore_errors=True)
+                rows = [row for row in self.discover(files, **ssot)["unavailable_sources"] if row["type"] == "jira"]
+                self.assertEqual([row.get("from") for row in rows], listed)
+        for name, text, listed in (("PAY-7.md", "one", []), ("orders.md", "For PAY-7", ["background"]), ("orders.md", "For PAY-70", [None])):
+            with self.subTest(name, text=text):
+                contract = self.compile(self.file(name, text), change={"prs": [{"id": "shop#5", "title": "PAY-7 Preview"}]})
+                self.assertEqual([row.get("from") for row in contract["unavailable_sources"]], listed)
+
     def test_the_files_of_the_ticket_are_found_in_every_folder_below(self) -> None:
         contract = self.discover({
             "specs/PAY-7.md": "one", "specs/pay/PAY-7/notes.txt": "two", "specs/pay/PAY-7/rows.csv": "File,Rows\npreview.csv,100", "specs/pay/title.md": "# PAY-7 Preview\n\nthree",
@@ -644,7 +664,7 @@ class SpecFolderTests(DocumentTestCase):
         })
         self.assertEqual(self.found(contract), [("PAY-7.md", None), ("pay/PAY-7/notes.txt", None), ("pay/PAY-7/rows.csv", None), ("pay/title.md", None)])
         self.assertEqual(contract["documents"][1]["src"], "slice:pay/PAY-7/notes.txt#")
-        self.assertEqual(contract["unavailable_sources"], [])
+        self.assertEqual(self.not_read(contract), [])
 
     def test_what_a_file_of_the_ticket_links_in_the_folder_is_read(self) -> None:
         contract = self.discover({
@@ -652,7 +672,7 @@ class SpecFolderTests(DocumentTestCase):
             "specs/data/other.md": "Something else", "specs/flow.pdf": b"%PDF-1.7", "secret.txt": "a word",
         })
         self.assertEqual(self.found(contract), [("PAY-7.md", None), ("data/limits.md", "background"), ("data/banks.csv", "background")])
-        rows = {Path(u["ref"]).name: u["reason"] for u in contract["unavailable_sources"]}
+        rows = {Path(u["ref"]).name: u["reason"] for u in self.not_read(contract)}
         self.assertEqual(list(rows), ["flow.pdf", "secret.txt"])
         self.assertIn("PDF", rows["flow.pdf"])
         self.assertIn("--doc", rows["secret.txt"], "it is outside the folder that the profile names")
@@ -691,39 +711,39 @@ class SpecFolderTests(DocumentTestCase):
 
     def test_a_folder_without_a_word_about_the_ticket_is_said(self) -> None:
         files = {"specs/orders.md": "The bank sends a file.", "specs/pay/PAY-70.md": "other", "specs/flow.pdf": b"%PDF-1.7"}
-        (row,) = self.discover(files)["unavailable_sources"]
+        (row,) = self.not_read(self.discover(files))
         self.assertEqual((row["from"], row["reason"]), ("background", "nobody can see here whether they are about this change: flow.pdf; no ticket of this change is named in orders.md, pay/PAY-70.md"))
-        self.assertEqual([u["reason"].partition(":")[0] for u in self.discover({**files, "specs/PAY-7.md": "one"})["unavailable_sources"]], ["nobody can see here whether they are about this change"])
+        self.assertEqual([u["reason"].partition(":")[0] for u in self.not_read(self.discover({**files, "specs/PAY-7.md": "one"}))], ["nobody can see here whether they are about this change"])
 
     def test_a_folder_with_only_pictures_has_nothing_to_say(self) -> None:
-        self.assertEqual(self.discover({"specs/flow.png": b"\x89PNG\x00"})["unavailable_sources"], [])
+        self.assertEqual(self.not_read(self.discover({"specs/flow.png": b"\x89PNG\x00"})), [])
 
     def test_a_file_that_cannot_be_read_is_listed(self) -> None:
         contract = self.discover({"specs/PAY-7-flow.pdf": b"%PDF-1.7", "specs/PAY-70-flow.pdf": b"%PDF-1.7", "specs/orders/flow.pdf": b"%PDF-1.7", "specs/flow.png": b"\x89PNG\x00"})
-        rows = [(Path(u["ref"]).name, u.get("from")) for u in contract["unavailable_sources"]]
+        rows = [(Path(u["ref"]).name, u.get("from")) for u in self.not_read(contract)]
         self.assertEqual(rows, [("PAY-7-flow.pdf", None), ("specs", "background")])
-        self.assertIn("PDF", contract["unavailable_sources"][0]["reason"])
-        self.assertTrue(contract["unavailable_sources"][1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
+        self.assertIn("PDF", self.not_read(contract)[0]["reason"])
+        self.assertTrue(self.not_read(contract)[1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
 
     def test_a_file_of_any_kind_without_words_is_listed(self) -> None:
         files = {"specs/PAY-7.md": "one", "specs/flow.rtf": b"{\\rtf1 PAY-7}", "specs/letter.msg": b"\xd0\xcf\x11\xe0PAY-7", "specs/plan.pages": b"PK\x03\x04PAY-7"}
         media = {f"specs/images/{name}": b"\x00\x01" for name in ("flow.PNG", "tour.mp4", "photo.jpeg", "Thumbs.db")}  # the texts of a folder use them
-        (row,) = self.discover({**files, **media})["unavailable_sources"]
+        (row,) = self.not_read(self.discover({**files, **media}))
         self.assertTrue(row["reason"].endswith(": flow.rtf, letter.msg, plan.pages"), row["reason"])
 
     def test_a_place_in_the_profile_that_is_not_there_is_listed(self) -> None:
         for ssot, name in (({"local_spec_dirs": ["specs"]}, "local_spec_dirs"), ({"external_sources": "docs/sources.md"}, "external_sources")):
             with self.subTest(name):
-                (row,) = self.discover({}, **ssot)["unavailable_sources"]
+                (row,) = self.not_read(self.discover({}, **ssot))
                 self.assertEqual((name in row["reason"], row.get("from")), (True, None))
 
     def test_a_folder_where_nobody_looked_is_said(self) -> None:
         contract = self.discover({"specs/orders.md": "The bank sends a file."}, title="Read the preview rows")
-        self.assertEqual([(u["ref"], u["reason"], u["from"]) for u in contract["unavailable_sources"]], [(str(self.folder.resolve() / "specs"), "nobody looked in it: the change names no ticket", "background")])
+        self.assertEqual([(u["ref"], u["reason"], u["from"]) for u in self.not_read(contract)], [(str(self.folder.resolve() / "specs"), "nobody looked in it: the change names no ticket", "background")])
 
     def test_every_link_in_the_list_of_the_project_is_a_document(self) -> None:
         contract = self.discover({"docs/sources.md": "## PAY-7 Preview\n\n- [Old tool](https://tool.acme.io/orders)\n\n## PAY-70\n\n- https://tool.acme.io/other\n"}, external_sources="docs/sources.md")
-        self.assertEqual([(u["type"], u["ref"], u["title"]) for u in contract["unavailable_sources"]], [("external_link", "https://tool.acme.io/orders", "Old tool")])
+        self.assertEqual([(u["type"], u["ref"], u["title"]) for u in self.not_read(contract)], [("external_link", "https://tool.acme.io/orders", "Old tool")])
 
 
 class PartTests(DocumentTestCase):

@@ -594,6 +594,7 @@ class SpecAccumulator:
         self.folder: Optional[Path] = None  # where that document stands, when it is a file
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
+        self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
@@ -678,6 +679,17 @@ class SpecAccumulator:
             else:
                 gone.append(place)
         return gone
+
+    def knows(self, src_type: str, ref: str) -> bool:
+        """Whether a document was read, or is listed with the reason why not."""
+        name = self._name_of(src_type, ref)
+        return name in self._read or name in self.unread
+
+    def note_file_about(self, name: str, text: str, tickets: Iterable[str]) -> bool:
+        """Whether a file is about one of these tickets. It is when its path or its first lines name the ticket."""
+        named = {key: rk.mentions_key(name, key) for key in tickets if rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", key)}
+        self.about.update({key: in_name or self.about.get(key, False) for key, in_name in named.items()})
+        return bool(named)
 
     def is_unread(self, path: Path) -> bool:
         return self._name_of("file", str(path.resolve())) in self.unread
@@ -2187,6 +2199,7 @@ def discover_external_sources(
         for ln in text.splitlines():
             if ln.startswith("## "):
                 active_key = next((k for k in [*own_keys, *acc.jira_keys] if rk.mentions_key(ln, k)), "")
+                acc.about.setdefault(active_key, False)
             elif active_key:
                 for url in find_links(ln):
                     kind = read_link(url).kind
@@ -2207,7 +2220,7 @@ def discover_external_sources(
         files = {path: path.relative_to(folder).as_posix() for path in _files_below(folder)}
         for path, name in files.items():
             text = _words_in_file(path)
-            is_own = any(rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", k) for k in own_keys)
+            is_own = acc.note_file_about(name, text, own_keys)
             if is_own or any(rk.mentions_key(f"{name}\n{text}", k) for k in acc.jira_keys):
                 is_about_it = True
                 with acc.reading("" if is_own else str(path), None if is_own else background):
@@ -2549,7 +2562,9 @@ def ingest_specs(
     for p in doc_paths:
         if not p.is_file():
             acc.add_unavailable("file", str(p), "there is no such file")
-        elif p.resolve() not in of_designs:  # these are read below, together with what else was saved about the same design
+            continue
+        acc.note_file_about(f"{p.parent.name}/{p.name}", _words_in_file(p), ticket_keys)
+        if p.resolve() not in of_designs:  # these are read below, together with what else was saved about the same design
             parse_file(acc, p)
 
     for idx, txt in enumerate(inline_texts, start=1):
@@ -2605,6 +2620,14 @@ def ingest_specs(
     asked_for = [("jira", key) for key in rk.given_ticket_keys(jira_keys, rules)] + [("confluence", page) for page in confluence_ids]
     for kind, name in asked_for:  # what was read is not listed, and a reason that somebody found by a try stays
         acc.add_unavailable(kind, name, f"nobody looked it up; {HOW_TO_READ[kind]}")
+    own: Dict[str, bool] = {}  # the tickets of the change, and whether they are surely some
+    for pr in prs:
+        for key in rk.own_ticket_keys(pr, rules):
+            own[key] = own.get(key, False) or rk.is_surely_a_ticket(pr, key, rules)
+    jira = (rules.get("trackers") or {}).get("atlassian") or {}
+    way = HOW_TO_READ["jira"] if jira.get("site") and jira.get("enabled") else "set `site` and `enabled: true` in `trackers.atlassian` of the profile, or export the ticket and pass that with `--doc`"
+    for key in [key for key in own if not acc.knows("jira", key) and not acc.about.get(key)]:  # a file with its name is the ticket
+        acc.add_unavailable("jira", key, f"nobody looked it up; {way}", background=not own[key] or key in acc.about)
 
     # Last, because the author often pastes the criteria: the ticket keeps its ids and stays the source of its text.
     for pr in prs:

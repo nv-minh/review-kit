@@ -61,7 +61,7 @@ class TicketTestCase(PipelineTestCase):
 
     def contract(self) -> Dict[str, Any]:
         path = self.tmp / "run/spec-contract.json"
-        return self.artifact(path.name) if path.is_file() else {"requirements": [], "unavailable_sources": []}
+        return self.artifact(path.name) if path.is_file() else {"requirements": [], "documents": [], "unavailable_sources": []}
 
     def requirements(self) -> str:
         return " | ".join(r["statement"] for r in self.contract()["requirements"])
@@ -1064,11 +1064,55 @@ class WhichSiteTests(TicketTestCase):
                 self.review(body=body, profile="plain")
                 self.assertEqual((self.unread(), self.unread_around()), ({name: "the profile has switched `trackers.github_issues` off"}, {}))
 
-    def test_a_ticket_key_without_a_ticket_system_is_named_on_the_board(self) -> None:
+    def test_the_ticket_is_named_when_nobody_looks_it_up(self) -> None:
+        rules = self.write("rules.md", "# Rules\n\nOne mail.")
+        off = "nobody looked it up; set `site` and `enabled: true` in `trackers.atlassian` of the profile, or export the ticket and pass that with `--doc`"
+        jira = {"enabled": True, "site": SITE}
+        for trackers, how, why in (
+            ({}, {}, off), ({"atlassian": {**jira, "enabled": False}}, {}, off), ({"atlassian": {"enabled": True}}, {}, off),
+            ({"atlassian": jira}, {"no_investigate": True}, f"nobody looked it up; {spec_ingest.HOW_TO_READ['jira']}"),
+        ):
+            with self.subTest(trackers=trackers, how=how):
+                self.write_profile("plain", trackers=trackers)
+                self.review(title="PAY-7 Limit payments", body="As PAY-6", profile="plain", ci_mode=True, docs=[rules], twg=True, **how)
+                self.assertEqual((self.unread(), self.unread_around(), list(self.texts())), ({"PAY-7": why}, {}, ["rules.md"]))
+                board = self.artifact("review.json")
+                self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
+                self.assertIn("PAY-7", board["verdict"]["human_must_check"][0])
+                self.assertEqual(self.artifact("llm-pack.json")["spec_digest"]["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
+                self.assertEqual(self.warnings()[0], f"linked spec not read: PAY-7 ({why})")
+
+    def test_a_name_that_may_be_no_ticket_is_no_gap_when_nobody_can_ask(self) -> None:
+        for title, body, head, pattern, gaps, around in (
+            ("Support GPT-4", "", "", "", [], ["GPT-4"]), ("Limit payments", "Ticket: PAY-7", "", "", [], ["PAY-7"]), ("SCR-012 Orders", "", "", "", [], ["SCR-012"]),
+            ("feat(web): [PAY-7] Orders", "", "", "", ["PAY-7"], []), ("Orders", "", "feature/PAY-7-orders", "", ["PAY-7"], []),
+            ("Orders (PAY-7)", "", "", r"\b(PAY-\d+)\b", ["PAY-7"], []), ("Orders", "", "", "", [], []),
+        ):
+            with self.subTest(title, head=head, body=body):
+                self.write_profile("plain", signals={"ticket_key_pattern": pattern} if pattern else {})
+                self.review(title=title, body=body, profile="plain", said={"head": head} if head else None)
+                self.assertEqual((list(self.unread()), list(self.unread_around())), (gaps, around))
+
+    def test_a_ticket_that_somebody_gave_or_that_jira_was_asked_for_is_not_named_twice(self) -> None:
         self.write_profile("plain")
-        self.review(title="PAY-7 Limit payments", profile="plain", ci_mode=True)
-        self.assertIn("PAY-7", " ".join(self.artifact("review.json")["verdict"]["human_must_check"]))
-        self.assertEqual(self.warnings(), [])
+        ticket = self.write("ticket.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "One mail", "comment": {"total": 0, "comments": []}}}))
+        self.review(title="PAY-7 Limit payments", profile="plain", docs=[ticket])
+        self.assertEqual((self.unread(), self.unread_around()), ({}, {}))
+        self.twg.add_issue("PAY-7", "Limit", "One mail")
+        self.review(title="SCR-012 Limit payments", body="For PAY-7", twg=True)
+        self.assertEqual((self.unread(), list(self.unread_around())), ({}, [ticket_url("SCR-012")]))
+
+    def test_a_site_in_the_profile_is_enough(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "One mail")
+        for given, read in (({"site": "acme"}, ["Jira PAY-7: Limit"]), ({"site": "acme", "enabled": False}, []), ({"enabled": True}, [])):
+            with self.subTest(given):
+                self.write_profile("plain", trackers={"atlassian": given})
+                self.review(title="PAY-7 Limit payments", profile="plain", twg=True)
+                self.assertEqual(list(self.texts()), read)
+        self.write_profile("team", trackers={"atlassian": {"site": "acme", "enabled": False}})
+        self.write_profile("plain", extends="team", trackers={"atlassian": {"space_key": "PAY"}})
+        self.review(title="PAY-7 Limit payments", profile="plain", twg=True)
+        self.assertEqual(self.texts(), {}, "the profile that this one extends says no")
 
 
 if __name__ == "__main__":

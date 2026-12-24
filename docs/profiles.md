@@ -268,7 +268,7 @@ The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when
 
 | Key | Meaning |
 |---|---|
-| `trackers.atlassian.site` | Your Atlassian site, such as `acme` or `acme.atlassian.net`. The tickets and pages of a change are looked up there. |
+| `trackers.atlassian.site` | Your Atlassian site, such as `acme` or `acme.atlassian.net`. The tickets and pages of a change are looked up there, unless the profile also has `"enabled": false`. Without a site, the page names the ticket as not read. |
 | `trackers.atlassian.space_key` | The Confluence space of the project, such as `PAY`. Pages about the screens and operations of a change are searched there. Without it, the whole site is searched. |
 | `trackers.atlassian.folders` | The numbers of the pages below which such pages are: `fe_prds`, `mapping_docs` and `screen_testcases` for a screen, `api_docs` for an operation. Then only these are searched. |
 | `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. `\\w` and `\\b` know ASCII letters only, so the key may stand next to a Japanese word. |

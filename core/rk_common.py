@@ -258,14 +258,26 @@ def pr_texts(pr: Dict[str, Any]) -> List[Tuple[str, str]]:
     return [(where, str(text)) for where, text in rows if text]
 
 
+def _names_where_a_ticket_stands(pr: Dict[str, Any]) -> List[str]:
+    """What the title and the last part of the branch begin with, when it has the form of a ticket."""
+    places = (str(pr.get("title") or ""), str(pr.get("head") or "").rpartition("/")[2])
+    return [match[1] for match in map(_LEADING_KEY_RE.match, places) if match]
+
+
+def is_surely_a_ticket(pr: Dict[str, Any], key: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether a pull request names a ticket with this key, when nobody can ask Jira. `[PAY-7] Orders` does, `Support GPT-4` may not, unless the project says that it has tickets."""
+    jira = ((profile or {}).get("trackers") or {}).get("atlassian") or {}
+    has_tickets = _ticket_pattern(profile) or jira.get("enabled") or jira.get("site")
+    return not may_be_no_ticket(key, profile) and bool(has_tickets or key in _names_where_a_ticket_stands(pr))
+
+
 def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     """The tickets that a pull request is for: those in its title or branch. Without one there, its description says it, then a comment, then a commit.
 
     What may be no ticket comes last: with `SCR-12` in the title, the ticket may well be in the description.
     """
     texts = pr_texts(pr)
-    leading = map(_LEADING_KEY_RE.match, (str(pr.get("title") or ""), str(pr.get("head") or "").rpartition("/")[2]))
-    doubtful = [match[1] for match in leading if match and _is_a_name(match[1], COMMON_NAMES, profile)]
+    doubtful = [name for name in _names_where_a_ticket_stands(pr) if _is_a_name(name, COMMON_NAMES, profile)]
     for place in (("title", "head"), ("body",), ("comment",), ("commit",)):
         keys = extract_jira_keys(*(text for where, text in texts if where in place), profile=profile)
         sure = [key for key in keys if not may_be_no_ticket(key, profile)]

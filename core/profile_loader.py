@@ -359,6 +359,11 @@ def _load_profile_file(
             "(expected 'review-kit.profile.v1' or legacy 'mint-review-rules.v1')"
         )
 
+    # A profile that names its site uses it, also when the profile that it extends says that there is none.
+    jira = ((raw.get("trackers") or {}).get("atlassian") or {}) if schema == "review-kit.profile.v1" else {}
+    if jira.get("site") and "enabled" not in jira:
+        merged["trackers"]["atlassian"]["enabled"] = True
+
     # Keep `confluence_registry` view synced from `trackers.atlassian` + `trackers.figma` for downstream compat
     atl = ((merged.get("trackers") or {}).get("atlassian") or {})
     fg = ((merged.get("trackers") or {}).get("figma") or {})
