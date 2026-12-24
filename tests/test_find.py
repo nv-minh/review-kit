@@ -78,6 +78,11 @@ class FindTests(PipelineTestCase):
         more = {name: count - shown.count(f"md:{name}.md") for name, count in (("a", 9), ("b", 1))}
         self.assertEqual(lines[4], "(+7 lines: " + ", ".join(f"{count} in md:{name}.md#" for name, count in more.items() if count) + ". `--most 10` shows all)")
         self.assertEqual(len(self.find("currency", "--most", "10")), 11)
+        self.compile(a="# A\n\n" + "".join(f"The currency number {n}.\n\n" for n in range(50)), b="# B\n\nOne currency.\n")
+        self.assertTrue(self.find("currency")[-1].endswith(". `--in md:a.md` shows more of that document)"), "nobody should read 51 lines at once")
+        in_one = self.find("currency", "--in", "md:a.md")
+        self.assertEqual((in_one[0], in_one[-1]), ("`currency`: 50 lines in 1 document", "(+42 lines: 42 in md:a.md#. `--most 40` shows more)"))
+        self.assertTrue(self.find("currency", "--in", "md:a.md", "--most", "40")[-1].endswith(". `--most 50` shows all)"))
 
     def test_several_names_are_looked_up_at_once(self) -> None:
         self.compile(orders="# Orders\n\nThe `order_id` is the key.\n")

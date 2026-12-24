@@ -23,6 +23,7 @@ from core.document_places import Documents, Place
 from core.document_text import split_place
 
 MOST_LINES = 8  # for each name
+MOST_AT_ONCE = 40  # to ask for, when a name is in more lines than an AI should read
 LINES_AROUND = 6  # before and after a place
 BEFORE, MOST_OF_A_LINE = 110, 320  # characters of a long line: before the name, and in all
 MOST_OF_A_HEADING = 80
@@ -101,7 +102,11 @@ def find_name(documents: Documents, name: str, most: int, only: str = "") -> Lis
     lines += [f"(`…` is a cut: the place, such as `{hit.place}`, shows the whole line)" for hit in shown if hit.is_long][:1]
     left = sum(others.values())
     if left:
-        lines.append(f"(+{left} line{'s' * (left > 1)}: {', '.join(f'{n} in {src}' for src, n in others.most_common())}. `--most {len(hits)}` shows all)")
+        next_step = MOST_AT_ONCE if most < MOST_AT_ONCE < len(hits) else len(hits)
+        how = f"`--most {next_step}` shows {'all' if next_step == len(hits) else 'more'}"
+        if len(hits) > MOST_AT_ONCE and count > 1:
+            how = f"`--in {others.most_common(1)[0][0][:-1]}` shows more of that document"
+        lines.append(f"(+{left} line{'s' * (left > 1)}: {', '.join(f'{n} in {src}' for src, n in others.most_common())}. {how})")
     return lines
 
 

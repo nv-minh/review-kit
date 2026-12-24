@@ -1839,6 +1839,10 @@ class VerdictTests(unittest.TestCase):
         self.assertIn(f"Refunds (HTTP 403); Order list > Empty Order list > Empty O…, {link}1, {link}2 (over the limit", said, "a title that two designs have names none of them")
         self.assertIn(f"page 900 (HTTP 403); {link}0, ", rk.spec_warnings(spec)[0], "an agent needs the address")
 
+    def test_a_written_board_without_findings_says_so(self):
+        board = {"summary": {"severity_counts": {"HIGH": 0, "LOW": 0}}, "verdict": {"status": "LOOKS_GOOD"}}
+        self.assertEqual(fv.written_board(board, Path("review.json")), "review board JSON written: review.json (verdict=LOOKS_GOOD, no findings)")
+
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()
         s["stats"]["prod_loc"] = 500
