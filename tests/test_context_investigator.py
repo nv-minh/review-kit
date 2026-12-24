@@ -575,7 +575,7 @@ class ReadPagesTests(InvestigationTestCase):
             self.assertEqual(sorted(read_pages(inv)), pages, "what names nothing of the change has the last place")
             self.assertEqual((unread(inv), list(unread_around(inv))), ({}, ["Flow", *missed]))
             self.assertIn("the kit does not read whiteboards", unread_around(inv)["Flow"])
-            self.assertEqual([d["url"] for d in inv["google_drive_links"]], ["https://drive.google.com/file/d/2"])
+            self.assertEqual([(d["url"], d["is_spec"]) for d in inv["google_drive_links"]], [("https://drive.google.com/file/d/2", True)])
 
     def test_a_page_below_of_a_kind_that_nobody_knows_is_tried(self) -> None:
         for n in (41, 42, 43):
