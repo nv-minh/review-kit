@@ -288,6 +288,15 @@ def load_json_object(path: Union[str, Path], label: str) -> Dict[str, Any]:
     return data
 
 
+def of_the_run(name: str, slice_path: Optional[str], slice_data: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What an earlier step wrote next to the slice, for a step that is run again without being told about it.
+
+    Only in a run folder of `rk prepare`, whose files belong together: its slice says what the review was `given`.
+    """
+    path = Path(slice_path or "").expanduser().parent / name
+    return str(path) if "given" in (slice_data or {}) and path.is_file() else None
+
+
 def expand_files(names: Iterable[str]) -> List[str]:
     """The files that the user names, with each pattern such as `lens-*.json` replaced by what matches it.
 

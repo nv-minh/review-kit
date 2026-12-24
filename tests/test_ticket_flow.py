@@ -15,7 +15,7 @@ from unittest import mock
 
 from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
 
-from core import cli, context_investigator, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import cli, context_investigator, context_pack, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.doc_links import read_link  # noqa: E402
 
 SITE = "acme.atlassian.net"
@@ -727,6 +727,66 @@ class SecondRunTests(TicketTestCase):
         self.assertIn("Refunds above 500 USD", self.requirements())
         for name, reason in (("acme/shop#70", "HTTP 502"), ("PAY-7", "not logged in")):
             self.assertTrue(any(name in w and reason in w and "earlier" in w for w in self.warnings()), self.warnings())
+
+
+    def test_what_the_first_run_was_given_is_not_forgotten(self) -> None:
+        first, other = self.write("first.md", "- AC-1: one mail"), self.write("other.md", "- AC-2: two mails")
+        folder = self.write("work/specs/PAY-7.md", "- AC-3: three mails").parent.parent
+        self.write_profile("acme", ssot={"local_spec_dirs": ["specs"]})
+        title = "PAY-7 Limit payments"
+        self.review(title=title, docs=[first], workspace_root=folder)
+        for given, documents in (([], ["first.md", "PAY-7.md"]), ([other], ["other.md", "PAY-7.md"]), ([], ["other.md", "PAY-7.md"])):
+            with self.subTest(given):
+                self.review(title=title, docs=given)
+                self.assertEqual([d["title"] for d in self.contract()["documents"]], documents)
+        with self.gh.installed():
+            self.prepare(prs=[self.gh.add_pr("acme/shop", 6, [{"filename": "a.py", "patch": PAY_PATCH}], title=title)], profile="acme")
+        self.assertEqual(self.artifact("slice.json")["given"], {}, "another pull request in the same folder")
+        diff = self.write("change.diff", "--- a/a.py\n+++ b/a.py\n@@ -0,0 +1,1 @@\n+a = 1\n")
+        for given, kept in (([first], 1), ([], 0)):
+            self.prepare(local_diff=diff, profile="acme", docs=given)
+            self.assertEqual(len(self.artifact("slice.json")["given"].get("docs", [])), kept, "nobody knows whether two files with a diff are about the same change")
+
+
+class StepAgainTests(TicketTestCase):
+    """An agent runs one step again and does not name what the steps before it wrote."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, ssot={"local_spec_dirs": ["specs"]})
+        self.twg.add_issue("PAY-7", "Limit", "- AC-1: one mail")
+        folder = self.write("work/specs/PAY-7.md", "- AC-2: two mails").parent.parent
+        self.review(title="PAY-7 Limit payments", twg=True, docs=[self.write("given.md", "- AC-3: three mails")], workspace_root=folder)
+
+    def again(self, step: Any, out: str, *more: str) -> Dict[str, Any]:
+        run = self.tmp / "run"
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            step.main(["--slice", str(run / "slice.json"), "--profile", "acme", "--out", str(run / out), *more])
+        return self.artifact(out)
+
+    def test_no_document_is_lost(self) -> None:
+        documents = ["given.md", "PAY-7.md", "Jira PAY-7: Limit"]
+        self.assertEqual([d["title"] for d in self.again(spec_ingest, "spec-contract.json")["documents"]], documents)
+        pack = self.again(context_pack, "llm-pack.json")
+        self.assertEqual(([d["title"] for d in pack["spec_digest"]["documents"]], "rk-biz" in pack["routing"]["active_lenses"]), (documents, True))
+        board = self.again(findings_verifier, "review.json", "--probe", str(self.tmp / "run/probe.json"), "--no-audit-log")
+        self.assertEqual(board["scorecards"]["business_accuracy"]["status"], "PENDING_AUDIT")
+
+    def test_what_is_named_comes_first(self) -> None:
+        empty = {**self.contract(), "requirements": [], "documents": [], "sources": []}
+        named = str(self.write("named.json", json.dumps(empty)))
+        self.assertNotIn("documents", self.again(context_pack, "llm-pack.json", "--spec", named).get("spec_digest") or {})
+        old = {**self.artifact("investigation.json"), "unavailable_sources": [{"type": "confluence", "ref": page_url(1), "reason": "old"}]}
+        self.write("run/investigation.json", json.dumps(old))
+        for how, is_old in (([], True), (["--investigate"], False), (["--fetch-atlassian"], False)):
+            with self.subTest(how), self.twg.installed():
+                rows = self.again(spec_ingest, "spec-contract.json", *how)["unavailable_sources"]
+                self.assertEqual(page_url(1) in [row["ref"] for row in rows], is_old)
+
+    def test_only_the_files_of_one_run_belong_together(self) -> None:
+        by_hand = {key: value for key, value in self.artifact("slice.json").items() if key != "given"}
+        self.write("run/slice.json", json.dumps(by_hand))
+        self.assertIsNone(self.again(context_pack, "llm-pack.json").get("spec_digest"))
 
 
 class FigmaTests(PipelineTestCase):

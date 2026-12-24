@@ -2646,7 +2646,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--discover-external", action="store_true", help="Discover matching links from profile external_sources & local_spec_dirs")
     ap.add_argument("--fetch-atlassian", action="store_true", help="Auto-fetch discovered Jira/Confluence specs via `twg` CLI when installed")
     ap.add_argument("--investigate", action="store_true", help="Run full 4-hop autonomous discovery via context_investigator")
-    ap.add_argument("--investigation", help="Path to an existing review-kit.investigation.v1 JSON to ingest")
+    ap.add_argument("--investigation", help="Path to an existing review-kit.investigation.v1 JSON to ingest (default: the one that `rk prepare` left next to the slice)")
     ap.add_argument("--site", default="", help="Atlassian site domain override (defaults to profile)")
     ap.add_argument("--confluence-id", action="append", default=[], help="Explicit Confluence page ID to fetch via `twg`; repeatable")
     ap.add_argument("--jira-key", action="append", default=[], help="Explicit Jira issue key to fetch via `twg`; repeatable")
@@ -2668,7 +2668,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         pr_refs=(slice_data or {}).get("prs") or (),
     )
 
-    inv_data = rk.load_json_object(args.investigation, "investigation JSON") if args.investigation else None
+    investigation = args.investigation or (None if args.investigate or args.fetch_atlassian else rk.of_the_run("investigation.json", args.slice, slice_data))
+    inv_data = rk.load_json_object(investigation, "investigation JSON") if investigation else None
 
     spec_id = args.spec_id or ""
     if not spec_id and slice_data:
@@ -2685,7 +2686,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         inline_texts=args.text,
         slice_data=slice_data,
         rules=rules,
-        discover_external=args.discover_external,
+        discover_external=args.discover_external or "given" in (slice_data or {}),  # as `rk prepare` does
         fetch_atlassian=args.fetch_atlassian,
         investigate=args.investigate,
         investigation_data=inv_data,

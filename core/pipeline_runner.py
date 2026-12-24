@@ -160,7 +160,10 @@ def run_prepare_pipeline(
             enable_remote_compare=not is_offline,
         )
 
-    # An agent that has saved the answers of its MCP runs `rk investigate` and `rk spec` again. They take from here what this run was given.
+    # Nobody has to say it again: neither for the next round in this folder, nor when an agent runs `rk investigate` and `rk spec` after it.
+    before = dt_mod.given_before(out_dir, slice_data.get("prs") or [])
+    docs = docs or [Path(doc) for doc in before.get("docs") or ()]
+    workspace_root = workspace_root or (Path(before["workspace"]) if before.get("workspace") else None)
     given = {"docs": [str(Path(doc).expanduser().resolve()) for doc in docs], "workspace": str(workspace_root.expanduser().resolve()) if workspace_root else ""}
     slice_data["given"] = {name: value for name, value in given.items() if value}
 

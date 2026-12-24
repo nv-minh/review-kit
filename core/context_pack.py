@@ -1011,7 +1011,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--probe", help="Optional path to rk probe output JSON")
     ap.add_argument("--quality", help="Optional path to rk quality output JSON")
     ap.add_argument("--security", help="Optional path to rk security output JSON")
-    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON")
+    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON (default: the one that `rk prepare` left next to the slice)")
     ap.add_argument("--investigation", help="Optional path to review-kit.investigation.v1 JSON")
     ap.add_argument("--max-prod-lines", type=int, default=140, help="Max diff lines per prod file (default: 140)")
     ap.add_argument("--max-total-lines", type=int, default=1800, help="Total prod diff line budget (default: 1800)")
@@ -1040,7 +1040,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         probe_data=_load_opt(args.probe, "probe"),
         quality_data=_load_opt(args.quality, "quality"),
         security_data=_load_opt(args.security, "security"),
-        spec_data=_load_opt(args.spec, "spec"),
+        spec_data=_load_opt(args.spec or rk.of_the_run("spec-contract.json", args.slice, slice_data), "spec"),
         investigation_data=_load_opt(args.investigation, "investigation"),
         max_prod_lines_per_file=args.max_prod_lines,
         max_total_diff_lines=args.max_total_lines,

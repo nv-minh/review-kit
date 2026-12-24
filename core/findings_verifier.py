@@ -2128,7 +2128,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--probe", required=True, help="Path to rk probe output JSON")
     ap.add_argument("--quality", help="Optional path to rk quality output JSON")
     ap.add_argument("--security", help="Optional path to rk security output JSON")
-    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON")
+    ap.add_argument("--spec", help="Optional path to review-kit.spec.v1 JSON (default: the one that `rk prepare` left next to the slice)")
     ap.add_argument("--lens", action="extend", nargs="+", default=[], help="Specialist review-kit.lens.v1 JSON files, or a pattern such as 'lens-*.json' (repeatable)")
     ap.add_argument("--judge", help="Optional path to review-kit.judge.v1 JSON")
     ap.add_argument("--brief", help="Optional path to review-kit.brief.v1 JSON from rk-brief")
@@ -2165,7 +2165,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     probe_data = load_json_opt(args.probe, "probe")
     quality_data = load_json_opt(args.quality, "quality")
     security_data = load_json_opt(args.security, "security")
-    spec_data = load_json_opt(args.spec, "spec")
+    spec_path = args.spec or rk.of_the_run("spec-contract.json", args.slice, slice_data)
+    spec_data = load_json_opt(spec_path, "spec")
     judge_data = load_json_opt(args.judge, "judge")
     brief_data = load_json_opt(args.brief, "brief")
     rules = rk.load_rules(
@@ -2178,7 +2179,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
     # These files can come from a model.
     for label, path, data, validate in (
-        ("spec contract", args.spec, spec_data, rk.validate_spec_contract),
+        ("spec contract", spec_path, spec_data, rk.validate_spec_contract),
         ("judge verdicts", args.judge, judge_data, rk.validate_judge_verdicts),
         ("ticket brief", args.brief, brief_data, rk.validate_ticket_brief),
         *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(lens_files, lenses)),

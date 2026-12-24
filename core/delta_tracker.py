@@ -95,6 +95,14 @@ def set_aside_earlier_round(run_dir: Path, current_prs: Sequence[Dict[str, Any]]
     return board if _is_earlier_round(board, shas) else None
 
 
+def given_before(run_dir: Path, current_prs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
+    """The documents and the workspace that an earlier run of this folder was given for the same pull requests."""
+    old = rk.read_json_file(run_dir / "slice.json")
+    old = old if isinstance(old, dict) else {}
+    about = set(_shas_by_pr(current_prs))
+    return old.get("given") or {} if about and about == set(_shas_by_pr(old.get("prs") or [])) else {}
+
+
 def find_previous_review(
     current_prs: Sequence[Dict[str, Any]],
     state_dir: Path,

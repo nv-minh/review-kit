@@ -61,8 +61,8 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - A workbook that was saved as "Strict Open XML", and one with only pictures, counted as read. A formula that no program had calculated was an empty cell.
   - Of the documents, settings and templates that a pull request changes itself, such as `docs/orders.md` or `config.yaml`, the lenses got only the names. Now they get the changed lines, after those of the code. What a diff does not show, such as a new Word file, is named with the reason.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
-  - The files of `--doc` were gone when an agent ran `rk spec` once more.
-  - `rk spec --jira-key` and `--confluence-id` said nothing when nobody looked up the ticket or the page, for example because `twg` is not installed.
+  - The documents were gone when a step ran once more and its command did not name them again: all of them in `rk pack` and `rk verify` without `--spec`, and the files of `--doc` in `rk spec` and in the next round of a review. A run folder of `rk prepare` now keeps what it was given and what it found.
+  - `--jira-key`, `--confluence-id` and `--figma-url` said nothing when nobody could look up the ticket, the page or the design, for example because `twg` is not installed or the site is not known.
   - The documents with the rules of the team were named with a path that a lens could not open.
   - Whether a linked document was read depended on where the link stood. Links in a design, in a file of `--doc` or of `ssot.local_spec_dirs`, and in the new lines of the diff were not followed. Now a link counts everywhere, and the documents of the change itself come first when a limit is reached.
   - Links in tables, the short links of Confluence (`/wiki/x/…`), links without the name of the site (`/wiki/…`, `/browse/…`), and links that Google, Outlook or Slack had wrapped were not followed. A file that a document links by its place, such as `../limits.md`, was not named.

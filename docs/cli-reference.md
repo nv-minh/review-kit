@@ -77,7 +77,7 @@ Every command refuses an argument that it does not know, and names an input file
 Without `twg`, the command line tool of Atlassian, and for a Figma design without `FIGMA_ACCESS_TOKEN`, an agent reads the documents through an MCP. `investigation.json` lists what it has to ask (`mcp_handoff_queries`).
 
 1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When the server has no such tool, `older_server` has the call for a server of before 2026.
-2. `rk investigate`, `rk spec` and `rk pack` run again. They still know the files of `--doc` and the folder of `--workspace`.
+2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folder of `--workspace`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
 3. What was read now may link more, so `rk investigate` may ask again. Three rounds are enough for tickets, their pages and designs. A request with `"asked_before": true` has an answer already, and that answer does not help; the list of unread documents says why.
 
 `rk investigate` reads the copies in `--cache-dir` first. `--no-cache` ignores them.
@@ -86,7 +86,7 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 
 `--auto-since` compares with the newest earlier review of the same PR or branch at another commit, `--since-run <review.json>` with the one you name.
 
-- You can keep one `--out-dir` per PR. When it holds a review of another commit or diff, `rk prepare` and `rk slice` first move its `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json`, `decisions.json` and `posted-drafts.json` into `previous-round/`, because finding ids repeat in every round.
+- You can keep one `--out-dir` per PR. When it holds a review of another commit or diff, `rk prepare` and `rk slice` first move its `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json`, `decisions.json` and `posted-drafts.json` into `previous-round/`, because finding ids repeat in every round. The next round still uses the files of `--doc` and the folder of `--workspace`, until you name others.
 - An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. A file that was only renamed, or that is the same after a force-push, has not changed. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
 - A finding you dismissed is not carried over.
 
