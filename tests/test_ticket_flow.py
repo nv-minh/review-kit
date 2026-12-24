@@ -1031,6 +1031,23 @@ class LocalReviewTests(TicketTestCase):
         self.prepare(git_range="main", repo_path=repo, profile="acme", sca="off")
         self.assertEqual(self.artifact("llm-pack.json")["clones"], [clone], "no commit has this change, so a lens reads the files")
 
+    def test_nobody_guesses_which_branch_a_commit_is_about(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-7-limit")
+        self.commit(repo, {"a.py": "A = 1\n"}, "Limit payments")
+        self.git(repo, "checkout", "-q", "--detach")
+        for n in range(1, 6):
+            self.receipt, _ = self.prepare(git_range="main..HEAD", repo_path=repo, profile="acme", sca="off")
+            said = [w for w in self.warnings() if "branches" in w]
+            if n == 1:
+                self.assertEqual((said, list(self.unread())), ([], [ticket_url("PAY-7")]))
+            else:
+                names = {2: "`backup/PAY-1`, `feature/PAY-7-limit`", 5: "`backup/PAY-1`, `backup/PAY-2`, `backup/PAY-3`, `backup/PAY-4`, +1"}
+                self.assertEqual((len(said), list(self.unread())), (1, []))
+                self.assertIn(names.get(n, ""), said[0])
+                self.assertIn("--git-range", said[0])
+            self.git(repo, "branch", f"backup/PAY-{n}")
+
     def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})
         self.git(repo, "checkout", "-q", "-b", "limit")

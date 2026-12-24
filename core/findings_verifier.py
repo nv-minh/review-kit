@@ -708,9 +708,17 @@ def build_baseline_ticket_brief(
     # Figma highlights seeded from figma_targets + ui_states
     ui_states = (spec_data or {}).get("ui_states") or []
     figma_highlights: List[Dict[str, Any]] = []
+
+    def is_of(row: Dict[str, Any], target: Dict[str, Any], node: str) -> bool:
+        """Whether a design has a row. In a contract of an older kit no row says its design: the node or the screen does, and a whole file has all rows."""
+        if row.get("design") is not None:
+            return bool(row["design"] == design_key(str(target.get("url") or ""), target.get("items_json_path")))
+        by_place = node in str(row.get("figma_node") or "") if node else bool(target.get("url"))
+        return by_place or str(row.get("screen") or "") == str(target.get("screen_hint") or "")
+
     for ft in (spec_data or {}).get("figma_targets") or []:
         nid = str(ft.get("normalized_node_id") or ft.get("node_id") or "")
-        matched_ui = [u for u in ui_states if u.get("design") == design_key(str(ft.get("url") or ""), ft.get("items_json_path"))]
+        matched_ui = [u for u in ui_states if is_of(u, ft, nid)]
         labels_cnt = sum(1 for u in matched_ui if u.get("state_name") in ("label", "default", "structure"))
         states_found = list(dict.fromkeys(
             str(u.get("state_name") or "") for u in matched_ui

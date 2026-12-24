@@ -974,7 +974,7 @@ class SpecAccumulator:
         state_name: str = "default",
         expected_behavior: str = "",
         figma_node: str = "",
-        design: str = "",
+        design: Optional[str] = None,
         required: Optional[bool] = None,
     ) -> str:
         self.stated += 1
@@ -2193,7 +2193,7 @@ def _ingest_contract(acc: SpecAccumulator, path: Path, name: str, data: Dict[str
                 state_name=us.get("state_name", "default"),
                 expected_behavior=us.get("expected_behavior", ""),
                 figma_node=us.get("figma_node", ""),
-                design=us.get("design", ""),
+                design=us.get("design"),
                 source_ref=us["source_ref"],
             )
         for br in rows[n, "business_rules"]:

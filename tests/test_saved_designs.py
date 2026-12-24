@@ -184,8 +184,31 @@ class FormTests(SavedDesignTestCase):
         by_hand = self.save("figma-items-receipt.json", {"screen": "Checkout", "items": [{"label": f"Row {n}"} for n in range(5)], "states": [{"name": "paid", "note": "green"}]})
         mine = self.write("mine/figma-mail.json", json.dumps({"screen": "Mail", "source": f"figma://{KEY}/3:4", "items": [{"label": f"Line {n}"} for n in range(6)]}))
         contract = self.read(link("1:2"), link("11:23"), other, link(), link("3:4"), docs=[mine])
+        self.assertEqual(self.counted(contract), {link("1:2"): (1, []), link("11:23"): (2, []), other: (3, []), link(): (4, []), link("3:4"): (6, []), "": (5, ["paid"])}, by_hand.name)
+
+    def counted(self, contract):
         shown = fv.build_baseline_ticket_brief(slice_data={}, probe_data={}, spec_data=contract, findings=[], perspective="peer")["biz_summary"]["ui_figma_highlights"]
-        self.assertEqual({row["url"]: (row["labels_checked"], row["states_checked"]) for row in shown}, {link("1:2"): (1, []), link("11:23"): (2, []), other: (3, []), link(): (4, []), link("3:4"): (6, []), "": (5, ["paid"])}, by_hand.name)
+        return {row["url"]: (row["labels_checked"], row["states_checked"]) for row in shown}
+
+    def test_the_labels_of_a_run_folder_of_an_older_kit_are_counted(self) -> None:
+        """The rows of its contract do not say of which design they are. Their node or their screen does, so far as it can."""
+        for number, state in ((2, "empty"), (5, "paid")):
+            items = [{"label": f"Label {n} of {number}", "node": f"{number}:1{n}", "type": "text"} for n in range(number)]
+            self.save(f"figma-items-{KEY}_{number}_1.json", {"screen": f"Screen {number}", "items": items, "states": [{"name": state, "note": "green"}]})
+        links = link("2:1"), link("5:1")
+        contract = self.read(*links)
+        self.assertEqual(self.counted(contract), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])})
+        for row in contract["ui_states"]:
+            del row["design"]
+        self.assertEqual(self.counted(contract), {links[0]: (2, []), links[1]: (5, [])}, "a state has no node there")
+        for target in contract["figma_targets"]:
+            target["screen_hint"] = f"Screen {target['node_id'][0]}"
+        self.assertEqual(self.counted(contract), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])})
+        whole, by_hand = {"url": link()}, {"url": "", "screen_hint": "Screen 5"}
+        self.assertEqual(self.counted({**contract, "figma_targets": [whole, by_hand]}), {link(): (7, ["empty", "paid"]), "": (5, ["paid"])})
+        given = self.write("mine/spec-contract.json", json.dumps(contract))
+        again = self.read(docs=[given])
+        self.assertEqual(self.counted({**again, "figma_targets": contract["figma_targets"]}), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])}, "also when it is given as a document")
 
     def test_what_is_no_design_is_not_read_as_one(self) -> None:
         for form, (answer, why) in REFUSALS.items():

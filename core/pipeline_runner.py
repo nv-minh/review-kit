@@ -386,6 +386,10 @@ def run_prepare_pipeline(
     warnings_list: List[str] = []
     if inv_warning:
         warnings_list.append(f"investigate degraded gracefully: {inv_warning}")
+    for pr in slice_data["prs"]:
+        if pr.get("branches_there"):
+            names = ", ".join(rk.first_of([f"`{name}`" for name in pr["branches_there"]], 4))
+            warnings_list.append(f"several branches end at the commit of this review: {names}. It takes no ticket from these names, and does not look for its earlier rounds. Check out the branch that it is about, or end `--git-range` with its name")
     warnings_list.extend(rk.spec_warnings(spec_data))
     if pack.get("ssot_docs_not_found"):
         names = ", ".join(f"`{doc}`" for doc in pack["ssot_docs_not_found"])

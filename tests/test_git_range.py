@@ -99,10 +99,30 @@ class GitRangeTests(unittest.TestCase):
         own, other = "feature/PAY-7-refund", "feature/PAY-8-mail"
         self.assertEqual(branches("HEAD", tip, tip[:8], "HEAD~0", before, "HEAD~1"), [own] * 6, "it is checked out")
         self.assertEqual(branches("origin/feature/PAY-8-mail"), [other], "the name of the branch is the same with a remote")
+        git(self.repo, "update-ref", "-d", "refs/remotes/origin/feature/PAY-8-mail")
         git(self.repo, "checkout", "-q", "main")
         self.assertEqual(branches(tip, before), [own, "local"], "one ends there, and nobody can say on which branch the other commit was made")
         git(self.repo, "checkout", "-q", "--detach", tip)
         self.assertEqual(branches("HEAD"), [own], "a CI checks out a commit")
+
+    def test_a_commit_that_several_branches_end_at_is_on_none_of_them(self):
+        """The copy that somebody made before a rebase has a name too, and maybe that of another ticket."""
+        def branch(*more):
+            meta, _ = self.fetch(git_range="HEAD~1..HEAD")
+            return (meta["head"], meta.get("branches_there"), *(meta[name] for name in more))
+
+        own, copy = "feature/PAY-7-refund", "backup/PAY-1-refund"
+        git(self.repo, "checkout", "-q", "-b", own)
+        git(self.repo, "commit", "-q", "--allow-empty", "-m", "Refund")
+        git(self.repo, "update-ref", f"refs/remotes/origin/{own}", "HEAD")
+        git(self.repo, "symbolic-ref", "refs/remotes/origin/HEAD", f"refs/remotes/origin/{own}")
+        git(self.repo, "checkout", "-q", "--detach")
+        self.assertEqual(branch("jira_keys"), (own, None, ["PAY-7"]), "it is one branch, here and on the remote")
+        git(self.repo, "update-ref", f"refs/remotes/origin/{copy}", "HEAD")
+        self.assertEqual(branch("jira_keys"), ("local", [copy, own], []))
+        self.assertEqual(self.fetch(git_range=f"HEAD~1..{own}")[0]["head"], own, "the range says it")
+        git(self.repo, "checkout", "-q", own)
+        self.assertEqual(branch("jira_keys"), (own, None, ["PAY-7"]), "this one is checked out")
 
     def test_normal_range_works(self):
         _meta, files = self.fetch(git_range="HEAD~1..HEAD")
