@@ -862,9 +862,9 @@ class SpecCommandTests(TicketTestCase):
     def test_what_somebody_asked_for_is_named_when_nobody_looks_it_up(self) -> None:
         for how in ((), ("--fetch-atlassian",), ("--investigate",)):
             with self.subTest(how):
-                self.spec(*how, "--jira-key=PAY-7", "--confluence-id=901", has_twg=False)
-                rows = [address for address in self.unread() if address.startswith("https://")]
-                self.assertEqual([read_link(address).key for address in rows], ["jira:PAY-7", "confluence:901"])
+                self.spec(*how, "--jira-key=PAY-7", "--confluence-id=901", "--confluence-id=orders", has_twg=False)
+                rows = [read_link(name).key or name for name in self.unread() if not name.startswith("pages about")]
+                self.assertEqual(sorted(rows), ["901", "PAY-7", "orders"] if "--investigate" not in how else ["confluence:901", "jira:PAY-7", "orders"])
         ticket = self.write("ticket.json", json.dumps({"key": "PAY-7", "summary": "Limit", "description": "One mail", "comments": []}))
         self.spec("--jira-key=PAY-7", "--doc", str(ticket), has_twg=False)
         self.assertEqual(self.unread(), {}, "somebody gave it")

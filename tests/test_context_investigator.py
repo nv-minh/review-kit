@@ -363,6 +363,20 @@ class TicketTests(InvestigationTestCase):
                 self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], [key])
                 self.assertEqual((inv["pr_signals"]["jira_keys"], list(unread(inv))), ([asked, "PAY-3"], [f"https://{SITE}/browse/PAY-3"]))
 
+    def test_what_somebody_asks_for_is_looked_up_or_named(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "text")
+        self.add_page(901, "Orders")
+        asked = {"explicit_jira_keys": ["PAY-7"], "explicit_confluence_ids": ["901", "orders"], "explicit_figma_urls": ["https://example.com/app"]}
+        no_site = {"enabled": False, "site": ""}
+        note = self.write("notes.md", f"# Notes\n\nSee https://{SITE}/browse/PAY-8")
+        for name, atlassian, docs, found in (("the profile has the site", {}, [], True), ("a document shows the site", no_site, [note], True), ("nobody knows the site", no_site, [], False)):
+            with self.subTest(name):
+                inv = self.investigate(atlassian=atlassian, options={**asked, "doc_paths": docs})
+                self.assertEqual(([t["key"] for t in inv["jira_context"]["primary_issues"]], read_pages(inv)), ((["PAY-7"], ["901"]) if found else ([], [])))
+                gaps = {ref: why for ref, why in unread(inv).items() if not ref.endswith("PAY-8")}
+                self.assertEqual(list(gaps), [*([] if found else ["PAY-7", "901"]), "orders", "https://example.com/app"])
+                self.assertEqual(["--site" in why for why in gaps.values()], [*([] if found else [True, True]), False, False])
+
     def test_the_tickets_around_a_ticket_are_read_within_the_limit(self) -> None:
         links = [{"outwardIssue": {"key": "PAY-8"}}, {"inwardIssue": {"key": "PAY-9"}}, {"outwardIssue": {"key": "PAY-10", "fields": {"summary": "Mail"}}}]
         text = f"Same rules as PAY-3 and MAIL-4, hashed by GPT-5. Old: https://{SITE}/browse/PAY-2 and {page_url(41)}"

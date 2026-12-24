@@ -2612,9 +2612,9 @@ def ingest_specs(
             cache_dir=cache_dir,
         )
 
-    asked_for = [("jira", "browse", key) for key in rk.given_ticket_keys(jira_keys, rules)] + [("confluence", "wiki/pages", page) for page in confluence_ids]
-    for kind, place, name in asked_for:  # what was read is not listed, and a reason that somebody found by a try stays
-        acc.add_unavailable(kind, f"https://{acc.site}/{place}/{name}" if acc.site else name, f"nobody looked it up; {HOW_TO_READ[kind]}")
+    asked_for = [("jira", key) for key in rk.given_ticket_keys(jira_keys, rules)] + [("confluence", page) for page in confluence_ids]
+    for kind, name in asked_for:  # what was read is not listed, and a reason that somebody found by a try stays
+        acc.add_unavailable(kind, name, f"nobody looked it up; {HOW_TO_READ[kind]}")
 
     # Last, because the author often pastes the criteria: the ticket keeps its ids and stays the source of its text.
     for pr in prs:

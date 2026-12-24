@@ -838,8 +838,6 @@ class _Investigation:
         """Links in the pull request, page ids from the command line, and what the documents link that are already there."""
         for url in self.signals["explicit_urls"]:
             self.register_url(url, found_in="PR metadata/comments", hop=1)
-        for page_id in confluence_ids:
-            self.register_page(str(page_id), hop=1, how_found="Explicit --confluence-id argument", explicit=True)
 
         from core import spec_ingest  # which imports this module
 
@@ -849,6 +847,17 @@ class _Investigation:
         for name, row in local.unread.items():
             relevance = LINK_RELEVANCE["linked_issues" if row.get("from") else "primary_issues"]
             self.register_url(row["ref"], found_in=local.linked_in[name], hop=1, relevance=relevance, title_hint=row.get("title", ""))
+        for page_id in confluence_ids if self.site else ():
+            self.register_page(page_id, hop=1, how_found="Explicit --confluence-id argument", explicit=True)
+
+    def name_what_nobody_can_look_up(self, tickets: Sequence[str], pages: Sequence[str], designs: Sequence[str]) -> None:
+        """What somebody asked for by hand, and what no search of this review can find."""
+        no_site = "nobody knows on which Atlassian site it is; name the site with `--site` or in the profile"
+        rows = [("jira", key, no_site) for key in tickets if not self.site]
+        rows += [("confluence", page, no_site if page.isdigit() else "it is not the number of a page") for page in pages if page not in self.pages]
+        rows += [("figma", url, "it is not the address of a design") for url in designs if not _figma_key(url)[0]]
+        for kind, name, why in rows:
+            self.log_lookup(kind, name, "unavailable", why)
 
     def follow_links_in_the_code(self) -> None:
         for name, text in self.new_lines.items():
@@ -1676,6 +1685,7 @@ def investigate_context(
     read_what_is_new(0)
     inv.name_unread_pages()
     reader.name_unread_designs()
+    inv.name_what_nobody_can_look_up(rk.given_ticket_keys(explicit_jira_keys, rules), explicit_confluence_ids, explicit_figma_urls)
 
     pages = inv.ranked_pages()
     designs = [design for key, design in inv.ranked_designs() if key in reader.tried]
