@@ -6,7 +6,7 @@ user-invocable: false
 
 # rk-quality
 
-Review **non-mechanical** code quality and design craftsmanship that deterministic linters and `rk quality` cannot judge. On `standard` tier, this lens may be combined with `rk-audit` in one language-gated pass (`llm-pack.routing.active_lenses`).
+Review **non-mechanical** code quality and design craftsmanship that deterministic linters and `rk quality` cannot judge. On `standard` tier (`rk-audit+quality` in `llm-pack.routing.active_lenses`), one agent does `rk-audit` and this pass: it reads the pack once and writes both files, `lens-audit.json` and `lens-quality.json`.
 
 ## Input
 

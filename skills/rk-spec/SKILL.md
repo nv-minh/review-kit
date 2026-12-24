@@ -22,7 +22,7 @@ Auto-hydrates (within profile budgets):
 
 ## Step 2 — Budgeted MCP Handoffs (Only When Pending)
 
-`investigation.json -> mcp_handoff_queries[]` lists every call that `rk` cannot make itself: tickets, their comments, pages, searches and designs. For each query:
+`investigation.json -> mcp_handoff_queries[]` lists every call that `rk` cannot make itself: tickets, their comments, pages, searches and designs. The rest of that file is long, so read only this list: `jq -c '.mcp_handoff_queries[]' "$RUN/investigation.json"`. For each query:
 
 1. **Call `tool` with its `arguments`.** The queries are the budget: make these calls and no others.
    - Your Atlassian server can have another name than `mcp__atlassian__`. When it has no such tool, make the call in `older_server`.
