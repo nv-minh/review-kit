@@ -12,7 +12,7 @@ Analyze cross-layer and cross-repo blast radius whenever `llm-pack.routing.activ
 
 1. Read `$RUN/llm-pack.json` (`prod_diffs`, `impact_signals`, `workspace_topology`, `static_findings`, `recommended_ssot_docs`).
 2. Read ONLY architecture/topology docs listed in `recommended_ssot_docs` (skip if none). If `workspace_topology` lists downstream repos (`from -> to == PR repo`) whose `trigger_layers` overlap touched layers, explicitly verify contract/schema/deploy impact on those downstream repos.
-3. For changed public symbols (RPCs, GraphQL ops, REST routes, DB tables, shared types), trace callers read-only via `codebase-memory-mcp` (preferred) or `git -C <path> grep -n -F <symbol> <commit>`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` of the change. Where there is no `commit`, leave it out and read the files in the folder.
+3. For changed public symbols (RPCs, GraphQL ops, REST routes, DB tables, shared types), trace callers read-only via `codebase-memory-mcp` (preferred) or `git -C <path> grep -n -F <symbol> <commit>`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
 
 ## Checks
 

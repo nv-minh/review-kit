@@ -235,28 +235,39 @@ def detect_languages_and_ssot(
     return {"languages": sorted(langs), "recommended_ssot_docs": docs, "ssot_docs_not_found": not_found, "ssot_docs_not_searched": not_searched}
 
 
-def _has_commit(clone: Path, commit: str) -> bool:
+def _git_says(clone: Path, *args: str) -> str:
     try:
-        return rk.git_run(clone, "cat-file", "-e", f"{commit}^{{commit}}", check=False, timeout=10).returncode == 0
+        proc = rk.git_run(clone, *args, check=False, timeout=10)
     except rk.ReviewKitError:  # there is no git here, or it does not answer
-        return False
+        return ""
+    return proc.stdout.strip() if proc.returncode == 0 else ""
+
+
+def _default_branch_at(clone: Path, branch: str, when: str) -> str:
+    """The last commit of the default branch at that time, or "" when nobody can say."""
+    refs = dict.fromkeys([f"origin/{branch or 'HEAD'}", "origin/HEAD", "origin/main", "origin/master"])
+    return next(filter(None, (_git_says(clone, "rev-list", "-1", f"--before={when}", ref, "--") for ref in refs)), "")
 
 
 def _list_clones(prs: Sequence[Dict[str, Any]], rules: Dict[str, Any], workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
     """Where the code around the change is on this machine: the repositories of the change, then the others of the profile.
 
     The files in a clone can be those of another branch. So `commit` is the change, and `commit_not_here` says that the clone does not have it.
+    In another repository it is the default branch, as it was when the pull request was last updated.
     """
     changed = [p for p in prs if p.get("repo")]
+    when = max((str(p.get("updated_at") or "") for p in changed), default="")
     others = [r for r in rules.get("repos") or [] if isinstance(r, dict) and r.get("name") and r["name"] not in {p["repo"] for p in changed}]
     rows: List[Dict[str, Any]] = []
-    for pr in [*changed, *({"repo": r["name"]} for r in others)]:
+    for pr in [*changed, *({"repo": r["name"], "default_branch": str(r.get("default_branch") or "")} for r in others)]:
         path = rk.resolve_repo_local_path(rules, str(pr["repo"]), workspace_root=workspace_root)
         if path is None:
             continue
         row = {"repo": pr["repo"], "path": str(path.resolve()), "pr": pr.get("id")}
         if pr.get("sha") and not pr.get("uncommitted"):
-            row["commit" if _has_commit(path, pr["sha"]) else "commit_not_here"] = pr["sha"]
+            row["commit" if _git_says(path, "rev-parse", "-q", "--verify", f"{pr['sha']}^{{commit}}") else "commit_not_here"] = pr["sha"]
+        elif when and "default_branch" in pr:
+            row["commit"] = _default_branch_at(path, pr["default_branch"], when)
         rows.append(rk.prune_empty(row))
     return rows
 

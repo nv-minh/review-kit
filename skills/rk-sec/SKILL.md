@@ -16,7 +16,7 @@ Run **ONLY** when `llm-pack.routing.active_lenses` includes `"rk-sec"` (auto-tri
 
 1. Read `$RUN/llm-pack.json` (`security_surface`, `prod_diffs`, `project_conventions`, `static_findings`, `workspace_topology`, `recommended_ssot_docs`, `delta_context`).
 2. Never duplicate findings already reported in `static_findings` unless you uncover a deeper root cause or broader attack path.
-3. Use read-only repository inspection ONLY when verifying sibling handlers, middleware chains, or ORM/sanitizer guards: `git -C <path> grep -n -F <name> <commit>` finds a name, and `git -C <path> show <commit>:<file> | sed -n '40,90p'` shows a part of a file. `clones` in the pack has the `path` of each repository on this machine, and the `commit` of the change. Where there is no `commit`, leave it out and read the files in the folder.
+3. Use read-only repository inspection ONLY when verifying sibling handlers, middleware chains, or ORM/sanitizer guards: `git -C <path> grep -n -F <name> <commit>` finds a name, and `git -C <path> show <commit>:<file> | sed -n '40,90p'` shows a part of a file. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
 
 ## 3-Phase Comparative Security Methodology
 
