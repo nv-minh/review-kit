@@ -117,7 +117,7 @@ def _extract_shorthand_figma_urls(
         for ln in unescaped.splitlines():
             if fname.lower() not in ln.lower():
                 continue
-            for nid in re.findall(r"\b(\d{2,7}[-:]\d{2,8})\b", ln):
+            for nid in re.findall(r"\b(\d{2,7}[-:]\d{2,8})\b", ln, re.ASCII):
                 url_nid = nid.replace(":", "-")
                 cand = f"https://www.figma.com/design/{fkey}/{fname}?node-id={url_nid}"
                 if cand not in found:

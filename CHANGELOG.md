@@ -49,6 +49,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.
 - The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
+- In `ticket_key_pattern` and `screen_id_patterns` of a profile, `\w` and `\b` know ASCII letters only, so that a name can stand next to a Japanese word.
 
 ### Fixed
 
@@ -63,6 +64,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - The files of `--doc` were gone when an agent ran `rk spec` once more.
   - The documents with the rules of the team were named with a path that a lens could not open.
   - Links in tables, the short links of Confluence (`/wiki/x/…`), and links that Google, Outlook or Slack had wrapped were not followed.
+  - A name right next to a Japanese word was not found: `詳細はPAY-7を参照` named no ticket, `画面SCR-012を開く` no screen, and `#70です` no issue. The patterns of a profile had the same problem.
 - **Ticket keys with digits, such as `P2P-34`, are recognised,** and so is a name such as `API-12` at the beginning of the title. A screen such as `SCR-012` no longer takes the place of the ticket.
 - **A value in a document stays what it is.** 10⁶ was read as `106`, a date in a workbook as `46366`, and `30 days` as `30` when the format of the cell has the unit. Words that people struck out no longer become requirements.
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.

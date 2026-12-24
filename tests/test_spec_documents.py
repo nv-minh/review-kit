@@ -309,7 +309,7 @@ class MissingPartTests(DocumentTestCase):
 
     def test_what_a_page_links_only_by_its_title_is_named(self) -> None:
         page = '<ac:link><ri:page ri:content-title="[PAY] Refunds"/></ac:link>'
-        storage = f'<p>See {page}, {page} and <ac:link><ri:attachment ri:filename="rules.xlsx"/><ac:link-body>the rules</ac:link-body></ac:link></p>'
+        storage = f'<p>詳細は{page}と{page}を参照 and <ac:link><ri:attachment ri:filename="rules.xlsx"/><ac:link-body>the rules</ac:link-body></ac:link></p>'
         contract = self.compile(self.file("page.json", {"id": "9", "title": "Rules", "body": {"storage": {"value": storage}}, "comments": []}), texts=["See [the design](https://acme.io/a), rows[0]() and `[a]()`"])
         self.assertEqual([s.get("missing") for s in contract["sources"]], [["what it links only by a name: [PAY] Refunds, the rules: rules.xlsx"], None])
 

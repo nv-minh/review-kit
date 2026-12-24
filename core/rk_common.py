@@ -85,14 +85,15 @@ PR_URL_RE = re.compile(
 )
 PR_SHORT_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)$")
 TEMPLATE_TICKET_PATTERN = r"\b([A-Z]{2,10}-\d+)\b"  # a profile that has this one says nothing about the keys of its project
+# Names of tickets and screens have ASCII letters only, and they end where these end: in `詳細はPAY-7を参照` nobody writes a space. So `\b` and `\w` must not know others.
 JIRA_KEY_RE = re.compile(
     # The key of a project may have digits: `P2P-34` is a ticket. In `FE2-3-1`, a screen, more numbers follow.
-    r"\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b"
+    r"(?a:\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b)"
 )
 DEFAULT_SCREEN_ID_RE = re.compile(
     # A separator is mandatory between digit groups: `\d+(?:[-_]?\d+)*` is exponential on a long digit run.
     r"\b(SCR[-_]?\d+(?:[-_]\d+)*|SC[-_]?\d+(?:[-_]\d+)*|UI[-_]?\d+(?:[-_]\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 FIGMA_URL_RE = re.compile(
     r"https?://(?:www\.)?figma\.com/(design|file|proto|board|slides|make)/([0-9A-Za-z]{10,128})(?:/branch/([0-9A-Za-z]{10,128}))?(?:/([^?\s#)]+))?(?:\?([^\s#)]+))?",
@@ -217,7 +218,7 @@ def _is_a_name(key: str, names: Set[str], profile: Optional[Dict[str, Any]]) -> 
 
 def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     pattern = _ticket_pattern(profile)
-    rx = _compile_regex(pattern) if pattern else JIRA_KEY_RE
+    rx = _compile_regex(pattern, re.ASCII) if pattern else JIRA_KEY_RE
     found = (match if isinstance(match, str) else match[0] for text in texts if text for match in rx.findall(text))
     return list(dict.fromkeys(key for key in found if key and not _is_a_name(key, NON_TICKET_PREFIXES, profile)))
 
@@ -406,7 +407,7 @@ def trusted_comments(raw: Any, thread_author: str) -> Tuple[List[Dict[str, str]]
 def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     """Extract screen IDs using profile `signals.screen_id_patterns` (or generic defaults)."""
     patterns = list(((profile or {}).get("signals") or {}).get("screen_id_patterns") or [])
-    regexes = [re.compile(p, re.IGNORECASE) for p in patterns] if patterns else [DEFAULT_SCREEN_ID_RE]
+    regexes = [_compile_regex(p, re.IGNORECASE | re.ASCII) for p in patterns] or [DEFAULT_SCREEN_ID_RE]
     seen: List[str] = []
     for text in texts:
         if not text:
@@ -872,8 +873,8 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 
 
 @functools.lru_cache(maxsize=512)
-def _compile_regex(pattern: str) -> re.Pattern:
-    return re.compile(pattern)
+def _compile_regex(pattern: str, flags: int = 0) -> re.Pattern:
+    return re.compile(pattern, flags)
 
 
 def read_diff_file(path: Path) -> str:

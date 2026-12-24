@@ -31,7 +31,7 @@ DEEPEST = 60  # tags inside of each other
 
 _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,100}\])"  # a sign of a name, or a part of it in brackets
 PICTURE_RE = re.compile(rf"!\[{_NAME}*\](?:\([^)\n]*\)|\[[^\]\n]*\])|<img\b", re.IGNORECASE)
-_ONLY_A_NAME_RE = re.compile(rf"(?<![\w!`\\])\[({_NAME}{{1,300}})\]\(\)")
+_ONLY_A_NAME_RE = re.compile(rf"(?<![A-Za-z0-9_!`\\])\[({_NAME}{{1,300}})\]\(\)")  # `rows[0]()` is code
 # Pictures and files that somebody wrote into a text as data, with an address and without one.
 _DATA_ADDRESS_RE = re.compile(
     r"(?<![A-Za-z0-9_])data:([\w.+-]+/[\w.+-]+)?(?:;[\w.-]+=[^;,\s]{1,100})*"

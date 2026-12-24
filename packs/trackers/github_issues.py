@@ -32,18 +32,19 @@ GH_ISSUE_URL_RE = re.compile(
 # `[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+` start-at-every-offset form was quadratic). A path such as `docs/guide#3`
 # inside a URL is skipped because it is preceded by `/`, `.` or `:`.
 GH_CLOSING_CROSS_RE = re.compile(
-    r"(?:\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket)[ \t]{0,5}:?[ \t]{0,5})?"
+    r"(?:\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket)[ \t]{0,5}[:：]?[ \t]{0,5})?"
     r"(?<![A-Za-z0-9_./:@-])(?P<owner>" + _OWNER_PAT + r")/(?P<repo>" + _REPO_PAT + r")#(?P<num>\d{1,9})\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,  # in Japanese no space stands before and after a name
 )
+# A bare `#70` also stands in `**#70**` and in a table. In quotes, behind a colon or a slash it is a colour or a part of an address.
 GH_HASH_ISSUE_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket|see|part of)[ \t]{0,5}:?[ \t]{0,5}#(\d{1,9})\b"
-    r"|(?:^|[\s(\[])#(\d{1,9})\b",
-    re.IGNORECASE,
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket|see|part of)[ \t]{0,5}[:：]?[ \t]{0,5}#(\d{1,9})\b"
+    r"|(?:^|[\s(\[*|,]|[^\x00-\x7f])#(\d{1,9})\b",
+    re.IGNORECASE | re.ASCII,
 )
 # Keywords that mean "this PR closes/relates to that issue"; they outrank bare mentions when the cap is applied.
 GH_CLOSING_KEYWORDS = ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved")
-CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}:?[ \t]{{0,5}}$", re.IGNORECASE)
+CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}[:：]?[ \t]{{0,5}}$", re.IGNORECASE | re.ASCII)
 # How clearly a pull request names an issue
 CLOSED, LINKED, MENTIONED = range(3)
 

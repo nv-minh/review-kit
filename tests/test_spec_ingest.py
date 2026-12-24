@@ -81,6 +81,10 @@ class FormatSupportTests(unittest.TestCase):
         for text in ("AC1-3 are part of another change.", "AC 1\u20133 are done.", "AC1, AC2 and AC3 are done.", "AC3000 is a device.", "FRANCE1: a name", "AC 1200 units: a number"):
             self.assertEqual(ingest(text)["requirements"], [], text)
 
+    def test_an_id_next_to_a_japanese_word_is_an_id(self):
+        p = ingest("## 受入条件\n\n- 条件AC-1を満たすこと\n- 条件AC-2を満たすこと\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC-1", "AC-2"])
+
     def test_scenarios_in_a_code_block_are_extracted(self):
         p = ingest("""## Acceptance criteria
 

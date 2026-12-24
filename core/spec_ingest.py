@@ -61,7 +61,7 @@ XML_PKG_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
 XML_DRAWING_NS = "{http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing}"
 XML_WORDS_NS = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
 
-AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b")
+AC_ID_RE = re.compile(r"\b((?:AC|REQ|BIZ|FR|NFR)-[A-Za-z0-9][A-Za-z0-9._-]*)\b", re.ASCII)
 # At the start of a line also `AC1`, `AC 1` or `AC1.2`, but not a range such as `AC1-3`.
 _AC_ID = r"(?:AC|REQ|BIZ|FR|NFR)(?:-[A-Za-z0-9][A-Za-z0-9._-]*|[ #_]?\d{1,3}[a-z]?(?:\.\d{1,3}){0,3}(?![A-Za-z0-9]|[-\u2013]\d|\s?[-\u2013]\s?(?:AC|REQ|BIZ|FR|NFR)))"
 FIRST_AC_ID_RE = re.compile(rf"^[*_\s]*({_AC_ID})")

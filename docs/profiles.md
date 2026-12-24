@@ -268,7 +268,7 @@ The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when
 
 | Key | Meaning |
 |---|---|
-| `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. |
+| `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. `\\w` and `\\b` know ASCII letters only, so the key may stand next to a Japanese word. |
 | `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too. |
 | `ssot.external_sources` | A Markdown file with a heading for each ticket, such as `## PAY-7`, and the links to its documents below that. |
 | `ssot.always`, `ssot.by_language` | Documents with the rules of the team. The lenses open them. |

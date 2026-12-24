@@ -56,6 +56,18 @@ class TicketKeys(unittest.TestCase):
         self.assertEqual(self.own("SCR-012 Show the last order", r"\b((?:API|SCR)-\d+)\b", body="API-12"), ["SCR-012"])
         self.assertEqual(self.own("PAY-7 with UTF-800", r"\b([A-Z]+-\d+)\b"), ["PAY-7"])
 
+    def test_a_name_ends_where_a_japanese_word_begins(self):
+        """Nobody writes a space between them, and for `\\b` such a word goes on."""
+        for text in ("詳細はPAY-7を参照", "PAY-7の上限", "関連：PAY-7、他"):
+            for pattern in ("", r"\b((?:PAY|API)-\d+)\b"):
+                with self.subTest(text, pattern=pattern):
+                    self.assertEqual(self.own("Add a limit", pattern, body=text), ["PAY-7"])
+        for text in ("画面SCR-012を参照", "SCR-012の注文"):
+            for patterns in ([], [r"\b(SCR-\w+)\b"]):
+                with self.subTest(text, patterns=patterns):
+                    self.assertEqual(rk.extract_screen_ids(text, profile={"signals": {"screen_id_patterns": patterns}}), ["SCR-012"])
+        self.assertEqual(self.own("API-12の上限", body="API-13を参照"), ["API-12"], "a common name is a ticket where one stands")
+
 
 class GithubIssueExtraction(unittest.TestCase):
     def test_cross_repo_closing_reference_is_extracted(self):
@@ -63,6 +75,19 @@ class GithubIssueExtraction(unittest.TestCase):
 
     def test_hash_reference_resolves_against_the_pr_repo(self):
         self.assertEqual(keys(pr("Fixes #70")), ["acme/api#70"])
+
+    def test_an_issue_is_found_whatever_stands_next_to_it(self):
+        for text in ("課題は#70です", "（#70）", "関連：#70、他", "- **#70**: a limit", "|#70|", "#69,#70"):
+            with self.subTest(text):
+                self.assertIn("acme/api#70", keys(pr(text)))
+        for text in ("修正Closes #70です", "Closes：#70", "対応はFixes acme/api#70です", "対応はFixes https://github.com/acme/api/issues/70です"):
+            with self.subTest(text):
+                self.assertEqual([(r["key"], r["closing"], r["is_spec"]) for r in gh.extract_github_issue_refs(pr(text))], [("acme/api#70", True, True)])
+        found = gh.extract_github_issue_refs(pr("対応はFixes https://github.com/acme/api/issues/70です。https://github.com/acme/api/issues/71も参照"))
+        self.assertEqual([(r["number"], r["is_spec"]) for r in found], [(70, True), (71, False)])
+        for text in ("The colour `#333`", 'fill="#333"', "color:#333", "https://acme.example/app/#70", "&#70;", "a#70", "##70"):
+            with self.subTest(text):
+                self.assertEqual(keys(pr(text)), [])
 
     def test_path_like_tokens_do_not_crowd_out_a_real_closing_reference(self):
         body = "see docs/a#1 docs/b#2 docs/c#3 docs/d#4 docs/e#5 and Fixes #70"

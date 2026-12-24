@@ -567,6 +567,9 @@ class DesignTests(InvestigationTestCase):
         self.add_page(41, "SCR-012 checkout", "ShopApp — node 14660-367710, and no node here: ShopApp")
         inv = self.investigate(explicit_urls=[page_url(41)], figma={"files": {"ShopApp": FIGMA_KEY}})
         self.assertEqual([(t["normalized_node_id"], t["screen_hint"]) for t in inv["figma_targets"]], [("14660:367710", "SCR-012")])
+        self.add_page(42, "Checkout", "ShopAppの14660-367711を参照")
+        inv = self.investigate(explicit_urls=[page_url(42)], figma={"files": {"ShopApp": FIGMA_KEY}})
+        self.assertEqual([t["normalized_node_id"] for t in inv["figma_targets"]], ["14660:367711"])
 
     def test_a_token_reads_text_states_comments_and_the_picture(self) -> None:
         button = {"id": "1:3", "type": "TEXT", "name": "cta", "characters": "Pay\n now *"}
