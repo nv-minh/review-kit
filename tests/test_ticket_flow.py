@@ -502,12 +502,12 @@ class GitHubIssueTests(TicketTestCase):
 
     def test_all_that_people_with_access_said_is_read(self) -> None:
         said = [comment("lead", "MEMBER", f"Decision {n}.") for n in range(130)]
-        others = [comment("stranger", "NONE", "Pay me"), comment("ci[bot]", "NONE", "Coverage 80%")]
+        others = [comment("stranger", "NONE", "Pay me"), comment("ci[bot]", "NONE", "Coverage 80%"), comment("pm", "NONE", "I also mean refunds")]
         self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(500), comments=[*said, *others])
         self.review(body="Fixes #70")
         (text,) = [text for title, text in self.texts().items() if "#70" in title]
         self.assertEqual([n for n in range(130) if f"Decision {n}." not in text], [])
-        self.assertNotIn("Pay me", text)
+        self.assertEqual(("Pay me" in text, "I also mean refunds" in text), (False, True), "whoever wrote the issue may explain it")
         self.assertEqual(self.contract()["sources"][0]["missing"], ["1 comment by people without access to the repository"])
 
     def test_issues_that_the_issue_names_are_read_too(self) -> None:

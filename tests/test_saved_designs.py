@@ -475,6 +475,13 @@ class WhichDesignTests(SavedDesignTestCase):
             contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=self.investigation)
             self.assertEqual((contract["documents"], list(unread(contract).values())), ([], [f"what was saved of it is no longer there: {path}"]))
 
+    def test_a_design_of_which_one_file_is_gone_says_so(self) -> None:
+        first, second = (self.save(f"figma-items-{name}.json", design("1:2", words)) for name, words in (("checkout", "Pay now"), ("errors", "Card refused")))
+        self.read(link("1:2"))
+        second.unlink()
+        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=self.investigation)
+        self.assertEqual((texts(contract), contract["sources"][0]["missing"]), ({link("1:2"): ["1:20 [text] Pay now"]}, [f"what was saved of it is no longer there: {second}"]))
+
     def test_a_design_that_is_given_too_is_read_once(self) -> None:
         path = self.save("figma-items-checkout.json", design("1:2", "Pay now"))
         self.assertEqual(texts(self.read(link("1:2"), docs=[path])), {link("1:2"): ["1:20 [text] Pay now"]})
