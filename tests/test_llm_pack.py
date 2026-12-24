@@ -126,6 +126,8 @@ class TeamRulesTests(PipelineTestCase):
             with self.subTest(always):
                 pack = self.pack(always=always)
                 self.assertEqual((pack["recommended_ssot_docs"], pack.get("ssot_docs_not_found")), ([str(guide.resolve())], lost))
+        rules = self.write("work/docs/rules.md", "Rules")
+        self.assertEqual(self.pack(always=["docs/rules.md"])["recommended_ssot_docs"], [str(rules.resolve())], "these are there")
 
     def test_without_a_clone_the_pack_says_that_nobody_looked(self) -> None:
         self.assertEqual(self.pack()["ssot_docs_not_searched"], ["REVIEW.md, AGENTS.md, CLAUDE.md, CONTRIBUTING.md of shop: there is no clone of it here"])
@@ -342,6 +344,14 @@ class ListBudgetTests(unittest.TestCase):
             "svc/new.py": (None, "only its name changed; it was svc/old.py"),
             "svc/__init__.py": (None, "no line of it changed"),
         })
+
+    def test_the_tests_of_each_language_are_listed(self) -> None:
+        for name, line, said in (
+            ("svc/pay_test.go", "func TestLimit(t *testing.T) {", "TestLimit"), ("src/pay.test.ts", 'it("rejects a large payment", () => {', "rejects a large payment"),
+            ("tests/test_pay.py", "    async def test_limit(self):", "test_limit"), ("tests/pay.bats", '@test "a limit" {', "a limit"),
+        ):
+            with self.subTest(name):
+                self.assertEqual([entry["tests"] for entry in build([new_file(name, line)])["test_index"]], [[said]])
 
     def test_the_names_of_the_tests_are_only_cut_when_there_are_many_files(self) -> None:
         """A test that the index does not name looks like a missing one."""
