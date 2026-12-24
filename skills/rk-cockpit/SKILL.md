@@ -22,6 +22,12 @@ rk render "$RUN/review.json" --open
 
 ## Executive Chat Digest
 
+Do not open `review.json`: it is long, and this prints what the digest needs.
+
+```sh
+rk export "$RUN/review.json" --format markdown
+```
+
 Report concisely:
 1. **Verdict + Dual Scorecards** (`Code Quality` grade + `Business Accuracy` grade or `NO_SPEC` / `PENDING_AUDIT`) + clickable Cockpit link + `ticket-brief.md` link.
 2. **Ticket Brief 1-liner** (especially for `peer` PRs: Biz goal + Tech scope + Author Intent vs Diff status).

@@ -117,6 +117,19 @@ class MarkdownTableTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\+\d+", page(17)), ["+12", "+12", "+2", "+9"], "weaknesses, checks, resolved findings and stops")
         self.assertEqual(re.findall(r"\+\d+", page(5)), [])
 
+    def test_it_says_what_the_change_does_and_what_to_ask_the_author(self):
+        """`rk-cockpit` makes its report from this page. The board is a hundred times larger, and whoever opens it pays for all of it."""
+        questions = [{"priority": "HIGH", "question_vi": "File nào\nđúng?", "draft_en": "Which file is right?", "source_ref": "confluence:900#L24"}, {"question_vi": "", "draft_en": "How long?"}, {}, "x"]
+        brief = {"one_liner": "The report reads a new table.", "reviewer_questions": questions}
+        vi = exporters.export_markdown({**_board([]), "ticket_brief": brief})
+        self.assertIn("- **Change:** The report reads a new table.\n", vi)
+        self.assertEqual(vi.partition("### Questions for the Author\n")[2].splitlines()[:3], ["- **HIGH** File nào đúng? (confluence:900#L24)", "- **MEDIUM** How long?", ""])
+        en = exporters.export_markdown({**_board([]), "ticket_brief": brief, "project_brand": {"ui_lang": "en"}})
+        self.assertIn("- **HIGH** Which file is right?", en)
+        many = exporters.export_markdown({**_board([]), "ticket_brief": {"reviewer_questions": questions[:1] * 8}})
+        self.assertIn("+3 more in the Cockpit", many)
+        self.assertNotIn("Questions for the Author", exporters.export_markdown(_board([])))
+
 
 if __name__ == "__main__":
     unittest.main()

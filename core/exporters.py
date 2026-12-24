@@ -101,6 +101,18 @@ def _more(rows: Sequence[Any], shown: int) -> List[str]:
     return [f"- _+{len(rows) - shown} more in the Cockpit_"] if len(rows) > shown else []
 
 
+def _questions(board: Dict[str, Any]) -> List[str]:
+    """What the reviewer can ask the author, in the language of the page."""
+    is_en = str((board.get("project_brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
+    first, second = ("draft_en", "question_vi") if is_en else ("question_vi", "draft_en")
+    rows = []
+    for q in (board.get("ticket_brief") or {}).get("reviewer_questions") or []:
+        text = " ".join(str(q.get(first) or q.get(second) or "").split()) if isinstance(q, dict) else ""
+        if text:
+            rows.append(f"- **{q.get('priority') or 'MEDIUM'}** {text}" + (f" ({q['source_ref']})" if q.get("source_ref") else ""))
+    return rows
+
+
 def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     """Render a concise GitHub-Flavored Markdown review summary."""
     brand = (board.get("project_brand") or {}).get("name") or "Review Kit"
@@ -113,10 +125,12 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     findings = [f for f in (board.get("findings") or []) if isinstance(f, dict)]
     resolved = [r for r in (board.get("resolved_findings") or []) if isinstance(r, dict)]
     prs = [p for p in (board.get("prs") or []) if isinstance(p, dict)]
+    brief = board.get("ticket_brief") or {}
 
     lines: List[str] = [
         f"## {brand} — {board.get('title') or board.get('review_id') or 'PR Review'}",
         "",
+        *([f"- **Change:** {' '.join(str(brief['one_liner']).split())}"] if brief.get("one_liner") else []),
         f"- **Verdict:** `{verdict.get('status', 'UNKNOWN')}` — {verdict.get('headline', '')}",
         f"- **Scope:** {summary.get('prod_loc', summary.get('real_loc', 0)):,} prod LOC · "
         f"{summary.get('logic_files', 0)} logic file(s) · "
@@ -166,6 +180,10 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     if hmc:
         lines.extend(["", "### Human Must-Check"])
         lines += [*(f"- [ ] {item}" for item in hmc[:5]), *_more(hmc, 5)]
+
+    questions = _questions(board)
+    if questions:
+        lines.extend(["", "### Questions for the Author", *questions[:5], *_more(questions, 5)])
 
     lines.extend(["", f"### Verified Findings ({len(findings)})"])
     if not findings:
