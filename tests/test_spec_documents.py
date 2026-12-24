@@ -1001,6 +1001,8 @@ class SpecFolderTests(DocumentTestCase):
         self.assertEqual(rows, [("PAY-7-flow.pdf", None), ("specs", "background")])
         self.assertIn("PDF", self.not_read(contract)[0]["reason"])
         self.assertTrue(self.not_read(contract)[1]["reason"].endswith(": orders/flow.pdf"), "nobody knows what it is about")
+        contract = self.discover({"specs/FLOW-2.pdf": b"%PDF-1.7"}, pattern=r"\bPAY-\d+\b")
+        self.assertTrue(self.not_read(contract)[1]["reason"].endswith(": FLOW-2.pdf, orders/flow.pdf"), "this project has no such ticket")
 
     def test_letters_that_may_be_wrong_are_said(self) -> None:
         odd = ["the right letters, if some look odd: nothing in the file says its encoding, so save it as UTF-8"]

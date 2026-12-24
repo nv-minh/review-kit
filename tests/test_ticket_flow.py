@@ -618,6 +618,16 @@ class PullRequestTextTests(TicketTestCase):
         asked = " ".join(self.twg.query(call) for call in self.twg.calls)
         self.assertEqual([name for name in names if name not in asked], [])
 
+    def test_a_ticket_names_its_screens_as_the_project_writes_them(self) -> None:
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, signals={"screen_id_patterns": [r"\bA-\d{2}\b"]})
+        for sign, issue in (("ticket", ""), ("issue", "Fixes #70")):
+            text = "The list A-12 and the mail A-18, not the old SCR-011"
+            self.twg.add_issue("PAY-7", "Orders", "text" if issue else text)
+            self.gh.add_issue("acme/shop", 70, "Orders", text)
+            with self.subTest(sign):
+                self.review(title="PAY-7 A-12 Orders", body=issue, twg=True)
+                self.assertEqual(self.artifact("investigation.json")["pr_signals"]["screen_ids"], ["A-12", "A-18"])
+
     def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
         self.write_profile("plain")
         link = "https://www.notion.so/acme/Orders-1"

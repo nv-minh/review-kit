@@ -2447,7 +2447,7 @@ def discover_external_sources(
                 is_about_it = True
                 with acc.reading("" if is_own else str(path), None if is_own else background):
                     parse_file(acc, path, name=name, src_type="slice_spec")
-            elif not text and not _MEDIA_FILE_RE.search(name) and not rk.extract_jira_keys(name):
+            elif not text and not _MEDIA_FILE_RE.search(name) and not rk.extract_jira_keys(name, profile=rules):
                 no_words.append(name)
             elif text:
                 others.append(name)

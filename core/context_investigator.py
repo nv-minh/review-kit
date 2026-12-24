@@ -1173,7 +1173,7 @@ class _Investigation:
 
         summary = str(fields.get("summary") or "")
         text, _ = ticket_to_markdown(issue)
-        self.add_screens(rk.extract_screen_ids(text), relevance)
+        self.add_screens(rk.extract_screen_ids(text, profile=self.rules), relevance)
         around = related_tickets(issue)
         if relevance >= OF_THE_CHANGE:
             for ticket in around:
