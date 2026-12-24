@@ -101,9 +101,16 @@ class DocumentsOfTheChangeTests(TicketTestCase):
 
     def test_a_document_that_a_diff_cannot_show_is_named(self) -> None:
         names = ("docs/orders.docx", "docs/\u4ed5\u69d8.xlsx", "docs/flow.png", "testdata/orders.xlsx")
-        self.bring(*({"filename": name, "status": "added"} for name in names), {"filename": "docs/old.pdf", "status": "removed"})
+        rules = {"filename": "docs/rules.csv", "patch": "@@ -9,1 +9,1 @@\n-Mail,1\n+Mail,2"}
+        self.bring(*({"filename": name, "status": "added"} for name in names), {"filename": "docs/old.pdf", "status": "removed"}, rules)
         why = "the pull request changes it, and a diff does not show what is in it; pass the file with `--doc`"
         self.assertEqual((self.unread(), self.unread_around()), ({}, {f"{self.BLOB}/{5:040d}/docs/{name}": why for name in ("orders.docx", "%E4%BB%95%E6%A7%98.xlsx")}))
+
+    def test_a_document_belongs_to_the_pull_request_that_brings_it(self) -> None:
+        prs = [self.gh.add_pr(f"acme/{repo}", n, [{"filename": f"docs/{repo}.docx", "status": "added"}], title="Limit payments") for n, repo in ((5, "shop"), (6, "api"))]
+        with self.gh.installed():
+            self.prepare(prs=prs, profile="acme")
+        self.assertEqual(list(self.unread_around()), [f"https://github.com/acme/{repo}/blob/{n:040d}/docs/{repo}.docx" for n, repo in ((5, "shop"), (6, "api"))])
 
     def test_it_is_not_named_when_somebody_gives_the_file(self) -> None:
         self.bring({"filename": "docs/orders.csv", "status": "added"}, docs=[self.write("clone/docs/orders.csv", "Item,Required\nName,yes\n")])
@@ -894,8 +901,9 @@ class SpecCommandTests(TicketTestCase):
     def test_the_texts_are_in_the_contract_without_a_folder_for_copies(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", f"See {page_url(123)}. " + limit_spec(500))
         self.twg.add_page("123", "Limits", "Every payment has a receipt.")
-        self.spec("--investigate", "--jira-key=PAY-7")
-        texts = " ".join(line for document in self.contract()["documents"] for line in document["text"])
+        with contextlib.redirect_stdout(io.StringIO()) as printed, contextlib.redirect_stderr(io.StringIO()), self.twg.installed():
+            spec_ingest.main(["--profile", "acme", "--investigate", "--jira-key=PAY-7"])
+        texts = " ".join(line for document in json.loads(printed.getvalue())["documents"] for line in document["text"])
         self.assertIn("above 500 USD", texts)
         self.assertIn("Every payment has a receipt", texts)
 
