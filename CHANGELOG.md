@@ -71,6 +71,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
 - The lenses read 4000 characters of the description of a pull request, and not only the first 1200. What is still open is often at the end. Several pull requests share 8000 characters, and each has at least 1200.
 - The page names the Low findings over the limit. Before, it said only how many there are.
+- `REV-SQL-UNSAFE-WRITE` and `SEC-LOCKFILE-TAMPER` report at most five places of a file. The last one now says in which lines the others are. Before, nothing said that there are more.
 - The title of an unreleased protobuf pin has the whole version, with the whole commit id.
 - The headline of a review does not say "0 CRITICAL" any more when a missing requirement is the reason for the verdict.
 - A business case or a field on the page had no title, and a requirement showed only its number, when `rk-biz` wrote short names such as `rule` and `expected`, or did not repeat the text of the spec.

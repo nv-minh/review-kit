@@ -300,6 +300,12 @@ class RulePrecisionTests(unittest.TestCase):
             [("CRITICAL", "SEC-LOCKFILE-TAMPER", 2), ("CRITICAL", "SEC-LOCKFILE-TAMPER", 4), ("HIGH", "SEC-LOCKFILE-TAMPER", 1)],
         )
 
+    def test_hosts_over_the_limit_are_counted(self) -> None:
+        for count, left_out in ((5, ""), (7, " This file has more of them, in the lines 6, 7.")):
+            findings, _ = run_diff(new_file_diff("package-lock.json", [f'"resolved": "https://evil{n}.example.net/b.tgz"' for n in range(count)]))
+            reasons = [f["why"].partition("`http://` tarballs.")[2] for f in findings if f["rule_id"] == "SEC-LOCKFILE-TAMPER"]
+            self.assertEqual(reasons, ["", "", "", "", left_out])
+
     def test_a_firebase_web_key_is_a_note_because_it_is_public_by_design(self) -> None:
         config = ["const cfg = {", f"  apiKey: '{GOOGLE_KEY}',", "  authDomain: 'x.firebaseapp.com',", "};"]
         self.assertEqual(rows(new_file_diff("src/firebase.ts", config), "SEC-HARDCODED-SECRET"), [("LOW", "SEC-HARDCODED-SECRET", 2)])

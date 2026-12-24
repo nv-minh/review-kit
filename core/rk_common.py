@@ -303,6 +303,11 @@ def first_of(texts: Sequence[str], most: int) -> List[str]:
     return [*texts[:most], *([f"+{more}"] if more > 0 else [])]
 
 
+def also_in_lines(numbers: Sequence[int]) -> str:
+    """What the last finding of a rule says about those over its limit."""
+    return f" This file has more of them, in the lines {', '.join(first_of([str(n) for n in numbers], 20))}." if numbers else ""
+
+
 def estimated_tokens(text: str) -> int:
     """About how many tokens a model needs to read `text`: one for nearly four letters, but one for each sign of Japanese, Chinese or Korean."""
     signs = len(re.findall(r"[\u2e80-\uffff]", text))

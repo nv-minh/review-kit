@@ -132,6 +132,12 @@ class SqlSampleTests(unittest.TestCase):
         titles = [f["title"] for f in found if f["rule_id"] == "REV-SQL-UNSAFE-WRITE"]
         self.assertEqual(titles, ["`DELETE FROM tmp_a` has no visible `WHERE` clause", "`DELETE FROM users` has no visible `WHERE` clause"])
 
+    def test_writes_over_the_limit_are_counted(self) -> None:
+        for count, left_out in ((5, ""), (7, " This file has more of them, in the lines 6, 7.")):
+            found, _ = run_diff(new_file_diff("db/q.sql", [f"DELETE FROM tmp_{n};" for n in range(count)]))
+            reasons = [f["why"].partition("every row in the table.")[2] for f in found if f["rule_id"] == "REV-SQL-UNSAFE-WRITE"]
+            self.assertEqual(reasons, ["", "", "", "", left_out])
+
 
 if __name__ == "__main__":
     unittest.main()

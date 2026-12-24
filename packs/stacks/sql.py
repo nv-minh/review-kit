@@ -567,7 +567,8 @@ def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[T
     for h, queries in queries_by_hunk:
         for ln, write in _unsafe_writes(queries):
             first.setdefault(write, (ln, h))
-    for write, (ln, h) in list(first.items())[:MAX_WRITE_FINDINGS]:
+    others = rk.also_in_lines([ln for ln, _ in list(first.values())[MAX_WRITE_FINDINGS:]])
+    for n, (write, (ln, h)) in enumerate(list(first.items())[:MAX_WRITE_FINDINGS], 1):
         ctx.add_finding(
             severity="HIGH",
             pass_name="Data Safety",
@@ -580,7 +581,7 @@ def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[T
             line=ln,
             pr_id=str(fentry.get("pr_id", "")),
             title=f"`{write[:80]}` has no visible `WHERE` clause",
-            why="Executing `UPDATE` or `DELETE` without a `WHERE` predicate mutates or wipes every row in the table.",
+            why="Executing `UPDATE` or `DELETE` without a `WHERE` predicate mutates or wipes every row in the table." + (others if n == MAX_WRITE_FINDINGS else ""),
             action="Add an explicit `WHERE` filter (or confirm an intentional full-table migration with a review note).",
             evidence_tier="T4",
             snippet=ctx.slice_hunk_snippet(h, ln),
