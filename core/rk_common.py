@@ -386,7 +386,7 @@ COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_asso
 # Unicode "tag" characters: people do not see them, but a language model reads them as text. Some flags end with them.
 TAG_CHARS_RE = re.compile("[\U000e0000-\U000e007f]+")
 _FLAG_RE = re.compile("\U0001f3f4[\U000e0030-\U000e0039\U000e0061-\U000e007a]{3,6}\U000e007f")
-_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--")
+_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--|(?<!\\)(?P<code>`+)")
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
@@ -420,12 +420,16 @@ def strip_html_comments(text: Any) -> str:
             close = re.compile(rf"^[ >]*{m.group('fence')}", re.MULTILINE).search(src, pos)
             pos = close.end() if close else len(src)
             continue
-        if end < start + 2:  # `<!-->` is a whole comment
-            end = src.find("-->", start + 2)
-            end = end if end >= 0 else len(src)
         if blank < pos:
             blank_line = _BLANK_LINE_RE.search(src, pos)
             blank = blank_line.start() if blank_line else len(src)
+        if m.group("code"):
+            close = re.compile(rf"(?<!`){m.group('code')}(?!`)").search(src, pos, blank)
+            pos = close.end() if close else pos
+            continue
+        if end < start + 2:  # `<!-->` is a whole comment
+            end = src.find("-->", start + 2)
+            end = end if end >= 0 else len(src)
         if not m.group("block") and (end == len(src) or blank < end):
             continue
         out.append(src[shown:start] + "\n" * src.count("\n", start, end))

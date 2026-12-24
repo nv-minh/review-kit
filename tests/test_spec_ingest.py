@@ -1010,6 +1010,9 @@ class VisibleTextTests(unittest.TestCase):
             ("> <!-- a\n\nAC1: b", "> \n\n"),
             ("1. <!-- a\n\nAC1: b", "1. \n\n"),
             ("<!--> AC1", " AC1"),
+            ("`a <!-- b --> c", "`a  c"),
+            ("a <!-- `b --> c` d", "a  c` d"),
+            ("`a\n\n<!-- b -->`c", "`a\n\n`c"),
             ("total\U000e0041\U000e0042 1", "total 1"),
         ):
             self.assertEqual(rk.strip_html_comments(source), shown, source)
@@ -1020,11 +1023,13 @@ class VisibleTextTests(unittest.TestCase):
             "~~~html\n<!-- a -->\n~~~\n\nAC1: b",
             "    <!-- a\n\nAC1: b",
             "Use `<!--` here.\n\nAC1: b",
+            "Use `<!--` to begin and `-->` to end.",
+            "Use ``a ` <!-- b --> c`` and `<!-- d -->`.",
         ):
             self.assertEqual(rk.strip_html_comments(source), source)
 
     def test_a_hostile_text_takes_no_time(self) -> None:
-        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000):
+        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000, "a`" * 32_000, " ".join("`" * n for n in range(1, 360)), "`a``b" * 13_000):
             started = time.process_time()
             rk.strip_html_comments(source)
             self.assertLess(time.process_time() - started, 0.5, source[:12])
