@@ -55,6 +55,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 
 - **Documents that got lost without a word:**
   - Pages about the screens and operations of a change were only searched for when the profile has a `space_key` or `folders`, and nothing said so. A profile of `rk init` has neither. Now the whole site is searched then.
+  - The search for the key of a ticket stopped after 8 hits, and one for a screen after 6. Nothing said that there may be more. The first one takes 20 now, and a search that may have more says so.
   - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, and the arrows of a board.

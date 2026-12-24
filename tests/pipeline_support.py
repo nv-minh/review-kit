@@ -308,7 +308,10 @@ class FakeTwg:
             return (2, self.comments_error) if self.comments_error else (0, {"data": {"results": rows[:most], **more}})
         if args[:2] == ["confluence", "tree"]:
             return 0, {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}
-        return 0, {"data": [row for part, rows in self.found.items() if part in self.query(args) for row in rows]}
+        return 0, {"data": self.hits(self.query(args), int(args[args.index("--limit") + 1]))}
+
+    def hits(self, query: str, most: int) -> List[Dict[str, Any]]:
+        return [row for part, rows in self.found.items() if part in query for row in rows][:most]
 
     @staticmethod
     def query(args: Sequence[str]) -> str:
@@ -362,7 +365,7 @@ class FakeMcp:
 
     def answer(self, tool: str, given: Dict[str, Any]) -> Dict[str, Any]:
         if "cql" in given:
-            return {"results": [row for part, rows in self.twg.found.items() if part in given["cql"] for row in rows]}
+            return {"results": self.twg.hits(given["cql"], given["limit"])}
         wanted = str(given.get("issueIdOrKey") or given.get("contentId") or given.get("pageId"))
         found = dict((self.twg.issues if "issueIdOrKey" in given else self.twg.pages).get(wanted) or {})
         if not found:

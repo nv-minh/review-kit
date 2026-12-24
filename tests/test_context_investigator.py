@@ -267,6 +267,22 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual(sorted(read_pages(inv)), ["11", "12", "13"], "an unrelated page is not worth reading")
         self.assertEqual((unread(inv), unread_around(inv)), ({}, {"Holiday calendar": "a search found it, but its title and the lines shown there name nothing of this change"}))
 
+    def test_a_search_that_may_have_more_hits_says_so(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "text")
+        for term, most, signals in (("SCR-012", 6, {"screen_ids": ["SCR-012"]}), ("PAY-7", 20, {"jira_keys": ["PAY-7"]})):
+            for hits, said in ((most - 1, {}), (most + 1, {f"pages about {term}": f"there may be more than the first {most} hits of the search"})):
+                with self.subTest(term, hits=hits):
+                    pages = [{"source": "confluence", "id": str(n), "title": f"Rules {n}", "url": page_url(n)} for n in range(100, 100 + hits)]
+                    self.twg.found = {f'"{term}"': pages}
+                    inv = self.investigate(**signals)
+                    self.assertEqual(({name: why for name, why in unread_around(inv).items() if name.startswith("pages about")}, unread(inv)), (said, {}))
+                    self.assertEqual(len(inv["confluence_pages"]), min(hits, most))
+                    (asked,) = [request for request in self.investigate(twg=False, **signals)["mcp_handoff_queries"] if "cql" in request["arguments"]]
+                    saved = self.write(f"specs/{Path(asked['save_as']).name}", json.dumps({"results": self.twg.hits(asked["arguments"]["cql"], asked["arguments"]["limit"])}))
+                    around = unread_around(self.investigate(twg=False, **signals))
+                    saved.unlink()
+                    self.assertEqual({name: why for name, why in around.items() if name.startswith("pages about")}, said, "through an MCP")
+
     def test_without_folders_the_whole_space_is_searched(self) -> None:
         self.add_page(11, "SCR-012 checkout", found_by='title ~ "SCR-012"')
         self.add_page(13, "CreatePayment API", found_by='title ~ "CreatePayment"')
@@ -638,7 +654,7 @@ class ReadPagesTests(InvestigationTestCase):
         for n in range(71, 81):
             self.add_page(n, f"Part {n}")
         inv = self.investigate(screen_ids=["SCR-010", "SCR-011"])
-        self.assertEqual((len(read_pages(inv)), [ref for ref in unread_around(inv) if not ref.startswith("pages below")]), (12 + 10, []))
+        self.assertEqual((len(read_pages(inv)), [ref for ref in unread_around(inv) if not ref.startswith(("pages below", "pages about"))]), (12 + 10, []))
 
     def test_a_long_list_of_pages_takes_turns_with_a_short_one(self) -> None:
         for n in (*range(51, 57), *range(61, 67), 71):

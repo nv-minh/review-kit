@@ -513,6 +513,11 @@ class _Search(NamedTuple):
     folder_kind: str
     label: str
 
+    @property
+    def most(self) -> int:
+        """So many hits are asked for. A page with the key of the ticket is about the change; one with the name of a screen only may be."""
+        return 20 if self.kind == "rovo" else 6
+
 
 TwgAnswer = Tuple[Optional[Any], Optional[str]]
 _PAGE_ID_RE = re.compile(r"(?:ari:.*:(?:page|blogpost|content)/)?(\d+)")
@@ -1157,9 +1162,9 @@ class _Investigation:
             return answer or (None, why)
         if search.kind == "rovo":
             apps = ["--app", "confluence", "--app", "jira", "--app", "google-drive"]
-            return self.run_twg(["rovo", "search", search.query, *apps, "--limit", "8", "-o", "json"])
+            return self.run_twg(["rovo", "search", search.query, *apps, "--limit", str(search.most), "-o", "json"])
         return self.run_twg(
-            ["confluence", "search", "query", "--cql", search.query, "--site", self.site, "--limit", "6", "--excerpt", "-o", "json"]
+            ["confluence", "search", "query", "--cql", search.query, "--site", self.site, "--limit", str(search.most), "--excerpt", "-o", "json"]
         )
 
     @staticmethod
@@ -1175,14 +1180,15 @@ class _Investigation:
             data, error = None, f"the answer that was saved names no page: {', '.join(words_in(rows))[:MOST_WORDS]}"
         if data is None and not self.has_twg:
             query = self._cql(self._space(), search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
-            asked = {"cql": query, "limit": 6}
+            asked = {"cql": query, "limit": search.most}
             self.hand_over(2, "searchConfluence", asked, search.label, self._answer_file(search), ("searchConfluenceUsingCql", asked))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
             failed = _why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)
             self.searches_failed.setdefault(failed, {})[search.term] = None
             return
-        if error:
-            self.searches_failed.setdefault(_why_incomplete(data, error), {})[search.term] = None
+        if error or len(rows) >= search.most:
+            failed = _why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {search.most} hits of the search", False)
+            self.searches_failed.setdefault(failed, {})[search.term] = None
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
 
