@@ -55,6 +55,16 @@ class TicketKeys(unittest.TestCase):
         self.assertEqual(self.own("Add a limit (API-12)", r"\b((?:API|SCR)-\d+)\b", body="PAY-7"), ["API-12"])
         self.assertEqual(self.own("SCR-012 Show the last order", r"\b((?:API|SCR)-\d+)\b", body="API-12"), ["SCR-012"])
         self.assertEqual(self.own("PAY-7 with UTF-800", r"\b([A-Z]+-\d+)\b"), ["PAY-7"])
+        self.assertEqual(self.own("ABC-12 Add a limit", r"\b(PAY-\d+)\b", body="PAY-7"), ["PAY-7"])
+        self.assertEqual(self.own("Add a limit (TASK_12)", r"\bTASK_\d+\b"), ["TASK_12"])
+
+    def test_the_number_is_part_of_a_name_whatever_the_groups_of_a_pattern_are(self):
+        """`(PAY|P2P)-\\d+` is a pattern that people write. Its group is only the first half of the ticket."""
+        for pattern in (r"\b(PAY|P2P)-\d+\b", r"\b(PAY|P2P)-(\d+)\b", r"\b(?:(PAY-\d+)|(P2P-\d+))\b", r"\[(P2P-\d+)\]", r"\bP2P-\d+\b", r"\b((PAY|P2P)-(\d+))\b"):
+            with self.subTest(pattern):
+                self.assertEqual(self.own("[P2P-34] Add a limit", pattern), ["P2P-34"])
+                screens = {"signals": {"screen_id_patterns": [pattern]}}
+                self.assertEqual(rk.extract_screen_ids("[P2P-34] Add a limit", profile=screens), ["P2P-34"])
 
     def test_a_name_ends_where_a_japanese_word_begins(self):
         """Nobody writes a space between them, and for `\\b` such a word goes on."""

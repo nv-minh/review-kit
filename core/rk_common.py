@@ -21,7 +21,7 @@ import tempfile
 import unicodedata
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
@@ -216,10 +216,17 @@ def _is_a_name(key: str, names: Set[str], profile: Optional[Dict[str, Any]]) -> 
     return prefix in names and prefix not in _ticket_pattern(profile).upper()
 
 
+def _names_in(text: str, rx: "re.Pattern[str]") -> Iterator[str]:
+    """What the pattern of a project finds: its first group, or all of it when digits follow that group. In `(PAY|ORD)-\\d+` the group is only half of the name."""
+    for match in rx.finditer(text):
+        group = next((n for n in range(1, rx.groups + 1) if match[n]), 0)
+        yield match[0] if re.search(r"\d", text[match.end(group) : match.end()]) else match[group]
+
+
 def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     pattern = _ticket_pattern(profile)
     rx = _compile_regex(pattern, re.ASCII) if pattern else JIRA_KEY_RE
-    found = (match if isinstance(match, str) else match[0] for text in texts if text for match in rx.findall(text))
+    found = (key for text in texts if text for key in _names_in(text, rx))
     return list(dict.fromkeys(key for key in found if key and not _is_a_name(key, NON_TICKET_PREFIXES, profile)))
 
 
@@ -427,9 +434,7 @@ def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] 
         if not text:
             continue
         for rx in regexes:
-            for match in rx.findall(text):
-                val = match if isinstance(match, str) else match[0]
-                norm = val.upper()
+            for norm in map(str.upper, _names_in(text, rx)):
                 if norm and norm not in seen:
                     seen.append(norm)
     return seen
