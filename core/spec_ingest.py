@@ -112,7 +112,6 @@ QUANTITY_RE = re.compile(
     r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人(?![日月時])|名)(?!目))))?",
     re.IGNORECASE,
 )
-LONG_TIME_RE = re.compile(r"h|day|week|month|year|時間|日|週|.月|年|giờ|ngày|tuần|tháng|năm", re.IGNORECASE)
 # "ETA: 10h" or "Preview: 6h (with tests)". Behind some labels, it is how long people work on the ticket.
 LABELED_TIME_RE = re.compile(
     r"(?P<label>[^:：]{1,80})[:：]\s*(?:~\s*)?(?P<number>\d+(?:[.,]\d+)?)\s*(?P<unit>h|hours?|d|days?|w|weeks?|m|mins?|minutes?|時間|日|人日|giờ|ngày|phút)\s*(?:[(（,、-].*)?",
@@ -323,9 +322,9 @@ def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
 
 
 def _quantities(text: str) -> Iterator[Tuple[int, str]]:
-    """Where a text says how much or how long something is, and what: `length` of a text, `load`, `long_time` or `other`.
+    """Where a text says how much or how long something is, and what: `length` of a text, `load` or `other`.
 
-    A size, a short time and a large number are a load. A long time is one of hours or more. The others may also be a price or a small count.
+    A size, a short time and a large number are a load. The others may be a long time, a price or a small count.
     """
     for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
         if m["length"] or m["price"]:
@@ -333,8 +332,7 @@ def _quantities(text: str) -> Iterator[Tuple[int, str]]:
         elif m["load"] or m["scale"]:
             yield m.start(), "load"
         elif m["count"]:
-            small = "long_time" if LONG_TIME_RE.match(m["count"]) else "other"
-            yield m.start(), small if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
 
 
 def _is_effort(text: str) -> bool:
@@ -2046,6 +2044,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
             acc.note_missing(*source.get("missing") or ())
             acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document['source']}", note="from a merged contract")
             acc.mark_read(acc._name_of(str(source.get("type")), str(source.get("url") or source.get("ref"))))
+            acc.mark_read(str(document.get("src") or "").rstrip("#"))  # of a ticket in a file, only this has the key
         acc.add_gaps(data.get("unavailable_sources") or [])
         return
 
@@ -2612,6 +2611,11 @@ def ingest_specs(
             max_pages=int(limits.get("max_confluence_pages", 15)),
             cache_dir=cache_dir,
         )
+
+    asked_for = [("jira", "browse", key) for key in rk.given_ticket_keys(jira_keys, rules)] + [("confluence", "wiki/pages", page) for page in confluence_ids]
+    for kind, place, name in asked_for:  # what was read, or is listed with a reason, stays as it is
+        if f"{kind}:{name}" not in acc.unread:
+            acc.add_unavailable(kind, f"https://{acc.site}/{place}/{name}" if acc.site else name, f"nobody looked it up; {HOW_TO_READ[kind]}")
 
     # Last, because the author often pastes the criteria: the ticket keeps its ids and stays the source of its text.
     for pr in prs:

@@ -149,6 +149,7 @@ class FormTests(SavedDesignTestCase):
                 contract = self.read(link("1:2"))
                 self.assertEqual((list(texts(contract)), unread(contract)), ([link("1:2")], {}))
                 said = "\n".join(texts(contract)[link("1:2")])
+                self.assertIn(contract["sources"][0]["title"], ("Figma Shop", "Figma Checkout"), "the name in the link or in the answer")
                 self.assertEqual([word for word in WORDS if word not in said], [], said)
                 self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
                 self.assertEqual(contract["sources"][0].get("missing", []), missing)
@@ -186,6 +187,14 @@ class FormTests(SavedDesignTestCase):
         ])
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
+
+    def test_code_and_an_outline_that_somebody_gives_are_a_design(self) -> None:
+        for name, answer in (("checkout.tsx", CODE), ("checkout.jsx", CODE), ("checkout.xml", OUTLINE)):
+            with self.subTest(name):
+                path = self.write(f"given/{name}", answer)
+                contract = self.read(docs=[path])
+                self.assertEqual([(s["type"], s["title"], s["ref"]) for s in contract["sources"]], [("figma", "Figma checkout", str(path))])
+                self.assertEqual([word for word in WORDS if word not in "\n".join(contract["documents"][0]["text"])], [])
 
     def test_code_that_nobody_can_take_apart_stays_as_it_is(self) -> None:
         handler = "onClick={() => { if (open) { track({ step: { id: 1 } }); } }}"

@@ -744,6 +744,7 @@ class LimitsInProseTests(unittest.TestCase):
                 lines = [line.removeprefix("- ") for line in text.splitlines()]
                 self.assertEqual(self.limits(f"- ETA: 3 days\n{text}" if text[0] == "-" else f"ETA: 3 days\n\n{text}"), [*lines, "ETA: 3 days"])
         self.assertEqual(self.limits("ETA: 10h. Links work for 7 days."), ["Links work for 7 days.", "ETA: 10h."])
+        self.assertEqual(self.limits("- Access token: 1h\n- Refresh token: 24h"), ["Access token: 1h", "Refresh token: 24h"], "nobody says what they add up to")
 
     def test_a_size_a_time_and_a_large_number_come_first(self):
         change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}

@@ -16,6 +16,7 @@ from unittest import mock
 from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
 
 from core import cli, context_investigator, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core.doc_links import read_link  # noqa: E402
 
 SITE = "acme.atlassian.net"
 PAY_PATCH = "@@ -0,0 +1,2 @@\n+def pay(amount):\n+    return amount"
@@ -810,6 +811,13 @@ class LocalSpecFolderTests(TicketTestCase):
         self.assertIn("above 500 USD", self.requirements())
         self.assertNotIn("above 900 USD", self.requirements())
 
+    def test_what_a_spec_file_links_is_read_though_nobody_gave_a_file(self) -> None:
+        self.write_profile("files", ssot={"local_spec_dirs": ["docs/specs"]}, trackers={"atlassian": {"enabled": True, "site": SITE}})
+        self.write("docs/specs/PAY-7-limit.md", f"# Limit\n\nSee {page_url(123)}")
+        self.twg.add_page("123", "Limits", limit_spec(500))
+        self.review(title="PAY-7 Limit payments", profile="files", workspace_root=self.tmp, twg=True)
+        self.assertIn("above 500 USD", self.requirements())
+
     def test_links_listed_for_another_ticket_are_ignored(self) -> None:
         self.write_profile("files", ssot={"external_sources": "docs/sources.md"}, trackers={"atlassian": {"enabled": True, "site": SITE}})
         self.write("docs/sources.md", f"## PAY-70 Refunds\n\n- https://{SITE}/wiki/spaces/PAY/pages/123\n")
@@ -821,9 +829,9 @@ class LocalSpecFolderTests(TicketTestCase):
 class SpecCommandTests(TicketTestCase):
     """`rk spec` on its own, without `rk prepare`."""
 
-    def spec(self, *args: str) -> str:
+    def spec(self, *args: str, has_twg: bool = True) -> str:
         self.write("run/keep", "")
-        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.twg.installed():
+        with contextlib.redirect_stderr(io.StringIO()) as stderr, self.twg.installed() if has_twg else only_binaries({}):
             code = spec_ingest.main(["--profile", "acme", "--out", str(self.tmp / "run/spec-contract.json"), *args])
         self.assertEqual(code, 0)
         return stderr.getvalue()
@@ -837,6 +845,22 @@ class SpecCommandTests(TicketTestCase):
         self.twg.error = "twg exited 77: not logged in"
         self.spec("--fetch-atlassian", *keys)
         self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in range(3, 10)])
+
+    def test_a_page_of_another_site_is_not_the_page_with_its_number_here(self) -> None:
+        self.twg.add_page("901", "Checkout", "The name is needed.")
+        other = "https://other.atlassian.net/wiki/spaces/PAY/pages/901/Fax"
+        self.spec("--fetch-atlassian", "--doc", str(self.write("notes.md", f"# Notes\n\nSee {other}")))
+        self.assertEqual(([d["title"] for d in self.contract()["documents"]], list(self.unread())), (["notes.md"], [other]))
+
+    def test_what_somebody_asked_for_is_named_when_nobody_looks_it_up(self) -> None:
+        for how in ((), ("--fetch-atlassian",), ("--investigate",)):
+            with self.subTest(how):
+                self.spec(*how, "--jira-key=PAY-7", "--confluence-id=901", has_twg=False)
+                rows = [address for address in self.unread() if address.startswith("https://")]
+                self.assertEqual([read_link(address).key for address in rows], ["jira:PAY-7", "confluence:901"])
+        ticket = self.write("ticket.json", json.dumps({"key": "PAY-7", "summary": "Limit", "description": "One mail", "comments": []}))
+        self.spec("--jira-key=PAY-7", "--doc", str(ticket), has_twg=False)
+        self.assertEqual(self.unread(), {}, "somebody gave it")
 
     def test_a_page_and_a_ticket_are_asked_for_in_the_same_way_as_by_prepare(self) -> None:
         self.twg.add_page("901", "Checkout", "The name is needed.", html='<p>The name is <span data-type="status">OPTIONAL</span></p>')

@@ -152,6 +152,14 @@ class WholeTextTests(DocumentTestCase):
         self.assertIn("figma:Checkout:1:3", {u["source_ref"] for u in contract["ui_states"]})
         self.assertEqual(contract["sources"][0]["missing"], ["the comments of the file"])
 
+    def test_a_design_in_a_file_of_any_name_is_the_one_that_a_text_links(self) -> None:
+        link = "https://www.figma.com/design/abc/Shop?node-id=1-2"
+        design = {"screen": "Checkout", "source": "figma://abc/1:2", "items": [{"label": "Order number", "node": "1:3"}]}
+        contract = self.compile(self.file("checkout.json", design), texts=[f"See {link}"])
+        self.assertEqual((contract["documents"][0]["text"], contract["unavailable_sources"]), (["1:3 [text] Order number"], []))
+        contract = self.compile(self.file("checkout.json", {**design, "items": [], "states": [], "status": "unavailable", "reason": "No access"}), texts=[f"See {link}"])
+        self.assertEqual([(u["type"], u["reason"]) for u in contract["unavailable_sources"]], [("figma", "No access")], "one design is one row")
+
     def test_a_ticket_and_its_comments_in_two_answers_are_one_document(self) -> None:
         ticket = {"data": {"key": "PAY-7", "fields": {"summary": "Limit", "description": "One"}}}
         contract = self.compile(self.file("ticket.json", {"issue": ticket, "comments": {"comments": [{"author": "Ann", "body": "Two"}], "total": 3}}))
@@ -176,6 +184,22 @@ class WholeTextTests(DocumentTestCase):
         first = self.compile(pages=[self.PAGE])
         second = self.compile(self.file("spec-contract.json", first))
         self.assertEqual([(d["title"], d["src"], d["text"]) for d in second["documents"]], [(d["title"], d["src"], d["text"]) for d in first["documents"]])
+
+    def test_what_a_contract_that_is_given_has_counts_as_read(self) -> None:
+        ticket = self.file("ticket.json", {"key": "PAY-7", "summary": "Preview", "description": "At most 5 rows", "comments": []})
+        contract = self.file("contract.json", self.compile(ticket, pages=["Two mails."]))
+        self.assertEqual(self.compile(contract, texts=[f"See https://acme.atlassian.net/browse/PAY-7 and {WIKI}/pages/900"])["unavailable_sources"], [])
+
+    def test_a_contract_that_is_given_keeps_all_that_was_recognised(self) -> None:
+        design = {"screen": "Checkout", "source": "figma://abc/1:2", "items": [{"label": "Order number", "type": "input", "required": True, "node": "1:3"}], "states": [{"name": "error", "note": "Declined", "node": "1:4"}]}
+        design["comments"] = [{"author": "Ann", "message": "Show the code", "node": "1:3"}]
+        rules = "# Rules\n\n## Acceptance criteria\n- AC-1: The mail goes out once\n- The limit must be at most 100 rows\n\n| Item | Required | Table | Column |\n|---|---|---|---|\n| Order number | yes | orders | order_id |\n"
+        first = self.compile(self.file("figma-items.json", design), self.file("rules.md", rules))
+        again = self.compile(self.file("contract.json", first))
+        for name in ("requirements", "field_mappings", "ui_states", "business_rules"):
+            with self.subTest(name):
+                self.assertTrue(first[name])
+                self.assertEqual(*([{key: value for key, value in row.items() if key not in ("id", "rank", "source")} for row in contract[name]] for contract in (again, first)))
 
     def test_a_contract_that_is_given_keeps_its_gaps(self) -> None:
         first = self.compile(texts=[f"See {WIKI}/pages/900, [Export]({WIKI}/pages/901) and ![a flow](flow.png)"], pages=["Two mails."])
@@ -212,6 +236,7 @@ class WorkbookTests(DocumentTestCase):
         text = run.format("<strike/>", "At most 50 ") + run.format('<strike val="0"/>', "At most 10") + run.format('<vertAlign val="superscript"/>', "6")
         path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Item", "Required"], ["Order number", "yes"], ["Fax number", "yes"], [text]]}, looks={"Items": {"A3": "strike", "B3": "strike"}})
         contract = self.compile(path)
+        self.assertEqual(contract["documents"][0]["src"], "xlsx:orders.xlsx:")
         self.assertEqual(contract["documents"][0]["text"], [
             "Items!R1 | Item | Required |", "Items!R2 | Order number | yes |", "Items!R3 | ~~Fax number~~ | ~~yes~~ |", "Items!R4 | ~~At most 50~~ At most 10^6 |",
         ])
@@ -234,7 +259,7 @@ class WorkbookTests(DocumentTestCase):
 
     def test_a_number_has_the_words_that_its_format_puts_around_it(self) -> None:
         shown = {
-            '#,##0"days"': ("30", "30days"), '"No."0': ("5", "No.5"), "0\\ \"MB\"": ("2.5", "2.5 MB"), "[$¥-411]#,##0;[Red]-[$¥-411]#,##0": ("5000", "¥5000"), 'General"rows"': ("7", "7rows"),
+            '#,##0"days"': ("30", "30days"), '0"MB"': ("0", "0MB"), '"No."0': ("5", "No.5"), "0\\ \"MB\"": ("2.5", "2.5 MB"), "[$¥-411]#,##0;[Red]-[$¥-411]#,##0": ("5000", "¥5000"), 'General"rows"': ("7", "7rows"),
             '#,##0,"k"': ("12000", "12000"), "000;-000": ("7", "007"), "0": ("7", "7"), '"yes";;"no"': ("1", "yes"), '#,##0"m";;"no";@': ("0", "no"), '#,##0;-#,##0;"-"': ("0", "0"), '0000"/"00': ("202612", "202612"), "000.0": ("7", "7"), '_-* #,##0\\ "EUR"_-;"none"': ("3", "3 EUR"), '0"%"': ("5", "5%"),
         }
         looks = {f"A{n}": look for n, look in enumerate(shown, 1)}
@@ -261,12 +286,21 @@ class WorkbookTests(DocumentTestCase):
         self.assertEqual(contract["documents"][0]["text"], ["Flow!R1 | Refund |", "Flow!R2 [text box] Check the order", "Flow!R5 [text box] Pay"])
         self.assertEqual(contract["sources"][0]["missing"], ["3 shapes without words, such as arrows and frames"])
 
-    def test_a_workbook_that_was_saved_as_strict_is_read(self) -> None:
+    def test_a_workbook_of_another_program_is_read(self) -> None:
+        """Some programs write whole paths inside of the file, and Excel saves it as "Strict Open XML" when somebody wants that."""
         rows = {"Items": [["Item", "Rows"], ["Order", "46366"]]}
         around: Dict[str, Any] = {"comments": {"Items": {"A2": "Since May"}}, "shapes": {"Items": {3: "In a box"}}, "links": {"Items": {"A1": "https://acme.io/orders"}}, "looks": {"Items": {"B2": "14"}}}
-        texts = [self.text_of(write_workbook(self.folder / "one.xlsx", rows, **around)), self.text_of(with_other_words(write_workbook(self.folder / "two.xlsx", rows, **around), *STRICT))]
-        self.assertEqual(texts[0], texts[1])
-        self.assertEqual(len(texts[0]), 5)
+        text, *others = [
+            self.text_of(with_other_words(write_workbook(self.folder / "orders.xlsx", rows, **around), *changes))
+            for changes in ((), STRICT, (('Target="../', 'Target="/xl/'), ('Target="worksheets/', 'Target="/xl/worksheets/')))
+        ]
+        self.assertEqual(others, [text, text])
+        self.assertEqual(len(text), 5)
+
+    def test_a_cell_with_a_yes_or_a_no_says_which(self) -> None:
+        path = write_workbook(self.folder / "orders.xlsx", {"Items": [["Order", "YES"], ["Fax", "NO"]]})
+        with_other_words(path, *((f't="inlineStr"><is><t>{word}</t></is>', f't="b"><v>{value}</v>') for word, value in (("YES", 1), ("NO", 0))))
+        self.assertEqual(self.text_of(path), ["Items!R1 | Order | TRUE |", "Items!R2 | Fax | FALSE |"])
 
     def test_what_a_file_is_does_not_depend_on_its_name(self) -> None:
         book = write_workbook(self.folder / "orders.xlsx", {"Items": [["Order"]]})
@@ -453,8 +487,17 @@ class UnreadDocumentTests(DocumentTestCase):
         contract = self.investigated(jira_context={
             "primary_issues": [{"key": "PAY-7", "url": "https://acme.atlassian.net/browse/PAY-7", "cached_path": str(self.folder / "gone.json")}],
             "linked_issues": [{"key": "PAY-8", "summary": "Mails", "url": "https://acme.atlassian.net/browse/PAY-8"}],
-        })
+        }, pr_signals={"jira_keys": ["PAY-7", "PAY-9"]})
+        self.assertEqual(contract["jira_keys"], ["PAY-7", "PAY-9"])
         self.assertEqual([(Path(u["ref"]).name, u.get("title"), u.get("from")) for u in contract["unavailable_sources"]], [("PAY-7", None, None), ("PAY-8", "Mails", "background")])
+
+    def test_what_a_ticket_around_the_change_links_is_around_it_too(self) -> None:
+        page = f"{WIKI}/spaces/PAY/pages/950/Export"
+        path = str(self.file("ticket.json", {"key": "PAY-8", "summary": "Mails", "description": f"See {page}", "comments": []}))
+        for where, mark in (("primary_issues", None), ("linked_issues", "background")):
+            with self.subTest(where):
+                contract = self.investigated(jira_context={where: [{"key": "PAY-8", "url": "https://acme.atlassian.net/browse/PAY-8", "cached_path": path}]})
+                self.assertEqual([(u["ref"], u.get("from")) for u in contract["unavailable_sources"]], [(page, mark)])
 
     def test_how_a_document_was_found_has_the_state_that_it_has_now(self) -> None:
         self.file("page-900.json", {"id": "900", "title": "Orders", "markdown": "The rows.", "comments": []})
@@ -583,8 +626,8 @@ class SpecFolderTests(DocumentTestCase):
                 self.assertEqual(self.found(self.discover({"specs/PAY-7.md": "one"}, title="Preview", said=said)), [("PAY-7.md", None)])
 
     def test_the_profile_says_what_a_ticket_is(self) -> None:
-        contract = self.discover({"specs/pay_7.md": "# pay_7\n\none"}, title="pay_7 Preview", pattern=r"\b(pay_\d+)\b")
-        self.assertEqual((self.found(contract), contract["jira_keys"]), ([("pay_7.md", None)], ["pay_7"]))
+        contract = self.discover({"specs/pay_7.md": "# pay_7\n\nThe mail comes with pay_8."}, title="pay_7 Preview", pattern=r"\b(pay_\d+)\b")
+        self.assertEqual((self.found(contract), contract["jira_keys"]), ([("pay_7.md", None)], ["pay_7", "pay_8"]))
 
     def test_a_file_that_names_the_ticket_further_down_is_background(self) -> None:
         self.assertEqual(self.found(self.discover({"specs/orders.md": "# Orders\n\n" + "The bank sends a file.\n" * 40 + "\nSee PAY-7.\n"})), [("orders.md", "background")])
