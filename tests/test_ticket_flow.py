@@ -556,6 +556,7 @@ class PullRequestTextTests(TicketTestCase):
             self.twg.add_issue(key, "Limit", limit_spec(int(key[-1])))
         self.review(title="PAY-7 Limit payments", said={"commits": ["PAY-8 Limit refunds"]}, twg=True)
         self.assertEqual((self.own_documents(), sorted(self.texts())), (["Jira PAY-7: Limit"], ["Jira PAY-7: Limit", "Jira PAY-8: Limit"]))
+        self.assertEqual([s["title"] for s in self.contract()["sources"] if s.get("from") == "background"], ["Jira PAY-8: Limit"])
 
     def test_each_pull_request_has_its_own_ticket(self) -> None:
         urls = []

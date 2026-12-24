@@ -117,6 +117,10 @@ class SavedDocumentTests(SavedAnswerTestCase):
                     self.assertEqual((source["url"], url in self.unread(), name in self.asked_for()), (url, False, False))
                     self.assertEqual("no valid JSON" in str(source.get("missing")), form == "a file that was cut")
 
+    def test_what_the_tool_says_beside_a_document_is_none(self) -> None:
+        self.compile(jira_PAY_7={"issue": TICKET, "hint": "Show the ticket as a table"}, confluence_900={"page": PAGE, "hint": "Ask before you change a page"})
+        self.assertEqual(sorted(d["title"] for d in self.contract()["documents"]), ["Jira PAY-7: Orders", "Orders (900)"])
+
     def test_what_is_no_document_is_not_read_as_one(self) -> None:
         for file, url, name, _ in self.DOCUMENTS:
             for form, (answer, why) in REFUSALS.items():

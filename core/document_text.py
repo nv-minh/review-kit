@@ -580,6 +580,32 @@ def pages_in(answer: Any) -> List[Dict[str, Any]]:
     return [{**(answer["metadata"] if isinstance(answer.get("metadata"), dict) else {}), **answer}]
 
 
+def has_a_name(page: Dict[str, Any]) -> bool:
+    return bool(page.get("title") and (page.get("pageId") or page.get("id")))
+
+
+def _has_words(value: Any) -> bool:
+    """Whether a person wrote a part of a file. Numbers, addresses and single words are notes of the program that made it."""
+    if isinstance(value, (dict, list)):
+        return any(map(_has_words, value.values() if isinstance(value, dict) else value))
+    return isinstance(value, str) and bool(re.search(r"\s|[^\x00-\x7f]", value.strip()))
+
+
+def beside_documents(data: Any) -> Any:
+    """What else is in a file with tickets or pages, such as a page of which it has only the title. None when that is nothing that people wrote."""
+    if isinstance(data, list):
+        return [rest for rest in map(beside_documents, data) if rest] or None
+    if not isinstance(data, dict):
+        return data if _has_words(data) else None
+    tickets, pages = tickets_in(data), [page for page in pages_in(data) if has_a_name(page)]
+    if not tickets and not pages:
+        return data if data.get("title") or data.get("key") or _has_words(data) else None
+    if tickets == [data] or _body({**data, "text": None}) is not None:
+        return None
+    # The comments beside a single ticket are its own.
+    return {name: rest for name, value in data.items() if (name != "comments" or len(tickets) != 1) and (rest := beside_documents(value))} or None
+
+
 def _dicts(value: Any) -> List[Dict[str, Any]]:
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 

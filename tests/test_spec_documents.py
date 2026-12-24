@@ -174,7 +174,9 @@ class WholeTextTests(DocumentTestCase):
 
     def test_a_file_with_tickets_and_pages_has_both(self) -> None:
         export = {"issues": [{"key": "PAY-7", "summary": "Limit"}], "pages": [{"id": "9", "title": "Rules", "body": "One mail"}, {"id": "10", "body": "no title"}]}
-        self.assertEqual([d["title"] for d in self.compile(self.file("export.json", export))["documents"]], ["Jira PAY-7: Limit", "Rules (9)"])
+        documents = self.compile(self.file("export.json", export))["documents"]
+        self.assertEqual([d["title"] for d in documents], ["Jira PAY-7: Limit", "Rules (9)", "the rest of export.json"])
+        self.assertIn("no title", " ".join(documents[2]["text"]))
 
     def test_other_rows_with_a_body_stay_one_text(self) -> None:
         text = " ".join(self.text_of(self.file("mails.json", {"messages": [{"id": 1, "body": "One mail"}, {"id": 2, "body": "Two mails"}]})))
@@ -243,6 +245,34 @@ class WorkbookTests(DocumentTestCase):
         found = json.dumps([contract["field_mappings"], contract["requirements"], contract["business_rules"]])
         self.assertEqual(("Order number" in found, "Fax number" in found, "50" in found), (True, False, False))
 
+    def test_what_stands_beside_a_table_is_a_requirement_too(self) -> None:
+        notes = write_workbook(self.folder / "notes.xlsx", {"Notes": [["Every order must have a receipt."], ["AC-4: one mail for each order", "by the bank"], ["See you on Monday"]]})
+        wide = self.file("rules.csv", "ID,Rule\nR-1,Every bill must have a number,by mail\n")
+        said = [r["statement"] for r in self.compile(notes, wide)["requirements"]]
+        self.assertEqual(said, ["Every order must have a receipt.", "AC-4: one mail for each order — by the bank", "Every bill must have a number — by mail"])
+
+    def test_what_stands_beside_the_tickets_and_pages_of_a_file_is_there(self) -> None:
+        page, ticket = {"id": "901", "title": "Orders", "markdown": "One mail"}, {"key": "PAY-7", "fields": {"summary": "Limit", "description": "One fax"}}
+        others = ({"id": "902", "title": "Bills", "excerpt": "Two mails"}, {"id": "903", "title": "Refunds"}, {"key": "PAY-8"}, {"key": "PAY-9", "note": "Two faxes"})
+        for name, data, rest in (
+            ("an export", [page, *others, ticket], list(others)),
+            ("notes", {"rules": ["No fax at night"], "tickets": [ticket], "limit": "夜間は送信しない"}, {"rules": ["No fax at night"], "limit": "夜間は送信しない"}),
+            ("a page and its comments", {"page": page, "comments": [{"body": "Two mails"}]}, {"comments": [{"body": "Two mails"}]}),
+            ("a ticket and its comments", {"issue": ticket, "comments": [{"author": "Ann", "body": "Two mails"}]}, None),
+            ("an answer", {"startAt": 0, "expand": "names,schema", "issues": [ticket], "_links": {"base": "https://acme.atlassian.net/wiki"}}, None),
+        ):
+            with self.subTest(name):
+                texts = {d["title"]: d["text"] for d in self.compile(self.file("file.json", data))["documents"]}
+                shown = texts.pop("the rest of file.json", None)
+                self.assertEqual(shown and json.loads("".join(line.split(" ", 1)[1] for line in shown)), rest)
+                self.assertEqual(sorted(texts), sorted((["Orders (901)"] if page in json.loads(json.dumps(data if isinstance(data, list) else list(data.values()))) else [])
+                                                       + (["Jira PAY-7: Limit"] if "PAY-7" in json.dumps(data) else [])))
+
+    def test_a_file_with_a_list_of_items_is_no_design(self) -> None:
+        for name, data in (("orders.json", {"items": [{"name": "Order", "rows": 100}]}), ("about-figma.json", {"rule": "one mail"})):
+            with self.subTest(name):
+                self.assertEqual(json.loads("".join(line.split(" ", 1)[1] for line in self.text_of(self.file(name, data)))), data)
+
     def test_a_number_in_a_sheet_says_what_people_see(self) -> None:
         shown = {
             "yyyy/mm/dd": ("46366", "2026-12-10"), '[$-411]ggge"年"m"月"d"日";@': ("46366", "2026-12-10"), "14": ("46366", "2026-12-10"), "m/d/yy h:mm": ("46366.395833333336", "2026-12-10 09:30"),
@@ -260,7 +290,7 @@ class WorkbookTests(DocumentTestCase):
     def test_a_number_has_the_words_that_its_format_puts_around_it(self) -> None:
         shown = {
             '#,##0"days"': ("30", "30days"), '0"MB"': ("0", "0MB"), '"No."0': ("5", "No.5"), "0\\ \"MB\"": ("2.5", "2.5 MB"), "[$¥-411]#,##0;[Red]-[$¥-411]#,##0": ("5000", "¥5000"), 'General"rows"': ("7", "7rows"),
-            '#,##0,"k"': ("12000", "12000"), "000;-000": ("7", "007"), "0": ("7", "7"), '"yes";;"no"': ("1", "yes"), '#,##0"m";;"no";@': ("0", "no"), '#,##0;-#,##0;"-"': ("0", "0"), '0000"/"00': ("202612", "202612"), "000.0": ("7", "7"), '_-* #,##0\\ "EUR"_-;"none"': ("3", "3 EUR"), '0"%"': ("5", "5%"),
+            '#,##0,"k"': ("12000", "12000"), "000;-000": ("7", "007"), "0;-0": ("0", "0"), "0": ("7", "7"), '"yes";;"no"': ("1", "yes"), '#,##0"m";;"no";@': ("0", "no"), '#,##0;-#,##0;"-"': ("0", "0"), '0000"/"00': ("202612", "202612"), "000.0": ("7", "7"), '_-* #,##0\\ "EUR"_-;"none"': ("3", "3 EUR"), '0"%"': ("5", "5%"),
         }
         looks = {f"A{n}": look for n, look in enumerate(shown, 1)}
         contract = self.compile(write_workbook(self.folder / "orders.xlsx", {"Items": [[value] for value, _ in shown.values()]}, looks={"Items": looks}))
@@ -719,6 +749,8 @@ class PartTests(DocumentTestCase):
             (self.compile(texts=[page], change=CHANGE), ["L3 ## Reports", "L5 | Report | When |"]),
             (self.compile(self.file("reports.csv", "Orders\nReport,When,Note\n" + "".join(f"Report {n},in the night,by the bank\n" for n in range(60)) + "Preview,at once,-\n"), change=CHANGE),
              ["R2 | Report | When | Note |"]),
+            (self.compile(write_workbook(self.folder / "reports.xlsx", {"Items": [["Orders"], ["Item", "When"], *([f"Report {n}", "in the night, by the bank"] for n in range(60)), ["Preview", "at once"]]}), change=CHANGE),
+             ["Items!R2 | Item | When |"]),
         ):
             best = self.parts(contract)[0]
             self.assertIn("| Preview | at once |", best["text"][-1].partition(" ")[2] + " |")

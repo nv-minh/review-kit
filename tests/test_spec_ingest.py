@@ -200,7 +200,7 @@ Feature: Checkout
             },
         }
         acc = si.SpecAccumulator(spec_id="t")
-        self.assertTrue(si._ingest_jira_obj(acc, issue, "jira:PROJ-9"))
+        si._ingest_jira_obj(acc, issue, "jira:PROJ-9")
         self.assertEqual(len(acc.requirements), 1)
 
     def test_confluence_storage_html_yields_requirements(self):
@@ -212,7 +212,7 @@ Feature: Checkout
         )
         acc = si.SpecAccumulator(spec_id="t")
         page = {"pageId": "123", "title": "Export", "body": {"storage": {"value": html}}}
-        self.assertTrue(si._ingest_confluence_obj(acc, page, "Export"))
+        si._ingest_confluence_obj(acc, page)
         self.assertEqual(len(acc.requirements), 2)
         self.assertEqual(acc.sources[-1]["status"], "parsed")
 
@@ -232,7 +232,7 @@ Feature: Checkout
             "</ac:task-list>"
         )
         acc = si.SpecAccumulator(spec_id="t")
-        si._ingest_confluence_obj(acc, {"pageId": "9", "title": "T", "body": html}, "T")
+        si._ingest_confluence_obj(acc, {"pageId": "9", "title": "T", "body": html})
         self.assertEqual(len(acc.requirements), 1)
 
 

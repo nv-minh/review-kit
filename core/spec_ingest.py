@@ -47,8 +47,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
 from core.document_text import (
-    DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, links_without_address, numbered_lines, office_xml, page_to_markdown, pages_in,
-    read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
+    DAMAGED, NO_WORDS, Unreadable, beside_documents, count_pictures, counted, cut_into_parts, decode, has_a_name, join_runs, links_without_address, numbered_lines, office_xml,
+    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
 )
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
@@ -2054,18 +2054,19 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         return
 
     # 3. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export)
-    if _parse_rest_or_twg_json(acc, data, path):
+    if _ingest_json_data(acc, data, ref=str(path)):
+        rest = beside_documents(data)
+        if rest:
+            _parse_text(acc, path, json.dumps(rest, ensure_ascii=False, indent=1), f"the rest of {name}")
         return
 
     # Something else, such as the description of an API. It is a text too; one without line ends gets some.
     _parse_text(acc, path, text if text.count("\n") > 1 else json.dumps(data, ensure_ascii=False, indent=1), name)
 
 
-def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> bool:
+def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> None:
     """Ingest a Jira workitem from twg CLI, Atlassian MCP, or Jira REST JSON."""
-    key = str(issue.get("key", "")).strip()
-    if not key:
-        return False
+    key = str(issue["key"])
     acc.add_tickets(key)
     text, missing = ticket_to_markdown(issue)
     text = with_site(text, acc.site)
@@ -2080,15 +2081,11 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> b
         source_prefix=f"jira:{key}",
     )
     acc.mark_read(f"jira:{key}")
-    return True
 
 
-def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_name: str) -> bool:
+def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any]) -> None:
     """Ingest a Confluence page from twg CLI, Atlassian MCP, or REST JSON."""
-    pid = str(page.get("pageId") or page.get("id") or "").strip()
-    if not pid or ("body" not in page and "markdown" not in page):
-        return False
-    title = str(page.get("title") or fallback_name)
+    pid, title = str(page.get("pageId") or page["id"]).strip(), str(page["title"])
     acc.note_missing(*what_a_page_lacks(page))
     parse_markdown_text(
         acc,
@@ -2103,17 +2100,19 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any], fallback_
     why = page.get("comments_missed", "" if "comments" in page else "the answer that was saved does not have them")
     if why:
         acc.comments_missed.setdefault(str(why), []).append(title)
-    return True
 
 
-def _ingest_json_data(acc: SpecAccumulator, data: Any, *, name: str, ref: str) -> bool:
+def _ingest_json_data(acc: SpecAccumulator, data: Any, *, ref: str) -> bool:
     """Read the Jira tickets or the Confluence pages in an answer of `twg`, of an MCP or of the REST API. False when it is something else."""
     tickets, found = tickets_in(data), pages_in(data)
-    pages = [page for page in found if page.get("title") and (page.get("pageId") or page.get("id"))]
+    pages = [page for page in found if has_a_name(page)]
     if not tickets and len(pages) < len(found):
         return False
-    read = [*(_ingest_jira_obj(acc, ticket, ref) for ticket in tickets), *(_ingest_confluence_obj(acc, page, name) for page in pages)]
-    return bool(read) and all(read)
+    for ticket in tickets:
+        _ingest_jira_obj(acc, ticket, ref)
+    for page in pages:
+        _ingest_confluence_obj(acc, page)
+    return bool(tickets or pages)
 
 
 def fetch_atlassian_via_cli(
@@ -2141,7 +2140,7 @@ def fetch_atlassian_via_cli(
         issues, why = get_tickets(rk.twg_run_json, site, wanted)
         for issue in issues:
             save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
-        _ingest_json_data(acc, {"data": issues}, name="twg-jira", ref=f"https://{site}/browse/{wanted[0]}")
+        _ingest_json_data(acc, {"data": issues}, ref=f"https://{site}/browse/{wanted[0]}")
         for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
             reason = f"over the limit max_jira_issues={max_tickets}" if key not in wanted else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
             acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
@@ -2159,11 +2158,7 @@ def fetch_atlassian_via_cli(
             continue
         kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}
         save(f"twg-confluence-{page_id}.json", kept)
-        _ingest_json_data(acc, kept, name=f"confluence-{page_id}", ref=url)
-
-
-def _parse_rest_or_twg_json(acc: SpecAccumulator, data: Any, path: Path) -> bool:
-    return _ingest_json_data(acc, data, name=path.stem, ref=str(path))
+        _ingest_json_data(acc, kept, ref=url)
 
 
 def discover_external_sources(
