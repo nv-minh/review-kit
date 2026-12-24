@@ -181,10 +181,23 @@ class TicketTests(unittest.TestCase):
         document = json.dumps(block("doc", par("Every order has a receipt")))
         for value, line in ((document, "- Rules: Every order has a receipt"), ('{"cachedValue": {"errors": []}}', None), ("{pullrequest={state=OPEN}}", None), ("0|i0001f:", None), ({"hasLink": False}, None),
             ({"hasEpicLinkFieldDependency": False, "showField": False, "nonEditableReason": {"reason": "PLUGIN_LICENSE_ERROR", "message": "The Parent Link is only available to some"}}, None),
-            ("{one} mail", "- Rules: {one} mail")):
+            ("{one} mail", "- Rules: {one} mail"), ('{"amount": 5000, "currency": "JPY"}', "- Rules: amount: 5000; currency: JPY"), ("{status: active}", "- Rules: {status: active}"),
+            ("{0} 件まで {name}", "- Rules: {0} 件まで {name}"), ("3|csv", "- Rules: 3|csv"), ("{}", None)):
             with self.subTest(value):
                 text, _ = dt.ticket_to_markdown({"key": "PAY-7", "names": {"customfield_1": "Rules"}, "fields": {"customfield_1": value}})
                 self.assertEqual([row for row in text.splitlines() if row.startswith("- ")], [line] if line else [])
+
+    def test_the_name_that_a_team_gave_to_a_field_never_hides_it(self) -> None:
+        """An answer has a `url` and a `type` of its own, and those say nothing about the work."""
+        value = f"see {PAGE}"
+        for name in ("URL", "Link", "Format", "Type", "Errors", "Security", "Project", "Progress", "Development", "Rank", "Status", "History", "Description", "Comments", "Data"):
+            for form, fields in (
+                ("names beside the fields", {"customfield_1": value}), ("a list", {"customFields": [{"id": "customfield_1", "name": name, "value": value}]}), ("by name", {"customFields": {name: value}}),
+                ("the name in the field", {"customfield_1": {"name": name, "value": value}}), ("between the others", {name: value}),
+            ):
+                with self.subTest(name=name, form=form):
+                    text = dt.ticket_to_markdown({"key": "PAY-7", "names": {"customfield_1": name}, "fields": {"summary": "Preview", "url": "https://acme.io", "type": "Story", **fields}})[0]
+                    self.assertEqual([row for row in text.splitlines()[1:] if row], ["## Fields", f"- {name}: {value}"])
 
     def test_a_short_ticket_is_only_its_title_and_text(self) -> None:
         for issue in ({"key": "PAY-7", "summary": "Preview", "description": "One mail."}, {"key": "PAY-7", "fields": {"summary": "Preview", "description": "One mail.", "labels": []}}):

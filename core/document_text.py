@@ -580,7 +580,12 @@ _OF_A_PROGRAM = (_NOT_ABOUT_THE_WORK - _IN_A_PLACE_OF_ITS_OWN) | frozenset(
 )
 _TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
 _COUNT_RE = re.compile(r"comments?_?(?:count|total)", re.IGNORECASE)
-_NO_WORDS_RE = re.compile(r"""\d+\|\S*|\{(?!.*"type"\s*:\s*"doc").*\}""", re.DOTALL)  # a rank, and data of a plugin
+_OF_A_PLUGIN_RE = re.compile(r"\d+\|[0-9a-z]+:[0-9a-z]*|\{(?:[\w-]+=.*)?\}", re.DOTALL)  # a rank, and what the panel "Development" keeps
+
+
+def _is_of_a_program(name: str, names: Container[str]) -> bool:
+    """Whether an answer has this name from a program. People begin the name of a field with a capital letter: `URL`, `Format`."""
+    return name.lower() in names and not name[:1].isupper()
 
 
 def fields_of(issue: Dict[str, Any]) -> Dict[str, Any]:
@@ -776,7 +781,7 @@ def _not_yet_in(text: str, answer: Any, names: Optional[Dict[str, Any]] = None) 
         if isinstance(value, dict) and not _is_person(value):
             for key, row in value.items():
                 shown = str((names or {}).get(key) or key)
-                if not {str(key).lower(), shown.lower()} & _OF_A_PROGRAM:
+                if not _is_of_a_program(str(key), _OF_A_PROGRAM) and shown.lower() != "sprint":
                     look(row, shown)
         elif isinstance(value, list):
             for row in value:
@@ -800,8 +805,15 @@ def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tu
     """The fields that may say something about the work, each with its words, long texts first."""
     own = fields.get("customFields")
     more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in dicts_in(own)]
-    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK and not _COUNT_RE.fullmatch(key)]
-    named = [(name, value, _field_text(value)) for name, value in (*known, *more) if name.lower() not in _NOT_ABOUT_THE_WORK]
+    known: List[Tuple[str, Any]] = []
+    for key, value in fields.items():
+        if key == "customFields" or _is_of_a_program(key, _NOT_ABOUT_THE_WORK) or _COUNT_RE.fullmatch(key):
+            continue
+        if key.startswith("customfield") and isinstance(value, dict) and value.get("name") and "value" in value:  # some servers put both there
+            known.append((str(value["name"]), value["value"]))
+        else:
+            known.append((str(names.get(key) or (key if key.startswith("customfield") or key[:1].isupper() else key.capitalize())), value))
+    named = [(name, value, _field_text(value)) for name, value in (*known, *more) if name.lower() != "sprint"]  # that is only about when
     order = {"Environment": -1, "Labels": 1, "Components": 2, "Priority": 3, "Status": 4}  # what a team added itself comes before the rest
     return iter(sorted(named, key=lambda row: order.get(row[0], 0)))
 
@@ -825,7 +837,12 @@ def _field_text(value: Any) -> str:
         return "; ".join(f"{name}: " + ("\n" if text.startswith("- ") else "") + text for name, text in parts if text)
     if not isinstance(value, str):
         return "" if value is None else str(value).lower() if isinstance(value, bool) else f"{value:.15g}" if isinstance(value, float) else str(value)
-    return "" if _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
+    if _OF_A_PLUGIN_RE.fullmatch(value.strip()):
+        return ""
+    if value.lstrip().startswith("{"):
+        with contextlib.suppress(ValueError):
+            return _field_text(json.loads(value))
+    return rich_text(value).strip()
 
 
 class RelatedTicket(NamedTuple):

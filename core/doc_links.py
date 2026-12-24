@@ -12,7 +12,7 @@ from __future__ import annotations
 import base64
 import re
 from typing import Dict, Iterable, List, NamedTuple, Optional
-from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
+from urllib.parse import SplitResult, parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
 
@@ -22,12 +22,13 @@ _START = r"(?:(?i:https?)://|(?<![A-Za-z0-9_./:@%=-])(?=(?:[A-Za-z0-9-]+\.atlass
 _IN_MARKDOWN = rf"{_START}(?:[^\s<>()\"]|\([^\s<>()\"]*\))+"
 # In a text it ends at a space, a bracket, a quotation mark or a `|`, and where Japanese goes on without a space: `…/PAY-7を参照`.
 # So other letters than those of Latin belong to it only behind a sign such as `/`, or before one: `/docs/注文仕様.md`, `/docs/order注文/a.md`.
-_SIMPLE = r"[^\s<>\"'`|)\]\[{}^\u0080-\u00bf\u00d7\u00f7\u0250-\u02ff\u0370-\u1dff\u1f00-\U0010ffff]"
+# Another `https://` begins the next address, but behind `=` and `/`: there it is a part of this one.
+_SIMPLE = r"(?:(?!(?<![=/])https?://)[^\s<>\"'`|)\]\[{}^\u0080-\u00bf\u00d7\u00f7\u0250-\u02ff\u0370-\u1dff\u1f00-\U0010ffff])"
 _OTHER = r"[^\W\u0000-\u024f\u1e00-\u1eff]\u3099?\u309a?"
 _IN_A_TEXT = (
     rf"{_START}{_SIMPLE}+(?:(?:(?<=[/_=+%&.~-])(?![をにのがへ])(?:{_OTHER})+|(?:{_OTHER})+(?=[/_=+%&-][\w%]|\.(?:[a-z][a-z0-9]{{1,4}}|[A-Z]{{2,5}})\b))(?!https?://){_SIMPLE}*)*"
 )
-_LINK_RE = re.compile(rf"\]\(<?({_IN_MARKDOWN})|<({_START}[^\s<>\"]+)>|({_IN_A_TEXT})")
+_LINK_RE = re.compile(rf"\]\(<?({_IN_MARKDOWN})|<({_START}[^\s<>\"|]+)(?:\|[^<>\n]*)?>|({_IN_A_TEXT})")  # Slack writes `<address|words>`
 _TITLED_RE = re.compile(rf"\[([^\[\]\n]{{2,200}})\]\(<?({_IN_MARKDOWN})")
 _ESCAPED_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
@@ -58,11 +59,20 @@ def _clean(url: str) -> str:
 _AROUND_RE = re.compile(r"https?://(?:www\.google\.[a-z.]+/url\?|[\w.-]+\.safelinks\.protection\.outlook\.com/|slack-redir\.net/|www\.figma\.com/embed\?)")
 
 
+def _split(url: str) -> SplitResult:
+    """The parts of an address. What only looks like one, such as `https://[branch].acme.io`, has none."""
+    try:
+        parts = urlsplit(url)
+        return parts._replace(netloc=parts.hostname or "")
+    except ValueError:
+        return SplitResult("", "", "", "", "")
+
+
 def _addresses(url: str) -> List[str]:
     """An address as it stands in a text, and the one that is in its query."""
     scheme, sign, rest = _clean(url).partition("://")
     outer = (f"{scheme.lower()}://{rest}" if "/" not in scheme else f"https://{scheme}{sign}{rest}").replace("://embed.figma.com/", "://www.figma.com/")
-    inner = [value for _, value in parse_qsl(urlsplit(outer).query) if value.startswith(("https://", "http://"))]
+    inner = [value for _, value in parse_qsl(_split(outer).query) if value.startswith(("https://", "http://"))]
     return inner if inner and _AROUND_RE.match(outer) else [outer, *inner]
 
 
@@ -105,12 +115,8 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
     if url.startswith("figma://"):
         file_key, _, node = url[len("figma://"):].partition("/")
         return Link("figma", f"{file_key}/{rk.normalize_figma_node_id(node)}")
-    try:
-        parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-    except ValueError:
-        return Link()
-    path = unquote(parts.path)
+    parts = _split(url)
+    host, path = parts.netloc.lower(), unquote(parts.path)
     query = {name: values[0] for name, values in parse_qs(parts.query).items()}
     for reader in (_confluence, _jira, _figma, _google):
         link = reader(host, path, query)
@@ -122,7 +128,7 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
     return _elsewhere(host, path, parts.query, f"#{unquote(parts.fragment)}" if is_in_an_application else "")
 
 
-_PAGE_RE = re.compile(r"/(?:pages|blog)/(?:edit-v2/|edit/|\d{4}/\d\d/\d\d/)?(\d+)(?:/|$)")
+_PAGE_RE = re.compile(r"/(?:pages|blog)/(?:edit-v2/|edit/|\d{4}/\d\d/\d\d/)?(\d+)(?![\w.-])", re.ASCII)
 _TINY_RE = re.compile(r"^(?:/(?!display/|spaces/)[\w-]+)?/x/([A-Za-z0-9_-]+)")  # behind it may stand a word of the text that somebody took for a part of the address
 # Whiteboards and databases have no text to fetch; `display` has the title of a page, and not its number.
 # Neither has the first page of a space, and a short address does not show the number.
@@ -151,8 +157,8 @@ def _tiny_number(key: str) -> str:
         return ""
 
 
-_TICKET_RE = re.compile(r"/(?:browse|issues|portal/\d+)/([A-Z][A-Z0-9_]+-\d+)(?:/|$)")
-_TYPED_TICKET_RE = re.compile(_TICKET_RE.pattern, re.IGNORECASE)  # Jira takes an address that somebody typed in small letters, too
+_TICKET_RE = re.compile(r"/(?:browse|issues|portal/\d+)/([A-Z][A-Z0-9_]+-\d+)(?![\w.-])", re.ASCII)
+_TYPED_TICKET_RE = re.compile(_TICKET_RE.pattern, re.ASCII | re.IGNORECASE)  # Jira takes an address that somebody typed in small letters, too
 
 
 def _jira(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:

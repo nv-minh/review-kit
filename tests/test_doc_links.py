@@ -54,6 +54,30 @@ class FindLinksTests(unittest.TestCase):
             self.assertEqual(doc_links.find_links(text), ["https://acme.io/a", "https://acme.io/b"])
         self.assertEqual(doc_links.find_links("https://acme.io/仕様とhttps://acme.io/b")[1:], ["https://acme.io/b"])
 
+    def test_links_that_stand_next_to_each_other(self) -> None:
+        two = [f"{WIKI}/x/1", f"{WIKI}/x/2"]
+        for between in (",", ";", ", ", ";;", "|", "、", "と", ""):
+            with self.subTest(between):
+                self.assertEqual(doc_links.find_links(f"See {between.join(two)}."), two)
+
+    def test_a_link_as_slack_writes_it(self) -> None:
+        for text in (f"<{WIKI}/x/1|注文仕様書>", f"<{WIKI}/x/1|Spec>を参照", f"<{WIKI}/x/1|Order limits>", f"<{WIKI}/x/1|{WIKI}/x/1>", f"<{WIKI}/x/1|>"):
+            with self.subTest(text):
+                self.assertEqual(doc_links.find_links(text), [f"{WIKI}/x/1"])
+
+    def test_what_is_no_address_stops_nothing(self) -> None:
+        """`urlsplit` takes the brackets for an address with numbers, and gives up."""
+        for text in ("[Staging](https://[branch].staging.acme.io/orders)", "<https://[branch].staging.acme.io/orders>", "https://[::1", "[a](https://acme.io]/b)", "[a](https://[)", "https://acme.io:port/a"):
+            with self.subTest(text):
+                self.assertIn(f"{WIKI}/x/1", doc_links.find_links(f"{text} {WIKI}/x/1"))
+                doc_links.link_titles(text)
+                self.assertEqual([doc_links.read_link(url).kind for url in doc_links.find_links(text)], [""] * len(doc_links.find_links(text)))
+
+    def test_a_number_ends_where_words_go_on(self) -> None:
+        for text, key in ((f"{WIKI}/spaces/PAY/pages/901と設計.md", "confluence:901"), (f"{WIKI}/spaces/PAY/pages/901/上限と設計.md を参照", "confluence:901"), ("https://acme.atlassian.net/browse/PAY-7と設計.md", "jira:PAY-7")):
+            with self.subTest(text):
+                self.assertEqual([doc_links.read_link(url).key for url in doc_links.find_links(text)], [key])
+
     def test_a_part_of_an_address_that_only_looks_like_a_short_one(self) -> None:
         for address, name in ((f"{WIKI}/display/x/Orders", "display/x/Orders"), (f"{WIKI}/spaces/x/Orders", "acme.atlassian.net/wiki/spaces/x/Orders"), (f"{WIKI}/x/1", str(int.from_bytes(b"\xd4", "little"))), ("https://wiki.acme.io/x/1", "212"), ("https://acme.io/confluence/x/1", "212")):
             with self.subTest(address):
