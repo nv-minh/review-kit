@@ -24,9 +24,12 @@ from html.parser import HTMLParser
 from pathlib import Path, PurePath
 from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
+from core.list_numbers import W as _W, ParagraphStyles
+
 LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
 PART_CHARS = 1200  # a section of a text that is longer is cut into parts
-MOST_SPANNED = 100  # rows or columns of one merged cell
+MOST_SPANNED = 100  # columns of one merged cell
+MOST_ROWS = 65_534  # of one merged cell in HTML
 DEEPEST = 60  # tags inside of each other
 
 _NAME = r"(?:[^\[\]\n]|\[[^\[\]\n]{0,100}\])"  # a sign of a name, or a part of it in brackets
@@ -193,29 +196,36 @@ def cut_into_parts(lines: Sequence[Tuple[str, str]], headers: Container[str] = (
     return parts
 
 
-Cell = Tuple[str, Any, Any]  # its text, and how many columns and rows it covers
+Cell = Tuple[Optional[str], Any, Any]  # its text, or None when that is in the cell above it, and how many columns and rows it covers
 
 
-def _span(value: Any) -> int:
-    return max(1, min(int(value), MOST_SPANNED)) if str(value).isdecimal() else 1
+def _span(value: Any, most: int = MOST_SPANNED) -> int:
+    return max(1, min(int(value), most)) if str(value).isdecimal() else 1
+
+
+def _again(text: str) -> str:
+    """The text of a merged cell in the other places that it covers. The first one has it as a whole."""
+    return text if len(text) <= 201 else text[:200] + "…"
 
 
 def _table(rows: Iterable[Iterable[Cell]]) -> str:
     """A Markdown table. A merged cell is written into each place that it covers, so that no value moves under another header."""
     lines: List[str] = []
+    cells: Dict[int, str] = {}
     from_above: Dict[int, Tuple[str, int]] = {}  # column -> the text of a cell that covers more rows, and how many of them are left
     for row in rows:
-        cells = {column: text for column, (text, _) in from_above.items()}
+        above, cells = cells, {column: text for column, (text, _) in from_above.items()}
         from_above = {column: (text, left - 1) for column, (text, left) in from_above.items() if left > 1}
         column = 0
         for text, columns, height in row:
-            text = " ".join(text.split()).replace("|", "\\|")
+            shown = " ".join((text or "").split()).replace("|", "\\|")
+            left = (MOST_ROWS if str(height) == "0" else _span(height, MOST_ROWS)) - 1
             for _ in range(_span(columns)):
                 while column in cells:
                     column += 1
-                cells[column] = text
-                if _span(height) > 1:
-                    from_above[column] = (text, _span(height) - 1)
+                cells[column] = _again(above.get(column, "")) if text is None else shown
+                if left:
+                    from_above[column] = (_again(shown), left)
         if cells:
             lines.append("| " + " | ".join(cells.get(n, "") for n in range(max(cells) + 1)) + " |")
             if len(lines) == 1:
@@ -1127,7 +1137,6 @@ def _render_page_link(tag: _Tag) -> str:
 
 _MARKUP_RE = re.compile(r"\s*(?:<\?xml[^>]*>\s*|<!--.*?-->\s*)*<(?:!doctype\s+)?(html|svg)\b", re.IGNORECASE | re.DOTALL)
 _HALF_WIDTH_RE = re.compile(r"[\x00-\x7f\uff61-\uff63\uff66-\uff9f]*")  # without ､ and ･, which a Windows shows for each ひらがな and カタカナ of a Unix
-_W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _LINK_ID = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
 _LINK_FIELD_RE = re.compile(r'HYPERLINK\s+"(https?://[^"]+)"')
 _FIXED_SIGNS = {"tab": "\t", "br": "\n", "cr": "\n", "noBreakHyphen": "-"}
@@ -1258,7 +1267,7 @@ def _read_word_file(raw: bytes) -> str:
         with zipfile.ZipFile(io.BytesIO(raw)) as file:
             given = sorted(file.namelist())
             around = [name[5:-4] for name in given if re.fullmatch(r"word/(?:header|footer)\d*\.xml", name)]
-            parts = {name: office_xml(file.read(f"word/{name}.xml")) for name in ("document", "styles", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
+            parts = {name: office_xml(file.read(f"word/{name}.xml")) for name in ("document", "styles", "numbering", "comments", "footnotes", "endnotes", *around) if f"word/{name}.xml" in given}
             for name in parts:
                 if f"word/_rels/{name}.xml.rels" in given:
                     _put_addresses_in(parts[name], office_xml(file.read(f"word/_rels/{name}.xml.rels")), file)
@@ -1269,7 +1278,7 @@ def _read_word_file(raw: bytes) -> str:
     def every(part: str, tag: str) -> Iterable[ET.Element]:
         return parts[part].iter(f"{_W}{tag}") if part in parts else ()
 
-    styles = {str(style.get(f"{_W}styleId")): str(name.get(f"{_W}val")).lower() for style in every("styles", "style") for name in style.findall(f"{_W}name")}
+    styles = ParagraphStyles(*(parts[name] if name in parts else () for name in ("styles", "numbering")))
     blocks = list(_word_blocks(body if body is not None else [], styles))
     comments = [f"[{c.get(f'{_W}author') or 'comment'}] " + "\n".join(_word_blocks(c, styles)) for c in every("comments", "comment")]
     notes = ["\n".join(_word_blocks(note, styles)) for note in [*every("footnotes", "footnote"), *every("endnotes", "endnote")]]
@@ -1277,7 +1286,7 @@ def _read_word_file(raw: bytes) -> str:
     pages = [text for text in on_each_page if re.search(r"[^\W\d]", text)]  # without those that only have the number of the page
     for heading, items in (("## Comments", comments), ("## Notes", [note for note in notes if note]), ("## Headers and footers", pages)):
         blocks += [heading, "\n".join(_item("-", item) for item in items)] if items else []
-    return re.sub(r"(?m)^((?: {3})*- .*)\n\n(?=(?: {3})*- )", r"\1\n", "\n\n".join(blocks))
+    return re.sub(r"(?m)^((?: {3})*(?:-|\d+[.)]) .*)\n\n(?=(?: {3})*(?:-|\d+[.)]) )", r"\1\n", "\n\n".join(blocks))
 
 
 def _put_addresses_in(part: ET.Element, relations: ET.Element, file: zipfile.ZipFile) -> None:
@@ -1311,25 +1320,32 @@ def _sign(element: ET.Element) -> str:
     return _mark(f"{font} {place}")
 
 
-def _word_blocks(parent: Iterable[ET.Element], styles: Dict[str, str]) -> Iterator[str]:
+def _word_blocks(parent: Iterable[ET.Element], styles: ParagraphStyles) -> Iterator[str]:
     """The paragraphs and tables of a Word file. Content controls and the like only wrap them."""
     for element in parent:
         if element.tag == f"{_W}p":
             yield from _word_paragraph(element, styles)
         elif element.tag == f"{_W}tbl":
-            yield _table([_word_cell(cell, styles) for cell in _nearest(row, f"{_W}tc")] for row in _nearest(element, f"{_W}tr"))
+            yield _table([*_word_gap(row), *(_word_cell(cell, styles) for cell in _nearest(row, f"{_W}tc"))] for row in _nearest(element, f"{_W}tr"))
         elif element.tag == f"{_W}altChunk":
             yield element.text or ""
         elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}moveFrom", "}Fallback")):
             yield from _word_blocks(element, styles)
 
 
-def _word_cell(cell: ET.Element, styles: Dict[str, str]) -> Cell:
-    merged = cell.find(f"{_W}tcPr/{_W}gridSpan")
-    return "\n".join(_word_blocks(cell, styles)), None if merged is None else merged.get(f"{_W}val"), None
+def _word_gap(row: ET.Element) -> List[Cell]:
+    """The place of the columns that a row leaves out at its beginning."""
+    before = row.find(f"{_W}trPr/{_W}gridBefore")
+    return [("", before.get(f"{_W}val"), None)] if before is not None and before.get(f"{_W}val") != "0" else []
 
 
-def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[str]:
+def _word_cell(cell: ET.Element, styles: ParagraphStyles) -> Cell:
+    merged, down = (cell.find(f"{_W}tcPr/{_W}{name}") for name in ("gridSpan", "vMerge"))
+    goes_on = down is not None and down.get(f"{_W}val") != "restart"
+    return None if goes_on else "\n".join(_word_blocks(cell, styles)), None if merged is None else merged.get(f"{_W}val"), None
+
+
+def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles) -> Iterator[str]:
     runs: List[Run] = []
     boxes: List[str] = []
     address, begin = "", 0  # of the link that is read now, when a field code names it
@@ -1368,17 +1384,15 @@ def _word_paragraph(paragraph: ET.Element, styles: Dict[str, str]) -> Iterator[s
             elif kind not in ("del", "moveFrom", "Fallback", "pPr", "rPr"):
                 read(child)
 
+    place = styles.place(paragraph)
     read(paragraph)
     text = join_runs(runs).strip()
-    style = paragraph.find(f"{_W}pPr/{_W}pStyle")
-    style_id = str(style.get(f"{_W}val")) if style is not None else ""
-    level = re.fullmatch(r"(?:heading)?\s*([1-6])", styles.get(style_id, style_id).lower())
-    number = paragraph.find(f"{_W}pPr/{_W}numPr")
+    level = re.fullmatch(r"(?:heading)?\s*([1-6])", styles.name(paragraph))
     if text and level:
-        yield f"{'#' * int(level[1])} {' '.join(text.split())}"
-    elif text and number is not None:
-        depth = number.find(f"{_W}ilvl")
-        yield "   " * int(depth.get(f"{_W}val") or 0 if depth is not None else 0) + _item("-", text)
+        yield f"{'#' * int(level[1])} {' '.join([*(place or ())[1:], *text.split()]).strip()}"
+    elif text and place:
+        depth, number = place
+        yield "   " * depth + (_item(number, text) if re.fullmatch(r"\d+[.)]", number) else _item("-", f"{number} {text}"))
     elif text:
         yield text
     yield from boxes

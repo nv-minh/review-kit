@@ -331,6 +331,15 @@ class PageFormatTests(unittest.TestCase):
             with self.subTest(expected):
                 self.assertEqual(dt.html_to_markdown(markup), expected)
 
+    def test_a_merged_cell_may_cover_any_number_of_rows(self) -> None:
+        rows = "".join(f"<tr><td>item {n}</td><td>limit {n}</td></tr>" for n in range(1, 130))
+        for height in ("130", "0"):
+            text = dt.html_to_markdown(f'<table><tr><td rowspan="{height}">Refund</td><td>item 0</td><td>limit 0</td></tr>{rows}</table>')
+            self.assertEqual(text.splitlines()[-1], "| Refund | item 129 | limit 129 |", height)
+        long = "One mail to the buyer. " * 20
+        lines = dt.html_to_markdown(f'<table><tr><td rowspan="3">{long}</td><td>a</td></tr><tr><td>b</td></tr><tr><td>c</td></tr></table>').splitlines()
+        self.assertEqual((lines[0], lines[2]), (f"| {long.strip()} | a |", f"| {long[:200]}… | b |"))
+
     def test_a_merged_cell_fills_each_place_that_it_covers(self) -> None:
         markup = (
             '<table><tr><th>State</th><th colspan="2">Text</th></tr><tr><td rowspan="2">Open</td><td>a</td><td rowspan="3">b</td></tr>'

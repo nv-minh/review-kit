@@ -63,6 +63,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - Of a ticket and a page only the fields that the kit knows were read: not the steps of a test, a number or a day in a field of the team, a reply to a reply, or comments in another form. Now everything that people wrote there reaches the lenses, and what the kit does not expect stands under "Also in the answer".
   - A JSON file with a `key` and a `description`, or an `id`, a `title` and a `body`, such as a list of errors or the description of an API, was taken for a ticket or a page, and the rest of it was gone.
   - An answer that says itself that it is cut or goes on, for example with `hasMore`, looked complete.
+  - The numbers that Word puts before the paragraphs of a list, such as `2.1` or `AC-2`, were not read, so nothing in the document had the name that others call it by.
   - A workbook that was saved as "Strict Open XML", one with only pictures, and a design that somebody had deleted in Figma counted as read. A formula that no program had calculated was an empty cell.
   - Of the documents, settings and templates that a pull request changes itself, such as `docs/orders.md` or `config.yaml`, the lenses got only the names. Now they get the changed lines, after those of the code. What a diff does not show, such as a new Word file, is named with the reason.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
