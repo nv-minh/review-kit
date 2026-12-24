@@ -689,13 +689,14 @@ class BoardTests(TicketTestCase):
     def test_an_old_copy_of_a_document_is_marked(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
         self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(400))
+        self.twg.add_page("901", "Order export", limit_spec(300))
         for error in ("", "twg exited 1: not logged in"):
             self.twg.error = error
             self.gh.errors = {"/repos/acme/shop/issues/70": "Server Error (HTTP 502)"} if error else {}
-            self.review(title="PAY-7 Limit payments", body="Fixes #70", twg=True)
+            self.review(title="PAY-7 Limit payments", body=f"Fixes #70, see {page_url(901)}", twg=True)
         missing = {s["title"].split(":")[0]: " ".join(s.get("missing") or []) for s in self.board()["spec_sources"] if s["type"] != "pr_body"}
-        self.assertEqual({title: ("earlier run" in said, reason in said) for (title, said), reason in zip(sorted(missing.items()), ("HTTP 502", "not logged in"))},
-                         {"GitHub Issue acme/shop#70": (True, True), "Jira PAY-7": (True, True)})
+        self.assertEqual({title: ("earlier run" in said, reason in said) for (title, said), reason in zip(sorted(missing.items()), ("HTTP 502", "not logged in", "not logged in"))},
+                         {"GitHub Issue acme/shop#70": (True, True), "Jira PAY-7": (True, True), "Order export (901)": (True, True)})
 
 
 class SecondRunTests(TicketTestCase):

@@ -60,6 +60,11 @@ class InvestigationTestCase(PipelineTestCase):
         if found_by:
             self.twg.found.setdefault(found_by, []).append({"content": {"id": str(page_id), "title": title}, "excerpt": ""})
 
+    def add_design(self, node: str, says: str) -> str:
+        """Somebody saved it. The address of the design."""
+        self.write(f"specs/figma-items-{FIGMA_KEY}_{node.replace('-', '_')}.json", json.dumps({"status": "ok", "items": [{"label": says}], "missing": []}))
+        return design_url(node)
+
     def searches(self) -> List[str]:
         return [query for query in map(self.twg.query, self.twg.calls) if query]
 
@@ -83,11 +88,6 @@ class LinkTests(InvestigationTestCase):
 
     def new_file(self, name: str, text: str) -> Dict[str, Any]:
         return {"filename": name, "patch": f"@@ -0,0 +1,1 @@\n+{text}"}
-
-    def add_design(self, node: str, says: str) -> str:
-        """Somebody saved it. The address of the design."""
-        self.write(f"specs/figma-items-{FIGMA_KEY}_{node.replace('-', '_')}.json", json.dumps({"status": "ok", "items": [{"label": says}], "missing": []}))
-        return design_url(node)
 
     def add_found_pages(self, *numbers: int) -> None:
         """Pages that a search for the ticket finds."""
@@ -182,14 +182,18 @@ class LinkTests(InvestigationTestCase):
         inv = self.investigate(jira_keys=["PAY-7"], explicit_urls=[there(1)])
         why = f"it is on other.atlassian.net, and this review reads {SITE}"
         self.assertEqual((unread(inv), unread_around(inv)), ({there(1): why}, {there(2): why}))
+        self.add_page(41, "Checkout", f"See {there(3)}")
+        inv = self.investigate(explicit_urls=[page_url(41)])
+        self.assertEqual((unread(inv), unread_around(inv)), ({}, {there(3): why}), "a page links much that is not about the change")
         self.add_page(42, "Another page with the same number")
         self.assertEqual(read_pages(self.investigate(explicit_urls=["https://wiki.other.io/pages/viewpage.action?pageId=42"])), [])
 
     def test_the_site_is_the_one_that_somebody_names(self) -> None:
         self.add_page(42, "Rules")
-        for in_the_profile, options in (("other", {"site": SITE}), ("wiki.acme.io", {})):  # the second one is an address of their own for the same site
-            with self.subTest(in_the_profile):
-                self.assertEqual(read_pages(self.investigate(atlassian={"site": in_the_profile}, options=options, explicit_urls=[page_url(42)])), ["42"])
+        there = "https://wiki.acme.io/pages/viewpage.action?pageId=42"
+        for in_the_profile, options, url in (("other", {"site": SITE}, page_url(42)), ("wiki.acme.io", {}, there), ("wiki.acme.io", {}, page_url(42))):  # an address of their own, and the other one of the same site
+            with self.subTest(site=in_the_profile, url=url):
+                self.assertEqual(read_pages(self.investigate(atlassian={"site": in_the_profile}, options=options, explicit_urls=[url])), ["42"])
 
     def test_a_ticket_that_only_a_found_page_links_is_not_looked_up(self) -> None:
         self.add_found_pages(51)
@@ -239,6 +243,8 @@ class FindPagesTests(InvestigationTestCase):
             self.assertEqual([p["url"] for p in inv["confluence_pages"] if p["page_id"] == "42"], [f"https://{SITE}/wiki/{path}"])
         self.twg.found["SCR-012"] = [{"content": {"id": "43", "title": "SCR-012", "_links": {"webui": "/spaces/WEB/pages/43/SCR-012"}}}]
         self.assertEqual([p["url"] for p in self.investigate(screen_ids=["SCR-012"])["confluence_pages"]], [f"https://{SITE}/wiki/spaces/WEB/pages/43/SCR-012"])
+        self.twg.found["SCR-012"] = [{"pageId": "44", "title": "SCR-012 rules"}]
+        self.assertEqual([p["url"] for p in self.investigate(screen_ids=["SCR-012"])["confluence_pages"]], [f"https://{SITE}/wiki/spaces/PAY/pages/44"])
 
     def test_a_page_keeps_the_address_that_a_document_gives_it(self) -> None:
         self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Rules", "body": "Orders."}))
@@ -715,6 +721,13 @@ class ReadPagesTests(InvestigationTestCase):
             self.investigate(explicit_urls=[page_url(41)], options={"refresh": True})
             self.assertEqual((self.saved(41)["missing"], self.saved(41)["comments_missed"]), (missing, ""))
 
+    def test_what_was_saved_can_be_left_aside(self) -> None:
+        self.add_page(41, "Checkout", "The new text.")
+        self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Checkout", "body": "The old text."}))
+        for use_cache, text in ((True, "The old text."), (False, "The new text.")):
+            self.investigate(explicit_urls=[page_url(41)], options={"use_cache": use_cache})
+            self.assertEqual(self.saved(41)["markdown"], text)
+
     def test_a_saved_page_has_the_same_text_when_it_is_read_again(self) -> None:
         self.twg.add_page("41", "Tags", "", html="<p>&lt;table&gt; is a tag, and &lt;b&gt; is one</p>")
         for _ in range(2):
@@ -811,6 +824,11 @@ class DesignTests(InvestigationTestCase):
         self.twg.add_issue("PAY-8", "Mail", design_url("5-6"))
         inv = self.investigate(limits={"max_figma_nodes": 1}, jira_keys=["PAY-7"])
         self.assertEqual((unread(inv), [u["ref"] for u in inv["unavailable_sources"]]), ({}, [design_url("5-6")]))
+
+    def test_a_saved_design_that_a_found_page_links_is_one_of_this_change(self) -> None:
+        self.add_page(41, "SCR-012 checkout", self.add_design("1-2", "Pay now"), found_by='title ~ "SCR-012"')
+        inv = self.investigate(screen_ids=["SCR-012"], options={"refresh": True})
+        self.assertEqual(([t["status"] for t in inv["figma_targets"]], unread_around(inv)), (["parsed"], {}))
 
     def test_a_node_number_next_to_a_known_file_name_is_a_link(self) -> None:
         self.add_page(41, "SCR-012 checkout", "ShopApp — node 14660-367710, and no node here: ShopApp")
