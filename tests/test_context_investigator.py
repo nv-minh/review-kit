@@ -984,6 +984,20 @@ class ClosestFirstTests(InvestigationTestCase):
         self.assertEqual({t["normalized_node_id"] for t in inv["figma_targets"]}, {"1:3", "1:5"})
         self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Old list", "Old row"]), "and it is no gap in the spec")
 
+    def test_what_the_ticket_strikes_out_does_not_come_first_in_a_given_file(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Designs": [["List", design_url("1-3"), page_url(43)], ["Old row", design_url("1-4"), page_url(44)]]})
+        old = f"~~[Old row]({design_url('1-4')}) and [Old rules]({page_url(44)})~~"
+        for number in (43, 44):
+            self.add_page(number, f"Page {number}")
+        self.twg.add_issue("PAY-7", "Orders", old)
+        for exported in ([], [self.write("PAY-7.md", old)]):
+            with self.subTest(exported=bool(exported)):
+                inv = self.investigate(
+                    primary_jira_keys=["PAY-7"], jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx", *exported]}, limits={"max_figma_nodes": 1, "max_confluence_pages": 1},
+                )
+                self.assertEqual(([t["normalized_node_id"] for t in inv["figma_targets"]], read_pages(inv)), (["1:3"], ["43"]))
+            self.twg.issues.clear()
+
     def test_the_places_for_pages_go_to_the_screen_of_the_change_too(self) -> None:
         rows = [[f"SCR-{n:03}", f"Screen {n}", page_url(500 + n)] for n in range(10, 20)]
         write_workbook(self.tmp / "screens.xlsx", {"Screens": [*rows, ["Common rules", "", page_url(700)]]})

@@ -25,7 +25,7 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk, secret_patterns
-from core.doc_links import find_links, read_link
+from core.doc_links import read_link, valid_links
 from packs.trackers import github_issues as gh_tracker
 
 
@@ -571,7 +571,7 @@ def extract_pr_signals(
     for pr in pr_summaries:
         for _, text in rk.pr_texts(pr):
             add("screen_ids", rk.extract_screen_ids(text, profile=rules))
-            add("explicit_urls", (url for url in find_links(text) if read_link(url, [str(pr.get("owner") or "")]).kind))
+            add("explicit_urls", (url for url in valid_links(text) if read_link(url, [str(pr.get("owner") or "")]).kind))
 
     for rec in classified_files:
         fname = str(rec.get("filename") or "")

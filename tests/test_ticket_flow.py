@@ -628,6 +628,18 @@ class PullRequestTextTests(TicketTestCase):
                 self.review(title="PAY-7 A-12 Orders", body=issue, twg=True)
                 self.assertEqual(self.artifact("investigation.json")["pr_signals"]["screen_ids"], ["A-12", "A-18"])
 
+    def test_what_the_pull_request_strikes_out_is_no_part_of_the_spec(self) -> None:
+        """Many a template has lines that the author strikes out, because they do not apply."""
+        old_design, design = (f"https://www.figma.com/design/Ab12Cd34Ef56/Shop?node-id=1-{n}" for n in (4, 5))
+        self.limit(max_figma_nodes=1, max_confluence_pages=1)
+        for number in (44, 45):
+            self.twg.add_page(str(number), f"Page {number}", "text")
+        self.review(body=f"- ~~Old list: {old_design}~~\n- List: {design}\n- ~~Old rules: {page_url(44)}~~\n- Rules: {page_url(45)}", twg=True)
+        found = self.artifact("investigation.json")
+        self.assertEqual([t["normalized_node_id"] for t in found["figma_targets"]], ["1:5"])
+        self.assertEqual([p["page_id"] for p in found["confluence_pages"] if p["fetched"]], ["45"])
+        self.assertEqual((list(self.unread()), list(self.unread_around())), ([design], [old_design, page_url(44)]))
+
     def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
         self.write_profile("plain")
         link = "https://www.notion.so/acme/Orders-1"

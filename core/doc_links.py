@@ -89,9 +89,14 @@ def find_links(text: str) -> List[str]:
     return list(dict.fromkeys(address for forms in _LINK_RE.findall(text) for address in _addresses("".join(forms))))
 
 
+def valid_links(text: str) -> List[str]:
+    """The links in a text without those that stand only in words that are struck out."""
+    return find_links(still_valid(text))
+
+
 def struck_links(text: str) -> Set[str]:
     """The links that stand only in words that are struck out. What they lead to is no longer a part of the document."""
-    return set(find_links(text)) - set(find_links(still_valid(text))) if "~~" in text else set()
+    return set(find_links(text)) - set(valid_links(text)) if "~~" in text else set()
 
 
 def link_titles(text: str) -> Dict[str, str]:

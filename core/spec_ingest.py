@@ -45,7 +45,9 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, struck_links, with_site
+from core.doc_links import (
+    DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, struck_links, valid_links, with_site,
+)
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
@@ -821,11 +823,15 @@ class SpecAccumulator:
         by_name = f"what it links only by a name: {', '.join(rk.first_of(list(only_names), 10))}" if only_names else ""
         self.note_missing(by_name, counted(len(left_out), "more line"))
 
-    def mentions(self, of_the_ticket: bool = False) -> Iterator[Mention]:
-        """What the documents say where they link others, or only what the ticket says that somebody saved as a file."""
+    def mentions(self) -> Iterator[Mention]:
+        """What the documents say where they link others."""
         for document in self._documents.values():
-            if document.source.get("ticket") or not of_the_ticket:
-                yield from mentions_in(document.text.lines)
+            yield from mentions_in(document.text.lines)
+
+    def links_of_the_ticket(self) -> List[str]:
+        """What a ticket links that somebody saved as a file. What is struck out there does not count."""
+        texts = ("\n".join(line for _, line in document.text.lines) for document in self._documents.values() if document.source.get("ticket"))
+        return [url for text in texts for url in valid_links(text)]
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""

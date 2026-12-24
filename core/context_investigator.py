@@ -40,7 +40,7 @@ from typing import Any, Callable, Dict, Iterable, Iterator, List, NamedTuple, Op
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk, spec_ingest
-from core.doc_links import Link, Mention, find_links, link_titles, mentions_in, read_link, site_host, struck_links, with_site
+from core.doc_links import Link, Mention, find_links, link_titles, mentions_in, read_link, site_host, struck_links, valid_links, with_site
 from core.document_text import dicts_in, fields_of, figma_text, goes_on, is_longer, is_picture, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
     MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_gone, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
@@ -956,6 +956,8 @@ class _Investigation:
 
     def follow_given_links(self, confluence_ids: Sequence[str], docs: Sequence[Path], prs: Sequence[Dict[str, Any]]) -> None:
         """Links in the pull request, page ids from the command line, and what the documents link that are already there."""
+        for _, text in (said for pr in prs for said in rk.pr_texts(pr)):
+            self.follow_links(text, found_in="PR metadata/comments", hop=1, relevance=OF_THE_CHANGE, by_the_change=True)
         for url in self.signals["explicit_urls"]:
             self.register_url(url, found_in="PR metadata/comments", hop=1, by_the_change=True)
 
@@ -965,7 +967,7 @@ class _Investigation:
         )
         for mention in local.mentions():
             self.mentions.setdefault(read_link(mention.url).key, []).append(mention)
-        self.linked_by_the_change.update(read_link(mention.url).key for mention in local.mentions(of_the_ticket=True))
+        self.linked_by_the_change.update(read_link(url).key for url in local.links_of_the_ticket())
         for name, row in local.unread.items():
             relevance = LINK_RELEVANCE["linked_issues" if row.get("from") else "primary_issues"]
             self.register_url(row["ref"], found_in=local.linked_in[name], hop=1, relevance=relevance, title_hint=row.get("title", ""))
@@ -1037,7 +1039,8 @@ class _Investigation:
 
     def follow_links(self, text: str, **found: Any) -> None:
         """Add what a text links. Every document that is read comes through here, so that none of its links is lost. What is struck out there is no longer a part of the spec."""
-        titles, struck, old = link_titles(text), struck_links(text), {**found, "relevance": min(found["relevance"], LINK_RELEVANCE["linked_issues"])}
+        titles, struck = link_titles(text), struck_links(text)
+        old = {**found, "relevance": min(found["relevance"], LINK_RELEVANCE["linked_issues"]), "by_the_change": False}
         for mention in mentions_in((("", line) for line in text.splitlines()), found.get("screen_context", "")):
             self.register_url(mention.url, title_hint=titles.get(mention.url, ""), mention=mention, **(old if mention.url in struck else found))
 
@@ -1795,7 +1798,7 @@ def _collect_signals(
         add("possible_jira_keys", rk.possible_ticket_keys(pr, rules))
         add("jira_keys", [*own, *rk.extract_jira_keys(*texts, profile=rules)])
         add("screen_ids", rk.extract_screen_ids(*texts, profile=rules))
-        add("explicit_urls", [url for text in texts for url in find_links(text)])
+        add("explicit_urls", [url for text in texts for url in valid_links(text)])
     links = [read_link(url) for url in signals["explicit_urls"]]
     add("jira_keys", [link.name for link in links if link.kind == "jira"])
     for name in ("jira_keys", "primary_jira_keys"):
