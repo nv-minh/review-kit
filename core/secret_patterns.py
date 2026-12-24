@@ -13,47 +13,48 @@ from typing import Callable, Dict, NamedTuple, Optional, Tuple
 
 PEM_LABEL = "Private Key PEM Block"
 
+# Japanese goes on without a space, so all of these begin and end where ASCII does: `トークンはghp_…です`. That is what `(?a:\b)` means.
 SECRET_PATTERNS: Tuple[Tuple[str, "re.Pattern[str]"], ...] = (
-    ("AWS Access Key ID", re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")),
-    ("GitHub Token", re.compile(r"\b(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b")),
-    ("GitLab Token", re.compile(r"\bglpat-[A-Za-z0-9_-]{20,}")),
-    ("Slack Token", re.compile(r"\bxox[baprs]-[0-9A-Za-z-]{12,}\b")),
-    ("Stripe Live Secret Key", re.compile(r"\b(?:sk|rk)_live_[0-9A-Za-z]{20,}\b")),
-    ("Google API Key", re.compile(r"\bAIza[0-9A-Za-z_-]{35}\b")),
-    ("OpenAI Project Key", re.compile(r"\bsk-proj-[A-Za-z0-9_-]{24,}\b")),
-    ("Anthropic API Key", re.compile(r"\bsk-ant-(?:api\d+-)?[A-Za-z0-9_-]{24,}\b")),
-    ("SendGrid API Key", re.compile(r"\bSG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}\b")),
-    ("npm Access Token", re.compile(r"\bnpm_[A-Za-z0-9]{30,}\b")),
-    ("PyPI API Token", re.compile(r"\bpypi-[A-Za-z0-9_-]{36,}\b")),
+    ("AWS Access Key ID", re.compile(r"(?a:\b)(?:AKIA|ASIA)[0-9A-Z]{16}(?a:\b)")),
+    ("GitHub Token", re.compile(r"(?a:\b)(?:gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})(?a:\b)")),
+    ("GitLab Token", re.compile(r"(?a:\b)glpat-[A-Za-z0-9_-]{20,}")),
+    ("Slack Token", re.compile(r"(?a:\b)xox[baprs]-[0-9A-Za-z-]{12,}(?a:\b)")),
+    ("Stripe Live Secret Key", re.compile(r"(?a:\b)(?:sk|rk)_live_[0-9A-Za-z]{20,}(?a:\b)")),
+    ("Google API Key", re.compile(r"(?a:\b)AIza[0-9A-Za-z_-]{35}(?a:\b)")),
+    ("OpenAI Project Key", re.compile(r"(?a:\b)sk-proj-[A-Za-z0-9_-]{24,}(?a:\b)")),
+    ("Anthropic API Key", re.compile(r"(?a:\b)sk-ant-(?:api\d+-)?[A-Za-z0-9_-]{24,}(?a:\b)")),
+    ("SendGrid API Key", re.compile(r"(?a:\b)SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43}(?a:\b)")),
+    ("npm Access Token", re.compile(r"(?a:\b)npm_[A-Za-z0-9]{30,}(?a:\b)")),
+    ("PyPI API Token", re.compile(r"(?a:\b)pypi-[A-Za-z0-9_-]{36,}(?a:\b)")),
     (PEM_LABEL, re.compile(r"-----BEGIN (?:(?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY|PGP PRIVATE KEY BLOCK)-----")),
 )
 
 # Bounded lengths: with open-ended ones a line full of `redis://a:` takes quadratic time.
 CONN_STRING_RE = re.compile(
-    r"""\b(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|clickhouse|mongodb|rediss?|amqps?)(?:\+[a-z0-9_]{1,32})?://"""
+    r"""(?a:\b)(?:postgres(?:ql)?|mysql|mariadb|mssql|sqlserver|clickhouse|mongodb|rediss?|amqps?)(?:\+[a-z0-9_]{1,32})?://"""
     r"""([A-Za-z0-9._-]{0,128}):([^@\s'"`]{4,512})@([A-Za-z0-9._:-]+)"""
 )
 # `https://deploy:<password>@host`. A `/` ends the host, so `https://host:8443/@1.2` has no password.
-URL_LOGIN_RE = re.compile(r"""\b(?:https?|s?ftps?|smtps?|ldaps?)://([A-Za-z0-9._-]{0,128}):([^@/\s'"`]{4,512})@([A-Za-z0-9._:-]+)""")
+URL_LOGIN_RE = re.compile(r"""(?a:\b)(?:https?|s?ftps?|smtps?|ldaps?)://([A-Za-z0-9._-]{0,128}):([^@/\s'"`]{4,512})@([A-Za-z0-9._:-]+)""")
 
 # --- Credentials assigned to a name -----------------------------------------------------------------------------------
 # The credential word may be the tail of a longer identifier (`STRIPE_API_KEY`, `stripeApiKey`) or a quoted key
 # (`"api_key": "..."`, `cfg["api_key"] = "..."`). The prefix is bounded so that long lines stay linear.
 _MACHINE_NAME = (
-    r"\b[A-Za-z0-9_]{0,40}?(?:api[_-]?key|api[_-]?secret|client[_-]?secret|jwt[_-]?secret|signing[_-]?key|"
+    r"(?a:\b)[A-Za-z0-9_]{0,40}?(?:api[_-]?key|api[_-]?secret|client[_-]?secret|jwt[_-]?secret|signing[_-]?key|"
     r"private[_-]?key|secret[_-]?key|secret[_-]?access[_-]?key|account[_-]?key|access[_-]?token|auth[_-]?token|"
     r"webhook[_-]?secret|encryption[_-]?key|master[_-]?key)"
 )
-_HUMAN_NAME = r"\b[A-Za-z0-9_]{0,30}?(?:password|passwd|pwd|passphrase|secret|token)"
+_HUMAN_NAME = r"(?a:\b)[A-Za-z0-9_]{0,30}?(?:password|passwd|pwd|passphrase|secret|token)"
 # `password: string = "…"`, `apiKey string = "…"`; the last two are a fallback: `process.env.DB_PASSWORD || "…"`.
 _TYPE = r"(?:\??\s{0,4}:\s{0,4}[A-Za-z_][\w.\[\]]{0,30}(?=\s{0,4}=)|\s{1,4}string(?=\s{0,4}=))?"
 _ASSIGN = rf"""["']?[\])]?{_TYPE}\s*(?::=|=|:|\|\||\?\?|\bor\b)\s*"""
 _MACHINE_VALUE = r"[A-Za-z0-9+/=_-]{24,128}"
 # In a file of plain `name=value` or `name: value` lines the value needs no quotes and ends the line, or its word.
-_PLAIN_END = r"(?=\s|$)"
+_PLAIN_END = r"(?=[^!-~]|$)"
 _HUMAN_VALUE = r"""[^"'\s]{8,128}"""
 # `getenv("DB_PASSWORD", "…")`: the value counts when the variable is not set.
-_ENV_CALL = r"""\b\w{0,20}env\w{0,20}(?:\.\w{1,12})?\(\s{0,4}["']"""
+_ENV_CALL = r"""(?a:\b)\w{0,20}env\w{0,20}(?:\.\w{1,12})?\(\s{0,4}["']"""
 _ENV_DEFAULT = r"""["']\s{0,4},\s{0,4}"""
 _MACHINE_QUOTED_RE = re.compile(_MACHINE_NAME + _ASSIGN + rf"""["']({_MACHINE_VALUE})["']""", re.IGNORECASE)
 _MACHINE_DEFAULT_RE = re.compile(_ENV_CALL + _MACHINE_NAME + _ENV_DEFAULT + rf"""["']({_MACHINE_VALUE})["']""", re.IGNORECASE)
@@ -125,6 +126,8 @@ def _is_machine_key(value: str) -> bool:
 
 
 def _is_password(value: str) -> bool:
+    if not re.search(r"[!-~]{8}", value):  # a rule about passwords, such as `8〜64文字（英大文字A-Z必須）`
+        return False
     if _TEMPLATED_VALUE_RE.search(value) or PLACEHOLDER_RE.search(value) or _is_label(value):
         return False
     if value.lower() in DUMMY_PASSWORDS or len(set(value)) < 5:
@@ -156,7 +159,7 @@ def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCred
     return None
 
 
-_BEARER_RE = re.compile(r"\bBearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?a:\b)Bearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
 # A private key up to its end mark. One that is cut off, by a snippet window or a length limit, ends with its hunk or with the text.
 _KEY_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)((?:(?!-----(?:BEGIN|END) |\n@@ )[\s\S])*)")
 # What stands between the first mark and the key: line ends, quotes, the sign of a diff. And how a key begins: base64, or a header such as

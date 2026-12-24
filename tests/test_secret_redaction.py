@@ -33,6 +33,28 @@ class LedgerRedactionTests(unittest.TestCase):
     def test_every_token_shape_the_scanner_knows_has_a_sample_here(self) -> None:
         self.assertEqual({label for label, _ in secret_patterns.SECRET_PATTERNS}, set(SAMPLES))
 
+    def test_a_rule_about_passwords_is_no_password(self) -> None:
+        """Documents say this about passwords, and a lens has to read it. A password has at least eight signs in a row that one can type."""
+        for rule in ("password: 8〜64文字（英大文字A-Z、数字0-9必須）", "- Password：最低8文字、A-Z・0-9必須", "password: 8–64ký_tự"):
+            self.assertEqual(secret_patterns.redact(rule), rule)
+        for line, secret in (("password: Tr0ub4dor&3（初期値）", "Tr0ub4dor&3"), ("password: Tr0ub4dor&3", "Tr0ub4dor&3")):
+            self.assertNotIn(secret, secret_patterns.redact(line))
+
+    def test_a_credential_between_japanese_words_is_scrubbed(self) -> None:
+        """Japanese has no spaces between words, so `トークンは` stands directly before a token."""
+        for label, tokens in SAMPLES.items():
+            for token in tokens:
+                with self.subTest(label=label, token=token[:8]):
+                    out = secret_patterns.redact(f"トークンは{token}です")
+                    self.assertNotIn(token.split("\n")[1] if "\n" in token else token[-12:], out)
+                    self.assertTrue(out.startswith("トークンは") and out.endswith("です"), out)
+        for line, secret in (
+            ("DBのpassword: Tr0ub4dor&3", "Tr0ub4dor&3"), ("初期password: 'Tr0ub4dor&3、変更可'", "Tr0ub4dor&3"), ("接続先はpostgres://app:Tr0ub4dor3@db/xです", "Tr0ub4dor3"), ("URLはhttps://app:Tr0ub4dor3@acme.ioです", "Tr0ub4dor3"),
+            (f"本番のapi_key: '{BODY[:32]}'", BODY[:32]), (f"api_key: {BODY[:32]}です", BODY[:32]), (f"ヘッダーはBearer {BODY[:32]}です", BODY[:32]),
+        ):
+            with self.subTest(line):
+                self.assertNotIn(secret, secret_patterns.redact(line))
+
     def test_every_token_shape_is_scrubbed_from_the_ledger(self) -> None:
         for label, tokens in SAMPLES.items():
             for token in tokens:
