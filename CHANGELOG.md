@@ -10,7 +10,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 ### Before you upgrade
 
 - **Reviews read more, so they need more tokens.** Every lens gets the texts of the documents, up to 80,000 characters together. That is about 20,000 tokens of English, and up to 80,000 of Japanese. `max_document_chars` in `discovery_limits` changes it.
-- **The limits for reading are higher:** 10 tickets (4 before), 8 issues (4), 15 pages (8), 12 searches (6), and 4 pages whose child pages are looked up (2). If your profile sets a limit, yours counts.
+- **The limits for reading are higher:** 10 tickets (4 before), 8 issues (4), 30 pages (8), 12 searches (6), and 4 pages whose child pages are looked up (2). If your profile sets a limit, yours counts.
 - **A review with an unread document is not ready to approve.** When nobody could read a document that the pull request or its ticket links, the verdict is `APPROVE_WITH_NOTES` at most.
 - **Without `twg`, an agent has more to ask.** `mcp_handoff_queries` now also has the searches, the comments of the tickets, and each part of a design, each with a file name in `save_as`. Copies of the skills `rk-spec`, `rk-orchestrator` and `rk-biz` outside the kit need an update.
 - **`recommended_ssot_docs` in `llm-pack.json` are whole paths,** and only of files that exist. The names without a file are in `ssot_docs_not_found`.

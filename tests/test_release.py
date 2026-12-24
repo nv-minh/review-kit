@@ -35,7 +35,11 @@ class ReleaseTests(unittest.TestCase):
     def test_the_guide_names_the_limits_of_the_default_profile(self) -> None:
         section = text("docs/profiles.md").partition("(`discovery_limits`)\n")[2].partition("\n## ")[0]
         said = {name: int(number) for name, number in re.findall(r"`(\w+)`(?: \| | \()(\d+)\b", section)}
-        self.assertEqual(said, json.loads(text("profiles/default/profile.json"))["discovery_limits"])
+        limits = json.loads(text("profiles/default/profile.json"))["discovery_limits"]
+        self.assertEqual(said, limits)
+        in_the_code = {name: int(value) for path in (ROOT / "core").glob("*.py") for name, value in re.findall(r'"((?:max|min)_\w+)", (\d+)\)', path.read_text(encoding="utf-8")) if name in limits}
+        self.assertGreater(len(in_the_code), 8)
+        self.assertEqual(in_the_code, {name: limits[name] for name in in_the_code}, "a profile that extends nothing has the same limits")
 
     def test_every_stack_pack_and_skill_is_documented_and_shipped(self) -> None:
         packs = [f"`{name}`" for name in probe_runner.STACK_MODULES]

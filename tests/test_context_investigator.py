@@ -626,6 +626,32 @@ class ReadPagesTests(InvestigationTestCase):
         inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], limits={"max_confluence_pages": 6})
         self.assertEqual(sorted(read_pages(inv)), ["41", "51", "52", "53", "54", "61"])
 
+    def test_what_a_page_links_has_a_place_beside_all_that_the_searches_find(self) -> None:
+        for n in range(51, 63):
+            self.add_page(n, f"SCR-01{n % 2} part {n}", " ".join(page_url(m) for m in range(71, 81)), found_by=f'title ~ "SCR-01{n % 2}"')
+        for n in range(71, 81):
+            self.add_page(n, f"Part {n}")
+        inv = self.investigate(screen_ids=["SCR-010", "SCR-011"])
+        self.assertEqual((len(read_pages(inv)), [ref for ref in unread_around(inv) if not ref.startswith("pages below")]), (12 + 10, []))
+
+    def test_a_long_list_of_pages_takes_turns_with_a_short_one(self) -> None:
+        for n in (*range(51, 57), *range(61, 67), 71):
+            self.add_page(n, f"Part {n}")
+        self.add_page(41, "Index", " ".join(page_url(n) for n in range(61, 67)))
+        self.add_page(42, "Notes", page_url(71))
+        self.twg.children["41"] = [{"type": "page", "id": str(n), "title": f"Part {n}"} for n in range(51, 57)]
+        inv = self.investigate(explicit_urls=[page_url(41), page_url(42)], limits={"max_confluence_pages": 7})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "51", "52", "61", "62", "71"], "two below, two that the page links, and the one that the other page links")
+
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(42), "title": "Notes", "snippet": "for PAY-7"}]
+        self.add_page(41, "SCR-012 index", " ".join(page_url(n) for n in range(61, 67)), found_by='title ~ "SCR-012"')
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_confluence_pages": 5})
+        self.assertEqual({p["page_id"]: p["relevance_score"] for p in inv["confluence_pages"] if p["page_id"] in ("41", "42")}, {"41": 80, "42": 55})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "51", "61", "71"], "the page that seems best has no right to all places")
+        self.twg.children = {"42": self.twg.children["41"]}
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_confluence_pages": 3})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "61"], "it has the first one")
+
     def test_links_are_followed_until_nothing_is_left(self) -> None:
         for n in range(41, 46):
             self.add_page(n, f"Part {n}", page_url(n + 1))
@@ -637,12 +663,13 @@ class ReadPagesTests(InvestigationTestCase):
     def test_a_page_that_the_own_page_links_comes_before_one_that_another_page_links(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", page_url(41), issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
         self.twg.add_issue("PAY-8", "Mail", page_url(42))
-        self.add_page(41, "Rules", page_url(43))
+        self.add_page(41, "Rules", f"{page_url(43)} {page_url(45)}")
         self.add_page(42, "Mails", page_url(44))
-        for n in (43, 44):
+        for n in (43, 44, 45, 46):
             self.add_page(n, "Details")
-        inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": 3})
-        self.assertEqual((sorted(read_pages(inv)), len(unread_around(inv))), (["41", "42", "43"], 1))
+        self.twg.children["42"] = [{"type": "page", "id": str(n), "title": "Details"} for n in (45, 46)]
+        inv = self.investigate(jira_keys=["PAY-7"], limits={"max_confluence_pages": 4})
+        self.assertEqual((sorted(read_pages(inv)), len(unread_around(inv))), (["41", "42", "43", "45"], 2))
 
     def test_the_text_of_a_page_may_be_in_a_file_of_its_own(self) -> None:
         text = self.write("twg-output/page.md", f"Design: {design_url('1-2')}")

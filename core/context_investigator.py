@@ -581,7 +581,7 @@ class _Investigation:
         self.max_issues = self.limit("max_github_issues", 8)
         self.max_trees = max(0, self.limit("max_tree_expansions", AT_ONCE))
         self.max_figma = self.limit("max_figma_nodes", 6)
-        self.max_pages = self.limit("max_confluence_pages", 15)
+        self.max_pages = self.limit("max_confluence_pages", 30)
         self.min_score = self.limit("min_relevance_score", 45)
 
         self.transports = rk.detect_transports(profile=rules, workspace_root=workspace_root)
@@ -606,7 +606,7 @@ class _Investigation:
         self.pages_tried: Set[str] = set()
         self.trees_tried: Set[str] = set()  # the pages below which somebody looked
         self.pages_below: Set[str] = set()  # and what they found there
-        self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it
+        self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it, or that it is below
         self.designs: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.drive_links: Dict[str, Dict[str, Any]] = {}
         self.searches_failed: Dict[Incomplete, Dict[str, None]] = {}  # why searches found not all pages -> what they searched for
@@ -681,7 +681,6 @@ class _Investigation:
         how_found: str = "",
         excerpt: str = "",
         explicit: bool = False,
-        at_least: int = 0,
         score_override: Optional[int] = None,
     ) -> None:
         """Add a Confluence page, or raise the score of one that is already known."""
@@ -691,7 +690,7 @@ class _Investigation:
         score = (
             score_override
             if score_override is not None
-            else max(at_least, _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit))
+            else _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit)
         )
         built_url = f"https://{self.site}/wiki/" + (f"spaces/{self.space_key}/pages/{pid}" if self.space_key else f"pages/viewpage.action?pageId={pid}")
         full_url = f"https://{self.site}/wiki{url}" if url.startswith("/") else url or built_url
@@ -1269,8 +1268,8 @@ class _Investigation:
                         folder_kind=parent["folder_kind"],
                         hop=3,
                         how_found=f"Child page under `{parent['title']}` ({parent['page_id']})",
-                        at_least=self.min_score,
                     )
+                    self.linked_by[child_id] = max(parent["relevance_score"], self.linked_by.get(child_id, 0))
                     self.pages_below.add(child_id)
                     added.append(child_id)
             self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")
@@ -1294,10 +1293,18 @@ class _Investigation:
         return len(self.pages_tried) - before
 
     def _next_pages(self, at_least: int) -> List[Dict[str, Any]]:
-        """The pages that seem to be about the change. When there are none left: what the pages link that were read, those of the best page first."""
+        """The pages that seem to be about the change. When there are none left: what they link and what is below them, in turns, and first of all those of the change itself."""
         best = [p for p in self._best_pages(at_least) if p["page_id"] not in self.pages_tried]
-        linked = [p for p in self.ranked_pages() if p["page_id"] in self.linked_by and p["page_id"] not in self.pages_tried] if not (best or at_least) else []
-        return best or sorted(linked, key=lambda p: -self.linked_by[p["page_id"]])
+        if best or at_least:
+            return best
+        waiting: List[Tuple[Tuple[bool, int, int], Dict[str, Any]]] = []
+        turns: Dict[str, int] = {}  # the list a page came from -> how many of it had their turn
+        for page in self.pages.values():
+            turns[page["how_found"]] = turns.get(page["how_found"], 0) + 1
+            if page["page_id"] in self.linked_by and page["page_id"] not in self.pages_tried:
+                relevance = self.linked_by[page["page_id"]]
+                waiting.append(((relevance < OF_THE_CHANGE, turns[page["how_found"]], -relevance), page))
+        return [page for _, page in sorted(waiting, key=lambda row: row[0])]
 
     def name_unread_pages(self) -> None:
         """List the pages below which nobody looked for others, and those that nobody tried to read."""

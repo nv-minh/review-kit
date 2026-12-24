@@ -2603,7 +2603,7 @@ def ingest_specs(
             explicit_page_ids=confluence_ids,
             explicit_jira_keys=jira_keys,
             max_tickets=int(limits.get("max_jira_issues", 10)),
-            max_pages=int(limits.get("max_confluence_pages", 15)),
+            max_pages=int(limits.get("max_confluence_pages", 30)),
             cache_dir=cache_dir,
         )
 

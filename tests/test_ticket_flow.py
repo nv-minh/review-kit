@@ -607,7 +607,7 @@ class PullRequestTextTests(TicketTestCase):
         for n in range(900, 960):
             self.twg.add_page(str(n), f"Page {n}", f"Rule {n}.")
         self.review(body="\n".join(page_url(n) for n in range(900, 960)), twg=True)
-        self.assertEqual((len([t for t in self.texts() if t.startswith("Page")]), len(self.unread())), (15, 45))
+        self.assertEqual((len([t for t in self.texts() if t.startswith("Page")]), len(self.unread())), (30, 30))
 
 
 class BoardTests(TicketTestCase):

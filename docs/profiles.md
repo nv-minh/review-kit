@@ -248,7 +248,7 @@ These are the defaults. A profile only needs the ones that it changes.
 | `max_github_issues` | 8 | GitHub issues: those that the pull request names, then the ones that its own issues name, then those that another document or a new line of the code links |
 | `max_search_queries` | 12 | searches for pages |
 | `max_tree_expansions` | 4 | pages whose child pages are looked up, two levels deep |
-| `max_confluence_pages` | 15 | Confluence pages that are read |
+| `max_confluence_pages` | 30 | Confluence pages that are read |
 | `max_figma_nodes` | 6 | Figma designs. One that somebody has saved does not count |
 | `max_figma_design_context_nodes` | 2 | Figma designs that the agent reads in full. Of the others it gets an outline |
 | `max_document_chars` | 80000 | characters of all documents together in `llm-pack.json`. Every lens reads them |
@@ -256,7 +256,7 @@ These are the defaults. A profile only needs the ones that it changes.
 | `max_reqs_per_primary_doc` | 45 | requirements of a page with a relevance of 80 to 99, or of a design that no document of the pull request links |
 | `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, an issue that is only mentioned, or any other page |
 
-`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read. A page with less is only read when another page links it, after all others.
+`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read. A page with less is only read after all others, when another page links it or when it stands below one. Then the links of each page and the pages below it take turns, so a long list does not push out a short one.
 
 What is over a limit is not lost in silence: the page and `spec-contract.json` name each document with the limit that stopped it, so you know which one to raise.
 
