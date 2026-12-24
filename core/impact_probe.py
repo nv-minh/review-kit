@@ -37,16 +37,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if not rk._schema_matches(slice_data.get("schema"), "slice"):
         raise rk.ReviewKitError(f"unexpected slice schema: {slice_data.get('schema')!r}")
 
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=slice_data.get("profile_id"),
-        pr_refs=slice_data.get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
     probe = pr.run_probes(
         slice_data,
         rules,
-        workspace_root=Path(args.workspace) if args.workspace else None,
+        workspace_root=rk.workspace_of_run(args, slice_data),
         enable_local_repo_grep=not args.no_local_grep,
     )
 

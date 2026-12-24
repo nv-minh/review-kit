@@ -913,6 +913,33 @@ class StepAgainTests(TicketTestCase):
                 rows = self.again(spec_ingest, "spec-contract.json", *how)["unavailable_sources"]
                 self.assertEqual(page_url(1) in [row["ref"] for row in rows], is_old)
 
+    def test_every_step_knows_the_folders_that_the_first_one_was_given(self) -> None:
+        """A lens reads the code there. Without the folder of the clone, it would check the change against nothing but the diff."""
+        schema = "type Query {\n  shop: Shop\n}\n"
+        repo = self.make_repo("my-clone", {"api/schema.graphqls": schema})
+        self.git(repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+        self.git(repo, "checkout", "-q", "-b", "orders")
+        self.commit(repo, {"api/schema.graphqls": schema.replace("}", "  listOrders(first: Int): [Order!]!\n}")}, "PAY-7 Orders")
+        self.make_repo("work/web", {"src/orders.ts": "listOrders()\n"})
+        self.write_profile("acme", repos=[{"name": "shop"}, {"name": "web"}], consumer_map={"graphql": ["web"]})
+        self.prepare("local", git_range="main..HEAD", repo_path=repo, workspace_root=self.tmp / "work", profile="acme", sca="off")
+        run = self.tmp / "local"
+
+        def said() -> Dict[str, Any]:
+            probe, pack = (json.loads((run / name).read_text(encoding="utf-8")) for name in ("probe.json", "llm-pack.json"))
+            return {"clones": pack["clones"], **{key: probe[key] for key in ("cross_repo_consumers", "consumers_not_searched")}}
+
+        first = said()
+        self.assertEqual(([Path(clone["path"]).name for clone in first["clones"]], first["cross_repo_consumers"][0]["symbol"]), (["my-clone", "web"], "listOrders"))
+        for command in (["probe", str(run / "slice.json")], ["pack", "--slice", str(run / "slice.json"), "--probe", str(run / "probe.json")]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main([*command, "--profile", "acme", "--out", str(run / {"probe": "probe.json", "pack": "llm-pack.json"}[command[0]])]), 0)
+        self.assertEqual(said(), first)
+        shutil.rmtree(repo)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main([*command, "--profile", "acme", "--out", str(run / "llm-pack.json")])
+        self.assertEqual([clone["repo"] for clone in said()["clones"]], ["web"], "nobody can read what is no longer there")
+
     def test_only_the_files_of_one_run_belong_together(self) -> None:
         by_hand = {key: value for key, value in self.artifact("slice.json").items() if key != "given"}
         self.write("run/slice.json", json.dumps(by_hand))

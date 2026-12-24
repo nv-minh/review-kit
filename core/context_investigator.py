@@ -1918,15 +1918,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     slice_data = rk.load_json_object(args.slice, "slice JSON") if args.slice else None
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=(slice_data or {}).get("profile_id"),
-        pr_refs=(slice_data or {}).get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
 
     cache_dir = Path(args.cache_dir) if args.cache_dir else (Path(args.out).parent / "specs" if args.out else None)
-    workspace = args.workspace or ((slice_data or {}).get("given") or {}).get("workspace")  # what `rk prepare` was given for this review
     payload = investigate_context(
         slice_data=slice_data,
         rules=rules,
@@ -1939,7 +1933,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         use_cache=not args.no_cache,
         max_pages_override=args.max_pages,
         include_figma_vars=args.include_figma_vars,
-        workspace_root=Path(workspace) if workspace else None,
+        workspace_root=rk.workspace_of_run(args, slice_data),
     )
     out_text = json.dumps(payload, ensure_ascii=False, indent=2)
     if args.out:

@@ -2281,12 +2281,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     spec_data = load_json_opt(spec_path, "spec")
     judge_data = load_json_opt(args.judge, "judge")
     brief_data = load_json_opt(args.brief, "brief")
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=(slice_data or {}).get("profile_id"),
-        pr_refs=(slice_data or {}).get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
     lens_files = rk.expand_files(args.lens)
     lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
     # These files can come from a model.
@@ -2317,7 +2312,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"the board of the previous round is gone: {recorded}. Name its new place with --since-run, or run `rk prepare` again."
             )
     bot_rel = str((rules.get("ssot") or {}).get("bot_patterns") or "").strip()
-    ws = Path(args.workspace) if args.workspace else None
+    ws = rk.workspace_of_run(args, slice_data)
     bot_path = (
         Path(args.bot_patterns)
         if args.bot_patterns

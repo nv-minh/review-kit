@@ -8,6 +8,7 @@ Python 3.9+ standard library only. Never invokes plain `cd` into a git repo
 
 from __future__ import annotations
 
+import argparse
 import base64
 import functools
 import glob
@@ -144,6 +145,23 @@ def load_rules(
     if errs:
         raise ReviewKitError("invalid profile:\n- " + "\n- ".join(errs))
     return prof
+
+
+def rules_of_run(args: argparse.Namespace, slice_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The rules for a command that goes on with a slice: of the profile that it was made with, unless `--profile` names another one.
+
+    They also say where the repositories of the change are, as `rk prepare` was told by `--repo-path`.
+    """
+    of_slice = slice_data or {}
+    rules = load_rules(Path(args.rules) if args.rules else None, profile=args.profile, recorded_id=of_slice.get("profile_id"), pr_refs=of_slice.get("prs") or ())
+    rules.setdefault("_meta", {})["checkouts"] = (of_slice.get("given") or {}).get("checkouts") or {}
+    return rules
+
+
+def workspace_of_run(args: argparse.Namespace, slice_data: Optional[Dict[str, Any]]) -> Optional[Path]:
+    """`--workspace`, or else the folder that `rk prepare` was given for this review."""
+    folder = args.workspace or ((slice_data or {}).get("given") or {}).get("workspace")
+    return Path(folder) if folder else None
 
 
 def is_debugging() -> bool:

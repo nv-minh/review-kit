@@ -191,7 +191,7 @@ Each entry of `mcp_handoff_queries[]` in `investigation.json` is one call of an 
 | `comments_left_out` | How many comments are by people without access to the repository. Nobody uses these. |
 | `not_read` | Which of these texts GitHub did not return, and why |
 
-`given` in the slice has the files of `--doc` and the folder of `--workspace`, so that a later `rk spec` or `rk pack` still knows them.
+`given` in the slice has the files of `--doc`, the folder of `--workspace` and that of `--repo-path`, so that each later command still knows them.
 
 ## A finding that the judge disproved
 

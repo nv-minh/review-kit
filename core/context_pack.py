@@ -897,12 +897,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return rk.load_json_object(path, f"{label} JSON") if path else None
 
     slice_data = rk.load_json_object(args.slice, "slice JSON")
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=slice_data.get("profile_id"),
-        pr_refs=slice_data.get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
     spec_data = _load_opt(args.spec or rk.of_the_run("spec-contract.json", args.slice, slice_data), "spec")
     inputs: Dict[str, Any] = {
         "slice_data": slice_data,

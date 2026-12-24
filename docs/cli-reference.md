@@ -83,7 +83,7 @@ Every command refuses an argument that it does not know, and names an input file
 Without `twg`, the command line tool of Atlassian, and for a Figma design without `FIGMA_ACCESS_TOKEN`, an agent reads the documents through an MCP. `investigation.json` lists what it has to ask (`mcp_handoff_queries`).
 
 1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When the server has no such tool, `older_server` has the call for a server of before 2026.
-2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folder of `--workspace`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
+2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folders of `--workspace` and `--repo-path`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
 3. What was read now may link more, so `rk investigate` may ask again. Three rounds are enough for tickets, their pages and designs. A request with `"asked_before": true` has an answer already, and that answer does not help; the list of unread documents says why.
 
 `rk investigate` reads the copies in `--cache-dir` first. `--no-cache` ignores them.

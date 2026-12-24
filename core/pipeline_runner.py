@@ -166,7 +166,11 @@ def run_prepare_pipeline(
     before = dt_mod.given_before(out_dir, slice_data.get("prs") or [])
     docs = docs or [Path(doc) for doc in before.get("docs") or ()]
     workspace_root = workspace_root or (Path(before["workspace"]) if before.get("workspace") else None)
-    given = {"docs": [str(Path(doc).expanduser().resolve()) for doc in docs], "workspace": str(workspace_root.expanduser().resolve()) if workspace_root else ""}
+    given = {
+        "docs": [str(Path(doc).expanduser().resolve()) for doc in docs],
+        "workspace": str(workspace_root.expanduser().resolve()) if workspace_root else "",
+        "checkouts": (rules.get("_meta") or {}).get("checkouts"),
+    }
     slice_data["given"] = {name: value for name, value in given.items() if value}
 
     slice_path = out_dir / "slice.json"
