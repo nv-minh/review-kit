@@ -957,6 +957,14 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         board = verify(self.s, self.p, spec_data={"figma_targets": designs, "ui_states": states})
         self.assertEqual([row["labels_checked"] for row in board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]], [2, 3, 1])
 
+    def test_a_design_that_the_lens_says_nothing_about_stays_on_the_board(self):
+        """The lens writes a sentence only for the designs that this change is about. In one review it called that sentence `summary`, and the page did not show it."""
+        designs = [{"screen_hint": screen, "url": "", "normalized_node_id": node, "status": "parsed", "reason": "", "screenshot_path": ""} for screen, node in (("Pay", "1:3"), ("Refund", "1:9"), ("Mail", "2:4"))]
+        said = [{"screen": "Mail", "node": "2-4", "url": "", "summary": "It has no button to send again."}, {"screen": "Refund", "node": "1:9", "note": "The amount is red.", "summary": "Refund"}]
+        board = verify(self.s, self.p, spec_data={"figma_targets": designs}, brief_data={"biz_summary": {"ui_figma_highlights": said}})
+        rows = board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]
+        self.assertEqual([(row["screen"], row["note"]) for row in rows], [("Mail", "It has no button to send again."), ("Refund", "The amount is red."), ("Pay", "")])
+
     def test_a_brief_part_of_another_type_is_left_out(self):
         for brief in (
             {"biz_summary": {"ui_figma_highlights": ["Settings screen", None, {"screen": "Export"}]}},

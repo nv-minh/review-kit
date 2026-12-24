@@ -880,7 +880,7 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(bz.get(k), list):
                 bz[k] = [_brief_text(x) for x in bz[k] if _brief_text(x)]
         if "ui_figma_highlights" in bz:
-            bz["ui_figma_highlights"] = [x for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
+            bz["ui_figma_highlights"] = [{**x, "note": x.get("note") or x.get("summary") or ""} for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
         nb["biz_summary"] = bz
     if isinstance(nb.get("tech_summary"), dict):
         ts = dict(nb["tech_summary"])
@@ -953,7 +953,8 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
                     merged_fgs.append(item)
                 else:
                     merged_fgs.append(fg)
-            bz["ui_figma_highlights"] = merged_fgs
+            named = {str(x.get("node") or "").replace("-", ":") for x in merged_fgs}
+            bz["ui_figma_highlights"] = [*merged_fgs, *(x for x in base_fgs if str(x.get("node") or "") not in named)]
         elif not llm_fgs and base_fgs:
             bz["ui_figma_highlights"] = base_fgs
         merged["biz_summary"] = bz
