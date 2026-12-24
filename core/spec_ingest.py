@@ -45,7 +45,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
+from core.doc_links import DOCUMENT_FILE_RE, Mention, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
@@ -142,7 +142,7 @@ EMPTY_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset(
         "about after again all also before between both during each every first into last more most new next now old one only other out over own per same some than "
         "then their them they two under until via "
         "allow change changes chore docs enable feat find fix implement improve make move refactor rename show support "
-        "api cmd controller core handler internal lib module pkg repository service services web "
+        "api cmd controller core handler internal lib module pkg repository service services testing unit web "
         "一覧 作成 修正 処理 削除 変更 実装 対応 更新 機能 表示 追加 エラー ファイル データ"
     ).split()
 )
@@ -359,7 +359,7 @@ def _sentence_at(text: str, at: int) -> str:
     return left.lstrip() + right.rstrip()
 
 
-class _Change:
+class Change:
     """What the pull requests change, as far as a text can be compared with it."""
 
     def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
@@ -399,6 +399,10 @@ class _Change:
         """The names of columns, functions and the like that a text and the new code share."""
         return set(map(_flat, self.names_in(text)))
 
+    def closeness(self, text: str) -> int:
+        """How much a title, or the line around a link, has to do with the change. A name of the new code counts like three words of its title, its files and its functions."""
+        return 3 * len(self.code_names_in(text)) + len(_words(text) & self.subject)
+
     def names_in(self, text: str) -> "Counter[str]":
         """How often a text has each of these names, as the text writes them."""
         return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names - COMMON_COLUMNS)
@@ -409,7 +413,7 @@ def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence
 
     There are none when the change has nothing to do with data files: no new line names one, and none of the `sources` that it reads or writes.
     """
-    change = _Change(slice_data)
+    change = Change(slice_data)
     if not change.names_data_files and not any(map(DATA_FILE_RE.search, sources)):
         return []
     subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
@@ -446,7 +450,7 @@ class _Comparison:
     its sentences with a word of the title, of a file or of a function that the change is in.
     """
 
-    def __init__(self, passages: Sequence[_Passage], change: _Change) -> None:
+    def __init__(self, passages: Sequence[_Passage], change: Change) -> None:
         self._passages, self._change = passages, change
         count = Counter(word for p in passages for word in self._telling_words(f"{p.heading} {p.text}") & change.words)
         # A rare word says much more than one that is everywhere.
@@ -573,7 +577,7 @@ class SpecAccumulator:
         self.max_total_reqs = max_total_reqs
         self.site = site  # the numbers of pages and tickets are only unique within one Atlassian site
         self._owners = {str(pr.get("owner") or "") for pr in (slice_data or {}).get("prs") or []}
-        self._change = _Change(slice_data)
+        self._change = Change(slice_data)
         self._passages: List[_Passage] = []
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
@@ -761,6 +765,11 @@ class SpecAccumulator:
                 left_out.add(place)
         by_name = f"what it links only by a name: {', '.join(rk.first_of(list(only_names), 10))}" if only_names else ""
         self.note_missing(by_name, counted(len(left_out), "more line"))
+
+    def mentions(self) -> Iterator[Mention]:
+        """What the documents say where they link others."""
+        for document in self._documents.values():
+            yield from mentions_in(document.text.lines)
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""

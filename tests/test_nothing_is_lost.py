@@ -49,7 +49,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.words: Dict[str, str] = {}  # each word -> the document that has it, by the end of its address
         # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
         self.named_by = {
-            **dict.fromkeys(("906", "908"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
+            **dict.fromkeys(("906", "908", "916"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
             **dict.fromkeys(("PAY-1", "PAY-8", "PAY-9", "PAY-20", "WEB-3", "901", "902", "903"), ("PAY-7",)),
             **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), ("900",)), "files.acme.io/orders": ("orders.xlsx",),
         }
@@ -131,7 +131,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.twg.add_page("905", "Storage", "")
         self.twg.pages["905"] = {"id": "905", "title": "Storage", "body": {"storage": {"value": storage("905")}}}
         self.twg.add_page("906", "Orders of PAY-7", markdown("906"))
-        for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913"):
+        for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913", "916"):
             self.twg.add_page(page, f"SCR-012 {self.word(page)}", f"{self.say(page)}\n\n## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}")
         self.twg.add_page("914", "Orders in HTML", "", html=self.html_of_the_tools("914"))
         before = set(self.words)
@@ -142,7 +142,7 @@ class NothingIsLostTests(PipelineTestCase):
             ]
         self.not_in_an_mcp = set(self.words) - before  # no tool gives what people wrote on the pages
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
-        self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
+        self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}, {"content": {"id": "916", "title": "Layout"}, "excerpt": "of the SCR-012"}]
         self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
 
     def html_of_the_tools(self, page: str) -> str:

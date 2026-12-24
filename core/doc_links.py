@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Dict, Iterable, List, NamedTuple, Optional
+from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import SplitResult, parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
@@ -30,6 +30,7 @@ _IN_A_TEXT = (
 )
 _LINK_RE = re.compile(rf"\]\(<?({_IN_MARKDOWN})|<({_START}[^\s<>\"|]+)(?:\|[^<>\n]*)?>|({_IN_A_TEXT})")  # Slack writes `<address|words>`
 _TITLED_RE = re.compile(rf"\[([^\[\]\n]{{2,200}})\]\(<?({_IN_MARKDOWN})")
+_WHOLE_LINK_RE = re.compile(rf"\[[^\[\]\n]{{2,200}}\]\(<?{_IN_MARKDOWN}[^()\n]{{0,200}}\)")
 _ESCAPED_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
@@ -88,6 +89,38 @@ def link_titles(text: str) -> Dict[str, str]:
         for address in _addresses(url) if "://" not in words else ():
             titles.setdefault(address, " ".join(_ESCAPED_RE.sub(r"\1", words).split()))
     return titles
+
+
+MOST_OF_A_LINE = 1000  # so many characters of a line are compared, for each of its links
+
+
+class Mention(NamedTuple):
+    """What a text says where it links a document."""
+
+    url: str
+    words: str  # those of the Markdown link, or else the line
+    around: str  # the line, its place, which may be the name of a sheet, and the heading above it. All without what belongs to other links
+
+
+_CELL_LINK_RE = re.compile(r"\[link on [A-Z0-9:]+\]")
+
+
+def _without_links(line: str) -> str:
+    words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ")
+    return " ".join(words.strip(" #*+->").split())[:MOST_OF_A_LINE]
+
+
+def mentions_in(lines: Iterable[Tuple[str, str]]) -> Iterator[Mention]:
+    """The links in the lines of a text, each with what stands there. A line is given with its place. The address behind a cell of a workbook has a line of its own, at the place of its row."""
+    heading, row = "", ("", "")
+    for place, line in lines:
+        row = row if place and place == row[0] else (place, line)
+        urls = find_links(line)
+        if urls or line.startswith("#"):
+            words = _without_links(line if line == row[1] else f"{row[1]} {line}")
+            heading = words if line.startswith("#") else heading
+            titles, around = link_titles(line), f"{words}\n{place}\n{heading}"
+            yield from (Mention(url, titles.get(url) or words, around) for url in urls)
 
 
 def with_site(text: str, site: str) -> str:

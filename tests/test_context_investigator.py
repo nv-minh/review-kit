@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
-from pipeline_support import FakeTwg, PipelineTestCase
+from pipeline_support import FakeTwg, PipelineTestCase, write_workbook
 
 from core import context_investigator as ci, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.document_text import page_to_markdown  # noqa: E402
@@ -886,6 +886,61 @@ class ReadPagesTests(InvestigationTestCase):
             self.add_page(page_id, "Rules")
         inv = self.investigate(explicit_urls=[page_url(41), page_url(42), page_url(43)], limits={"max_confluence_pages": 2})
         self.assertEqual(unread(inv), {page_url(43): "over the limit max_confluence_pages=2"})
+
+
+class ClosestFirstTests(InvestigationTestCase):
+    """A limit should hit what is about something else. The titles, and the lines around the links, are compared with the code and the screen of the change."""
+
+    CODE = ({"filename": "svc/orders/totals.go", "patch": "@@ -0,0 +1,2 @@\n+func (s *Server) LoadMonthlyTotals(ctx Context) error {\n+\treturn nil"},)
+
+    def find(self, *pages: Tuple[int, str, str], text: str = "text") -> None:
+        """What a search for the ticket finds: the number of each page, its title, and the line that the search shows."""
+        for n, title, _ in pages:
+            self.add_page(n, title, text)
+        self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(n), "title": title, "snippet": shown} for n, title, shown in pages]
+
+    def test_a_page_with_a_function_of_the_change_in_its_title_is_read_first(self) -> None:
+        self.find((51, "Release notes", ""), (52, "API page - loadMonthlyTotals", ""), (53, "Orders", "for PAY-7"))
+        for most, pages in ((1, ["52"]), (2, ["52", "53"]), (9, ["52", "53", "51"])):
+            inv = self.investigate(jira_keys=["PAY-7"], files=self.CODE, limits={"max_confluence_pages": most})
+            self.assertEqual(read_pages(inv), pages, "and the last one is read too when there is room: a search for the ticket found it")
+
+    def test_a_page_about_the_ticket_says_which_screen_the_change_is_about(self) -> None:
+        self.twg.add_issue("PAY-7", "Orders", "text", issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        self.twg.add_issue("PAY-8", "SCR-099 mails", "text")
+        shown, in_the_text = ("for PAY-7", "text"), ("", "Ticket: PAY-7")
+        for says, text in (shown, in_the_text):
+            self.find((51, "Release notes", ""), (52, "SCR-012 mapping", says), (53, "[PRD] SCR-012", ""), text=text)
+            inv = self.investigate(jira_keys=["PAY-7"])
+            self.assertEqual(inv["pr_signals"]["screen_ids"], ["SCR-012"], "the screen of the linked ticket was only a guess")
+            self.assertEqual({p["page_id"]: p["relevance_score"] for p in inv["confluence_pages"]}["53"], 80)
+            for old in (self.tmp / "specs").glob("*.json"):
+                old.unlink()
+
+    def test_the_links_near_words_of_the_change_come_first(self) -> None:
+        titles = {61: "Mails", 62: "Limits", 63: "Rows", 64: "Colours", 65: "Buyers"}
+        for n, title in titles.items():
+            self.add_page(n, title)
+        self.add_page(41, "Index", "\n".join([
+            f"- [Mails]({page_url(61)}) and [limits]({page_url(62)})", "## Monthly totals", f"- [Rows]({page_url(63)})", "## Others", f"- [Colours]({page_url(64)})", f"- The monthly totals for [buyers]({page_url(65)})",
+        ]))
+        inv = self.investigate(explicit_urls=[page_url(41)], files=self.CODE, limits={"max_confluence_pages": 3})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "63", "65"], "the heading counts, and the rest of the line")
+
+    def test_the_places_for_designs_go_to_the_screen_of_the_change(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {
+            "SCR-011 List": [["List", design_url("11-1")], ["Empty list", design_url("11-2")], ["Row", "SCR-012", design_url("12-1")]],
+            "SCR-012 Details": [["Close", "SCR-011"], ["Details", design_url("12-2")], ["Error", design_url("12-3")]],
+            "SCR-013 Mail": [["Mail", design_url("13-1")]],
+        }, links={"SCR-012 Details": {"A1": design_url("11-1")}})
+        self.find((52, "SCR-012 mapping", "for PAY-7"))
+        self.twg.add_issue("PAY-7", "Orders", "text")
+        inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 3})
+        self.assertEqual([(t["normalized_node_id"], t["screen_hint"]) for t in inv["figma_targets"]], [("12:1", "SCR-012"), ("12:2", "SCR-012"), ("12:3", "SCR-012")])
+        over = "over the limit max_figma_nodes=3"
+        self.assertEqual((unread(inv), unread_around(inv)), ({}, {"List": over, "Empty list": over, "Mail": over}), "the designs of other screens are no gaps")
+        inv = self.investigate(options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 5})
+        self.assertEqual(unread(inv), {design_url("13-1"): "over the limit max_figma_nodes=5"}, "nobody knows the screen of the change")
 
 
 class DesignTests(InvestigationTestCase):

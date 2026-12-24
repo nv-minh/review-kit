@@ -39,8 +39,8 @@ from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Se
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core import rk_common as rk
-from core.doc_links import Link, find_links, link_titles, read_link, site_host, with_site
+from core import rk_common as rk, spec_ingest
+from core.doc_links import Link, Mention, find_links, link_titles, mentions_in, read_link, site_host, with_site
 from core.document_text import dicts_in, fields_of, figma_text, goes_on, is_longer, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
     MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
@@ -67,9 +67,11 @@ SIGNAL_NAMES = (
 )
 
 # How relevant a page is that a ticket links. What another ticket links is mostly about other work.
-# A page that a search finds for the ticket or the screen of the change has 55 and more.
-LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 50, "code": 50}
+# A page that a search finds for the ticket or the screen of the change has 55 and more. When neither its title nor the line shown names one of them, it waits like a linked one.
+LINK_RELEVANCE = {"primary_issues": 100, "parent_epics": 85, "linked_issues": 50, "code": 50, "search": 50}
 OF_THE_CHANGE = 100  # so relevant is what belongs to the change itself: its ticket, its issue, and the pages and designs that these link
+NAMES_THE_CHANGE = 45  # so relevant is a page at least when its title, or the line that a search shows, names something of the change
+SCREEN_VALUE = 20  # so much closer is a line about the screen of the change than one with a word of it
 
 FIGMA_STATE_KEYWORDS = (
     ("empty", ("empty", "no data", "0件", "データがありません", "空")),
@@ -473,6 +475,7 @@ def _score_confluence_candidate(
     folder_kind: str,
     hop: int,
     signals: Dict[str, Any],
+    names_the_code: bool = False,
     explicit: bool = False,
 ) -> int:
     """Deterministic 0..100 relevance score so noise pages are never fetched."""
@@ -498,13 +501,11 @@ def _score_confluence_candidate(
             score += 30
             break
 
-    for op in list(signals.get("rpc_ops", [])) + list(signals.get("graphql_ops", [])):
-        if op.lower() in t_low:
-            score += 45
-            break
-        if op.lower() in e_low:
-            score += 25
-            break
+    operations = [op.lower() for op in (*signals.get("rpc_ops", []), *signals.get("graphql_ops", []))]
+    if names_the_code or any(op in t_low for op in operations):
+        score += 45
+    elif any(op in e_low for op in operations):
+        score += 25
 
     for svc in signals.get("services", []):
         if svc.lower() in t_low or svc.replace("-", " ").lower() in t_low:
@@ -621,13 +622,15 @@ class _Investigation:
         refresh: bool,
         workspace_root: Optional[Path],
         twg_runner: Optional[Callable[[Sequence[str]], TwgAnswer]],
+        change: spec_ingest.Change,
         files: Sequence[Dict[str, Any]] = (),
     ) -> None:
         trackers = rules.get("trackers") or {}
         self.atlassian = trackers.get("atlassian") or {}
         self.figma = trackers.get("figma") or {}
         self.registry = rules.get("confluence_registry", {})
-        self.rules, self.signals = rules, signals
+        self.rules, self.signals, self.change = rules, signals, change
+        self.knows_the_screen = bool(signals["screen_ids"])  # from the change itself, and not only from another ticket
         self.cache_dir, self.use_cache, self.refresh, self.offline = cache_dir, use_cache, refresh, offline
         self.workspace_root = workspace_root
         # Of the code and the documents that the change brings itself, by file. In a test a link may be an example, so `rk spec` only lists it.
@@ -640,7 +643,7 @@ class _Investigation:
         self.max_trees = max(0, self.limit("max_tree_expansions", AT_ONCE))
         self.max_figma = self.limit("max_figma_nodes", 6)
         self.max_pages = self.limit("max_confluence_pages", 30)
-        self.min_score = self.limit("min_relevance_score", 45)
+        self.min_score = self.limit("min_relevance_score", NAMES_THE_CHANGE)
 
         self.transports = rk.detect_transports(profile=rules, workspace_root=workspace_root)
         self.has_twg = bool(twg_runner is not None or (not offline and rk.resolve_binary("twg")))
@@ -664,7 +667,8 @@ class _Investigation:
         self.pages_tried: Set[str] = set()
         self.trees_tried: Set[str] = set()  # the pages below which somebody looked
         self.pages_below: Set[str] = set()  # and what they found there
-        self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it, or that it is below
+        self.linked_by: Dict[str, int] = {}  # page -> how relevant the best document is that links it, that it is below, or whose ticket a search found it for
+        self.mentions: Dict[str, List[Mention]] = {}  # document -> what others say where they link it
         self.designs: Dict[Tuple[str, str], Dict[str, Any]] = {}
         self.drive_links: Dict[str, Dict[str, Any]] = {}
         self.searches_failed: Dict[Incomplete, Dict[str, None]] = {}  # why searches found not all pages -> what they searched for
@@ -724,9 +728,33 @@ class _Investigation:
     # --- what was found -----------------------------------------------------
 
     def add_screens(self, screen_ids: Sequence[str], relevance: int) -> None:
-        """What another ticket is about only helps when the change and its own ticket name no screen."""
-        if relevance >= OF_THE_CHANGE or not self.signals["screen_ids"]:
-            self.signals["screen_ids"].extend(s for s in screen_ids if s not in self.signals["screen_ids"])
+        """The screens that the change is about. What another ticket is about only helps while nothing of the change names one."""
+        known, is_own = self.signals["screen_ids"], relevance >= OF_THE_CHANGE
+        if is_own and screen_ids and not self.knows_the_screen:
+            known.clear()
+            self.knows_the_screen = True
+        new = [screen for screen in screen_ids if screen not in known]
+        if new and (is_own or not known):
+            known.extend(new)
+            for page in list(self.pages.values()):  # its title may name one of them
+                self.register_page(page["page_id"], title=page["title"], folder_kind=page["folder_kind"])
+
+    def learn_the_screen(self, title: str, text: str, relevance: int = 0) -> None:
+        """A page of the change, or one that names its ticket, has in its title the screen that the change is about."""
+        if relevance >= OF_THE_CHANGE or any(rk.mentions_key(text, key) for key in self.own_tickets):
+            self.add_screens(rk.extract_screen_ids(title, profile=self.rules), OF_THE_CHANGE)
+
+    def _screens_in(self, text: str) -> Set[str]:
+        """The screen that a text is about: the first line that names one says it."""
+        return set(next(filter(None, (rk.extract_screen_ids(line, profile=self.rules) for line in text.splitlines())), ()))
+
+    def _closeness(self, key: str, title: str = "") -> Tuple[int, int]:
+        """How much a document has to do with the change: first by its title and the words of the links to it, then by what stands around these links."""
+
+        def of(text: str) -> int:
+            return SCREEN_VALUE * bool(self._screens_in(text) & set(self.signals["screen_ids"])) + self.change.closeness(text)
+
+        return max([(of(title), 0), *((of(mention.words), of(mention.around)) for mention in self.mentions.get(key, ()))])
 
     def register_page(
         self,
@@ -748,7 +776,9 @@ class _Investigation:
         score = (
             score_override
             if score_override is not None
-            else _score_confluence_candidate(title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, explicit=explicit)
+            else _score_confluence_candidate(
+                title=title, excerpt=excerpt, folder_kind=folder_kind, hop=hop, signals=self.signals, names_the_code=bool(self.change.code_names_in(title)), explicit=explicit
+            )
         )
         built_url = f"https://{self.site}/wiki/" + (f"spaces/{self.space_key}/pages/{pid}" if self.space_key else f"pages/viewpage.action?pageId={pid}")
         full_url = f"https://{self.site}/wiki{url}" if url.startswith("/") else url or built_url
@@ -786,6 +816,7 @@ class _Investigation:
         title_hint: str = "",
         screen_context: str = "",
         in_code: bool = False,
+        mention: Optional[Mention] = None,
     ) -> None:
         """Add what a link leads to: a Confluence page, a ticket, an issue, a design or a Google Drive file. `rk spec` lists the links to everything else.
 
@@ -793,6 +824,8 @@ class _Investigation:
         A new line of the code (`in_code`) counts less than its documents, and it does not say which site is the project's.
         """
         link = read_link(url)
+        if mention and link.key:
+            self.mentions.setdefault(link.key, []).append(mention)
         in_a_page = hop == 3  # a page of a wiki links much that is not about the change
         is_near = relevance >= OF_THE_CHANGE or in_code  # what other documents link is mostly about other work
         if link.host.endswith(".atlassian.net"):
@@ -823,8 +856,8 @@ class _Investigation:
             for ref in gh_tracker.extract_github_issue_refs({"prs": [{"body": url}]}):
                 self.issues_around.setdefault(ref["key"].lower(), {**ref, "is_spec": False})
         elif link.kind == "figma":
-            context = f"{screen_context}\n{title_hint}\n{found_in}"
-            self._register_design(url, found_in=found_in, hop=hop, screen_context=context, relevance=relevance)
+            said = [words for mention in self.mentions.get(link.key, ()) for words in (mention.words, mention.around)]
+            self._register_design(url, found_in=found_in, hop=hop, screen_context="\n".join([*said, screen_context, title_hint, found_in]), relevance=relevance)
         elif link.kind in ("google_sheets", "google_drive"):
             self.register_drive_file(
                 url,
@@ -852,7 +885,7 @@ class _Investigation:
             relevance = max(relevance, self.designs[key]["relevance"])
             self.designs[key].update(relevance=relevance, is_spec=relevance >= 100)
             return
-        screens = rk.extract_screen_ids(screen_context) or self.signals["screen_ids"]
+        screens = rk.extract_screen_ids(screen_context, profile=self.rules) or self.signals["screen_ids"]
         screen = screens[0] if screens else (parsed["file_name"] or parsed["file_key"])
         self._add_design(key, parsed, screen_hint=screen, found_in=found_in, hop=hop, relevance=relevance)
 
@@ -882,8 +915,21 @@ class _Investigation:
         self.designs[key]["items_json_path"] = str(path)
 
     def ranked_designs(self) -> List[Tuple[Tuple[str, str], Dict[str, Any]]]:
-        """Those of the change first."""
-        return sorted(self.designs.items(), key=lambda row: -row[1]["relevance"])
+        """Those of the change first, and of these the ones that are linked as designs of its screen."""
+
+        def rank(row: Tuple[Tuple[str, str], Dict[str, Any]]) -> Tuple[int, int, int]:
+            at_the_link, around = self._closeness(read_link(row[1]["url"]).key)
+            return -row[1]["relevance"], -at_the_link, -around
+
+        return sorted(self.designs.items(), key=rank)
+
+    def name_unread_design(self, design: Dict[str, Any], why: str) -> None:
+        """A design that the documents only link for other screens is no gap in the spec of this one."""
+        mentions = self.mentions.get(read_link(design["url"]).key, [])
+        screens = {screen for mention in mentions for screen in self._screens_in(f"{mention.words}\n{mention.around}")}
+        is_elsewhere = self.knows_the_screen and bool(screens) and not screens & set(self.signals["screen_ids"])
+        title = next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or design["file_name"]
+        self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=title, background=is_elsewhere or not design["is_spec"])
 
     def register_drive_file(self, url: str, *, title: str, found_in: str, note: str, is_spec: bool) -> bool:
         """False when the file is already known."""
@@ -901,12 +947,12 @@ class _Investigation:
         for url in self.signals["explicit_urls"]:
             self.register_url(url, found_in="PR metadata/comments", hop=1)
 
-        from core import spec_ingest  # which imports this module
-
         local, self.tickets_mentioned = spec_ingest.read_local_documents(
             docs, site=self.site, prs=prs, rules=self.rules, tickets=self.signals["jira_keys"], workspace_root=self.workspace_root,
             own_tickets=[*self.own_tickets, *self.signals["possible_jira_keys"]],
         )
+        for mention in local.mentions():
+            self.mentions.setdefault(read_link(mention.url).key, []).append(mention)
         for name, row in local.unread.items():
             relevance = LINK_RELEVANCE["linked_issues" if row.get("from") else "primary_issues"]
             self.register_url(row["ref"], found_in=local.linked_in[name], hop=1, relevance=relevance, title_hint=row.get("title", ""))
@@ -978,8 +1024,8 @@ class _Investigation:
     def follow_links(self, text: str, **found: Any) -> None:
         """Add what a text links. Every document that is read comes through here, so that none of its links is lost."""
         titles = link_titles(text)
-        for url in find_links(text):
-            self.register_url(url, title_hint=titles.get(url, ""), **found)
+        for mention in mentions_in(("", line) for line in text.splitlines()):
+            self.register_url(mention.url, title_hint=titles.get(mention.url, ""), mention=mention, **found)
 
     def read_tickets(self) -> None:
         """The Jira tickets of the pull request and their parents, then the tickets around them: those that the pull request or its ticket names or links, and its sub-tasks."""
@@ -1278,14 +1324,11 @@ class _Investigation:
         addresses = {link.name: url for url, link in links if link.is_page and link.host == self.site}
         page_id = _page_number(content, row) or next(iter(addresses), "")
         url = addresses.get(page_id, "")
+        title, excerpt = str(content.get("title") or row.get("title") or link_titles(words).get(url, "")), str(row.get("excerpt") or row.get("text") or "")
         self.register_page(
-            page_id,
-            title=str(content.get("title") or row.get("title") or link_titles(words).get(url, "")),
-            url=str((content.get("_links") or {}).get("webui") or url),
-            folder_kind=search.folder_kind,
-            how_found=search.label,
-            excerpt=str(row.get("excerpt") or row.get("text") or ""),
+            page_id, title=title, url=str((content.get("_links") or {}).get("webui") or url), folder_kind=search.folder_kind, how_found=search.label, excerpt=excerpt
         )
+        self.learn_the_screen(title, f"{title}\n{excerpt}")
         return page_id or None
 
     def _take_rovo_row(self, row: Dict[str, Any], search: _Search) -> Optional[str]:
@@ -1299,6 +1342,8 @@ class _Investigation:
             self._miss_other_site(link, url, title, background=True)
         elif link.is_page:
             self.register_page(link.name, title=title, url=url, folder_kind="rovo", how_found=search.label, excerpt=snippet)
+            self.linked_by.setdefault(link.name, LINK_RELEVANCE["search"])
+            self.learn_the_screen(title, f"{title}\n{snippet}")
             return link.name
         elif link.kind == "confluence":
             self._miss_board(url, title)
@@ -1394,17 +1439,21 @@ class _Investigation:
         return len(self.pages_tried) - before
 
     def _next_pages(self, at_least: int) -> List[Dict[str, Any]]:
-        """The pages that seem to be about the change. When there are none left: what they link and what is below them, in turns, and first of all those of the change itself."""
+        """The pages that seem to be about the change. When there are none left: what they link and what is below them, the closest ones first and the others in turns.
+
+        What the documents of the change itself link comes before all others.
+        """
         best = [p for p in self._best_pages(at_least) if p["page_id"] not in self.pages_tried]
         if best or at_least:
             return best
-        waiting: List[Tuple[Tuple[bool, int, int], Dict[str, Any]]] = []
+        waiting: List[Tuple[Tuple[bool, int, int, int, int], Dict[str, Any]]] = []
         turns: Dict[str, int] = {}  # the list a page came from -> how many of it had their turn
         for page in self.pages.values():
             turns[page["how_found"]] = turns.get(page["how_found"], 0) + 1
             if page["page_id"] in self.linked_by and page["page_id"] not in self.pages_tried:
                 relevance = self.linked_by[page["page_id"]]
-                waiting.append(((relevance < OF_THE_CHANGE, turns[page["how_found"]], -relevance), page))
+                at_the_link, around = self._closeness(f"confluence:{page['page_id']}", page["title"])
+                waiting.append(((relevance < OF_THE_CHANGE, -at_the_link, -around, turns[page["how_found"]], -relevance), page))
         return [page for _, page in sorted(waiting, key=lambda row: row[0])]
 
     def name_unread_pages(self) -> None:
@@ -1415,8 +1464,10 @@ class _Investigation:
             self.log_lookup("search", f"pages below {_some(not_opened_up)}", "unavailable", f"not looked for: {why}", hop=3, background=True)
         for page in self.ranked_pages():
             if page["page_id"] not in self.pages_tried:
-                worth_it = page["relevance_score"] >= self.min_score or page["page_id"] in self.linked_by
-                self._miss_page(page, f"over the limit max_confluence_pages={self.max_pages}" if worth_it else "a search found it, but its title and the lines shown there name nothing of this change")
+                score = page["relevance_score"]
+                too_low = f"its score of {score} is below the limit min_relevance_score={self.min_score}" if score >= NAMES_THE_CHANGE else "a search found it, but its title and the lines shown there name nothing of this change"
+                worth_it = score >= self.min_score or page["page_id"] in self.linked_by
+                self._miss_page(page, f"over the limit max_confluence_pages={self.max_pages}" if worth_it else too_low)
 
     def _miss_page(self, page: Dict[str, Any], why: str) -> None:
         title = "" if page["title"] == f"Confluence {page['page_id']}" else page["title"]
@@ -1448,6 +1499,7 @@ class _Investigation:
             self.save(name, {"data": kept})
             page["cached_path"] = str(self.cache_dir / name)
         page["fetched"] = True
+        self.learn_the_screen(page["title"], text, page["relevance_score"])
 
         found = {"hop": 3, "relevance": page["relevance_score"], "screen_context": page["title"]}
         self.follow_links(with_site(text, self.site), found_in=f"confluence:{page_id}", **found)
@@ -1543,8 +1595,7 @@ class _DesignReader:
     def name_unread_designs(self) -> None:
         for key, design in self.inv.ranked_designs():
             if key not in self.tried:
-                reason = f"over the limit max_figma_nodes={self.inv.max_figma}"
-                self.inv.log_lookup("figma", design["url"], "unavailable", reason, hop=design["hop"], title=design["file_name"], background=not design["is_spec"])
+                self.inv.name_unread_design(design, f"over the limit max_figma_nodes={self.inv.max_figma}")
 
     def read(self, target: Dict[str, Any]) -> None:
         self._plan_calls(target)
@@ -1763,7 +1814,7 @@ def investigate_context(
     signals = _collect_signals(slice_data, rules, explicit_jira_keys, explicit_figma_urls)
     inv = _Investigation(
         rules, signals, site=site, cache_dir=cache_dir, offline=offline, use_cache=use_cache, refresh=refresh,
-        workspace_root=workspace_root or fm_home, twg_runner=twg_runner, files=slice_data.get("logic_files") or (),
+        workspace_root=workspace_root or fm_home, twg_runner=twg_runner, change=spec_ingest.Change(slice_data), files=slice_data.get("logic_files") or (),
     )
     if max_pages_override is not None:
         inv.max_pages = int(max_pages_override)
