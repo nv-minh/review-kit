@@ -661,16 +661,216 @@ class IsThereASpecTests(DocumentTestCase):
         self.assertEqual((len(contract["requirements"]), rk.has_spec(contract)), (1, False))
 
 
+class OwnerTests(DocumentTestCase):
+    """Two documents can state the same. The requirement belongs to the one that is closest to the change, whichever was read first."""
+
+    CRITERIA = "## Acceptance Criteria\n\n- AC1: The refund list shows at most 100 rows.\n- AC2: Only an admin may open the refund list.\n"
+    CHANGE = {"prs": [{"id": "shop#5", "title": "PAY-7 Refund list", "url": "https://github.com/acme/shop/pull/5"}]}
+
+    def ticket(self, description: str) -> Path:
+        return self.file("ticket.json", {"key": "PAY-7", "summary": "Refund list", "description": description, "comments": []})
+
+    def test_a_statement_belongs_to_the_ticket_that_has_it(self) -> None:
+        spec = self.file("spec.md", f"# Spec\n\n{self.CRITERIA}- AC3: Each row has the date of the refund.\n\n## Acceptance Criteria\n\n- AC1: The refund list shows at most 100 rows.\n")
+        said = {"prs": [{**self.CHANGE["prs"][0], "body": self.CRITERIA}]}
+        for files in ((spec, self.ticket(self.CRITERIA)), (self.ticket(self.CRITERIA), spec)):
+            contract = self.compile(*files, pages=[self.CRITERIA], relevance=50, change=said)
+            types = [source["type"] for source in contract["sources"]]
+            with self.subTest(types):
+                stated = {r["id"]: [(types[place["source"]], place["source_ref"]) for place in (r, *r.get("also_in", ()))] for r in contract["requirements"]}
+                self.assertEqual(stated, {
+                    "AC1": [("jira", "jira:PAY-7#L5"), ("markdown", "md:spec.md#L5"), ("confluence", "confluence:900#L5")],
+                    "AC2": [("jira", "jira:PAY-7#L6"), ("markdown", "md:spec.md#L6"), ("confluence", "confluence:900#L6")], "AC3": [("markdown", "md:spec.md#L7")],
+                })
+                self.assertEqual([r["rank"] for r in contract["requirements"]], [1, 2, 3])
+
+    def test_what_the_ticket_states_keeps_its_place_when_another_document_has_it_too(self) -> None:
+        rows = "".join(f"- The bank report {n} must have a date\n" for n in range(100))
+        contract = self.compile(self.file("spec.md", f"## Specification\n\n{rows}"), self.ticket("## Specification\n\n- The bank report 98 must have a date\n"), change=self.CHANGE)
+        (stated,) = [r for r in contract["requirements"] if "report 98 " in r["statement"]]
+        self.assertEqual((stated["source_ref"], stated["rank"], len(contract["requirements"])), ("jira:PAY-7#L5", 1, 61))
+        self.assertEqual([(s["title"], s.get("requirements_kept"), s.get("requirements_stated")) for s in contract["sources"]], [("spec.md", 61, 100), ("Jira PAY-7: Refund list", None, None)])
+
+    def test_an_id_keeps_a_requirement_only_in_a_document_of_the_change(self) -> None:
+        criteria = "## Acceptance Criteria\n\n" + "".join(f"- AC{n}: The bank report {n} must have a date\n" for n in range(80))
+        for relevance, kept in ((100, 80), (50, 15)):
+            with self.subTest(relevance):
+                self.assertEqual(len(self.compile(pages=[criteria], relevance=relevance, change=self.CHANGE)["requirements"]), kept)
+
+    def test_a_file_can_be_the_ticket(self) -> None:
+        text = "# Refund list\n\nIt shows the refunds."
+        for name, content, ticket in (
+            ("PAY-7.md", text, "PAY-7"), ("pay-7.txt", text, "PAY-7"), ("[PAY-7] Refund list.html", "<p>It shows the refunds.</p>", "PAY-7"), ("PAY-7_refunds.md", text, "PAY-7"),
+            ("export.md", "# PAY-7 Refund list\n\nIt shows the refunds.", "PAY-7"), ("export.txt", "\n**[PAY-7]** Refund list", "PAY-7"), ("export.md", "Ticket: PAY-7\n\nIt shows the refunds.", "PAY-7"),
+            ("export.html", "<title>[PAY-7] Refund list - Jira</title><p>It shows the refunds.</p>", "PAY-7"),
+            ("design.md", "# Design for PAY-7\n\nIt shows the refunds.", None), ("mails.md", "# Mails\n\nPAY-7 Refund list", None), ("PAY-70.md", text, None), ("PAY-8.md", text, None), ("XPAY-7.md", text, None),
+            ("PAY-7.csv", "Item,Required\nOrder,yes\n", None), ("figma-items.json", {"screen": "PAY-7 Refund list", "items": [{"label": "Order"}]}, None),
+        ):
+            with self.subTest(name, content=content):
+                (source,) = self.compile(self.file(name, content), change=self.CHANGE)["sources"]
+                self.assertEqual(source.get("ticket"), ticket)
+
+
+    def test_a_file_is_no_ticket_when_the_ticket_is_there(self) -> None:
+        """Then it is a document like the others, which may describe more than the change."""
+        files = [self.file("PAY-7_screens.md", self.CRITERIA), self.file("PAY-8.md", "# Mails\n\nOne mail")]
+        change = {"prs": [{**self.CHANGE["prs"][0], "title": "PAY-7 PAY-8 Refund list"}]}
+        for given, expected in ((files, ["PAY-7", "PAY-8"]), ([*files, self.ticket("As the file says")], [None, "PAY-8", None])):
+            with self.subTest(len(given)):
+                self.assertEqual([source.get("ticket") for source in self.compile(*given, change=change)["sources"]], expected)
+
+    def test_what_may_be_no_ticket_is_one_only_without_another(self) -> None:
+        for title, expected in (("SCR-012 Refund list", "SCR-012"), ("PAY-7 SCR-012 Refund list", None)):
+            with self.subTest(title):
+                (source,) = self.compile(self.file("SCR-012.md", self.CRITERIA), change={"prs": [{**self.CHANGE["prs"][0], "title": title}]})["sources"]
+                self.assertEqual(source.get("ticket"), expected)
+
+    def test_a_copy_of_the_ticket_is_as_close_as_the_ticket(self) -> None:
+        """The text stays with the file that was read first."""
+        first = self.compile(self.ticket(self.CRITERIA), change=self.CHANGE)["documents"][0]["text"]
+        copy = self.file("export.md", "\n".join(line.partition(" ")[2] for line in first))
+        for files in ((copy, self.ticket(self.CRITERIA)), (self.file("PAY-7.md", "\n\n" + self.CRITERIA), self.file("other.md", self.CRITERIA)), (self.file("other.md", self.CRITERIA), self.file("PAY-7.md", "\n\n" + self.CRITERIA))):
+            with self.subTest([path.name for path in files]):
+                contract = self.compile(*files, change=self.CHANGE)
+                self.assertEqual((len(contract["documents"]), {r["source"] for r in contract["requirements"]}, rk.is_ticket(contract["sources"][0])), (1, {0}, True), contract["sources"])
+
+    def test_what_the_author_writes_counts_last(self) -> None:
+        """Also when it was read first, because an earlier contract has it: the author must not take a statement from the document that asks for it."""
+        said = {"prs": [{**self.CHANGE["prs"][0], "body": self.CRITERIA}]}
+        contract = self.compile(self.file("contract.json", self.compile(change=said)), pages=[self.CRITERIA], relevance=50, change=said)
+        self.assertEqual([(r["id"], r["source_ref"], r.get("also_in")) for r in contract["requirements"]], [("AC1", "confluence:900#L5", None), ("AC2", "confluence:900#L6", None)])
+
+    def test_two_versions_of_a_ticket_are_both_read(self) -> None:
+        """What somebody saved before, and what the site says now, have one address."""
+        saved = {"key": "PAY-7", "url": "https://acme.atlassian.net/browse/PAY-7", "summary": "Refund list", "comments": []}
+        contract = self.compile(*(self.file(f"{n}.json", {**saved, "description": f"At most {n} rows"}) for n in (5, 100)))
+        self.assertEqual([[line for line in d["text"] if "rows" in line] for d in contract["documents"]], [["L3 At most 5 rows", "L3 At most 100 rows"]])
+
+
+class ContractAgainTests(DocumentTestCase):
+    """A contract that somebody gives with `--doc` says the same as its documents did."""
+
+    CHANGE = {**CHANGE, "prs": [{**OwnerTests.CHANGE["prs"][0], "body": "- [ ] The author says that every refund is listed\n\n" + OwnerTests.CRITERIA}]}
+    LISTS = ("documents", "requirements", "field_mappings", "ui_states", "business_rules", "limits_in_prose", "names_not_in_diff", "unavailable_sources", "warnings", "jira_keys")
+
+    def documents(self) -> List[Path]:
+        rules = (
+            "# Rules\n\nThe export must finish\nwithin 5 minutes\n\nIt writes `bank_rows.csv`\n\n~~At most 9 mails.~~\n\n## Specification\n\n- A refund must have <= 500 rows\n"
+            + "".join(f"- The bank report {n} must have a date\n" for n in range(70))
+        )
+        design = {"screen": "Checkout", "source": "figma://abc/1:2", "items": [{"label": "Order number", "type": "input", "required": True, "node": "1:3"}], "states": [{"name": "error", "note": "Declined after 7 minutes", "node": "1:4"}]}
+        items = [["Item", "Required", "Table", "Column"], ["Refund ID", "yes", "refunds", "id"], ["Total", "must be <= 500", "refunds", "total"]]
+        return [
+            self.file("spec.md", f"{OwnerTests.CRITERIA}\n[Export]({WIKI}/pages/901) and ![a flow](flow.png)"), self.file("ticket.json", {"key": "PAY-7", "summary": "Refund list", "description": OwnerTests.CRITERIA, "comments": []}),
+            self.file("rules.md", rules), self.file("prose.md", "It shows the refunds of `refund_rows.csv`."), self.file("figma-items.json", design), write_workbook(self.folder / "items.xlsx", {"Items": items}), self.file("banks.csv", "Bank,File\nA,converted.csv\n"),
+        ]
+
+    def shown(self, contract: Dict[str, Any], first: int = 0) -> Dict[str, Any]:
+        """What a contract says, without the documents before `first` and without what depends on where they lie."""
+        shown = json.loads(json.dumps({name: contract[name] for name in self.LISTS}))
+        for row in [*shown["documents"], *shown["requirements"]]:
+            for place in (row, *row.get("also_in", ())):
+                place["source"] -= first
+        return {**shown, "sources": [{key: value for key, value in source.items() if key not in ("ref", "url", "note")} for source in contract["sources"][first:]]}
+
+    def test_it_is_the_same_the_second_time(self) -> None:
+        page = "# Mails\n\nThe mail `refund_mail.html` goes out once.\n\n- The mail must go out within 3 days"
+        first = self.compile(*self.documents(), texts=["Two mails"], pages=[page], relevance=50, change=self.CHANGE)
+        for name in self.LISTS:
+            self.assertTrue(first[name], name)
+        again = self.compile(self.file("contract.json", first), change=self.CHANGE)
+        self.assertEqual([(s["type"], s["title"]) for s in again["sources"][:1]], [("spec_json", "contract.json")])
+        self.assertTrue(any("same_as" in rule for rule in first["business_rules"]))
+        expected, found = self.shown(first), self.shown(again, 1)
+        for name in expected:
+            with self.subTest(name):
+                self.assertEqual(found[name], expected[name])
+        for source, copy in zip(first["sources"], again["sources"][1:]):
+            self.assertTrue(copy["note"].startswith(source["note"]), copy)
+
+    def test_a_long_sheet_keeps_the_header_of_its_table(self) -> None:
+        rows = [["Orders of the bank"], [], ["Item", "Required"], *([f"Order {n}", "yes, and it is written with a long text " * 5] for n in range(100))]
+        first = self.compile(write_workbook(self.folder / "items.xlsx", {"Items": rows}))
+        self.assertEqual([part.get("above") for part in first["documents"][0]["parts"]][:2], [None, [1]])
+        self.assertEqual(self.shown(self.compile(self.file("contract.json", first)), 1)["documents"], self.shown(first)["documents"])
+
+    def test_what_is_read_beside_it_is_there_once(self) -> None:
+        first = self.compile(*self.documents(), change=self.CHANGE)
+        files, contract = self.documents()[:4], self.file("contract.json", first)
+        for given in ((contract, *files), (*files, contract), (contract, self.file("contract-2.json", first))):
+            with self.subTest([path.name for path in given]):
+                again = self.compile(*given, change=self.CHANGE)
+                texts = [document["text"] for document in again["documents"]]
+                self.assertEqual(([text for n, text in enumerate(texts) if text in texts[:n]], len(again["requirements"]) >= len(first["requirements"])), ([], True))
+                self.assertEqual({r["id"]: r.get("also_in") and [place["source_ref"] for place in r["also_in"]] for r in again["requirements"][:3]}, {"AC1": ["md:spec.md#L3"], "AC2": ["md:spec.md#L4"], "BIZ-01": None})
+                self.assertEqual({rk.is_ticket(again["sources"][r["source"]]) for r in again["requirements"][:2]}, {True})
+                self.assertEqual([len(again[name]) for name in ("field_mappings", "ui_states", "business_rules")], [len(first[name]) for name in ("field_mappings", "ui_states", "business_rules")])
+
+    def test_what_somebody_wrote_by_hand_belongs_to_the_file(self) -> None:
+        row = {"title": "Refund", "source_ref": "wiki/Refunds"}
+        rows = [{**row, "id": f"AC{n}", "statement": f"Rule {n} of the bank", **more} for n, more in enumerate(({}, {"source": 7}, {"source": "x"}, {"source": None}, {"source": [0]}, {"source": 1}), 1)]
+        contract = self.compile(self.file("mine.json", {"schema": "review-kit.spec.v1", "sources": ["wiki", {"type": "jira", "title": "PAY-7"}, {}], "requirements": rows}))
+        self.assertEqual([(s["type"], s["title"], s["status"]) for s in contract["sources"]], [("spec_json", "mine.json", "parsed"), ("spec_json", "mine.json", "parsed"), ("jira", "PAY-7", "parsed"), ("spec_json", "mine.json", "parsed")])
+        self.assertEqual(({r["id"]: r["source"] for r in contract["requirements"]}, contract["unavailable_sources"]), ({"AC1": 0, "AC2": 0, "AC3": 0, "AC4": 0, "AC5": 0, "AC6": 2}, []))
+
+    def test_what_was_read_until_it_broke_stays(self) -> None:
+        rows = [{"id": "AC1", "title": "Refund", "statement": "Rule 1 of the bank"}, {"id": "AC2", "title": 5, "statement": "Rule 2 of the bank"}]
+        contract = self.compile(self.file("mine.json", {"schema": "review-kit.spec.v1", "requirements": rows}))
+        self.assertEqual(([(r["id"], r["source"]) for r in contract["requirements"]], contract["unavailable_sources"]), ([("AC1", 0)], []))
+        self.assertTrue(contract["sources"][0]["missing"][0].startswith("the rest of it: "), contract["sources"])
+
+    def test_no_text_in_it_is_lost(self) -> None:
+        """Also when somebody wrote it by hand, and its texts name no source, a wrong one or one twice."""
+        texts = [{"title": f"Page {n}", "src": f"wiki:{n}#", "text": [f"L1 Rule {n} of the bank"], **more} for n, more in enumerate(({"source": 0}, {"source": 0}, {"source": 5}, {"source": "x"}, {}), 1)]
+        contract = self.compile(self.file("mine.json", {"schema": "review-kit.spec.v1", "sources": [{"type": "confluence", "title": "Page 1"}], "documents": texts}))
+        self.assertEqual([(d["title"], d["text"]) for d in contract["documents"]], [(f"Page {n}", [f"L1 Rule {n} of the bank"]) for n in range(1, 6)])
+        self.assertEqual([s["type"] for s in contract["sources"]], ["spec_json", "confluence", "confluence", "spec_json", "spec_json", "spec_json"])
+
+    def test_a_document_counts_as_read_when_its_text_is_there(self) -> None:
+        """The contracts of version 3.6 have only what was recognised in the documents."""
+        address = "https://acme.atlassian.net/browse/PAY-7"
+        first = self.compile(self.file("ticket.json", {"key": "PAY-7", "url": address, "summary": "Refund list", "description": OwnerTests.CRITERIA, "comments": []}), change=self.CHANGE)
+        for name, given, expected in (("with texts", first, []), ("without", {**first, "documents": []}, [address])):
+            with self.subTest(name):
+                again = self.compile(self.file("contract.json", given), texts=[f"See {address}"], change=self.CHANGE)
+                self.assertEqual([row["ref"] for row in again["unavailable_sources"] if "PAY-7" in row["ref"]], expected)
+                self.assertEqual([r["id"] for r in again["requirements"]][:2], ["AC1", "AC2"])
+
+    def test_the_address_of_a_copy_counts_as_read_too(self) -> None:
+        page = self.compile(pages=[OwnerTests.CRITERIA])
+        text = "\n\n".join(line.partition(" ")[2] for line in page["documents"][0]["text"])
+        for first in (self.compile(self.file("old.md", text), pages=[OwnerTests.CRITERIA]), page):
+            again = self.compile(self.file("old.md", text), self.file("contract.json", first), texts=[f"See {WIKI}/pages/900"])
+            with self.subTest([s["title"] for s in first["sources"]]):
+                self.assertEqual((again["unavailable_sources"], len(again["documents"])), ([], 2), again["sources"])
+
+    def test_a_contract_of_before_names_no_source_for_a_requirement(self) -> None:
+        first = self.compile(*self.documents(), change=self.CHANGE)
+        before = {**first, "requirements": [{key: value for key, value in row.items() if key not in ("source", "also_in")} for row in first["requirements"]]}
+        again = self.compile(self.file("contract.json", before), change=self.CHANGE)
+        self.assertEqual([r["source"] - 1 for r in again["requirements"]], [r["source"] for r in first["requirements"]])
+
+    def test_another_pull_request_in_it_is_not_read(self) -> None:
+        """The contract has what its author asks for, and nothing else of it."""
+        first = self.compile(self.file("mail.txt", "Two mails"), change=self.CHANGE)
+        again = self.compile(self.file("contract.json", first), texts=["See https://github.com/acme/shop/pull/5"], change={"prs": [{"id": "shop#6", "title": "PAY-9 Mails", "body": "One mail"}]})
+        self.assertEqual([(s["type"], s["title"]) for s in again["sources"]], [("spec_json", "contract.json"), ("markdown", "mail.txt"), ("pr_body", "PR shop#5"), ("inline_text", "Inline Spec #1"), ("pr_body", "PR shop#6")])
+        self.assertIn("https://github.com/acme/shop/pull/5", [row["ref"] for row in again["unavailable_sources"]])
+
+
 class SpecFolderTests(DocumentTestCase):
     """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
 
-    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", said: Optional[Dict[str, Any]] = None, pattern: str = "", given: Sequence[str] = (), **ssot: Any) -> Dict[str, Any]:
+    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", said: Optional[Dict[str, Any]] = None, pattern: str = "", given: Sequence[str] = (), pages: Sequence[Dict[str, Any]] = (), **ssot: Any) -> Dict[str, Any]:
         for name, content in files.items():
             (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
             self.file(name, content)
         rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}, "signals": {"ticket_key_pattern": pattern}}
         change = {"prs": [{"id": "shop#5", "title": title, "body": body, **(said or {})}]}
-        return si.ingest_specs(spec_id="t", doc_paths=[self.folder / name for name in given], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
+        return si.ingest_specs(
+            spec_id="t", doc_paths=[self.folder / name for name in given], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder,
+            investigation_data={"site": "acme.atlassian.net", "confluence_pages": list(pages)} if pages else None,
+        )
 
     def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
         return [(d["title"], d.get("from")) for d in contract["documents"]]
@@ -705,6 +905,34 @@ class SpecFolderTests(DocumentTestCase):
             with self.subTest(name, text=text):
                 contract = self.compile(self.file(name, text), change={"prs": [{"id": "shop#5", "title": "PAY-7 Preview"}]})
                 self.assertEqual([row.get("from") for row in contract["unavailable_sources"]], listed)
+
+    def test_an_old_file_takes_nothing_from_the_page_of_the_ticket(self) -> None:
+        """A file that only mentions the ticket is background, and the kit reads the folder first. The page can have the same text or the same statements."""
+        text = "## Specification\n\n" + "".join(f"- The bank report {n} must have a date\n" for n in range(20)) + "\nSee PAY-7. The preview reads at most 500 rows."
+        copy, same = f"# Page 900\n\n{text}", f"# Old\n\n{text}"
+        for name, content, relevance, titles, kept in (
+            ("a copy", copy, 100, [("old.md", None)], 20), ("the same statements", same, 100, [("old.md", "background"), ("Page 900 (900)", None)], 20), ("a copy around the change", copy, 50, [("old.md", "background")], 15),
+        ):
+            with self.subTest(name):
+                page = self.file("page.json", {"id": "900", "title": "Page 900", "markdown": text, "comments": []})
+                listed = [{"page_id": "900", "url": "https://acme.atlassian.net/wiki/pages/900", "relevance_score": relevance, "fetched": True, "cached_path": str(page)}]
+                contract = self.discover({"specs/old.md": content}, pages=listed)
+                self.assertEqual((self.found(contract), len(contract["requirements"])), (titles, kept))
+                mark = "background" if relevance < 100 else None
+                self.assertEqual({contract["sources"][r["source"]].get("from") for r in contract["requirements"]}, {mark})
+                self.assertEqual({row.get("from") for row in contract["limits_in_prose"]}, {mark})
+
+    def test_a_contract_around_the_change_has_only_documents_around_it(self) -> None:
+        old = self.compile(self.file("mails.json", {"key": "PAY-1", "summary": "Mails", "description": "## Specification\n\n- The mail must go out once", "comments": []}))
+        old["unavailable_sources"] = [{"type": "confluence", "ref": f"{WIKI}/pages/901", "reason": "HTTP 403"}]
+        contract = self.discover({"specs/PAY-7.md": "See [the mails](old.json)", "specs/old.json": old})
+        self.assertEqual([(s["type"], s.get("from")) for s in contract["sources"]], [("slice_spec", None), ("spec_json", "background"), ("jira", "background")])
+        self.assertEqual([(row["ref"], row.get("from")) for row in self.not_read(contract)], [(f"{WIKI}/pages/901", "background")], "nobody has to read it for this change")
+
+    def test_a_file_in_the_folder_can_be_the_ticket(self) -> None:
+        """Its own name says that, and not the name of the folder."""
+        contract = self.discover({"specs/PAY-7.md": "One mail", "specs/PAY-7/notes.md": "Two mails"})
+        self.assertEqual({s["title"]: s.get("ticket") for s in contract["sources"]}, {"PAY-7.md": "PAY-7", "PAY-7/notes.md": None})
 
     def test_the_files_of_the_ticket_are_found_in_every_folder_below(self) -> None:
         contract = self.discover({

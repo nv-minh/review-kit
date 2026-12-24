@@ -76,6 +76,12 @@ class NotNamedTests(unittest.TestCase):
         self.assertEqual(not_named(spec, spec_coverage=[{"req_id": "Limit", "status": "MATCH"}]), [1], "a cell for ids has nothing else in it")
         self.assertEqual(not_named(spec, not_about_this_change=[{"why": "The mail.", "requirements": ["Limit"]}]), [1])
 
+    def test_a_requirement_names_all_documents_that_state_it(self) -> None:
+        """It belongs to the closest one, and the lens gets each requirement once."""
+        rows = [{"id": "AC1", "source": 0, "source_ref": "jira:PAY-7#L5", "also_in": [{"source": 1, "source_ref": "confluence:900#L3"}]}]
+        spec = spec_of(("jira:PAY-7#", ("L5",)), ("confluence:900#", ("L3",)), ("confluence:901#", ("L3",)), requirements=rows)
+        self.assertEqual(not_named(spec, spec_coverage=[{"req_id": "AC1", "status": "MATCH"}]), [2])
+
     def test_several_references_are_read_one_by_one(self) -> None:
         spec = spec_of(("md:a.md#", ("L1",)), ("md:b.md#", ("L1",)), ("md:c.md#", ("L1",)))
         self.assertEqual(not_named(spec, data_sources=[{"source": "orders", "source_ref": ["Document 0#L1", "Document 1"]}]), [2])
@@ -118,6 +124,16 @@ class AsideTests(unittest.TestCase):
         rows = [{"why": "The mail.", "documents": ["confluence:900"], "requirements": ["AC1"]}, {"why": "", "documents": ["PAY-7 Mails"], "requirements": ["ac 1"]}]
         answers = SpecAnswers({**TICKET, "requirements": [{"id": "AC1", "source_ref": "confluence:900#L3"}]}, [{"not_about_this_change": rows}])
         self.assertEqual((list(answers.aside.values()), list(answers.requirements_aside.values())), (["The mail."], ["The mail."]))
+
+    def test_a_ticket_is_one_wherever_it_was_read(self) -> None:
+        kinds = {"jira:PAY-7#": {}, "gh:acme/shop#70#": {"type": "github_issue"}, "md:PAY-8.md#": {"ticket": "PAY-8"}, "md:rules.md#": {}, "jira:PAY-9#": {"from": "background"}}
+        spec = spec_of(*((src, ("L1",)) for src in kinds))
+        for source, document, more in zip(spec["sources"], spec["documents"], kinds.values()):
+            source.update(more)
+            document.update({key: value for key, value in more.items() if key == "from"})
+        answers = SpecAnswers(spec, [{"not_about_this_change": [{"why": "The mail.", "documents": list(kinds)}]}])
+        self.assertEqual([src for src in kinds if answers.is_asked_by_the_ticket(f"{src}L1")], list(kinds)[:3])
+        self.assertEqual((answers.tickets_aside(), len(answers.aside)), (["Document 0", "Document 1", "Document 2"], 5))
 
     def test_what_is_about_a_part_of_a_document_names_it(self) -> None:
         for name in ("Refund (901), section Mails", "Refund, section Mails", "confluence:901#L13"):

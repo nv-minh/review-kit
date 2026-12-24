@@ -139,7 +139,9 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |
 | `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`), another pull request (`type: "github_pr"`), and a file that a document links by its place (`type: "file"`). |
 | `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. `business_rules[]`, `field_mappings[]` and `ui_states[]` have a `rank` too when they share a word with the change. |
-| `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
+| `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. When several documents state it in the same words, this is the closest to the change: the ticket, then the other documents of the pull request, then those around it. |
+| `requirements[].also_in[]` | The others of these documents, each with its `source` and `source_ref` |
+| `sources[].ticket` | The key of the ticket that this file has, when nobody read the ticket itself. The name of the file or its first line begins with the key. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
 | `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
@@ -163,7 +165,7 @@ There is neither for `--staged` and for a range without an end, because that cha
 
 - `llm-pack.json`, for every lens. It has no text of the documents. `spec.limits_in_prose` has the first 12 sentences with a limit, `spec.pack` and `spec.texts` are the names of the other two.
 - `spec-pack.json`, for the lenses that compare the change with the documents (`rk-biz` and `rk-brief`):
-  - `requirements[]`: all requirements of the contract.
+  - `requirements[]`: all requirements of the contract, each with its `criteria` when the contract has some.
   - `business_rules[]`, `field_mappings[]`, `ui_states[]`, `names_not_in_diff[]`: at most 25, 25, 20 and 12 rows. Of a longer list, only those with a `rank` are here. `omitted` counts the others. A rule that is also a requirement (`same_as` in the contract) is only in `requirements`.
   - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines`, `compare: true` when it is of the change itself or names its new code, and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
   - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.

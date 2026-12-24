@@ -1575,8 +1575,12 @@ def plain_req_id(value: Any) -> str:
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
-TICKETS = ("jira", "github_issue")  # the types of the sources that ask for a change; all others describe a product
 PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
+
+
+def is_ticket(source: Dict[str, Any]) -> bool:
+    """Whether a source asks for a change, and does not only describe a product. A file that has the ticket names it in `ticket`."""
+    return source.get("type") in ("jira", "github_issue") or bool(source.get("ticket"))
 
 
 def is_of_the_change(document: Dict[str, Any]) -> bool:

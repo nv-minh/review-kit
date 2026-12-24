@@ -80,7 +80,7 @@ class SpecAnswers:
 
         The lens got their text. When it does not even say that one is about something else, nobody knows whether it compared the change with it.
         """
-        named = {mention.document for mention in self._mentions}.union(*(self._documents_in(row.get("source_ref")) for row in self._named))
+        named = {mention.document for mention in self._mentions}.union(*(self._documents_in(place.get("source_ref")) for row in self._named for place in (row, *row.get("also_in", ()))))
         return {self._source_of(n) for n, d in enumerate(self._documents.documents) if rk.is_of_the_change(d) and n not in named} - set(self.aside)
 
     def fields_left_out(self) -> List[str]:
@@ -116,7 +116,7 @@ class SpecAnswers:
         return int(self._documents.documents[n]["source"])
 
     def _is_a_ticket(self, n: int) -> bool:
-        return self._documents.sources[n].get("type") in rk.TICKETS and not self._documents.documents[n].get("from")
+        return rk.is_ticket(self._documents.sources[n]) and not self._documents.documents[n].get("from")
 
     def _documents_in(self, place: Any) -> Set[int]:
         return {mention.document for mention in self._documents.mentions(place, by_title=True)}

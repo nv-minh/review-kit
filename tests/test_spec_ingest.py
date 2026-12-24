@@ -981,6 +981,12 @@ class SpreadsheetTests(unittest.TestCase):
         rows = [["Files up to 2 GB", "Name", "Note"], ["", "preview", "small"], ["", "original", "as sent"]]
         self.assertEqual([n["source_ref"] for n in ingest(doc_paths=[self.workbook(rows, merge="A1:A3")])["limits_in_prose"]], ["xlsx:spec.xlsx:Items!R1"])
 
+    def test_the_name_of_a_design_counts_and_not_that_of_its_folder(self):
+        for name, is_design in (("figma-items.json", True), ("checkout/Figma-items.json", True), ("figma-export/orders.json", False), ("figma/comments.json", False), ("a/figma_comments.json", True)):
+            data = {"comments": []} if "comments" in name else {"items": [{"label": "Pay now"}]}
+            with self.subTest(name):
+                self.assertEqual(si._shows_a_design(name, data), is_design)
+
     def test_a_file_without_requirements_is_reported(self):
         csv_file, broken, unknown = self.tmp / "list.csv", self.tmp / "broken.xlsx", self.tmp / "unknown.json"
         csv_file.write_text("Name,Age\nBo,7\n", encoding="utf-8")
