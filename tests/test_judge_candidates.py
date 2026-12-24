@@ -37,11 +37,20 @@ class CandidateTests(PipelineTestCase):
             probe=[finding("F-01", "HIGH")], audit=[finding("F-01", "critical", rule_id="AUD-1"), finding("F-02", "MEDIUM")], sec=[finding("S-01", "MEDIUM", "SECURITY"), finding("S-02", "LOW", "SECURITY")],
         )
         self.assertEqual([f["finding_id"] for f in found["candidates"]], ["rk-audit:F-01", "probe.json:F-01", "rk-sec:S-01"], "the most severe first")
-        self.assertEqual(found["others"], ["rk-audit:F-02 MEDIUM svc/mail.go:7 Title of F-02", "rk-sec:S-02 LOW svc/mail.go:7 Title of S-02"])
+        self.assertEqual(found["others"], ["rk-audit:F-02 MEDIUM acme/shop svc/mail.go:7 Title of F-02", "rk-sec:S-02 LOW acme/shop svc/mail.go:7 Title of S-02"])
         first = found["candidates"][0]
         self.assertEqual((first["rule_id"], first["why"], first["severity"]), ("AUD-1", "Why F-01", "CRITICAL"))
         self.assertFalse({"draft_comment", "action", "pass_name"} & first.keys(), "they say nothing about whether it is true")
         self.assertIn("3 findings for the judge, and 2 others", self.printed)
+
+    def test_what_a_lens_says_about_a_finding_is_not_lost(self) -> None:
+        """The judge is told to check the attack, the document that is cited and the rule of the profile. It cannot, when nobody shows them."""
+        said = {"exploit_scenario": "Anybody reads the orders of others.", "cwe": "CWE-639", "spec_refs": ["confluence:900#L24"], "custom_rule": True, "pinned": False, "not_known_yet": "x"}
+        found = self.candidates(sec=[finding("S-01", "HIGH", "SECURITY", pr_id="shop#2", owasp="", req_ids=[], **said), finding("S-02", "LOW", "SECURITY", pr_id="shop#2")])
+        (first,) = found["candidates"]
+        self.assertEqual({key: first.get(key) for key in said}, said)
+        self.assertEqual((first["pr_id"], found["others"]), ("shop#2", ["rk-sec:S-02 LOW shop#2 svc/mail.go:7 Title of S-02"]), "two pull requests can change the same file")
+        self.assertFalse({"owasp", "req_ids", "id", "origin", "source"} & first.keys(), "empty, or told by the name")
 
     def test_on_the_deep_tier_a_medium_finding_is_severe_too(self) -> None:
         found = self.candidates(tier="deep", biz=[finding("B-01", "MEDIUM", "BIZ", req_ids=["AC1"]), finding("B-02", "LOW", "BIZ")])

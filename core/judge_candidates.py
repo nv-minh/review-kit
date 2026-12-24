@@ -19,8 +19,13 @@ from core import findings_verifier as fv
 from core import rk_common as rk
 
 FILE = "judge-candidates.json"
-# What the finding claims and where. How to fix it, and the comment for the author, say nothing about whether it is true.
-FIELDS = ("category", "rule_id", "repo", "file", "line", "title", "why", "snippet", "req_ids", "evidence_tier", "confidence")
+# How to fix it and what to write to the author say nothing about whether a finding is true, and the name of a candidate tells who reports it.
+# Everything else goes to the judge, also a field that only one lens knows, such as `exploit_scenario` or `spec_refs`.
+NOT_FOR_THE_JUDGE = {"id", "origin", "source", "action", "draft_comment", "comment_kind", "pass_name", "verification_status"}
+
+
+def _shown(finding: Dict[str, Any]) -> Dict[str, Any]:
+    return {key: value for key, value in finding.items() if key not in NOT_FOR_THE_JUDGE and value not in (None, "", [], {})}
 
 
 def pick(run: Path) -> Dict[str, Any]:
@@ -36,8 +41,10 @@ def pick(run: Path) -> Dict[str, Any]:
     return {
         "schema": "review-kit.candidates.v1",
         "tier": tier,
-        "candidates": [{"finding_id": name, "severity": f["severity"], **{key: f[key] for key in FIELDS if f.get(key)}} for name, f in named if rk.needs_judge(f, tier)],
-        "others": [f"{name} {f['severity']} {f.get('file')}:{f.get('line')} {f.get('title')}" for name, f in named if not rk.needs_judge(f, tier)],
+        "candidates": [{"finding_id": name, **_shown(f)} for name, f in named if rk.needs_judge(f, tier)],
+        "others": [
+            f"{name} {f['severity']} {f.get('pr_id') or f.get('repo')} {f.get('file')}:{f.get('line')} {f.get('title')}" for name, f in named if not rk.needs_judge(f, tier)
+        ],
     }
 
 
