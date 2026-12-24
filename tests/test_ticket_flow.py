@@ -787,7 +787,7 @@ class BoardTests(TicketTestCase):
 
         said = "{} trường của spec không có trong kết quả của rk-biz".format
         self.assertEqual(left(), [(said(3), "UNVERIFIABLE", "Refund amount, Order, Reason")], "the closest to the change first")
-        for check in ({"field": "`order`"}, {"field": "The number", "source_ref": "confluence:901#L7"}, {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
+        for check in ({"field": "`order`"}, *({"field": "The number", "source_ref": f"confluence:901{line}"} for line in ("#L7", "#R7", "!R7")), {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
             with self.subTest(check):
                 self.assertEqual(left({"status": "MATCH", **check}), [(said(2), "UNVERIFIABLE", "Refund amount, Reason")])
         self.assertEqual(left({"status": "MATCH", "field": "The number", "source_ref": "confluence:901#L70"})[0][0], said(3))

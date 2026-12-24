@@ -12,6 +12,7 @@ from pipeline_support import PipelineTestCase
 from test_tool_answers import in_blocks
 
 from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core.spec_answers import SpecAnswers  # noqa: E402
 
 KEY = "AbCdEf1234567890AbCdEf"
 
@@ -151,12 +152,27 @@ class FormTests(SavedDesignTestCase):
                 said = "\n".join(texts(contract)[link("1:2")])
                 says_the_screen = isinstance(answer, dict) and "screen" in answer or form == "blocks"
                 title = "Figma Checkout" if says_the_screen else "Figma Shop: Checkout" if form.startswith(("code", "an outline")) else "Figma Shop"
-                self.assertEqual(contract["sources"][0]["title"], title, "the name of its frame, and of the screen or the file")
+                self.assertEqual(contract["sources"][0]["title"], f"{title} (1:2)", "the name of its frame, and of the screen or the file")
                 self.assertEqual([word for word in WORDS if word not in said], [], said)
                 self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
                 self.assertEqual(contract["sources"][0].get("missing", []), missing)
                 self.assertEqual("get_design_context" in self.asked_for(), NO_LAYER in missing, "an answer without layers is only a part of it")
                 self.assertEqual({**self.read(link("1:2")), "generated_at": contract["generated_at"]}, contract, "another run says the same")
+
+    def test_two_states_of_a_screen_have_titles_of_their_own(self) -> None:
+        """A designer copies a frame for each state, and it keeps its name. A result has to say which one it means."""
+        for number, word in ((2, "Pay now"), (9, "Paid")):
+            self.save(f"figma-items-{KEY}_1_{number}.json", f'<frame id="1:{number}" name="Checkout"><text id="5:{number}" name="{word}" /></frame>')
+        contract = self.read(link("1:2"), link("1:9"))
+        titles = [source["title"] for source in contract["sources"]]
+        self.assertEqual(titles, ["Figma Shop: Checkout (1:2)", "Figma Shop: Checkout (1:9)"])
+        for name in (titles[1], "Figma Shop: Checkout, 1:9", link("1:9"), "figma:Shop:5:9"):
+            with self.subTest(name):
+                self.assertEqual(SpecAnswers(contract, [{"not_about_this_change": [{"why": "It is paid.", "documents": [name]}]}]).not_named(), {0})
+        by_name = [{"data_sources": [{"source_ref": "Figma Shop: Checkout"}]}]
+        self.assertEqual(SpecAnswers(contract, by_name).not_named(), {0, 1}, "both have this name")
+        self.save(f"figma-items-{KEY}_1_9.json", '<frame id="1:9" name="Receipt"><text id="5:9" name="Paid" /></frame>')
+        self.assertEqual(SpecAnswers(self.read(link("1:2"), link("1:9")), by_name).not_named(), {1})
 
     def test_what_is_no_design_is_not_read_as_one(self) -> None:
         for form, (answer, why) in REFUSALS.items():

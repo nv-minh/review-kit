@@ -114,7 +114,7 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 - What a ticket of the change asks cannot be set aside. Such a requirement stays `UNVERIFIABLE`, with the reason, also when the lens writes the row itself. When the lens sets the whole ticket aside, the verdict is `APPROVE_WITH_NOTES` at most.
 - A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
 - Fields are only counted. When no result names some fields of the documents, the last row of `field_mapping_checks[]` says how many, and has the first 25 names.
-- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either. Its address (`confluence:900`), its link, `(900)` and the id of a requirement in it name a document anywhere. Its title does so only in `documents` and at the beginning of a `source_ref`, and only when no other document has it.
+- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either. Its address (`confluence:900`), its link, `(900)` and the id of a requirement in it name a document anywhere, and `figma:Shop:1:2` names each design that has this layer. Its title does so only in `documents` and at the beginning of a `source_ref`. A name that two documents have names none of them.
 
 ## How the business score is made
 
@@ -128,7 +128,7 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | Field of `review-kit.spec.v1` | Meaning |
 |---|---|
 | `documents[]` | The text of a document that was read, without credentials: `source` (its place in `sources[]`), `title`, `src`, `from`, `text`, `parts` |
-| `documents[].text[]` | One line of the document after its place: `L12` is line 12, and `R5` is row 5 of a table. `src` and the place together are a source that a finding can name. The first 400,000 characters of a document are here. |
+| `documents[].text[]` | One line of the document after its place: `L12` is line 12, `R5` is row 5 of a CSV file, `Order list!R5` is that of a sheet, and `1:2` is a layer of a design. `src` and the place together are a source that a finding can name, and each `source_ref` of the contract is made of them. Two files with one name have their folders in `src` (`md:admin/spec.md#`). The designs in one file of Figma share it, and have different layers. The first 400,000 characters of a document are here. |
 | `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. A part of a document in the background without a word of the change has no `rank`. |
 | `documents[].names` | The names of the new code that the document has, and how often each one is in it. The rarest come first. |
 | `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |

@@ -146,8 +146,8 @@ class OneBadAnswerTests(TicketTestCase):
                 self.review_with()
                 texts = self.texts()
                 self.assertEqual([title for title in sorted(texts) if title.startswith(("Jira", "Orders", "Rules"))], self.all)
-                self.assertEqual([title for title in texts if title.startswith("Figma")], ["Figma Shop: Orders"] if says else [])
-                self.assertTrue(all(part in str(texts.get("Figma Shop: Orders")) for part in says.split(" | ")), texts)
+                self.assertEqual([title for title in texts if title.startswith("Figma")], ["Figma Shop: Orders (1:2)"] if says else [])
+                self.assertTrue(all(part in str(texts.get("Figma Shop: Orders (1:2)")) for part in says.split(" | ")), texts)
                 self.assertEqual("AttributeError" in self.all_unread().get(address, ""), not says)
 
     def test_the_review_goes_on_when_nobody_can_look_for_documents_at_all(self) -> None:

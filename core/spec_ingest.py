@@ -2024,8 +2024,10 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     links = [link for link in map(read_link, (design["figma_url"], design["source"], acc._url)) if link.kind == "figma"]
     for link in links:
         acc.mark_read(link.key)  # the file and the node: another node of the file is another design
-    frame = name_of_the_frame(design, next(filter(None, (link.name.partition("/")[2] for link in links)), ""))
-    acc.add_source("figma", f"Figma {frame}" if screen in frame else f"Figma {screen}: {frame}" if frame else f"Figma {screen}", design["figma_url"] or str(path), note=how_much(design))
+    linked = next(filter(None, (link.name.partition("/")[2] for link in links)), "")
+    frame = name_of_the_frame(design, linked)
+    name = frame if screen in frame else f"{screen}: {frame}" if frame else screen
+    acc.add_source("figma", f"Figma {name}" + (f" ({linked})" if linked else ""), design["figma_url"] or str(path), note=how_much(design))
 
 
 def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:

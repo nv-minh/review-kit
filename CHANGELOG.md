@@ -28,7 +28,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 ### Added
 
 - **`rk-biz` and `rk-brief` read the text of the documents,** with the place of each line. Before, they got only the sentences in which a pattern recognised a requirement, and nothing said that there was more. When there is no room for everything, the parts closest to the change stay, and the pack counts the lines that are left out. `spec-texts/` in the folder of the run has each document as a whole.
-- **`rk find <run> <name>` shows where the documents have a name of the code.** It knows `order_id`, `orderId` and `Order ID` as one name. The lines closest to the change come first, each with its place to cite.
+- **`rk find <run> <name>` shows where the documents have a name of the code.** It knows `order_id`, `orderId` and `Order ID` as one name. The lines closest to the change come first, each with its place to cite. For such a place, or for a range of them, it shows what stands there.
 - **`rk-lens`, a lean agent for Claude Code,** runs one lens with only the tools that it needs, and without your instruction files.
 - **`llm-pack.json` says where the code of each repository is,** and which commit is the change (`clones`). Before, each lens had to be told the folder or to look for it, and could read the code of another branch. When the clone does not have the commit, `rk prepare` prints the command that gets it.
 - **`rk candidates <run>` writes the list for the judge:** the findings that it has to check, and all others in one line each. Before, the judge read all files of the lenses for a few findings. The command also says when nobody has to start the judge.
@@ -58,7 +58,9 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 
 - **What is closest to the change gets the places first,** when the documents state more requirements than there is room for. It is compared by the names of the new code, and by the words of the title, the files and the functions. Before, the places went by the order of reading, so that a long page of an older ticket could push out the whole design. The ticket of the pull request stays in any case.
 - **The same holds for the pages and designs that are read.** Before, their places went to the first links of a document, whatever screen these were for. Of a workbook with many screens, the designs in the rows of this screen are read first.
-- A design has the name of its frame. All designs of one Figma file had the name of the file before.
+- A design has the name of its frame and the number of its layer, such as `Figma Shop: Checkout (1:2)`. All designs of one Figma file had the name of the file before.
+- Two files with one name have their folders in it: `buyer/spec.md` and `admin/spec.md`.
+- The place of a row in a table of a page is its line, `confluence:900#L33`. Before, it was `confluence:900!R33`, and no line of the text had that place.
 - A page that only the epic or a linked ticket links ranks below the pages of the ticket itself.
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.

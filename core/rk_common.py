@@ -319,10 +319,14 @@ def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = 
     return list(dict.fromkeys(filter(None, keys)))
 
 
-def mentions_key(text: str, key: str) -> bool:
-    """True when `key` stands on its own in `text`: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
+def key_pattern(key: str) -> str:
+    """A regular expression for `key` where it stands on its own: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
     before = r"(?<![A-Za-z0-9])" if key[:1] != "(" else ""  # `Rules(900)`
-    return key in (text or "") and re.search(rf"{before}{re.escape(key)}(?![0-9])", text) is not None
+    return rf"{before}{re.escape(key)}(?![0-9])"
+
+
+def mentions_key(text: str, key: str) -> bool:
+    return key in (text or "") and re.search(key_pattern(key), text) is not None
 
 
 def texts_in(value: Any) -> Iterator[str]:
