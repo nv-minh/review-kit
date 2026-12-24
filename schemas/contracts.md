@@ -18,6 +18,7 @@ for full backward compatibility.
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
 | `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack that every lens reads (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec` with the limits that the documents state, `recommended_ssot_docs`) |
 | `review-kit.spec-pack.v1` | *(new in v3.7)* | `rk pack` | What the documents say, for the lenses that compare the change with them: requirements, the passages closest to the change, and a list of all documents |
+| `review-kit.candidates.v1` | *(new in v3.7)* | `rk candidates` | What `rk-judge` checks: `candidates[]`, each with the `finding_id` that its verdict uses, and `others[]`, one line for each less severe finding |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
 | `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings; a disproved finding of a `custom_rules[]` rule stays, but does not count) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
@@ -150,7 +151,9 @@ A document in the background counts when it has at least three names of the new 
   - `business_rules[]`, `field_mappings[]`, `ui_states[]`, `names_not_in_diff[]`: at most 25, 25, 20 and 12 rows. Of a longer list, only those with a `rank` are here. `omitted` counts the others.
   - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines`, `compare: true` when it is of the change itself or names its new code, and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
   - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.
-- `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place. A lens searches here for a name of the code that it checks.
+- `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place.
+
+`rk find <run> <name>` searches all documents for a name of the code, and shows the lines that are closest to the change, each with its place. Every lens can use it.
 
 Without `--out`, `rk pack` prints all in one, with the spec pack under `spec`.
 
