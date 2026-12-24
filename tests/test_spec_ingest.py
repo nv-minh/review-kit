@@ -683,7 +683,16 @@ class NamesNotInDiffTests(unittest.TestCase):
         began = time.process_time()
         text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
         self.assertEqual(len(self.listed(text)), 20000)
-        self.assertLess(time.process_time() - began, 5)
+        self.assertLess(time.process_time() - began, 8)  # 2.5 on a laptop, and twice that on a slow machine of the CI
+
+    def test_a_long_document_is_compared_quickly_with_a_large_change(self):
+        """Each name of the document is looked up, and not compared with all names of the change."""
+        lines = "\n".join(f"+    order_field_{n} = load_value_{n}(row)" for n in range(5000))
+        change = si.Change({"prs": [{"title": "Export orders"}], "logic_files": [{"filename": "src/export.py", "patch": f"@@ -0,0 +1,5001 @@\n+created_at = now()\n{lines}"}]})
+        text = "\n".join(f"The column other_field_{n} has the name of buyer_{n}_name." for n in range(5000))
+        began = time.process_time()
+        self.assertEqual(change.names_in(f"{text}\norder_field_7 and order_field_7, created_at"), {"order_field_7": 2})
+        self.assertLess(time.process_time() - began, 1)
 
 
 class LimitsInProseTests(unittest.TestCase):

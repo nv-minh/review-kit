@@ -386,7 +386,7 @@ class Change:
         self._file_endings = tuple({ending.lower() for ending in FILE_ENDING_RE.findall(text)})
         self._identifiers = " ".join({_flat(name) for name in IDENTIFIER_RE.findall(text)})
         defined = set(DEFINED_NAME_RE.findall(text))
-        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text) if name in defined or not TWO_WORDS_RE.fullmatch(name)}
+        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text) if name in defined or not TWO_WORDS_RE.fullmatch(name)} - COMMON_COLUMNS
 
     def __bool__(self) -> bool:
         return bool(self._identifiers)
@@ -407,7 +407,7 @@ class Change:
 
     def names_in(self, text: str) -> "Counter[str]":
         """How often a text has each of these names, as the text writes them."""
-        return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names - COMMON_COLUMNS)
+        return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names)
 
 
 def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
