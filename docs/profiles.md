@@ -272,8 +272,8 @@ The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when
 | `trackers.atlassian.space_key` | The Confluence space of the project, such as `PAY`. Pages about the screens and operations of a change are searched there. Without it, the whole site is searched. |
 | `trackers.atlassian.folders` | The numbers of the pages below which such pages are: `fe_prds`, `mapping_docs` and `screen_testcases` for a screen, `api_docs` for an operation. Then only these are searched. |
 | `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. `\\w` and `\\b` know ASCII letters only, so the key may stand next to a Japanese word. |
-| `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too. |
-| `ssot.external_sources` | A Markdown file with a heading for each ticket, such as `## PAY-7`, and the links to its documents below that. |
+| `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too, except hidden ones, `node_modules`, and `vendor`, `dist` and `build` next to a file such as `package.json`. |
+| `ssot.external_sources` | A Markdown file with the links to the documents of each ticket: below a heading such as `## PAY-7`, in a table, or in a line that names the ticket. |
 | `ssot.always`, `ssot.by_language` | Documents with the rules of the team. The lenses open them. |
 | `ssot.auto_discover_repo_docs` | What such documents are called in a repository: `REVIEW.md`, `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. They are used when there is no document of `always` or `by_language`. |
 

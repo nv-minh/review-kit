@@ -58,6 +58,7 @@ class FindLinksTests(unittest.TestCase):
         for text in ("See Https://acme.atlassian.net/wiki/x/1", "HTTPS://acme.atlassian.net/wiki/x/1", "acme.atlassian.net/wiki/x/1", "[page](acme.atlassian.net/wiki/x/1)", "詳細はacme.atlassian.net/wiki/x/1を参照", "<Https://acme.atlassian.net/wiki/x/1>"):
             with self.subTest(text):
                 self.assertEqual(doc_links.find_links(text), [f"{WIKI}/x/1"])
+        self.assertEqual(doc_links.find_links("acme.atlassian.net/wiki/x/1?from=https://acme.io"), [f"{WIKI}/x/1?from=https://acme.io", "https://acme.io"])
         self.assertEqual(doc_links.find_links("www.figma.com/design/abc/App?node-id=1-2 figma.com/file/abc docs.google.com/document/d/1/edit"), [
             "https://www.figma.com/design/abc/App?node-id=1-2", "https://figma.com/file/abc", "https://docs.google.com/document/d/1/edit",
         ])

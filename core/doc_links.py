@@ -61,7 +61,7 @@ _AROUND_RE = re.compile(r"https?://(?:www\.google\.[a-z.]+/url\?|[\w.-]+\.safeli
 def _addresses(url: str) -> List[str]:
     """An address as it stands in a text, and the one that is in its query."""
     scheme, sign, rest = _clean(url).partition("://")
-    outer = (f"{scheme.lower()}://{rest}" if sign and "/" not in scheme else f"https://{scheme}{sign}{rest}").replace("://embed.figma.com/", "://www.figma.com/")
+    outer = (f"{scheme.lower()}://{rest}" if "/" not in scheme else f"https://{scheme}{sign}{rest}").replace("://embed.figma.com/", "://www.figma.com/")
     inner = [value for _, value in parse_qsl(urlsplit(outer).query) if value.startswith(("https://", "http://"))]
     return inner if inner and _AROUND_RE.match(outer) else [outer, *inner]
 

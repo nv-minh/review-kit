@@ -749,6 +749,40 @@ class SpecFolderTests(DocumentTestCase):
         contract = self.discover({"docs/sources.md": "## PAY-7 Preview\n\n- [Old tool](https://tool.acme.io/orders)\n\n## PAY-70\n\n- https://tool.acme.io/other\n"}, external_sources="docs/sources.md")
         self.assertEqual([(u["type"], u["ref"], u["title"]) for u in self.not_read(contract)], [("external_link", "https://tool.acme.io/orders", "Old tool")])
 
+    def test_the_list_of_the_project_may_have_any_form(self) -> None:
+        a, b, c = (f"https://tool.acme.io/{name}" for name in "abc")
+        for text in (
+            f"# PAY-7\n\n- {a}\n\n# PAY-8\n\n- {b}", f"### PAY-7: Orders\n{a}\n#### Mails\nno link\n### PAY-8\n{b}", f"PAY-7 Orders\n===\n\n{a}\n\nPAY-8\n===\n{b}", f"**PAY-7**\n\n- {a}\n\n**PAY-8**\n\n- {b}",
+            f"# Documents\n\n| Ticket | Link |\n|---|---|\n| PAY-7 | {a} |\n| PAY-8 | {b} |", f"# Documents\n\n| Orders | [PAY-7](https://acme.atlassian.net/browse/PAY-7) | [a]({a}) |\n| Mails | PAY-8 | {b} |", f"- PAY-7: {a}\n- PAY-8: {b}", f"- PAY-7\n  - {a}\n- PAY-8\n  - {b}",
+            f"- PAY-7\n  - MAIL-4 first: {a}\n- PAY-8\n  - {b}", f"{a} is for PAY-7\n{b} is for PAY-8", f"## PAY-7\n\n- [Orders, see PAY-8 too]({a})\n\n## Others\n\n{b}", f"## PAY-7\r\n\r\n{a}\r\n\r\n## Others\r\n\r\n{b}",
+        ):
+            with self.subTest(text):
+                rows = self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))
+                self.assertEqual([(u["ref"], u.get("from")) for u in rows if u["type"] == "external_link"], [(a, None)])
+        both = f"## PAY-7\n\n{a}\n\n### Mails\n\n{b}\n\n| PAY-8 | {c} |"
+        self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": both}, external_sources=["docs/sources.md"]))], [a, b, c], "all below the heading of the ticket")
+
+    def test_a_list_of_the_project_that_helps_nobody_is_said(self) -> None:
+        for title, reason in (("PAY-7 Preview", "no ticket of this change is named in it"), ("Read the preview rows", "nobody looked in it: the change names no ticket")):
+            (row,) = self.not_read(self.discover({"docs/sources.md": "## PAY-8\n\nhttps://tool.acme.io/a"}, title=title, external_sources="docs/sources.md"))
+            self.assertEqual((Path(row["ref"]).name, row["reason"], row["from"]), ("sources.md", reason, "background"))
+
+    def test_only_what_tools_put_into_a_folder_is_left_out(self) -> None:
+        files = {f"specs/{folder}/PAY-7-{folder}.md": f"All of {folder}" for folder in ("vendor", "build", "dist", ".drafts", "node_modules")}
+        self.assertEqual([title for title, _ in self.found(self.discover(files))], ["build/PAY-7-build.md", "dist/PAY-7-dist.md", "vendor/PAY-7-vendor.md"])
+        self.assertEqual(self.found(self.discover({"specs/package.json": "{}"})), [], "next to a project they are what its tools make")
+
+    def test_a_folder_that_is_a_link(self) -> None:
+        self.discover({"shared/PAY-7-shared.md": "one", "specs/PAY-7.md": "two"})
+        with tempfile.TemporaryDirectory() as elsewhere:
+            Path(elsewhere, "PAY-7-private.md").write_text("three", encoding="utf-8")
+            for name, target in (("shared", self.folder / "shared"), ("again", self.folder / "specs"), ("other", Path(elsewhere))):
+                (self.folder / "specs" / name).symlink_to(target, target_is_directory=True)
+            contract = self.discover({}, local_spec_dirs="specs")
+        self.assertEqual([title for title, _ in self.found(contract)], ["PAY-7.md", "shared/PAY-7-shared.md"])
+        (row,) = self.not_read(contract)
+        self.assertEqual((row["from"], row["reason"]), ("background", "nobody looked in other: it leads out of the workspace; name that folder itself in `ssot.local_spec_dirs`"))
+
 
 class PartTests(DocumentTestCase):
     """`rk pack` chooses among these parts when it has no room for everything."""

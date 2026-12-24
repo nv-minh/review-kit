@@ -2139,6 +2139,28 @@ def fetch_atlassian_via_cli(
         _ingest_json_data(acc, kept, ref=url)
 
 
+def _links_by_ticket(text: str, keys: Sequence[str], rules: Dict[str, Any]) -> Iterator[Tuple[str, str]]:
+    """The links in the list of a project, each with the ticket that it belongs to, one of `keys`. The link is empty where a ticket is only named.
+
+    A list may have a heading for each ticket, a table, or a line with the ticket before its links. Below the heading of a ticket everything belongs to it.
+    """
+    lines = text.splitlines()
+    active, depth, column = "", 0, 0  # how deep the heading of the active ticket is, or where its line begins
+    for n, line in enumerate(lines):
+        words, start = re.sub(r"https?://\S+", " ", line), len(line) - len(line.lstrip())
+        here = next((key for key in keys if rk.mentions_key(words, key)), "") or next((key for key in keys if rk.mentions_key(line, key)), "")
+        sharp = re.match(r"\s{0,3}(#{1,6})\s", line)
+        under = lines[n + 1].strip() if n + 1 < len(lines) else ""
+        level = len(sharp[1]) if sharp else 1 if re.fullmatch(r"={3,}", under) else 2 if re.fullmatch(r"-{3,}", under) and line.strip() else 0
+        if level and (here or level <= depth or not depth):
+            active, depth = here, level if here else 0
+        elif not depth and (here or (start <= column and rk.extract_jira_keys(words, profile=rules))):
+            active, column = here, start
+        if here and (level or not depth):
+            yield here, ""
+        yield from ((active, url) for url in find_links(line) if active)
+
+
 def discover_external_sources(
     acc: SpecAccumulator,
     *,
@@ -2154,27 +2176,30 @@ def discover_external_sources(
     ws = workspace_root or fm_home
     ssot = rules.get("ssot") or {}
     own_keys = list(ticket_keys) or acc.jira_keys
-    ext_rel = str(ssot.get("external_sources") or "").strip()
-    if ext_rel and acc.jira_keys:
-        ext_path = rk.resolve_workspace_path(ext_rel, rules, workspace_root=ws)
-        text = ext_path.read_text(encoding="utf-8", errors="replace") if ext_path.is_file() else ""
+
+    def named(place: str) -> List[Path]:
+        given = ssot.get(place) or []
+        return [rk.resolve_workspace_path(str(path).strip(), rules, workspace_root=ws) for path in ([given] if isinstance(given, str) else given)]
+
+    for ext_path in named("external_sources"):
+        text = decode(ext_path.read_bytes()) if ext_path.is_file() else ""
+        titles = link_titles(text)
+        is_about_it = False
+        for key, url in _links_by_ticket(text, [*own_keys, *acc.jira_keys], rules):
+            is_about_it = True
+            acc.about.setdefault(key, False)
+            kind = read_link(url).kind if url else "jira"
+            if url and not (kind == "jira" and read_link(url).name == key):
+                reason = f"[{key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
+                acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=key not in own_keys, linked_in=f"{ext_path.name} ({key})")
         if not text:
             acc.add_unavailable("file", str(ext_path), "`ssot.external_sources` in the profile names this file, and there is none")
-        titles = link_titles(text)
-        active_key = ""
-        for ln in text.splitlines():
-            if ln.startswith("## "):
-                active_key = next((k for k in [*own_keys, *acc.jira_keys] if rk.mentions_key(ln, k)), "")
-                acc.about.setdefault(active_key, False)
-            elif active_key:
-                for url in find_links(ln):
-                    kind = read_link(url).kind
-                    reason = f"[{active_key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
-                    acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys, linked_in=f"{ext_path.name} ({active_key})")
+        elif not is_about_it:
+            reason = "no ticket of this change is named in it" if acc.jira_keys else "nobody looked in it: the change names no ticket"
+            acc.add_unavailable("file", str(ext_path), reason, background=True)
 
     background = rk.limit(rules, "max_reqs_per_background_doc", 15)
-    for rel_dir in ssot.get("local_spec_dirs") or []:
-        folder = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
+    for folder in named("local_spec_dirs"):
         if not folder.is_dir():
             acc.add_unavailable("file", str(folder), "`ssot.local_spec_dirs` in the profile names this folder, and there is none", background=not own_keys)
         elif not acc.jira_keys:
@@ -2183,7 +2208,8 @@ def discover_external_sources(
         no_words: List[str] = []
         others: List[str] = []
         is_about_it = False
-        files = {path: path.relative_to(folder).as_posix() for path in _files_below(folder)}
+        there, elsewhere = _files_below(folder, ws or folder)
+        files = {path: path.relative_to(folder).as_posix() for path in there}
         for path, name in files.items():
             text = _words_in_file(path)
             is_own = acc.note_file_about(name, text, own_keys)
@@ -2204,6 +2230,7 @@ def discover_external_sources(
         no_words = [name for name in no_words if folder / name not in linked]
         reasons = [f"nobody can see here whether they are about this change: {', '.join(rk.first_of(no_words, 10))}"] if no_words else []
         reasons += [f"no ticket of this change is named in {', '.join(rk.first_of(others, 10))}"] if others and not is_about_it else []
+        reasons += [f"nobody looked in {', '.join(elsewhere)}: it leads out of the workspace; name that folder itself in `ssot.local_spec_dirs`"] if elsewhere else []
         if reasons:
             acc.add_unavailable("file", str(folder), "; ".join(reasons), background=True)
 
@@ -2230,13 +2257,27 @@ _MEDIA_FILE_RE = re.compile(r"\.(?:png|jpe?g|gif|webp|bmp|ico|icns|tiff?|heic|mp
 _IN_ONE_TEXT_RE = re.compile(r"</(?:\w+:)?t>(?:<(?!/(?:\w+:)?(?:p|si|is|comment|text)>)[^>]*>)*<(?:\w+:)?t(?: [^>]*)?>")
 
 
-def _files_below(folder: Path) -> List[Path]:
-    """The files in a folder and in the folders below it, without hidden ones and what tools put there."""
+_PROJECT_FILES = frozenset("package.json go.mod composer.json pom.xml build.gradle build.gradle.kts Gemfile Cargo.toml pyproject.toml setup.py Makefile mkdocs.yml .git".split())
+
+
+def _files_below(folder: Path, workspace: Path) -> Tuple[List[Path], List[str]]:
+    """The files in a folder and in the folders below it, without hidden ones and what tools put there. The second result are the folders in there that are links out of the workspace."""
     found: List[Path] = []
-    for base, folders, names in os.walk(folder):
-        folders[:] = [f for f in folders if not f.startswith(".") and f not in ("node_modules", "vendor", "dist", "build")]
+    elsewhere: List[str] = []
+    seen = {folder.resolve()}
+    for base, folders, names in os.walk(folder, followlinks=True):
+        by_tools = {"node_modules", *(("vendor", "dist", "build") if _PROJECT_FILES & {*names, *folders} else ())}
+        inside = sorted(Path(base, name) for name in folders if not name.startswith(".") and name not in by_tools)
+        folders.clear()
+        for path in inside:
+            real = path.resolve()
+            if path.is_symlink() and workspace.resolve() not in (real, *real.parents):
+                elsewhere.append(path.relative_to(folder).as_posix())
+            elif real not in seen:
+                seen.add(real)
+                folders.append(path.name)
         found += [Path(base, name) for name in names if not name.startswith((".", "~$")) and name.lower() not in ("thumbs.db", "desktop.ini")]
-    return sorted(found)
+    return sorted(found), elsewhere
 
 
 def _words_in_file(path: Path) -> str:
