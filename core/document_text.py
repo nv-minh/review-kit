@@ -20,13 +20,14 @@ import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
 import zlib
-from email.header import decode_header, make_header
+from email.errors import MessageError
+from email.header import decode_header
 from email.message import Message
 from html.parser import HTMLParser
 from pathlib import Path, PurePath
 from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
-from core.list_numbers import W as _W, ParagraphStyles
+from core.list_numbers import W as _W, ParagraphStyles, number_as
 
 LONGEST_LINE = 1000  # characters; tools that show a file cut very long lines
 PART_CHARS = 1200  # a section of a text that is longer is cut into parts
@@ -44,9 +45,10 @@ _DATA_ADDRESS_RE = re.compile(
     re.IGNORECASE,
 )
 _DATA_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{60,}(?:(?:\\[nr]|\s)+[A-Za-z0-9+/]{60,})*(?:(?:(?:\\[nr]|\s)+[A-Za-z0-9+/]{1,59})?={1,2})?")
-UNESCAPE_RE = re.compile(r"\\([_.\-\[\]()*#&`|])")
-_ESCAPED_RE = re.compile(r"(`[^`\n]+`)|\\([_.\-\[\]()*#&`|])")
-_ESCAPED_IN_TABLE_RE = re.compile(r"(`[^`\n]+`)|\\([_.\-\[\]()*#&`])")
+_ESCAPED_RE = re.compile(r"\\([\\_.\-\[\]()*#&`|])")
+_ESCAPED_IN_TABLE_RE = re.compile(r"\\([\\_.\-\[\]()*#&`])")
+_CODE_OR_WORD_RE = re.compile(r"`[^`\n]+`|(?:\\`|[^\s`])+")
+_TYPED_BACKSLASH_RE = re.compile(r"(?<!\\)(?:\\\\)*\\[A-Za-z0-9]")
 # Words that are struck out, behind a code block that may look like them. A blank line ends them, as in every tool that shows Markdown.
 _STRUCK_RE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)|(?<!~)~~(?![~\s])((?:(?!~~|\n[ \t]*\n).)+)(?<!\s)~~(?!~) ?", re.MULTILINE | re.DOTALL)
 _BEFORE_WORDS_RE = re.compile(r"\s*(?:(?:[-*+>]|\d+\.|#{1,6})\s+)*(?:\[[ x]\]\s+)?")
@@ -138,27 +140,38 @@ def join_runs(runs: Iterable[Run]) -> str:
     return "".join(struck_out(text) if is_struck else text for is_struck, text in groups)
 
 
-def unescape(text: str) -> str:
-    """Undo the backslashes that a converter to Markdown writes: `file\\_format` is `file_format`."""
-    return UNESCAPE_RE.sub(r"\1", str(text or ""))
+def _without_escapes_in(line: str) -> str:
+    escaped = _ESCAPED_IN_TABLE_RE if line.lstrip().startswith("|") else _ESCAPED_RE  # `\\|` keeps a cell in one piece
+
+    def read(word: "re.Match[str]") -> str:
+        return word[0] if word[0].startswith("`") or _TYPED_BACKSLASH_RE.search(word[0]) else escaped.sub(r"\1", word[0])
+
+    return _CODE_OR_WORD_RE.sub(read, line) if not re.match(r"\s*\\#+\s", line) else line[:line.index("#")] + _without_escapes_in(line[line.index("#"):])
 
 
-def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str, str]]:
-    """The lines of a text, each with its place: `("L3", "- the third line")`. Without empty lines, and without the backslashes of a converter.
+def without_escapes(text: str) -> str:
+    """Markdown without the backslashes that a converter wrote: `file\\_format` is `file_format`. Only what is read as Markdown may have them, and only once.
 
-    A line that is too long goes on in the next row, with the same place.
+    In code they are a part of the text. So they are in a word such as `^\\d+\\.\\d$`, because a converter writes two of them before a letter.
     """
-    rows: List[Tuple[str, str]] = []
+    if "\\" not in text:
+        return text
+    lines: List[str] = []
     fence = ""
-    for number, line in enumerate(text.splitlines(), 1):
-        line = line.rstrip()
+    for line in text.splitlines(keepends=True):
         mark = _FENCE_RE.match(line)
         if mark and mark[1].startswith(fence):
             fence = "" if fence else mark[1]
-        elif not fence:
-            line = (_ESCAPED_IN_TABLE_RE if line.startswith("|") else _ESCAPED_RE).sub(r"\1\2", line)
-        rows += [(f"L{number}", part) for part in split_line(line, longest)]
-    return rows
+        lines.append(line if fence or mark else _without_escapes_in(line))
+    return "".join(lines)
+
+
+def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str, str]]:
+    """The lines of a text, each with its place: `("L3", "- the third line")`. Without empty lines.
+
+    A line that is too long goes on in the next row, with the same place.
+    """
+    return [(f"L{number}", part) for number, line in enumerate(text.splitlines(), 1) for part in split_line(line.rstrip(), longest)]
 
 
 def split_line(line: str, longest: int = LONGEST_LINE) -> List[str]:
@@ -297,8 +310,7 @@ def adf_to_markdown(node: Any) -> str:
         return "\n"
     if kind in ("bulletList", "orderedList", "decisionList"):
         first = int(attrs["order"]) if str(attrs.get("order") or "").isdecimal() else 1
-        items = [text for text in map(adf_to_markdown, children) if text.strip()]
-        return "\n".join(_item(f"{n}." if kind == "orderedList" else "-", text) for n, text in enumerate(items, first))
+        return "\n".join(_item(f"{n}." if kind == "orderedList" else "-", text) for n, text in enumerate(map(adf_to_markdown, children), first) if text.strip())
     if kind == "taskList":
         return "\n".join(filter(None, map(_task, children)))
     if kind == "table":
@@ -413,14 +425,16 @@ def _is_html(text: str) -> bool:
 
 
 def rich_text(value: Any) -> str:
-    """What people wrote, as Markdown. An MCP returns HTML where Markdown has no form for a part of the text."""
+    """What people wrote, as Markdown without the backslashes of a converter. An MCP returns HTML where Markdown has no form for a part of the text."""
     if isinstance(value, str) and value.lstrip().startswith("{"):
         with contextlib.suppress(ValueError):
             value = json.loads(value)
     if isinstance(value, dict) and value.get("type") != "doc":
         return json.dumps(value, ensure_ascii=False, indent=1)
     text = adf_to_markdown(value)
-    return html_to_markdown(text) if isinstance(value, str) and _is_html(text) else text
+    if not isinstance(value, str):
+        return text
+    return html_to_markdown(text) if _is_html(text) else without_escapes(text)
 
 
 KEPT = "Markdown of this kit"  # the format of a page that was read before; a tag in its text is a word of the page
@@ -439,18 +453,22 @@ def is_cut(answer: Any) -> bool:
     return bool(said.get("truncated") or said.get("istruncated"))
 
 
+def _said_around(answer: Any) -> List[Dict[str, Any]]:
+    """What an answer with a list says of the list, in all the places where an answer does that."""
+    said = _said_of(answer)
+    return [said, *(row for name in ("data", "links", "pageinfo", "meta") if isinstance(said.get(name), dict) for row in _said_around(said[name]))]
+
+
 def goes_on(answer: Any) -> bool:
     """Whether an answer with a list says that the list is longer."""
-    said = _said_of(answer)
     names = ("next", "nextpage", "nextcursor", "nextpagetoken", "hasmore", "hasnextpage")
-    inside = [said[name] for name in ("data", "links", "pageinfo", "meta") if isinstance(said.get(name), dict)]
-    return is_cut(answer) or any(said.get(name) for name in names) or said.get("islast") is False or any(map(goes_on, inside))
+    return any(is_cut(said) or any(said.get(name) for name in names) or said.get("islast") is False for said in _said_around(answer))
 
 
 def _total_of(answer: Any) -> int:
     """How many rows there are, as far as an answer with some of them says it."""
-    said = _said_of(answer)
-    return next((int(value) for value in (str(said.get(name)) for name in ("total", "totalsize", "totalcount")) if value.isdecimal()), 0)
+    totals = (str(said.get(name)) for said in _said_around(answer) for name in ("total", "totalsize", "totalcount"))
+    return next((int(total) for total in totals if total.isdecimal()), 0)
 
 
 def is_longer(answer: Any, count: int) -> bool:
@@ -1036,6 +1054,9 @@ def _row_cells(row: _Tag) -> Iterator[Cell]:
             yield _words(part), None, None
 
 
+_FORMS_OF_A_NUMBER = {"a": "lowerLetter", "A": "upperLetter", "i": "lowerRoman", "I": "upperRoman"}
+
+
 def _render(tag: _Tag) -> str:
     name, attrs = tag.name, tag.attrs
     if name in _NOT_SHOWN:
@@ -1046,9 +1067,7 @@ def _render(tag: _Tag) -> str:
         language = next((m[1] for code in tag.all("code") for m in [re.search(r"language-(\w+)", code.attrs.get("class", ""))] if m), "")
         return _code(tag.raw(), language)
     if name in ("ul", "ol", "select", "datalist"):
-        first = int(attrs["start"]) if attrs.get("start", "").isdecimal() else 1
-        items = [text for text in (_blocks_in(c, "\n") if isinstance(c, _Tag) and c.name in ("li", "option") else _words(c) for c in tag.children) if text]
-        return "\n".join(_item(f"{n}." if name == "ol" else "-", text) for n, text in enumerate(items, first))
+        return "\n".join(_list_items(tag))
     if name == "table":
         around = [_words(part) for part in tag.parts("tr") if isinstance(part, str) or part.name != "tr"]
         return "\n\n".join(filter(None, [*around, _table(map(_row_cells, tag.all("tr")))]))
@@ -1098,6 +1117,23 @@ def _render(tag: _Tag) -> str:
     if name == "sup":
         return raised(inside)
     return f"\n{inside}" if name == "tspan" and ("y" in attrs or "dy" in attrs) else inside  # a new line in a diagram
+
+
+def _list_items(tag: _Tag) -> Iterator[str]:
+    """The rows of a list, each with the number that people see. An empty one counts, too."""
+    form = _FORMS_OF_A_NUMBER.get(tag.attrs.get("type", ""), "decimal")
+    number = int(tag.attrs["start"]) - 1 if tag.attrs.get("start", "").isdecimal() else 0
+    for child in tag.children:
+        sign = "-"
+        if not isinstance(child, _Tag) or child.name not in ("li", "option"):
+            text = _words(child)
+            sign = "  " if isinstance(child, _Tag) and child.name in ("ul", "ol") else sign  # it belongs to the row above it
+        else:
+            text = _blocks_in(child, "\n")
+            number = int(child.attrs["value"]) if child.name == "li" and child.attrs.get("value", "").isdecimal() else number + 1
+            sign = f"{number_as(number, form)}." if tag.name == "ol" else sign
+        if text:
+            yield _item(sign, text)
 
 
 def _shown_without_words(attrs: Dict[str, str]) -> str:
@@ -1173,7 +1209,8 @@ _SIGNS_OF_A_FONT = {
     "Wingdings 2": {0x50: "✓", 0x4F: "✗", 0x52: "☑", 0x54: "☒", 0xA3: "☐"},
     "Symbol": {0xA3: "≤", 0xB3: "≥", 0xB9: "≠", 0xB1: "±", 0xB4: "×", 0xB7: "•", 0xAE: "→", 0xAC: "←"},
 }
-_SIGNS_OF_AN_EQUATION = {"sup": "^", "num": "", "den": "/", "rad": "√", "d": ""}  # what stands before a part of it, when it is written in one line
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_SIGNS_OF_AN_EQUATION = {"sup": "^", "num": "", "den": "/", "rad": "√"}  # what stands before a part of it, when it is written in one line
 _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
 _STRICT_NAME_RE = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/(\w+)")
 NO_WORDS = "it has no words that can be read here; save what it shows as text or as a Word file, and pass that with `--doc`"
@@ -1227,10 +1264,25 @@ def doubt_about_letters(raw: bytes) -> str:
     return LETTERS if not no_text and not _is_mail(raw) and _decoded(raw)[1] else ""
 
 
+_JAPANESE_RE = re.compile(rb"\x1b\$[@B]((?:[!-~]{2})*)")
+_KANA_OF_A_MAIL_RE = re.compile(rb"\x1b\(I([!-_]*)")
+
+
+def _from_a_japanese_mail(raw: bytes) -> str:
+    """ISO-2022-JP, also with the signs that only a Windows writes into it, such as ① and 髙. So the text is read as a Windows would."""
+
+    def as_a_windows_has_it(said: "re.Match[bytes]") -> bytes:
+        places = [(row - 0x21, cell - 0x21) for row, cell in zip(said[1][::2], said[1][1::2])]
+        return bytes(byte for row, cell in places for byte in (row // 2 + (0x81 if row < 62 else 0xC1), cell + (0x9F if row % 2 else 0x40 if cell < 63 else 0x41)))
+
+    text = _KANA_OF_A_MAIL_RE.sub(lambda said: bytes(byte | 0x80 for byte in said[1]), _JAPANESE_RE.sub(as_a_windows_has_it, raw))
+    return re.sub(rb"\x1b\([BJ]", b"", text).decode("cp932", errors="replace")
+
+
 def _decoded(raw: bytes) -> Tuple[str, bool]:
     """The text, and whether its encoding is only a guess."""
-    if b"\x1b$" in raw and raw.isascii():
-        return raw.decode("iso2022_jp", errors="replace"), False
+    if b"\x1b" in raw and raw.isascii():
+        return _from_a_japanese_mail(raw), False
     with contextlib.suppress(UnicodeDecodeError):
         return raw.decode("utf-8-sig"), False
     named = _ENCODING_RE.search(raw[:1024])
@@ -1269,9 +1321,19 @@ def _read_mail(mail: Message) -> str:
 
 
 def _mail_header(value: Any) -> str:
-    with contextlib.suppress(ValueError, LookupError):
-        value = make_header(decode_header(str(value)))
-    return " ".join(str(value).split())
+    """The words of a line such as `Subject`. As it stands there when nobody can read it, for example because it was cut."""
+    words = str(value)
+    with contextlib.suppress(MessageError):
+        words = "".join(said if isinstance(said, str) else _said_in(said, letters) for said, letters in decode_header(words))
+    return " ".join(words.split())
+
+
+def _said_in(raw: bytes, letters: Optional[str]) -> str:
+    """The text in some bytes of a mail. What it says about its letters can be wrong."""
+    if b"\x1b" not in raw:
+        with contextlib.suppress(LookupError, UnicodeDecodeError):
+            return raw.decode(letters or "ascii")
+    return _decoded(raw)[0]
 
 
 def _mail_parts(mail: Message) -> Iterator[str]:
@@ -1369,17 +1431,17 @@ def _sign(element: ET.Element) -> str:
     return _mark(f"{font} {place}")
 
 
-def _word_blocks(parent: Iterable[ET.Element], styles: ParagraphStyles) -> Iterator[str]:
+def _word_blocks(parent: Iterable[ET.Element], styles: ParagraphStyles, *, in_cell: bool = False) -> Iterator[str]:
     """The paragraphs and tables of a Word file. Content controls and the like only wrap them."""
     for element in parent:
         if element.tag == f"{_W}p":
-            yield from _word_paragraph(element, styles)
+            yield from _word_paragraph(element, styles, in_cell=in_cell)
         elif element.tag == f"{_W}tbl":
             yield _table([*_word_gap(row), *(_word_cell(cell, styles) for cell in _nearest(row, f"{_W}tc"))] for row in _nearest(element, f"{_W}tr"))
         elif element.tag == f"{_W}altChunk":
             yield element.text or ""
         elif not element.tag.endswith(("}sectPr", "}pPr", "}tcPr", "}del", "}moveFrom", "}Fallback")):
-            yield from _word_blocks(element, styles)
+            yield from _word_blocks(element, styles, in_cell=in_cell)
 
 
 def _word_gap(row: ET.Element) -> List[Cell]:
@@ -1391,10 +1453,22 @@ def _word_gap(row: ET.Element) -> List[Cell]:
 def _word_cell(cell: ET.Element, styles: ParagraphStyles) -> Cell:
     merged, down = (cell.find(f"{_W}tcPr/{_W}{name}") for name in ("gridSpan", "vMerge"))
     goes_on = down is not None and down.get(f"{_W}val") != "restart"
-    return None if goes_on else "\n".join(_word_blocks(cell, styles)), None if merged is None else merged.get(f"{_W}val"), None
+    text = "\n".join(_word_blocks(cell, styles, in_cell=not goes_on))
+    return None if goes_on and not text else text, None if merged is None else merged.get(f"{_W}val"), None
 
 
-def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles) -> Iterator[str]:
+def _signs_of(part: ET.Element) -> Dict[str, str]:
+    """The signs that a part of a formula names for itself, such as `{"begChr": "⌊"}`."""
+    look = part.find(f"{part.tag}Pr")
+    return {sign.tag.rpartition("}")[2]: sign.get(f"{_M}val", "") for sign in (look if look is not None else ())}
+
+
+def _signed(sign: str, words: str) -> str:
+    """A part of a formula with the sign before it: `^2`, `/(a+b)`."""
+    return sign + (words if re.fullmatch(r"[\w.,]+", words) else f"({words})") if words else ""
+
+
+def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles, *, in_cell: bool = False) -> Iterator[str]:
     runs: List[Run] = []
     boxes: List[str] = []
     address, begin = "", 0  # of the link that is read now, when a field code names it
@@ -1405,6 +1479,19 @@ def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles) -> Iterator[
         text = join_runs(runs[start:])
         del runs[start:]
         return text
+
+    def formula(part: ET.Element) -> str:
+        """Brackets, sums, cases and tables in a formula, in one line."""
+        kind, signs = part.tag.rpartition("}")[2], _signs_of(part)
+        if kind == "nary":
+            words = {inner.tag.rpartition("}")[2]: inside(inner) for inner in part}
+            return f"{signs.get('chr', '∫')}{_signed('_', words.get('sub', ''))}{_signed('^', words.get('sup', ''))} {words.get('e', '')}"
+        if kind == "m":
+            return "; ".join(map(formula, part.findall(f"{_M}mr")))
+        parts = [inside(inner) for inner in part.findall(f"{_M}e")]
+        if kind == "d":
+            return f"{signs.get('begChr', '(')}{signs.get('sepChr', '|').join(parts)}{signs.get('endChr', ')')}" if any(parts) else ""
+        return (", " if kind == "mr" else "; ").join(parts)
 
     def read(element: ET.Element) -> None:
         nonlocal address, begin
@@ -1423,9 +1510,9 @@ def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles) -> Iterator[
             elif kind in _FIXED_SIGNS:
                 runs.append(Run(_FIXED_SIGNS[kind]))
             elif kind in _SIGNS_OF_AN_EQUATION:
-                words = inside(child)
-                is_one = kind != "d" and re.fullmatch(r"[\w.,]+", words)
-                runs.append(Run(_SIGNS_OF_AN_EQUATION[kind] + (words if is_one else f"({words})") if words else ""))
+                runs.append(Run(_signed(_SIGNS_OF_AN_EQUATION[kind], inside(child))))
+            elif kind in ("d", "nary", "eqArr", "m") and child.tag.startswith(_M):
+                runs.append(Run(formula(child)))
             elif kind in ("docPr", "imagedata"):
                 runs.append(Run(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture")))
             elif kind == "txbxContent":
@@ -1442,8 +1529,8 @@ def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles) -> Iterator[
     elif text and place:
         depth, number = place
         yield "   " * depth + (_item(number, text) if re.fullmatch(r"\d+[.)]", number) else _item("-", f"{number} {text}"))
-    elif text:
-        yield text
+    elif text or in_cell and place:  # a column of numbers that Word counts has nothing else
+        yield text or (place or ("", ""))[1]
     yield from boxes
 
 

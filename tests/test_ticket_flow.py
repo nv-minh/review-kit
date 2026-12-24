@@ -7,10 +7,11 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import unittest
 from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from unittest import mock
 
 from pipeline_support import FakeGitHub, FakeTwg, PipelineTestCase, comment, new_file, only_binaries
@@ -1122,6 +1123,27 @@ class WhichSiteTests(TicketTestCase):
                 self.write_profile("plain", signals={"ticket_key_pattern": pattern} if pattern else {})
                 self.review(title=title, body=body, profile="plain", said={"head": head} if head else None)
                 self.assertEqual((list(self.unread()), list(self.unread_around())), (gaps, around))
+
+    def test_a_ticket_that_only_the_branch_names_in_small_letters(self) -> None:
+        def review(head: str, **kw: Any) -> Tuple[List[str], Dict[str, str], Dict[str, str]]:
+            shutil.rmtree(self.tmp / "run", ignore_errors=True)
+            self.review(title="Orders", said={"head": head}, **kw)
+            return sorted(self.texts()), self.unread(), self.unread_around()
+
+        self.twg.add_issue("PAY-7", "Limit", "One mail", parent={"key": "PAY-1"})
+        self.twg.add_issue("PAY-1", "All limits", "text")
+        self.assertEqual(review("feature/pay-7-orders", twg=True), (["Jira PAY-1: All limits", "Jira PAY-7: Limit"], {}, {}))
+        self.assertEqual(review("upgrade/node-20", twg=True), ([], {}, {}), "Jira does not know it, so it is no ticket")
+
+        self.assertEqual(review("feature/pay-7-orders"), ([], {}, {"PAY-7": "only mentioned, and not read: `twg` is not installed"}))
+        self.assertEqual({request["arguments"].get("issueIdOrKey") for request in self.handoffs()}, {"PAY-7"})
+        self.write("run/specs/twg-jira-PAY-7.json", json.dumps({"key": "PAY-7", "fields": {"summary": "Limit", "description": "One mail"}}))
+        self.review(title="Orders", said={"head": "feature/pay-7-orders"})
+        self.assertEqual(self.own_documents(), ["Jira PAY-7: Limit"])
+
+        self.write_profile("plain", signals={"ticket_key_pattern": r"\b(PAY-\d+)\b"})
+        ((documents, unread, around), nothing) = review("feature/pay-7-orders", profile="plain"), review("upgrade/node-20", profile="plain")
+        self.assertEqual((documents, unread, list(around), nothing), ([], {}, ["PAY-7"], ([], {}, {})))
 
     def test_a_ticket_that_somebody_gave_or_that_jira_was_asked_for_is_not_named_twice(self) -> None:
         self.write_profile("plain")

@@ -49,7 +49,7 @@ from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_title
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
-    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, why_unreadable, without_data,
+    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, what_a_page_lacks, why_unreadable, without_data, without_escapes,
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
@@ -693,6 +693,9 @@ class SpecAccumulator:
         self.about.update({key: in_name or self.about.get(key, False) for key, in_name in named.items()})
         return bool(named)
 
+    def was_read(self, path: Path) -> bool:
+        return self._name_of("file", str(path.resolve())) in self._read
+
     def is_unread(self, path: Path) -> bool:
         return self._name_of("file", str(path.resolve())) in self.unread
 
@@ -714,7 +717,7 @@ class SpecAccumulator:
         """Record a document after reading it: what was added since the document before it belongs to this one."""
         key = (src_type, ref)
         if key not in self._documents:
-            source = {"type": src_type, "title": unescape(title), "ref": ref, "status": status, "note": note}
+            source = {"type": src_type, "title": title, "ref": ref, "status": status, "note": note}
             if self._url:
                 source["url"] = self._url
             if self._limit is not None:
@@ -808,8 +811,8 @@ class SpecAccumulator:
         acceptance_criteria: Optional[List[str]] = None,
         priority: str = "MUST",
     ) -> str:
-        clean_title = re.sub(r"\s+", " ", unescape(title)).strip()[:180]
-        clean_stmt = re.sub(r"\s+", " ", unescape(statement)).strip()
+        clean_title = re.sub(r"\s+", " ", title).strip()[:180]
+        clean_stmt = re.sub(r"\s+", " ", statement).strip()
         if not clean_title or not clean_stmt:
             return ""
         self.stated += 1
@@ -864,7 +867,7 @@ class SpecAccumulator:
         db_path: str = "",
         note: str = "",
     ) -> str:
-        clean_item = re.sub(r"\s+", " ", unescape(screen_item)).strip()
+        clean_item = re.sub(r"\s+", " ", screen_item).strip()
         if not clean_item:
             return ""
         self.stated += 1
@@ -877,12 +880,12 @@ class SpecAccumulator:
             {
                 "id": mid,
                 "screen_item": clean_item,
-                "io": unescape(io).strip(),
+                "io": io.strip(),
                 "required": required,
-                "db_table": unescape(db_table).strip(),
-                "db_column": unescape(db_column).strip(),
-                "db_path": unescape(db_path).strip(),
-                "note": re.sub(r"\s+", " ", unescape(note)).strip(),
+                "db_table": db_table.strip(),
+                "db_column": db_column.strip(),
+                "db_path": db_path.strip(),
+                "note": re.sub(r"\s+", " ", note).strip(),
                 "source_ref": source_ref,
             }
         )
@@ -927,9 +930,9 @@ class SpecAccumulator:
         inputs: Optional[List[str]] = None,
         boundary_cases: Optional[List[str]] = None,
     ) -> str:
-        rname = re.sub(r"\s+", " ", unescape(rule_name)).strip()[:160]
-        cond = re.sub(r"\s+", " ", unescape(condition)).strip()
-        exp = re.sub(r"\s+", " ", unescape(expected_outcome)).strip()
+        rname = re.sub(r"\s+", " ", rule_name).strip()[:160]
+        cond = re.sub(r"\s+", " ", condition).strip()
+        exp = re.sub(r"\s+", " ", expected_outcome).strip()
         if not rname or not exp:
             return ""
         self.stated += 1
@@ -1131,7 +1134,7 @@ def _ingest_table_rows(
             cidx = role_to_idx.get(role)
             if cidx is None or cidx >= len(cells):
                 return ""
-            return unescape(str(cells[cidx] or "")).strip()
+            return str(cells[cidx] or "").strip()
 
         def text_of_columns(
             *,
@@ -1145,8 +1148,8 @@ def _ingest_table_rows(
             skipped = {skip_idx, *(role_to_idx.get(r) for r in ("no", *skip))}
             out: List[str] = []
             for idx, raw_cell in enumerate(cells):
-                header = unescape(headers[idx]).strip() if idx < len(headers) else ""
-                cell = unescape(str(raw_cell or "")).strip()
+                header = headers[idx].strip() if idx < len(headers) else ""
+                cell = str(raw_cell or "").strip()
                 if idx in skipped or not cell or FIRST_AC_ID_RE.fullmatch(cell):
                     continue
                 if not header or idx in {role_to_idx.get(r) for r in plain}:
@@ -1155,7 +1158,7 @@ def _ingest_table_rows(
                     out.append(f"{header}: {cell}")
             return out + ([f"[comment: {cell_comment}]"] if cell_comment else [])
 
-        non_empty = [unescape(str(c)).strip() for c in cells if str(c or "").strip()]
+        non_empty = [str(c).strip() for c in cells if str(c or "").strip()]
         if not non_empty:
             continue
         row_text = " | ".join(non_empty)
@@ -1165,7 +1168,7 @@ def _ingest_table_rows(
         # The first cell with text that is not just the row number.
         filled = [idx for idx, c in enumerate(cells) if str(c or "").strip()]
         first_idx = next((idx for idx in filled if idx != role_to_idx.get("no")), filled[0])
-        first_text = unescape(str(cells[first_idx])).strip()
+        first_text = str(cells[first_idx]).strip()
 
         note = get_col("note")
         if cell_comment:
@@ -1225,7 +1228,7 @@ def _ingest_table_rows(
                 )
         else:
             title_idx = next((role_to_idx[r] for r in ("req_title", "item") if get_col(r)), first_idx)
-            req_title = unescape(str(cells[title_idx])).strip()
+            req_title = str(cells[title_idx]).strip()
             explicit_id = _criterion_id(row_text)
             if COUNT_ONLY_RE.match(req_title) or (len(req_title) <= 2 and not explicit_id):
                 continue
@@ -1683,7 +1686,7 @@ def _blocks(text: str) -> Iterator[Tuple[int, str, str]]:
 
 def _table_cells(line: str) -> List[str]:
     """The cells of a Markdown table row; `\\|` is a pipe inside a cell."""
-    return [c.strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line))]
+    return [c.replace("\\|", "|").strip() for c in re.split(r"(?<!\\)\|", re.sub(r"^\||(?<!\\)\|$", "", line))]
 
 
 def _heading_at(lines: Sequence[str], i: int) -> Optional[Tuple[int, str]]:
@@ -1766,8 +1769,11 @@ def parse_markdown_text(
     ref: str,
     source_prefix: str,
     harvest_jira_keys: bool = True,
+    has_escapes: bool = True,
 ) -> None:
+    """Read a text and what it requires. `has_escapes`: it is Markdown as people or tools write it, and not a plain text or one that this kit made."""
     text = unicodedata.normalize("NFC", without_data(rk.strip_html_comments(text)))
+    text = without_escapes(text) if has_escapes else text
     same = acc.read_before(text, title)
     if same:
         if src_type != "pr_body":
@@ -1780,7 +1786,7 @@ def parse_markdown_text(
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
         acc.note_missing(counted(count_pictures(text), "picture"))
         for number, above, words in _blocks(valid):
-            acc.add_passage(unescape(words), f"{source_prefix}#L{number}", unescape(above))
+            acc.add_passage(words, f"{source_prefix}#L{number}", above)
 
     before = acc.stated
     lines, scenarios = _spec_lines(valid)
@@ -1799,7 +1805,7 @@ def parse_markdown_text(
         source_ref = f"{source_prefix}#L{i + 1}"
         found = _heading_at(lines, i)
         if found and (found[0] < LEAD_IN_LEVEL or i >= criterion_end):
-            level, heading = found[0], unescape(found[1])
+            level, heading = found
             is_title = first_heading and level == 1 and (has_title or not re.search(r"acceptance\s+criteria|受入", heading, re.IGNORECASE))
             first_heading = False
             path = [p for p in path if p[0] < level] + ([] if is_title else [(level, heading)])
@@ -1864,7 +1870,7 @@ def parse_markdown_text(
             if item or PLAIN_AC_LINE_RE.match(line):
                 _add_list_item(
                     acc,
-                    unescape(line[item.end():] if item else line).strip(),
+                    (line[item.end():] if item else line).strip(),
                     heading,
                     in_spec_section=kind == "spec" and i >= criterion_end,
                     source_ref=source_ref,
@@ -1874,11 +1880,14 @@ def parse_markdown_text(
     acc.add_parsed_source(src_type, title, ref, f"{len(lines)} line(s)", before=before)
 
 
+MARKDOWN_FILES = (".md", ".mdx", ".markdown", ".mkd")
+
+
 def _parse_text(acc: SpecAccumulator, path: Path, text: str, name: str, src_type: str = "markdown") -> None:
     if not rk.strip_html_comments(text).strip():
         raise Unreadable(NO_WORDS)
     prefix = "md" if src_type == "markdown" else "slice"
-    parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}")
+    parse_markdown_text(acc, text, src_type=src_type, title=name, ref=str(path), source_prefix=f"{prefix}:{name}", has_escapes=path.suffix.lower() in MARKDOWN_FILES)
 
 
 FIGMA_XML_TAGS = ("text", "frame", "component", "instance", "section")
@@ -2067,6 +2076,7 @@ def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> N
         title=f"Jira {key}: {summary[:60]}",
         ref=str(issue.get("url") or ref),
         source_prefix=f"jira:{key}",
+        has_escapes=False,
     )
     acc.mark_read(f"jira:{key}")
 
@@ -2083,6 +2093,7 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any]) -> None:
         ref=f"confluence:{pid}",
         source_prefix=f"confluence:{pid}",
         harvest_jira_keys=False,
+        has_escapes=False,
     )
     acc.mark_read(f"confluence:{pid}")
     why = page.get("comments_missed", "" if comments_of(page) or "comments" in page else "the answer that was saved does not have them")
@@ -2168,7 +2179,8 @@ def _links_by_ticket(text: str, keys: Sequence[str], rules: Dict[str, Any]) -> I
         here = next((key for key in keys if rk.mentions_key(words, key)), "") or next((key for key in keys if rk.mentions_key(line, key)), "")
         sharp = re.match(r"\s{0,3}(#{1,6})\s", line)
         under = lines[n + 1].strip() if n + 1 < len(lines) else ""
-        level = len(sharp[1]) if sharp else 1 if re.fullmatch(r"={3,}", under) else 2 if re.fullmatch(r"-{3,}", under) and line.strip() else 0
+        is_words = bool(line.strip()) and not re.match(r"\s*(?:[-*+]\s|\d+[.)]\s|[>|])", line) and (here or not find_links(line))  # below a list or a link, `---` only ends a part
+        level = len(sharp[1]) if sharp else {"=": 1, "-": 2}[under[0]] if is_words and re.fullmatch(r"={3,}|-{3,}", under) else 0
         if level and (here or level <= depth or not depth):
             active, depth = here, level if here else 0
         elif not depth and (here or (start <= column and rk.extract_jira_keys(words, profile=rules))):
@@ -2308,7 +2320,7 @@ def _files_below(folder: Path, workspace: Path) -> Tuple[List[Path], List[str]]:
 
 def _words_in_file(path: Path) -> str:
     """The words in a file, to see which tickets it names. Empty when they cannot be read here."""
-    with contextlib.suppress(Unreadable, *DAMAGED):
+    with contextlib.suppress(Exception):  # whatever is wrong with the file, `parse_file` says it, and the others are read
         if not zipfile.is_zipfile(path):
             return read_file(path)
         with zipfile.ZipFile(path) as file:
@@ -2517,6 +2529,8 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
     readers: Dict[str, _Reader] = {
         ".csv": parse_csv_file, ".tsv": parse_csv_file, ".json": parse_json_file, ".xml": parse_markup_file, ".tsx": parse_markup_file, ".jsx": parse_markup_file,
     }
+    if acc.was_read(path):
+        return  # somebody gave it, and it lies in the folder of the profile, too
     name = name or path.name
     acc.folder = path.parent
     try:
@@ -2589,7 +2603,7 @@ def ingest_specs(
     )
     prs = (slice_data or {}).get("prs") or []
     jira_keys = rk.given_ticket_keys(jira_keys, rules)
-    ticket_keys = [*jira_keys, *(k for pr in prs for k in rk.own_ticket_keys(pr, rules))]
+    ticket_keys = [*jira_keys, *(k for pr in prs for k in [*rk.own_ticket_keys(pr, rules), *rk.possible_ticket_keys(pr, rules)])]
     acc.add_tickets(*ticket_keys)
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
@@ -2655,12 +2669,15 @@ def ingest_specs(
     asked_for = [("jira", key) for key in jira_keys] + [("confluence", page) for page in confluence_ids]
     for kind, name in asked_for:  # what was read is not listed, and a reason that somebody found by a try stays
         acc.add_unavailable(kind, name, f"nobody looked it up; {HOW_TO_READ[kind]}")
+    jira = (rules.get("trackers") or {}).get("atlassian") or {}
+    can_ask_jira = jira.get("site") and jira.get("enabled")
     own: Dict[str, bool] = {}  # the tickets of the change, and whether they are surely some
     for pr in prs:
         for key in rk.own_ticket_keys(pr, rules):
             own[key] = own.get(key, False) or rk.is_surely_a_ticket(pr, key, rules)
-    jira = (rules.get("trackers") or {}).get("atlassian") or {}
-    way = HOW_TO_READ["jira"] if jira.get("site") and jira.get("enabled") else "set `site` and `enabled: true` in `trackers.atlassian` of the profile, or export the ticket and pass that with `--doc`"
+        for key in rk.possible_ticket_keys(pr, rules) if investigation_data is None or not can_ask_jira else ():
+            own.setdefault(key, False)
+    way = HOW_TO_READ["jira"] if can_ask_jira else "set `site` and `enabled: true` in `trackers.atlassian` of the profile, or export the ticket and pass that with `--doc`"
     for key in [key for key in own if not acc.knows("jira", key) and not acc.about.get(key)]:  # a file with its name is the ticket
         acc.add_unavailable("jira", key, f"nobody looked it up; {way}", background=not own[key] or key in acc.about)
 

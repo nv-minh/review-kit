@@ -127,6 +127,35 @@ class WholeTextTests(DocumentTestCase):
         self.assertIn("At most 100 orders a day", contract["requirements"][0]["statement"])
         self.assertNotIn("50", json.dumps([contract["requirements"], contract["field_mappings"], contract["business_rules"]]))
 
+    def test_a_backslash_that_somebody_typed_stays(self) -> None:
+        """Only in Markdown it may be one that a converter wrote before a sign."""
+        rule = r"AC-1: the price matches [0-9]+\.[0-9]{2} or ^\d+\.\d{2}$ and lies in \\nas\_share\orders"
+        word = self.folder / "a.docx"
+        with zipfile.ZipFile(word, "w", zipfile.ZIP_DEFLATED) as z:
+            z.writestr("word/document.xml", f'<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>{rule}</w:t></w:r></w:p></w:body></w:document>')
+        said = {"type": "doc", "content": [{"type": "paragraph", "content": [{"type": "text", "text": rule}]}]}
+        for path in (
+            word, self.file("a.txt", rule), self.file("a.yaml", rule), self.file("a.html", f"<p>{rule}</p>"), self.file("a.csv", f"ID,Rule\nAC-1,{rule[6:]}\n"),
+            self.file("ticket.json", {"key": "PAY-7", "fields": {"summary": "Price", "description": said}}), self.file("page.json", {"id": "9", "title": "Price", "body": {"storage": {"value": f"<p>{rule}</p>"}}, "comments": []}),
+        ):
+            with self.subTest(path.name):
+                contract = self.compile(path)
+                self.assertIn(rule[6:], "\n".join(contract["documents"][0]["text"]))
+                self.assertIn(rule[6:], contract["requirements"][0]["statement"])
+
+    def test_the_backslashes_of_a_converter_are_undone(self) -> None:
+        for written, meant in (
+            ("at most 1\\.5 GB per order\\_id", "at most 1.5 GB per order_id"), (r"the price matches ^\\d+\\.\\d{2}$", r"the price matches ^\d+\.\d{2}$"), ("only \\[new\\] orders \\(all\\)", "only [new] orders (all)"),
+            (r"the price matches ^\d+\.\d{2}$", r"the price matches ^\d+\.\d{2}$"), (r"files lie in C:\data\_tmp", r"files lie in C:\data\_tmp"), (r"the price matches `[0-9]+\.[0-9]{2}`", r"the price matches `[0-9]+\.[0-9]{2}`"),
+            ("mail \\| letter", "mail | letter"),
+        ):
+            text = f"- AC-1: {written}"
+            ticket = self.file("ticket.json", {"key": "PAY-7", "fields": {"summary": "Price", "description": text}})
+            for contract in (self.compile(self.file("a.md", text)), self.compile(texts=[text]), self.compile(pages=[text]), self.compile(ticket)):
+                with self.subTest(written, source=contract["sources"][0]["title"]):
+                    self.assertIn(f"- AC-1: {meant}", "\n".join(contract["documents"][0]["text"]))
+                    self.assertEqual([r["statement"].partition("AC-1: ")[2] for r in contract["requirements"]], [meant])
+
     def test_a_word_file_is_read(self) -> None:
         path = self.folder / "orders.docx"
         with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
@@ -635,13 +664,13 @@ class IsThereASpecTests(DocumentTestCase):
 class SpecFolderTests(DocumentTestCase):
     """`ssot.local_spec_dirs` and `ssot.external_sources` of the profile."""
 
-    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", said: Optional[Dict[str, Any]] = None, pattern: str = "", **ssot: Any) -> Dict[str, Any]:
+    def discover(self, files: Dict[str, Any], *, title: str = "PAY-7 Preview", body: str = "", said: Optional[Dict[str, Any]] = None, pattern: str = "", given: Sequence[str] = (), **ssot: Any) -> Dict[str, Any]:
         for name, content in files.items():
             (self.folder / name).parent.mkdir(parents=True, exist_ok=True)
             self.file(name, content)
         rules = {**RULES, "ssot": ssot or {"local_spec_dirs": ["specs"]}, "signals": {"ticket_key_pattern": pattern}}
         change = {"prs": [{"id": "shop#5", "title": title, "body": body, **(said or {})}]}
-        return si.ingest_specs(spec_id="t", doc_paths=[], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
+        return si.ingest_specs(spec_id="t", doc_paths=[self.folder / name for name in given], slice_data=change, rules=rules, discover_external=True, workspace_root=self.folder)
 
     def found(self, contract: Dict[str, Any]) -> List[Tuple[str, Optional[str]]]:
         return [(d["title"], d.get("from")) for d in contract["documents"]]
@@ -653,6 +682,14 @@ class SpecFolderTests(DocumentTestCase):
     def test_a_list_of_errors_in_the_folder_is_no_ticket(self) -> None:
         contract = self.discover({"specs/PAY-7/errors.json": [{"key": "ERR-1001", "description": "Too late", "httpStatus": 409}]})
         self.assertEqual(self.found(contract), [("PAY-7/errors.json", None)])
+
+    def test_a_file_that_somebody_gave_is_not_read_again_in_the_folder(self) -> None:
+        contract = self.discover({"specs/PAY-7/limits.csv": "name,limit\norders,5\n", "specs/PAY-7/a.md": "One mail"}, given=["specs/PAY-7/limits.csv", "specs/PAY-7/a.md"])
+        self.assertEqual([(d["title"], " ".join(d["text"]).count("orders")) for d in contract["documents"]], [("limits.csv", 1), ("a.md", 0)])
+
+    def test_the_folder_of_a_ticket_that_the_branch_names_in_small_letters(self) -> None:
+        files = {"specs/PAY-7/notes.md": "One mail", "specs/others.md": "Two mails"}
+        self.assertEqual(self.found(self.discover(files, title="Orders", said={"head": "feature/pay-7-orders"}, pattern=r"\b(PAY-\d+)\b")), [("PAY-7/notes.md", None)])
 
     def test_the_ticket_is_no_gap_when_a_file_is_about_it(self) -> None:
         for files, ssot, listed in (
@@ -780,6 +817,9 @@ class SpecFolderTests(DocumentTestCase):
         both = f"## PAY-7\n\n{a}\n\n### Mails\n\n{b}\n\n| PAY-8 | {c} |"
         self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": both}, external_sources=["docs/sources.md"]))], [a, b, c], "all below the heading of the ticket")
 
+        for text in (f"## PAY-7\n- {a}\n- {b}\n---\n## PAY-8\n- {b}", f"## PAY-7\n1. {a}\n2. {b}\n---\n## PAY-8\n{b}", f"## PAY-7\n{a}\n{b}\n---\n## PAY-8\n{b}", f"## PAY-7\n> {a}\n> {b}\n---\n## PAY-8\n{b}", f"## PAY-7\n| {a} |\n| {b} |\n---\n\n## PAY-8\n{b}"):
+            with self.subTest(text):
+                self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))], [a, b], "the line is the end of a part")
         for text in (f"PAY-7 Orders\n===\n\nAfter MAIL-4\n\n{a}\n\nOthers\n---\n\n{b}\n\n---\n\n{c}\n\nMails\n===\nhttps://tool.acme.io/d", f"PAY-7\n---\nAfter MAIL-4\n\n{a}\n\n---\n\n{b}\n\n{c}\n\nMails\n---\nhttps://tool.acme.io/d"):
             self.assertEqual([u["ref"] for u in self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))], [a, b, c], text)
         for text in (f"- PAY-7: {a}\n\n# Others\n\n{b}", f"- PAY-8\n  - PAY-7: {a}\n- PAY-8\n  - {b}", f"- https://acme.atlassian.net/browse/PAY-7\n  - {a}"):

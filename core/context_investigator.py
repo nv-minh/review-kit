@@ -41,7 +41,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import Link, find_links, link_titles, read_link, site_host, with_site
-from core.document_text import dicts_in, fields_of, figma_text, goes_on, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
+from core.document_text import dicts_in, fields_of, figma_text, goes_on, is_longer, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
     MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
 )
@@ -62,7 +62,7 @@ GENERIC_STOPWORDS = {
 }
 
 SIGNAL_NAMES = (
-    "primary_jira_keys", "jira_keys", "github_issues", "screen_ids", "services", "rpc_ops",
+    "primary_jira_keys", "jira_keys", "possible_jira_keys", "github_issues", "screen_ids", "services", "rpc_ops",
     "graphql_ops", "db_tables", "routes", "ui_labels_ja", "explicit_urls",
 )
 
@@ -904,7 +904,8 @@ class _Investigation:
         from core import spec_ingest  # which imports this module
 
         local, self.tickets_mentioned = spec_ingest.read_local_documents(
-            docs, site=self.site, prs=prs, rules=self.rules, tickets=self.signals["jira_keys"], own_tickets=self.own_tickets, workspace_root=self.workspace_root
+            docs, site=self.site, prs=prs, rules=self.rules, tickets=self.signals["jira_keys"], workspace_root=self.workspace_root,
+            own_tickets=[*self.own_tickets, *self.signals["possible_jira_keys"]],
         )
         for name, row in local.unread.items():
             relevance = LINK_RELEVANCE["linked_issues" if row.get("from") else "primary_issues"]
@@ -982,11 +983,14 @@ class _Investigation:
 
     def read_tickets(self) -> None:
         """The Jira tickets of the pull request and their parents, then the tickets around them: those that the pull request or its ticket names or links, and its sub-tasks."""
+        primary = self._read_ticket_batch(self.signals["possible_jira_keys"], "primary_issues", "Hydrate what may be the ticket in the branch", is_sure=False)
+        for name in ("primary_jira_keys", "jira_keys"):
+            self.signals[name] += [ticket["key"] for ticket in primary if ticket["key"] not in self.signals[name]]
         if not self.signals["jira_keys"] and self.has_twg:
             self._find_ticket_by_search()
         own = self.own_tickets
         projects = {key.rpartition("-")[0] for key in own}
-        primary = self._read_ticket_batch(own, "primary_issues", "Hydrate primary Jira ticket(s) from PR")
+        primary += self._read_ticket_batch(own, "primary_issues", "Hydrate primary Jira ticket(s) from PR")
         self._read_ticket_batch([t["parent_key"] for t in primary], "parent_epics", "Hydrate parent Epic for overarching biz & Figma links")
 
         in_the_change = [key for key in self.signals["jira_keys"] if key not in own]
@@ -1258,7 +1262,7 @@ class _Investigation:
             return
         if nameless:
             self._miss_hits(search, f"a hit of the search has no address: {_words(nameless)}", is_gap=False)
-        if error or len(rows) >= search.most or goes_on(data):
+        if error or len(rows) >= search.most or is_longer(data, len(rows)):
             self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {len(rows)} hits of the search", False)))
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
@@ -1714,6 +1718,7 @@ def _collect_signals(
         texts = [text for _, text in rk.pr_texts(pr)]
         own = rk.own_ticket_keys(pr, rules)
         add("primary_jira_keys", own)
+        add("possible_jira_keys", rk.possible_ticket_keys(pr, rules))
         add("jira_keys", [*own, *rk.extract_jira_keys(*texts, profile=rules)])
         add("screen_ids", rk.extract_screen_ids(*texts, profile=rules))
         add("explicit_urls", [url for text in texts for url in find_links(text)])

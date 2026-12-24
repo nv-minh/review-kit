@@ -283,6 +283,19 @@ class FindPagesTests(InvestigationTestCase):
                     saved.unlink()
                     self.assertEqual({name: why for name, why in around.items() if name.startswith("pages about")}, said, "through an MCP")
 
+    def test_a_saved_search_that_goes_on_says_so(self) -> None:
+        def around(**more: Any) -> Dict[str, str]:
+            (asked,) = [request for request in self.investigate(twg=False, screen_ids=["SCR-012"])["mcp_handoff_queries"] if "cql" in request["arguments"]]
+            saved = self.write(f"specs/{Path(asked['save_as']).name}", json.dumps({"results": [{"id": "901", "title": "Something"}, {"id": "902", "title": "Else"}], **more}))
+            inv = self.investigate(twg=False, screen_ids=["SCR-012"])
+            saved.unlink()
+            return {name: why for name, why in unread_around(inv).items() if name.startswith("pages about")}
+
+        self.assertEqual((around(), around(totalSize=2)), ({}, {}))
+        for more in ({"_links": {"next": "/rest/api/search?cursor=abc"}}, {"totalSize": 43}, {"nextCursor": "abc"}, {"meta": {"totalCount": 43}}, {"pageInfo": {"hasNextPage": True}}):
+            with self.subTest(more):
+                self.assertEqual(around(**more), {"pages about SCR-012": "there may be more than the first 2 hits of the search"})
+
     def test_without_folders_the_whole_space_is_searched(self) -> None:
         self.add_page(11, "SCR-012 checkout", found_by='title ~ "SCR-012"')
         self.add_page(13, "CreatePayment API", found_by='title ~ "CreatePayment"')

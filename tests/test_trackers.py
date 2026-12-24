@@ -31,7 +31,8 @@ class TicketKeys(unittest.TestCase):
             for pattern in ("", template):
                 with self.subTest(key, pattern=pattern):
                     self.assertEqual(self.own(f"{key} Add a limit", pattern), [key])
-                    self.assertEqual(self.own(head=f"feature/{key}-2nd-limit", pattern=pattern), [key])
+                    for head in (f"feature/{key}-2nd-limit", f"feature/{key}_2nd_limit", f"{key}_2", f"kim_{key}", f"kim/{key}_limit"):
+                        self.assertEqual(self.own(head=head, pattern=pattern), [key], head)
 
     def test_a_number_behind_a_name_is_no_key(self):
         for title in ("FE2-3-1 Checkout", "FE2-3-1_2 Checkout", "Release Q4-2026", "UTF-8 names", "SHA-256 of a file", "Follow RFC-9110", "Rows of the AC-1 and REQ-2"):
@@ -45,11 +46,29 @@ class TicketKeys(unittest.TestCase):
         self.assertEqual(self.own("SCR-12 Show the last order", body="as SCR-11"), ["SCR-12"], "some projects have tickets with such a key")
 
     def test_a_common_name_is_a_ticket_only_where_a_ticket_stands(self):
-        for title, head in (("API-12 Add a limit", ""), ("[API-12] Add a limit", ""), ("feat(web): API-12 Add a limit", ""), ("Add a limit", "feature/API-12-limit"), ("Add a limit", "API-12")):
+        for title, head in (("API-12 Add a limit", ""), ("[API-12] Add a limit", ""), ("Add a limit", "feature/API-12_limit"), ("feat(web): API-12 Add a limit", ""), ("Add a limit", "feature/API-12-limit"), ("Add a limit", "API-12")):
             with self.subTest(title, head=head):
                 self.assertEqual(self.own(title, head=head), ["API-12"])
                 self.assertEqual(self.own(title, head=head, body="For PAY-7"), ["PAY-7", "API-12"])
         self.assertEqual(self.own("Add a limit to API-12", body="API-12 is slow"), [])
+
+    def test_a_branch_in_small_letters_may_have_a_ticket(self):
+        """Many tools make such a branch. A version or the number of a phase looks the same, so it is never sure."""
+        jira = {"trackers": {"atlassian": {"enabled": True, "site": "acme.atlassian.net"}}}
+
+        def possible(head, profile=jira, title="Orders", **texts):
+            return rk.possible_ticket_keys({"title": title, "head": head, **texts}, profile)
+
+        for head, keys in (
+            ("feature/pay-7-orders", ["PAY-7"]), ("pay-7/orders", ["PAY-7"]), ("kim/Pay-7", ["PAY-7"]), ("p2p-34_orders", ["P2P-34"]), ("upgrade/node-20", ["NODE-20"]), ("HOTFIX_PAY-7", ["PAY-7"]),
+            ("dependabot/npm/lodash-4.17.21", []), ("upgrade/go-1.22", []), ("feature/scr-012-orders", []), ("feature/api-2", []), ("feature/step-2", []), ("feature/orders", []), ("", []),
+        ):
+            with self.subTest(head):
+                self.assertEqual(possible(head), keys)
+        self.assertEqual(possible("feature/task_12", {"signals": {"ticket_key_pattern": r"\bTASK_\d+\b"}}), ["TASK_12"])
+        self.assertEqual(possible("feature/pay-7-orders", {}), [], "the project says nothing about tickets")
+        self.assertEqual((possible("feature/pay-7-orders", title="MAIL-4 Orders"), possible("feature/MAIL-4-and-pay-7")), ([], []), "the ticket is there")
+        self.assertEqual((possible("feature/pay-7-orders", title="SCR-012 Orders"), possible("feature/pay-7-orders", body="After MAIL-4")), (["PAY-7"], ["PAY-7"]))
 
     def test_the_profile_decides_what_a_ticket_is(self):
         self.assertEqual(self.own("Add a limit (API-12)", r"\b((?:API|SCR)-\d+)\b", body="PAY-7"), ["API-12"])
@@ -77,6 +96,19 @@ class TicketKeys(unittest.TestCase):
                 with self.subTest(text, patterns=patterns):
                     self.assertEqual(rk.extract_screen_ids(text, profile={"signals": {"screen_id_patterns": patterns}}), ["SCR-012"])
         self.assertEqual(self.own("API-12の上限", body="API-13を参照"), ["API-12"], "a common name is a ticket where one stands")
+
+    def test_an_underscore_beside_a_name_is_not_part_of_it(self):
+        """Files, pages and branches have such names, and for `\\b` all of it is one word."""
+        for text, screen in (
+            ("SCR-012_注文一覧.xlsx", "SCR-012"), ("注文一覧_SCR-012", "SCR-012"), ("SCR-012_orders.tsx", "SCR-012"), ("web/SCR-012_2nd.tsx", "SCR-012"), ("FE2-3-1_orders", "FE2-3-1"), ("scr_012_orders.go", "SCR_012"),
+            ("SCR-012_2", "SCR-012_2"), ("FE2-3-1_1", "FE2-3-1_1"), ("FE2-3-1_1_orders", "FE2-3-1_1"), ("misc_1_total", ""), ("get_sc_12", ""),
+        ):
+            for patterns in ([], [r"\b(SCR[-_]\d+(?:_\d+)?|FE\d+(?:-\d+)+(?:_\d+)?)\b"]):
+                with self.subTest(text, patterns=patterns):
+                    self.assertEqual(rk.extract_screen_ids(text, profile={"signals": {"screen_id_patterns": patterns}}), [screen] if screen else [])
+        self.assertEqual(rk.extract_screen_ids("SCR_ORDER_01 and SCR_MAIL_02_new", profile={"signals": {"screen_id_patterns": [r"\bSCR_[A-Z]+_\d+\b"]}}), ["SCR_ORDER_01", "SCR_MAIL_02"])
+        self.assertEqual(self.own("Orders", r"\b(PAY-\d+)\b", head="feature/PAY-7_orders"), ["PAY-7"])
+        self.assertEqual((self.own(body="**_PAY-7_**"), self.own(body="See orders_PAY-7.md"), self.own(body="It reads `rows[MAX_LEN-1]`")), (["PAY-7"], ["PAY-7"], []))
 
 
 class GithubIssueExtraction(unittest.TestCase):

@@ -296,7 +296,8 @@ class PageFormatTests(unittest.TestCase):
             ("<table> <tr> <td>a</td> <td>b</td> <img alt='flow' src='https://acme.io/f'> </tr> </table>", "| a | b | ![flow](https://acme.io/f) |\n|---|---|---|"),
             ("<table><tr><td>a<table><tr><td>b</td></tr></table></td><td>c</td></tr></table>", "| a \\| b \\| \\|---\\| | c |\n|---|---|"),
             ("<table><caption>Rows of <a href='https://acme.io/a'>a day</a></caption><tr><td>a</td></tr></table>", "Rows of [a day](https://acme.io/a)\n\n| a |\n|---|"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
-            ("<ol start='3'><li>three</li><li> </li><li>four</li></ol>", "3. three\n4. four"),
+            ("<ol start='3'><li>three</li><li> </li><li>five</li></ol>", "3. three\n5. five"), ("<ol type='a'><li>one</li><li value='4'>four</li><li>five</li></ol>", "a. one\nd. four\ne. five"),
+            ("<ol type='I'><li>one</li><ol><li>inside</li></ol><li>two</li></ol>", "I. one\n   1. inside\nII. two"),
             ("<p>Until <time>2 Jan</time></p>", "Until 2 Jan"),
             ("<p><a href='#rows'>above</a>, <a>below</a></p>", "above, below"),
             ("<code><p>a</p><p>b</p></code>", "a\n\nb"),
@@ -455,8 +456,8 @@ class SameValueTests(unittest.TestCase):
 
     def test_in_code(self) -> None:
         """A backslash that a converter wrote before a sign is no part of the text. In code it is one."""
-        text = "`^\\d+\\.\\d{2}$` and \\_id\\_, `a\\_b\n| `x\\|y\\.` | a\\.b\\|c |"
-        self.assertEqual([line for _, line in dt.numbered_lines(text)], ["`^\\d+\\.\\d{2}$` and _id_, `a_b", "| `x\\|y\\.` | a.b\\|c |"])
+        text = "`^\\d+\\.\\d{2}$` and \\_id\\_, `a\\_b\n| `x\\|y\\.` | a\\.b\\|c |\n```\na\\_b\n```\n\\# no heading, a\\_b"
+        self.assertEqual(dt.without_escapes(text), "`^\\d+\\.\\d{2}$` and _id_, `a_b\n| `x\\|y\\.` | a.b\\|c |\n```\na\\_b\n```\n\\# no heading, a_b")
 
 
 class EveryWordTests(unittest.TestCase):
@@ -565,6 +566,24 @@ class FileTests(unittest.TestCase):
         merged = f"<w:tbl>{row(p('State'), '<w:tcPr><w:gridSpan w:val=' + chr(34) + '2' + chr(34) + '/></w:tcPr>' + p('Text'), p('Rows'))}{row(p('Open'), p('a'), p('b'), p('100'))}</w:tbl>"
         self.assertEqual(dt.read_file(self.word_file(merged)).splitlines()[::2], ["| State | Text | Text | Rows |", "| Open | a | b | 100 |"], "the rows below keep their heading")
 
+    def test_a_number_that_word_counts_is_what_stands_in_the_cell(self) -> None:
+        def row(name: str, number: str = "1", merged: str = "") -> str:
+            counted = f'<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="{number}"/></w:numPr></w:pPr></w:p>'
+            return f"<w:tr><w:tc>{merged}{counted}</w:tc><w:tc><w:p><w:r><w:t>{name}</w:t></w:r></w:p></w:tc></w:tr>"
+
+        plans = "".join(f'<w:abstractNum w:abstractNumId="{n}"><w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="{form}"/><w:lvlText w:val="{look}"/></w:lvl></w:abstractNum>' for n, form, look in ((1, "decimal", "No.%1"), (2, "bullet", "•")))
+        numbering = plans + "".join(f'<w:num w:numId="{n}"><w:abstractNumId w:val="{n}"/></w:num>' for n in (1, 2))
+        self.assertEqual(dt.read_file(self.word_file(f"<w:tbl>{row('name')}{row('kana')}{row('tel', '2')}</w:tbl>", numbering=numbering)).splitlines()[::2], ["| No.1 | name |", "| No.2 | kana |"])
+        merged = "<w:tcPr><w:vMerge w:val='restart'/></w:tcPr>", "<w:tcPr><w:vMerge/></w:tcPr>"
+        self.assertEqual(dt.read_file(self.word_file(f"<w:tbl>{row('name', merged=merged[0])}{row('kana', merged=merged[1])}</w:tbl>", numbering=numbering)).splitlines()[::2], ["| No.1 | name |", "| No.1 | kana |"])
+
+    def test_the_text_of_a_merged_cell_is_there_when_no_cell_begins_it(self) -> None:
+        def cell(text: str, merged: str = "") -> str:
+            return f"<w:tc><w:tcPr>{merged}</w:tcPr><w:p><w:r><w:t>{text}</w:t></w:r></w:p></w:tc>"
+
+        table = f"<w:tbl><w:tr>{cell('State', '<w:vMerge/>')}{cell('a')}</w:tr><w:tr>{cell('', '<w:vMerge/>')}{cell('b')}</w:tr></w:tbl>"
+        self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[::2], ["| State | a |", "| State | b |"])
+
     def test_signs_in_a_word_file_that_are_no_letters_are_read(self) -> None:
         def sign(char: str, font: str = "Wingdings") -> str:
             return f'<w:tc><w:p><w:r><w:sym w:font="{font}" w:char="{char}"/></w:r></w:p></w:tc>'
@@ -586,6 +605,20 @@ class FileTests(unittest.TestCase):
         share = part("f", part("num", number("a+b")), part("den", number("c-1")))
         formula = part("oMath", number("f"), part("d", part("e", number("x"))), number("="), share, part("d", part("e")), part("rad", part("deg"), part("e", number("x+1"))))
         self.assertEqual(dt.read_file(self.word_file(f"<w:p>{formula}</w:p>")), "f(x)=(a+b)/(c-1)√(x+1)", "without the brackets it is another value")
+
+        def look(kind: str, **signs: str) -> str:
+            return part(kind, *(f'<m:{name} m:val="{sign}"/>' for name, sign in signs.items()))
+
+        def rows(*texts: str) -> List[str]:
+            return [part("e", number(text)) for text in texts]
+
+        for formula, expected in (
+            (part("d", look("dPr", begChr="⌊", endChr="⌋"), *rows("price×0.1")), "⌊price×0.1⌋"), (part("d", look("dPr", begChr="⌈"), *rows("a")), "⌈a)"), (part("d", *rows("a", "b")), "(a|b)"), (part("d", look("dPr", sepChr=","), *rows("a", "b")), "(a,b)"),
+            (part("nary", look("naryPr", chr="∑"), part("sub", number("i=1")), part("sup", number("n")), *rows("x")), "∑_(i=1)^n x"), (part("nary", part("sub"), part("sup"), *rows("x")), "∫ x"), (part("sSub", *rows("x"), part("sub", number("1"))), "x1"),
+            (part("d", look("dPr", begChr="{", endChr=""), part("e", part("eqArr", *rows("100 if a", "0")))), "{100 if a; 0"), (part("m", part("mr", *rows("1", "2")), part("mr", *rows("3", "4"))), "1, 2; 3, 4"),
+        ):
+            with self.subTest(expected):
+                self.assertEqual(dt.read_file(self.word_file(f"<w:p>{part('oMath', formula)}</w:p>")), expected)
 
     def test_a_word_file_keeps_the_addresses_of_its_links(self) -> None:
         office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
@@ -610,7 +643,7 @@ class FileTests(unittest.TestCase):
             with self.subTest(encoding):
                 self.assertEqual(dt.read_file(self.file("spec.md", text.encode(encoding))), text)
         self.assertEqual(dt.read_file(self.file("cut.md", (text * 9).encode()[:-5])), (text * 9)[:-3] + "\ufffd", "one broken letter does not make the others unreadable")
-        self.assertEqual(dt.read_file(self.file("mail.txt", b"\x1b$B>e8B\x1b(B 100 \x1b$B-!7o\x1b(B")), "上限 100 \ufffd件", "① is no letter of that encoding")
+        self.assertEqual(dt.read_file(self.file("mail.txt", b"\x1b$B>e8B\x1b(B 100 \x1b$B-!7o\x1b(B")), "上限 100 ①件")
         self.assertEqual(dt.read_file(self.file("spec.md", "naïve café".encode())), "naïve café", "these bytes are Japanese for a Windows, too")
         for text, encoding in (("naïve café", "latin-1"), ("振込,ﾌﾘｺﾐ", "cp932"), ("ﾌﾘｺﾐ,100", "cp932"), ("項目,必須", "euc_jp"), ("上限は500ドル、30日以内です。", "euc_jp"), ("在庫は", "euc_jp"), ("データ", "euc_jp"), ("項目,必須", "cp932")):
             with self.subTest(text, encoding=encoding):
@@ -668,6 +701,18 @@ class FileTests(unittest.TestCase):
             with self.subTest(name):
                 text = dt.read_file(self.file(name, (head + parts).encode()))
                 self.assertEqual(text.partition("\n\n")[2], "# 払い戻し\n\n上限は100件です。\n\n![img](flow.png)")
+
+    def test_nothing_in_a_mail_stops_the_reading(self) -> None:
+        for subject, shown in (("=?UTF-8?B?5rOo5paH5LuVx?=", "=?UTF-8?B?5rOo5paH5LuVx?="), ("Re: =?x-unknown?B?5rOo5paH?= 7", "Re: 注文 7"), ("=?ISO-2022-JP?B?GyRCLSEbKEI=?=", "①")):
+            with self.subTest(subject):
+                self.assertEqual(dt.read_file(self.file("a.eml", f"Subject: {subject}\nMIME-Version: 1.0\n\nAt most 100.".encode())), f"Subject: {shown}\n\nAt most 100.")
+
+    def test_the_signs_that_a_windows_adds_to_a_japanese_mail_are_read(self) -> None:
+        said = b"PAY-7 \x1b$B-!>e8B$O\x1b(B100\x1b$B7o!#|b\x1b(B"
+        for name, text in (("a.txt", said), ("a.eml", b"MIME-Version: 1.0\nContent-Type: text/plain; charset=ISO-2022-JP\n\n" + said)):
+            with self.subTest(name):
+                self.assertEqual(dt.read_file(self.file(name, text)), "PAY-7 ①上限は100件。髙")
+        self.assertEqual(dt.decode(b"\x1b(IL^\x1b(B 1\x1b$B7o\x1b(J\n\x1b$B7o"), "ﾌﾞ 1件\n件")
 
     def test_a_mail_is_read(self) -> None:
         mail = EmailMessage()
@@ -817,8 +862,8 @@ class LineTests(unittest.TestCase):
         self.assertTrue(all(line.endswith("sentence.") for place, line in shown if place == "L2"), "a line ends with a word")
 
     def test_markdown_signs_of_a_converter_are_undone_outside_of_code(self) -> None:
-        self.assertEqual(self.lines("file\\_name \\| a\n```\nre\\_name\n```"), ["L1 file_name | a", "L2 ```", "L3 re\\_name", "L4 ```"])
-        self.assertEqual(self.lines("~~~\n```\na\\_b\n~~~\nc\\_d\n````\n```\ne\\_f\n````\ng\\_h")[2:], ["L3 a\\_b", "L4 ~~~", "L5 c_d", "L6 ````", "L7 ```", "L8 e\\_f", "L9 ````", "L10 g_h"])
+        self.assertEqual(dt.without_escapes("file\\_name \\| a\n```\nre\\_name\n```\n"), "file_name | a\n```\nre\\_name\n```\n")
+        self.assertEqual(dt.without_escapes("~~~\n```\na\\_b\n~~~\nc\\_d\n````\n```\ne\\_f\n````\ng\\_h"), "~~~\n```\na\\_b\n~~~\nc_d\n````\n```\ne\\_f\n````\ng_h")
 
     def parts(self, *lines: str, headers: Any = (), sheet: str = "") -> List[Any]:
         places = [(f"{sheet}{n}", line) for n, line in enumerate(lines, 1)]

@@ -213,13 +213,13 @@ def read_page(path: Path, page_id: str) -> Dict[str, Any]:
     return {**page, "missing": [*(page.get("missing") or []), wrong, *(f"the page {other}, which is in the same file" for other in others)]}
 
 
-def read_rows(path: Path) -> Tuple[List[Dict[str, Any]], str]:
-    """The results of a search that an agent saved, and what is wrong with them, or `Unreadable`. A text has a result in each line."""
+def read_rows(path: Path) -> Tuple[Any, str]:
+    """The answer to a search that an agent saved, and what is wrong with it, or `Unreadable`. It may say that there are more results. A text has a result in each line."""
     answer, wrong = _read(path)
     rows = [{"text": line} for line in answer.splitlines() if line.strip()] if isinstance(answer, str) else rows_in(answer)
     if not rows and (rows is None or error_in(answer) or isinstance(answer, str)):
         raise Unreadable(wrong or "the answer that was saved has no results")
-    return rows or [], "" if wrong == EMPTY else wrong
+    return answer if isinstance(answer, dict) else rows or [], "" if wrong == EMPTY else wrong
 
 
 def read_comments(path: Path) -> Tuple[Any, str]:

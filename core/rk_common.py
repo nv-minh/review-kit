@@ -86,14 +86,24 @@ PR_URL_RE = re.compile(
 PR_SHORT_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)$")
 TEMPLATE_TICKET_PATTERN = r"\b([A-Z]{2,10}-\d+)\b"  # a profile that has this one says nothing about the keys of its project
 # Names of tickets and screens have ASCII letters only, and they end where these end: in `詳細はPAY-7を参照` nobody writes a space. So `\b` and `\w` must not know others.
-JIRA_KEY_RE = re.compile(
-    # The key of a project may have digits: `P2P-34` is a ticket. In `FE2-3-1`, a screen, more numbers follow.
-    r"(?a:\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b)"
+# Beside an underscore there is an edge, too: `SCR-012_orders` and `list_SCR-012` have a name and a word, while `get_sc_12` is one word.
+_EDGE = r"(?:\b|(?<=[A-Za-z0-9])(?=_)|(?<=_)(?=(?-i:[A-Z])))"
+
+
+@functools.lru_cache(maxsize=512)
+def _pattern_of_names(pattern: str, flags: int = 0) -> "re.Pattern[str]":
+    """A pattern for names, also one from a profile. Its `\\b` is the edge of a name."""
+    return re.compile(re.sub(r"\\(.)", lambda escaped: _EDGE if escaped[1] == "b" else escaped[0], pattern), flags | re.ASCII)
+
+
+JIRA_KEY_RE = _pattern_of_names(
+    # The key of a project may have digits: `P2P-34` is a ticket. In `FE2-3-1`, a screen, more numbers follow. And `MAX_LEN-1` is code.
+    r"(?a:(?<![A-Z]_)\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b)"
 )
-DEFAULT_SCREEN_ID_RE = re.compile(
+DEFAULT_SCREEN_ID_RE = _pattern_of_names(
     # A separator is mandatory between digit groups: `\d+(?:[-_]?\d+)*` is exponential on a long digit run.
     r"\b(SCR[-_]?\d+(?:[-_]\d+)*|SC[-_]?\d+(?:[-_]\d+)*|UI[-_]?\d+(?:[-_]\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
-    re.IGNORECASE | re.ASCII,
+    re.IGNORECASE,
 )
 FIGMA_URL_RE = re.compile(
     r"https?://(?:www\.)?figma\.com/(design|file|proto|board|slides|make)/([0-9A-Za-z]{10,128})(?:/branch/([0-9A-Za-z]{10,128}))?(?:/([^?\s#)]+))?(?:\?([^\s#)]+))?",
@@ -239,7 +249,7 @@ def _names_in(text: str, rx: "re.Pattern[str]") -> Iterator[str]:
 
 def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     pattern = _ticket_pattern(profile)
-    rx = _compile_regex(pattern, re.ASCII) if pattern else JIRA_KEY_RE
+    rx = _pattern_of_names(pattern) if pattern else JIRA_KEY_RE
     found = (key for text in texts if text for key in _names_in(text, rx))
     return list(dict.fromkeys(key for key in found if key and not _is_a_name(key, NON_TICKET_PREFIXES, profile)))
 
@@ -264,11 +274,24 @@ def _names_where_a_ticket_stands(pr: Dict[str, Any]) -> List[str]:
     return [match[1] for match in map(_LEADING_KEY_RE.match, places) if match]
 
 
+def _has_tickets(profile: Optional[Dict[str, Any]]) -> bool:
+    """Whether a project says that it has tickets."""
+    jira = ((profile or {}).get("trackers") or {}).get("atlassian") or {}
+    return bool(_ticket_pattern(profile) or jira.get("enabled") or jira.get("site"))
+
+
 def is_surely_a_ticket(pr: Dict[str, Any], key: str, profile: Optional[Dict[str, Any]] = None) -> bool:
     """Whether a pull request names a ticket with this key, when nobody can ask Jira. `[PAY-7] Orders` does, `Support GPT-4` may not, unless the project says that it has tickets."""
-    jira = ((profile or {}).get("trackers") or {}).get("atlassian") or {}
-    has_tickets = _ticket_pattern(profile) or jira.get("enabled") or jira.get("site")
-    return not may_be_no_ticket(key, profile) and bool(has_tickets or key in _names_where_a_ticket_stands(pr))
+    return not may_be_no_ticket(key, profile) and (_has_tickets(profile) or key in _names_where_a_ticket_stands(pr))
+
+
+def possible_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What may be the ticket when neither the title nor the branch has a real one: `feature/pay-7-orders`. `upgrade/node-20` looks the same, and `lodash-4.17` is a version."""
+    title, branch = str(pr.get("title") or ""), str(pr.get("head") or "")
+    if not _has_tickets(profile) or not all(may_be_no_ticket(key, profile) for key in extract_jira_keys(title, branch, profile=profile)):
+        return []
+    name = re.sub(r"\d+(?:\.\d+)+", "", branch).upper()
+    return [key for key in extract_jira_keys(name, name.replace("_", " "), profile=profile) if not may_be_no_ticket(key, profile)]
 
 
 def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
@@ -466,7 +489,7 @@ def trusted_comments(raw: Any, thread_author: str) -> Tuple[List[Dict[str, str]]
 def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     """Extract screen IDs using profile `signals.screen_id_patterns` (or generic defaults)."""
     patterns = list(((profile or {}).get("signals") or {}).get("screen_id_patterns") or [])
-    regexes = [_compile_regex(p, re.IGNORECASE | re.ASCII) for p in patterns] or [DEFAULT_SCREEN_ID_RE]
+    regexes = [_pattern_of_names(p, re.IGNORECASE) for p in patterns] or [DEFAULT_SCREEN_ID_RE]
     seen: List[str] = []
     for text in texts:
         if not text:
