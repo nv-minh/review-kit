@@ -1141,6 +1141,9 @@ class WhichSiteTests(TicketTestCase):
         self.review(title="Orders", said={"head": "feature/pay-7-orders"})
         self.assertEqual(self.own_documents(), ["Jira PAY-7: Limit"])
 
+        documents, unread, around = review("feature/pay-7-orders", no_investigate=True)
+        self.assertEqual((documents, unread, list(around)), ([], {}, ["PAY-7"]))
+
         self.write_profile("plain", signals={"ticket_key_pattern": r"\b(PAY-\d+)\b"})
         ((documents, unread, around), nothing) = review("feature/pay-7-orders", profile="plain"), review("upgrade/node-20", profile="plain")
         self.assertEqual((documents, unread, list(around), nothing), ([], {}, ["PAY-7"], ([], {}, {})))

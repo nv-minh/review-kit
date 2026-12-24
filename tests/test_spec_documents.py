@@ -809,7 +809,7 @@ class SpecFolderTests(DocumentTestCase):
         for text in (
             f"# PAY-7\n\n- {a}\n\n# PAY-8\n\n- {b}", f"### PAY-7: Orders\n{a}\n#### Mails\nno link\n### PAY-8\n{b}", f"PAY-7 Orders\n===\n\n{a}\n\nPAY-8\n===\n{b}", f"**PAY-7**\n\n- {a}\n\n**PAY-8**\n\n- {b}",
             f"# Documents\n\n| Ticket | Link |\n|---|---|\n| PAY-7 | {a} |\n| PAY-8 | {b} |", f"# Documents\n\n| Orders | [PAY-7](https://acme.atlassian.net/browse/PAY-7) | [a]({a}) |\n| Mails | PAY-8 | {b} |", f"- PAY-7: {a}\n- PAY-8: {b}", f"- PAY-7\n  - {a}\n- PAY-8\n  - {b}",
-            f"- PAY-7\n  - MAIL-4 first: {a}\n- PAY-8\n  - {b}", f"{a} is for PAY-7\n{b} is for PAY-8", f"## PAY-7\n\n- [Orders, see PAY-8 too]({a})\n\n## Others\n\n{b}", f"## PAY-7\r\n\r\n{a}\r\n\r\n## Others\r\n\r\n{b}",
+            f"- PAY-7\n  - MAIL-4 first: {a}\n- PAY-8\n  - {b}", f"{a} is for PAY-7\n{b} is for PAY-8", f"[PAY-7](https://acme.atlassian.net/browse/PAY-7) Orders\n---\n\n{a}\n\nMails\n---\n\n{b}", f"- PAY-7: {a}\n---\n- PAY-8: {b}", f"## PAY-7\n\n- [Orders, see PAY-8 too]({a})\n\n## Others\n\n{b}", f"## PAY-7\r\n\r\n{a}\r\n\r\n## Others\r\n\r\n{b}",
         ):
             with self.subTest(text):
                 rows = self.not_read(self.discover({"docs/sources.md": text}, external_sources="docs/sources.md"))

@@ -162,7 +162,7 @@ def without_escapes(text: str) -> str:
         mark = _FENCE_RE.match(line)
         if mark and mark[1].startswith(fence):
             fence = "" if fence else mark[1]
-        lines.append(line if fence or mark else _without_escapes_in(line))
+        lines.append(line if fence else _without_escapes_in(line))
     return "".join(lines)
 
 
@@ -825,7 +825,7 @@ def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tu
     more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in dicts_in(own)]
     known: List[Tuple[str, Any]] = []
     for key, value in fields.items():
-        if key == "customFields" or _is_of_a_program(key, _NOT_ABOUT_THE_WORK) or _COUNT_RE.fullmatch(key):
+        if _is_of_a_program(key, _NOT_ABOUT_THE_WORK) or _COUNT_RE.fullmatch(key):
             continue
         if key.startswith("customfield") and isinstance(value, dict) and value.get("name") and "value" in value:  # some servers put both there
             known.append((str(value["name"]), value["value"]))
@@ -1124,14 +1124,11 @@ def _list_items(tag: _Tag) -> Iterator[str]:
     form = _FORMS_OF_A_NUMBER.get(tag.attrs.get("type", ""), "decimal")
     number = int(tag.attrs["start"]) - 1 if tag.attrs.get("start", "").isdecimal() else 0
     for child in tag.children:
-        sign = "-"
-        if not isinstance(child, _Tag) or child.name not in ("li", "option"):
-            text = _words(child)
-            sign = "  " if isinstance(child, _Tag) and child.name in ("ul", "ol") else sign  # it belongs to the row above it
-        else:
-            text = _blocks_in(child, "\n")
-            number = int(child.attrs["value"]) if child.name == "li" and child.attrs.get("value", "").isdecimal() else number + 1
-            sign = f"{number_as(number, form)}." if tag.name == "ol" else sign
+        if isinstance(child, _Tag) and child.name in ("li", "option"):
+            number = int(child.attrs["value"]) if child.attrs.get("value", "").isdecimal() else number + 1
+            sign, text = f"{number_as(number, form)}." if tag.name == "ol" else "-", _blocks_in(child, "\n")
+        else:  # such as a list that stands directly in this one: it belongs to the row above it
+            sign, text = "  ", _words(child)
         if text:
             yield _item(sign, text)
 
@@ -1210,6 +1207,7 @@ _SIGNS_OF_A_FONT = {
     "Symbol": {0xA3: "≤", 0xB3: "≥", 0xB9: "≠", 0xB1: "±", 0xB4: "×", 0xB7: "•", 0xAE: "→", 0xAC: "←"},
 }
 _M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_PARTS_OF_AN_EQUATION = {f"{_M}{name}" for name in ("d", "nary", "eqArr", "m")}
 _SIGNS_OF_AN_EQUATION = {"sup": "^", "num": "", "den": "/", "rad": "√"}  # what stands before a part of it, when it is written in one line
 _PICTURES = (b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"BM", b"RIFF", b"II*", b"MM")
 _STRICT_NAME_RE = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/(\w+)")
@@ -1266,6 +1264,7 @@ def doubt_about_letters(raw: bytes) -> str:
 
 _JAPANESE_RE = re.compile(rb"\x1b\$[@B]((?:[!-~]{2})*)")
 _KANA_OF_A_MAIL_RE = re.compile(rb"\x1b\(I([!-_]*)")
+_SIGNS_OF_A_WINDOWS = str.maketrans("～∥－￠￡￢", "〜‖−¢£¬")  # which are others in a mail
 
 
 def _from_a_japanese_mail(raw: bytes) -> str:
@@ -1276,7 +1275,7 @@ def _from_a_japanese_mail(raw: bytes) -> str:
         return bytes(byte for row, cell in places for byte in (row // 2 + (0x81 if row < 62 else 0xC1), cell + (0x9F if row % 2 else 0x40 if cell < 63 else 0x41)))
 
     text = _KANA_OF_A_MAIL_RE.sub(lambda said: bytes(byte | 0x80 for byte in said[1]), _JAPANESE_RE.sub(as_a_windows_has_it, raw))
-    return re.sub(rb"\x1b\([BJ]", b"", text).decode("cp932", errors="replace")
+    return re.sub(rb"\x1b\([BJ]", b"", text).decode("cp932", errors="replace").translate(_SIGNS_OF_A_WINDOWS)
 
 
 def _decoded(raw: bytes) -> Tuple[str, bool]:
@@ -1330,9 +1329,8 @@ def _mail_header(value: Any) -> str:
 
 def _said_in(raw: bytes, letters: Optional[str]) -> str:
     """The text in some bytes of a mail. What it says about its letters can be wrong."""
-    if b"\x1b" not in raw:
-        with contextlib.suppress(LookupError, UnicodeDecodeError):
-            return raw.decode(letters or "ascii")
+    with contextlib.suppress(LookupError, UnicodeDecodeError):
+        return raw.decode(letters or "ascii")
     return _decoded(raw)[0]
 
 
@@ -1511,7 +1509,7 @@ def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles, *, in_cell: 
                 runs.append(Run(_FIXED_SIGNS[kind]))
             elif kind in _SIGNS_OF_AN_EQUATION:
                 runs.append(Run(_signed(_SIGNS_OF_AN_EQUATION[kind], inside(child))))
-            elif kind in ("d", "nary", "eqArr", "m") and child.tag.startswith(_M):
+            elif child.tag in _PARTS_OF_AN_EQUATION:
                 runs.append(Run(formula(child)))
             elif kind in ("docPr", "imagedata"):
                 runs.append(Run(_mark(child.get("descr") or child.get("title") or child.get("name") or "picture")))
@@ -1529,8 +1527,10 @@ def _word_paragraph(paragraph: ET.Element, styles: ParagraphStyles, *, in_cell: 
     elif text and place:
         depth, number = place
         yield "   " * depth + (_item(number, text) if re.fullmatch(r"\d+[.)]", number) else _item("-", f"{number} {text}"))
-    elif text or in_cell and place:  # a column of numbers that Word counts has nothing else
-        yield text or (place or ("", ""))[1]
+    elif text:
+        yield text
+    elif in_cell and place:  # a column of numbers that Word counts has nothing else
+        yield place[1]
     yield from boxes
 
 

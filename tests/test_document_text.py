@@ -196,7 +196,8 @@ class TicketTests(unittest.TestCase):
                 ("the name in the field", {"customfield_1": {"name": name, "value": value}}), ("between the others", {name: value}),
             ):
                 with self.subTest(name=name, form=form):
-                    text = dt.ticket_to_markdown({"key": "PAY-7", "names": {"customfield_1": name}, "fields": {"summary": "Preview", "url": "https://acme.io", "type": "Story", **fields}})[0]
+                    names = {"customfield_1": name} if form == "names beside the fields" else {}
+                    text = dt.ticket_to_markdown({"key": "PAY-7", "names": names, "fields": {"summary": "Preview", "url": "https://acme.io", "type": "Story", **fields}})[0]
                     self.assertEqual([row for row in text.splitlines()[1:] if row], ["## Fields", f"- {name}: {value}"])
 
     def test_a_short_ticket_is_only_its_title_and_text(self) -> None:
@@ -207,6 +208,7 @@ class TicketTests(unittest.TestCase):
         for issue, line in (
             ({"fields": {"customFields": {"Acceptance criteria": "One mail"}}}, "- Acceptance criteria: One mail"),
             ({"fields": {"customFields": [{"name": "Acceptance criteria", "value": "One mail"}]}}, "- Acceptance criteria: One mail"),
+            ({"fields": {"severity": {"name": "High", "value": "S1"}}}, "- Severity: S1"),
             ({"comments": [{"author": "Ann", "body": "Not the old file"}]}, "- [Ann] Not the old file"),
             ({"comments": [{"text": "Not the old file"}]}, "- [comment] Not the old file"),
             ({"comments": [{"body": "<p>Not the <strong>old</strong> file</p>"}]}, "- [comment] Not the old file"),
@@ -583,6 +585,8 @@ class FileTests(unittest.TestCase):
 
         table = f"<w:tbl><w:tr>{cell('State', '<w:vMerge/>')}{cell('a')}</w:tr><w:tr>{cell('', '<w:vMerge/>')}{cell('b')}</w:tr></w:tbl>"
         self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[::2], ["| State | a |", "| State | b |"])
+        table = f"<w:tbl><w:tr>{cell('State')}{cell('a')}</w:tr><w:tr>{cell('')}{cell('b')}</w:tr></w:tbl>"
+        self.assertEqual(dt.read_file(self.word_file(table)).splitlines()[::2], ["| State | a |", "|  | b |"], "an empty cell of its own")
 
     def test_signs_in_a_word_file_that_are_no_letters_are_read(self) -> None:
         def sign(char: str, font: str = "Wingdings") -> str:
@@ -703,7 +707,7 @@ class FileTests(unittest.TestCase):
                 self.assertEqual(text.partition("\n\n")[2], "# 払い戻し\n\n上限は100件です。\n\n![img](flow.png)")
 
     def test_nothing_in_a_mail_stops_the_reading(self) -> None:
-        for subject, shown in (("=?UTF-8?B?5rOo5paH5LuVx?=", "=?UTF-8?B?5rOo5paH5LuVx?="), ("Re: =?x-unknown?B?5rOo5paH?= 7", "Re: 注文 7"), ("=?ISO-2022-JP?B?GyRCLSEbKEI=?=", "①")):
+        for subject, shown in (("=?UTF-8?B?5rOo5paH5LuVx?=", "=?UTF-8?B?5rOo5paH5LuVx?="), ("Re: =?x-unknown?B?5rOo5paH?= 7", "Re: 注文 7"), ("=?ISO-2022-JP?B?GyRCLSEbKEI=?=", "①"), ("=?iso-8859-2?Q?=A3=F3d=BC?=", "Łódź")):
             with self.subTest(subject):
                 self.assertEqual(dt.read_file(self.file("a.eml", f"Subject: {subject}\nMIME-Version: 1.0\n\nAt most 100.".encode())), f"Subject: {shown}\n\nAt most 100.")
 
@@ -713,6 +717,11 @@ class FileTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertEqual(dt.read_file(self.file(name, text)), "PAY-7 ①上限は100件。髙")
         self.assertEqual(dt.decode(b"\x1b(IL^\x1b(B 1\x1b$B7o\x1b(J\n\x1b$B7o"), "ﾌﾞ 1件\n件")
+        self.assertEqual(dt.decode("\x1b[1m上限\x1b[0m 100".encode()), "\x1b[1m上限\x1b[0m 100", "a log with colours has the same first sign")
+        signs = [bytes((row, cell)) for row in range(0x21, 0x7F) for cell in range(0x21, 0x7F)]
+        known = [sign for sign in signs if "\ufffd" not in (b"\x1b$B" + sign + b"\x1b(B").decode("iso2022_jp", errors="replace")]
+        text = b"\x1b$B" + b"".join(known) + b"\x1b(B"
+        self.assertEqual((len(known), dt.decode(text)), (6879, text.decode("iso2022_jp")), "all others are the same as before")
 
     def test_a_mail_is_read(self) -> None:
         mail = EmailMessage()
