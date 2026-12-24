@@ -823,8 +823,10 @@ class FigmaTests(PipelineTestCase):
 
     def test_an_edited_design_is_read_again(self) -> None:
         self.investigate("Pay now")
+        self.write("specs/figma-items-AbCdEf1234567890AbCdEf_1_2-1_20.json", json.dumps({"status": "ok", "items": [{"label": "Pay now"}]}))
         inv = self.investigate("Buy now", refresh=True)
         self.assertEqual((self.labels(inv), self.stale(inv)), (["Buy now"], []))
+        self.assertEqual([Path(name).name for name in inv["figma_targets"][0]["saved_files"]], ["figma-items-AbCdEf1234567890AbCdEf_1_2.json"], "a part of it that an agent had saved is old too")
 
     def test_the_earlier_copy_is_used_and_marked_when_figma_refuses(self) -> None:
         self.investigate("Pay now")

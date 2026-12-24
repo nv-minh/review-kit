@@ -742,6 +742,7 @@ class ReadPagesTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["41", "42"])
         self.assertEqual(unread(inv), {}, "a page that only a search found is no gap in the spec")
         self.assertEqual(unread_around(inv), {"Notes about SCR-012 and more": "over the limit max_confluence_pages=2"})
+        self.assertEqual(read_pages(self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"], options={"max_pages_override": 1})), ["41"])
 
     def test_the_pages_of_the_ticket_are_read_before_the_pages_of_other_tickets(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", page_url(49), parent={"key": "PAY-1"}, issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
