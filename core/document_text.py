@@ -1122,10 +1122,12 @@ def _render(tag: _Tag) -> str:
 def _list_items(tag: _Tag) -> Iterator[str]:
     """The rows of a list, each with the number that people see. An empty one counts, too."""
     form = _FORMS_OF_A_NUMBER.get(tag.attrs.get("type", ""), "decimal")
-    number = int(tag.attrs["start"]) - 1 if tag.attrs.get("start", "").isdecimal() else 0
+    step = -1 if "reversed" in tag.attrs else 1
+    first = 1 if step > 0 else sum(isinstance(child, _Tag) and child.name == "li" for child in tag.children)
+    number = (int(tag.attrs["start"]) if tag.attrs.get("start", "").isdecimal() else first) - step
     for child in tag.children:
         if isinstance(child, _Tag) and child.name in ("li", "option"):
-            number = int(child.attrs["value"]) if child.attrs.get("value", "").isdecimal() else number + 1
+            number = int(child.attrs["value"]) if child.attrs.get("value", "").isdecimal() else number + step
             sign, text = f"{number_as(number, form)}." if tag.name == "ol" else "-", _blocks_in(child, "\n")
         else:  # such as a list that stands directly in this one: it belongs to the row above it
             sign, text = "  ", _words(child)

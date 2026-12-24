@@ -299,6 +299,7 @@ class PageFormatTests(unittest.TestCase):
             ("<table><tr><td>a<table><tr><td>b</td></tr></table></td><td>c</td></tr></table>", "| a \\| b \\| \\|---\\| | c |\n|---|---|"),
             ("<table><caption>Rows of <a href='https://acme.io/a'>a day</a></caption><tr><td>a</td></tr></table>", "Rows of [a day](https://acme.io/a)\n\n| a |\n|---|"), ("<table><tr><td>a<td>b<tr><td>c</table>", "| a | b |\n|---|---|\n| c |"),
             ("<ol start='3'><li>three</li><li> </li><li>five</li></ol>", "3. three\n5. five"), ("<ol type='a'><li>one</li><li value='4'>four</li><li>five</li></ol>", "a. one\nd. four\ne. five"),
+            ("<ol reversed><li>two</li>\n<ul><li>a</li></ul><li>one</li></ol>", "2. two\n   - a\n1. one"), ("<ol reversed start='9'><li>nine</li><li>eight</li></ol>", "9. nine\n8. eight"),
             ("<ol type='I'><li>one</li><ol><li>inside</li></ol><li>two</li></ol>", "I. one\n   1. inside\nII. two"),
             ("<p>Until <time>2 Jan</time></p>", "Until 2 Jan"),
             ("<p><a href='#rows'>above</a>, <a>below</a></p>", "above, below"),
