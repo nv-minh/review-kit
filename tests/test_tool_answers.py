@@ -6,12 +6,15 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import tempfile
 import unittest
+from pathlib import Path
 from typing import Any, Dict, List, Tuple
 
 from test_ticket_flow import SITE, TicketTestCase, page_url, ticket_url
 
 from core import context_investigator, spec_ingest, tool_answers  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core.document_text import Unreadable
 
 TEXT = "The screen shows the last order again when the buyer goes back."
 TICKET = {"key": "PAY-7", "fields": {"summary": "Orders", "description": TEXT, "comment": {"comments": []}}}
@@ -208,6 +211,7 @@ class SavedCommentsTests(SavedAnswerTestCase):
             ("only some", {"jira_PAY_7": self.ticket(comments={"comments": self.TOLD, "total": 30})}, ["28 comments"], True),
             ("an error", {"jira_PAY_7": self.ticket(), "jira_PAY_7_comments": "403 Forbidden"}, ["the comments: the answer that was saved is an error: 403 Forbidden"], True),
             ("more than one call returns", {"jira_PAY_7": self.ticket(), "jira_PAY_7_comments": {"comments": self.TOLD, "total": 120}}, ["118 comments"], False),
+            ("an answer that is not complete", {"jira_PAY_7": self.ticket(), "jira_PAY_7_comments": {"comments": self.TOLD, "failures": ["timeout"]}}, ["the comments: the MCP returned partial results: timeout"], False),
         ):
             with self.subTest(form):
                 self.assertEqual(self.outcome(**answers)[1:], (missing, asked))
@@ -241,6 +245,12 @@ class SavedSearchTests(SavedAnswerTestCase):
                 self.compile(**{self.file: answer})
                 self.assertEqual((len(self.handoffs()), list(self.unread())), (2, [ticket_url("PAY-7")]))
 
+    def test_a_search_that_was_not_complete_does_not_look_like_nothing_found(self) -> None:
+        for answer in ({"results": [], "failures": ["timeout"]}, {"results": [], "partial": True}, {"results": [{"id": 456, "title": "PAY-7 rules"}], "partial": True}):
+            with self.subTest(answer):
+                self.compile(**{self.file: answer})
+                self.assertIn("the MCP returned partial results", self.unread()["pages about PAY-7"])
+
     def test_an_answer_without_a_result_does_not_look_like_nothing_found(self) -> None:
         for answer, why in (
             ({"content": in_blocks("401 Unauthorized"), "isError": True}, "is an error: 401 Unauthorized"),
@@ -266,6 +276,88 @@ class UnwrappedTests(unittest.TestCase):
         for wrap in (in_blocks, lambda text: {"content": in_blocks(text)}, lambda text: {"content": in_blocks(text), "isError": False}):
             answer = {"issue": wrap('{"key": "PAY-7"}'), "comments": {"first": wrap("One")}}
             self.assertEqual(tool_answers.unwrapped(answer), {"issue": {"key": "PAY-7"}, "comments": {"first": "One"}})
+
+    def test_nothing_in_an_envelope_is_left_behind(self) -> None:
+        picture = {"type": "image", "data": "iVBORw0KGgo", "mimeType": "image/png"}
+        for form, answer, inside in (
+            ("a code fence", '```json\n{"a": 1}\n```', {"a": 1}), ("a text with a fence at its end", "See\n```\na\n```", "See\n```\na\n```"),
+            ("two values in a file", '{"a": 1}\n\n{"a": 2}\n', [{"a": 1}, {"a": 2}]), ("two values in blocks", in_blocks('{"a": 1}', '{"a": 2}'), [{"a": 1}, {"a": 2}]),
+            ("a text in two blocks", in_blocks("One", "Two"), "One\n\nTwo"), ("a picture beside a text", [picture, *in_blocks("One")], "One"),
+            ("every part of the protocol", {"content": in_blocks("x"), "structuredContent": {"a": 1}, "isError": False, "_meta": {"b": 2}}, {"a": 1}),
+            ("JSON as the text of a field", {"description": '{"limit": 5}'}, {"description": '{"limit": 5}'}),
+        ):
+            with self.subTest(form):
+                self.assertEqual(tool_answers.unwrapped(answer), inside)
+
+
+class OneAnswerTests(unittest.TestCase):
+    """What each reader makes of one answer. Here no other reader can make up for a mistake."""
+
+    def setUp(self) -> None:
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.file = Path(folder.name) / "answer.json"
+
+    def saved(self, answer: Any) -> Path:
+        self.file.write_text(answer if isinstance(answer, str) else json.dumps(answer), encoding="utf-8")
+        return self.file
+
+    def test_what_an_error_is(self) -> None:
+        no_reason = "the answer is an error without a reason"
+        for answer, said in (
+            ({"status": 404, "title": "Orders"}, no_reason), ({"statusCode": 400, "message": "Bad request"}, "Bad request"), ({"ok": False, "reason": "No access"}, "No access"), ({"isError": True}, no_reason),
+            ({"status": 200, "message": "Fine"}, ""), ({"status": 399}, ""), ({"status": "Open", "message": "Fine"}, ""), ({"ok": True}, ""), ("404", ""),
+        ):
+            with self.subTest(answer):
+                self.assertEqual(tool_answers.error_in(answer), said)
+
+    def test_which_rows_of_a_batch_are_errors(self) -> None:
+        answer = {"data": [{"key": "PAY-1"}, {"key": "PAY-2", "error": {"message": "No access"}}, {"error": {"message": "Try again"}}]}
+        self.assertEqual(tool_answers.errors_in(answer), {"PAY-2": "No access"})
+
+    def test_where_the_results_of_a_search_are(self) -> None:
+        for answer, rows in (
+            ({"site": "acme", "results": []}, []), ({"warnings": [], "results": [{"id": 1}]}, [{"id": 1}]), (["a", 5], None), ({"answer": "Nothing"}, None), ("Nothing", None), ([{"id": 1}, "a"], [{"id": 1}]),
+        ):
+            with self.subTest(answer):
+                self.assertEqual(tool_answers.rows_in(answer), rows)
+
+    def test_a_search_without_results_says_why(self) -> None:
+        for answer, why in (({"error": "No access", "results": []}, "the answer that was saved is an error: No access"), ({"answer": "Nothing"}, "the answer that was saved has no results")):
+            with self.subTest(answer), self.assertRaises(Unreadable) as refused:
+                tool_answers.read_rows(self.saved(answer))
+            self.assertEqual(str(refused.exception), why)
+        self.assertEqual(tool_answers.read_rows(self.saved("One\n\nTwo\n")), ([{"text": "One"}, {"text": "Two"}], ""))
+
+    def test_the_page_that_was_asked_for_is_read_and_the_others_are_named(self) -> None:
+        pages = [{"id": "901", "title": "Rules", "body": "Other"}, {"id": "902", "body": "Another"}, {**PAGE, "missing": ["2 pictures"]}]
+        page = tool_answers.read_page(self.saved({"results": pages, "partial": True}), "900")
+        self.assertEqual((page["title"], TEXT in str(page)), ("Orders", True))
+        self.assertEqual([what for what in page["missing"] if what], ["2 pictures", "the MCP returned partial results", "the page Rules, which is in the same file", "the page 902, which is in the same file"])
+
+    def test_comments_that_are_none(self) -> None:
+        for answer, why in ((" ", tool_answers.EMPTY), ({"error": "No access", "comments": []}, "the answer that was saved is an error: No access"), ({"hint": "Nothing"}, "the answer that was saved has no comments")):
+            with self.subTest(answer), self.assertRaises(Unreadable) as refused:
+                tool_answers.read_comments(self.saved(answer))
+            self.assertEqual(str(refused.exception), why)
+        self.assertEqual(tool_answers.read_comments(self.saved({"comments": []})), ({"comments": []}, ""))
+
+    def test_what_a_ticket_lacks_and_what_its_answer_lacks(self) -> None:
+        (ticket,) = tool_answers.read_tickets(self.saved({"data": [{**TICKET, "missing": ["3 comments"]}], "failures": ["No access to PAY-8"]}), "PAY-7")
+        self.assertEqual(ticket["missing"], ["3 comments", "the MCP returned partial results: No access to PAY-8"])
+
+    def test_a_long_text_is_no_excerpt(self) -> None:
+        for name, answer in (("PAY-7", {"key": "PAY-7", "about": TEXT * 9}), ("PAY-7", {"key": "PAY-8", "about": TEXT})):
+            (ticket,) = tool_answers.read_tickets(self.saved({"data": answer}), name)
+            self.assertIn(TEXT, ticket["fields"]["description"])
+        with self.assertRaises(Unreadable):
+            tool_answers.read_tickets(self.saved({"data": {"key": "PAY-7", "about": TEXT}}), "PAY-7")
+
+    def test_an_empty_document_is_no_document(self) -> None:
+        for answer in ({"type": "doc", "version": 1, "content": []}, {"data": []}):
+            with self.subTest(answer), self.assertRaises(Unreadable) as refused:
+                tool_answers.read_page(self.saved(answer), "900")
+            self.assertEqual(str(refused.exception), tool_answers.EMPTY)
 
 
 if __name__ == "__main__":

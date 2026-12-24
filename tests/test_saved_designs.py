@@ -67,12 +67,14 @@ FORMS: Dict[str, Tuple[Any, List[str]]] = {
     "the address of its file": ({**GOOD, "source": f"figma://{KEY}"}, []),
     "without its comments": ({name: value for name, value in GOOD.items() if name != "comments"}, [NO_COMMENTS]),
     "a design that says what it lacks": ({**GOOD, "missing": ["the second page"]}, ["the second page"]),
+    "marked as something else": ({**GOOD, "status": "partial"}, ["it is marked as partial"]),
     "blocks": (in_blocks(json.dumps(GOOD)), []),
     "a file that was cut": (json.dumps(GOOD)[:-12], [CUT, NO_COMMENTS]),
     "labels without a node": ({"items": list(WORDS), "comments": []}, []),
     "labels under another name": ({"items": [{"text": word} for word in WORDS], "comments": []}, []),
     "labels by their nodes": ({"items": {"1:3": WORDS[0], "1:4": WORDS[1]}, "comments": []}, []),
     "names that nobody knows": ({"checkout": {"button": WORDS[0], "fields": [WORDS[1]]}}, [NO_COMMENTS]),
+    "a list with names that nobody knows": ([{"button": WORDS[0]}, {"field": WORDS[1]}], [NO_COMMENTS]),
     "code": (CODE, [NO_COMMENTS]),
     "code in blocks": (in_blocks(CODE, *AFTER_THE_CODE), [NO_COMMENTS]),
     "code on one line": (" ".join(CODE.split()), [NO_COMMENTS]),
@@ -80,6 +82,7 @@ FORMS: Dict[str, Tuple[Any, List[str]]] = {
     "an outline": (OUTLINE, [ONLY_NAMES, NO_COMMENTS]),
     "an outline in blocks": (in_blocks(OUTLINE, AFTER_AN_OUTLINE), [ONLY_NAMES, NO_COMMENTS]),
     "an outline of a large design": (in_blocks(TOO_LARGE, OUTLINE), [ONLY_NAMES, NO_COMMENTS]),
+    "tags without a node": ('<section name="Checkout"><text name="Pay now" /><text name="Card number" /></section>', [NO_COMMENTS]),
     "only words": ("Pay now\nCard number\n", [NO_LAYER, NO_COMMENTS]),
 }
 
@@ -87,10 +90,12 @@ FORMS: Dict[str, Tuple[Any, List[str]]] = {
 REFUSALS: Dict[str, Tuple[Any, str]] = {
     "marked by the agent": ({**GOOD, "status": "unavailable", "reason": "no access"}, "no access"),
     "another word for that": ({"status": "error", "source": f"figma://{KEY}/1:2", "reason": "no access"}, "no access"),
+    "marked without a reason": ({"status": "failed", "source": f"figma://{KEY}/1:2"}, "it is marked as failed"),
     "an error of the protocol": (in_blocks("MCP error -32603: You have no access to this file"), "is an error: MCP error -32603: You have no access"),
     "an answer that was stopped": ("Error: Aborted", "is an error: Error: Aborted"),
     "only what the tool says about its answer": (AFTER_AN_OUTLINE, "has no text of it"),
-    "an empty file": ("", "is empty"),
+    "an empty file": ("", "is empty"), "an empty object": ({}, "is empty"),
+    "an error object": ({"error": {"message": "No access"}}, "is an error: No access"),
 }
 
 
@@ -182,6 +187,21 @@ class FormTests(SavedDesignTestCase):
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
 
+    def test_code_that_nobody_can_take_apart_stays_as_it_is(self) -> None:
+        handler = "onClick={() => { if (open) { track({ step: { id: 1 } }); } }}"
+        self.save(self.FILE, f'''export default function Checkout() {{
+  return (
+    <main>
+      <button {handler} data-node-id="1:3">Open</button></Unknown>
+      <input className="line-through" placeholder="Fax" data-node-id="1:4" /> Close
+    </main>
+  );
+}}
+Keep a width > 320 px.''')
+        self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
+            "root export default function Checkout() {", "root <main>", f'1:3 <button {handler} data-node-id="1:3">Open', '1:4 <input placeholder="Fax" />', "1:4 [text] Close", "root Keep a width > 320 px.",
+        ])
+
     def test_what_is_struck_out_in_a_design_no_longer_holds(self) -> None:
         code = '''<div data-node-id="1:2">
           <div className="flex line-through" data-node-id="1:3"><p className="leading-[20px]">{`Old rule`}</p><br /></div>
@@ -235,10 +255,11 @@ class FormTests(SavedDesignTestCase):
     def test_words_that_have_no_place_in_the_form_are_kept(self) -> None:
         card = {"label": "Card", "type": "input", "node": "1:3", "required": True, "placeholder": "1234 5678", "options": ["Visa", "Amex"]}
         error = {"name": "error", "note": "Declined", "node": "1:4", "color": "red"}
-        self.save(self.FILE, {**GOOD, "items": [card, 7], "states": [error], "notes": {"by": "Ann", "text": "Only for buyers in Japan"}})
+        name = {"label": {"en": "Name", "ja": "名前"}, "node": "1:5", "required": "for guests"}
+        self.save(self.FILE, {**GOOD, "items": [card, 7, None, name, {"label": "Fax", "hint": "old"}], "states": [error], "notes": {"by": "Ann", "text": "Only for buyers in Japan"}})
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "1:3 [input, required] Card", "root [text] 7", "1:4 [state error] Declined",
-            "1:3 placeholder: 1234 5678", "1:3 options: Visa", "1:3 options: Amex", "1:4 color: red", "L1 by: Ann", "L2 text: Only for buyers in Japan",
+            "1:3 [input, required] Card", "root [text] 7", "root [text] Fax", "1:4 [state error] Declined",
+            "1:3 placeholder: 1234 5678", "1:3 options: Visa", "1:3 options: Amex", "1:5 en: Name", "1:5 ja: 名前", "1:5 required: for guests", "root hint: old", "1:4 color: red", "L1 by: Ann", "L2 text: Only for buyers in Japan",
         ])
 
     def test_a_field_with_another_kind_of_value_is_no_name(self) -> None:
@@ -246,6 +267,8 @@ class FormTests(SavedDesignTestCase):
         contract = self.read(link("1:2"))
         self.assertEqual(texts(contract), {link("1:2"): ["L1 title: Pay now", "L2 fields: Card number", "root reason: Read with the MCP"]})
         self.assertEqual((contract["sources"][0].get("missing"), contract["figma_targets"][0]["screenshot_path"]), (None, ""), "a picture is no path")
+        self.save(self.FILE, {**GOOD, "screenshot": "shots/checkout.png"})
+        self.assertEqual(self.read(link("1:2"))["figma_targets"][0]["screenshot_path"], "shots/checkout.png")
 
     def test_the_pages_of_a_file_are_not_what_is_in_them(self) -> None:
         for answer in (OUTLINE, design("", "Checkout")):
@@ -273,6 +296,10 @@ class FormTests(SavedDesignTestCase):
         contract = self.read(link("1:2"))
         self.assertEqual((contract["sources"][0]["missing"], unread(contract)), (["what it shows: the answer that was saved has no words of it"], {}))
         self.assertEqual(self.asked_for(), {"get_design_context": (self.FILE, True), "get_screenshot": (f"fig-{KEY}_1_2.png", False)})
+        self.save(self.FILE, design("1:2", missing=[]))
+        self.assertEqual(self.read(link("1:2"))["sources"][0].get("missing"), None, "it says itself that nothing is missing")
+        self.save(self.FILE, {"status": "ok", "source": f"figma://{KEY}/1:2", "reason": "Only the comments", "comments": [{"message": "Use the red one"}]})
+        self.assertEqual(texts(self.read(link("1:2"))), {link("1:2"): ["root [comment] Use the red one", "root reason: Only the comments"]})
 
     def test_an_answer_of_an_earlier_review_may_be_old(self) -> None:
         self.save(self.FILE, GOOD)
@@ -307,6 +334,7 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
 
     def test_comments_are_read_in_whatever_form_they_were_saved(self) -> None:
         told = {"message": "Use the red one", "user": {"handle": "ux"}, "client_meta": {"node_id": "1:3"}, "id": "1", "created_at": "2026-01-01", "order_id": "1", "parent_id": "", "resolved_at": None}
+        told["reactions"] = [{"emoji": ":+1:", "user": {"handle": "dev"}}]
         done = {"message": "Old", "resolved_at": "2026-01-01"}
         for form, answer, lines in (
             ("the API of Figma", {"comments": [told, done]}, ["1:3 [comment by ux] Use the red one"]), ("a list", [told], ["1:3 [comment by ux] Use the red one"]),
@@ -315,6 +343,7 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
             ("replies", {"comments": [{**told, "replies": [{"message": "Since when?", "user": {"name": "dev"}}]}, {**done, "replies": [told]}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
             ("other names", {"threads": [{"who": "ux", "said": "Use the red one"}]}, ["L1 [comment] who: ux", "L2 [comment] said: Use the red one"]),
             ("other names in a list", {"comments": [{"who": "ux", "said": "Use the red one"}]}, ["root [comment] who: ux; said: Use the red one"]),
+            ("only words in a list", {"comments": ["Use the red one"]}, ["root [comment] Use the red one"]), ("a list in a comment", {"comments": [{"message": "Use the red one", "tags": ["style"]}]}, ["root [comment] Use the red one (tags: style)"]),
             ("words", "ux: Use the red one\n\ndev: Done", ["L1 [comment] ux: Use the red one", "L3 [comment] dev: Done"]), ("none", {"comments": []}, []), ("an empty list", [], []),
         ):
             with self.subTest(form):
@@ -330,16 +359,26 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
         self.assertEqual((list(texts(contract)), unread(contract), self.asked_for()), ([link("1:2")], {}, {}))
         self.assertIn("1:3 [text] Pay now, or later", texts(contract)[link("1:2")])
         self.assertEqual(contract["sources"][0]["missing"], [f"what figma-items-{KEY}_1_2-1_4.json has: the answer that was saved is an error: 403 Forbidden"])
+        self.save(f"figma-items-{KEY}_1_2-1_4.json", {"items": [{"label": "Country", "node": "1:4"}], "missing": ["the list of countries"]})
+        contract = self.read(link("1:2"))
+        self.assertEqual(contract["sources"][0]["missing"], ["the list of countries"], "what one answer lacks, and no other has")
         (old, *_) = self.read(link("1:2"), refresh=True)["sources"][0]["missing"]
         self.assertTrue(old.startswith("what changed since an earlier run"), old)
 
     def test_comments_that_nobody_read_are_missing(self) -> None:
         for form, answer, missing in (
-            ("nobody asked", None, NO_COMMENTS), ("an error", "403 Forbidden", "the comments: the answer that was saved is an error: 403 Forbidden"), ("nothing", "", "the comments: the answer that was saved is empty"),
+            ("nobody asked", None, NO_COMMENTS), ("an error", "403 Forbidden", "the comments: the answer that was saved is an error: 403 Forbidden"),
+            ("an error object", {"error": {"message": "No access"}}, "the comments: the answer that was saved is an error: No access"), ("nothing", "", "the comments: the answer that was saved is empty"),
         ):
             with self.subTest(form):
                 self.assertEqual(self.outcome(answer), ([], [missing]))
                 self.assertEqual(self.asked_for(), {"get_comments": (self.FILES["get_comments"], answer is not None)}, "the design itself is there")
+        self.assertEqual(self.outcome({"comments": [{"message": "Use the red one"}], "failures": ["timeout"]})[1], ["the comments: the MCP returned partial results: timeout"])
+        self.outcome()
+        self.save(f"figma-variables-{KEY}_1_2.json", {"color/primary": "#ff0000"})
+        contract = self.read(link("1:2"))
+        self.assertEqual(contract["sources"][0]["missing"], [NO_COMMENTS], "variables say nothing about comments")
+        self.assertIn("L1 [variable] color/primary: #ff0000", texts(contract)[link("1:2")])
 
     def test_comments_without_the_design_are_not_the_design(self) -> None:
         comments = {"comments": [{"message": "Use the red one"}]}

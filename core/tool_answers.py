@@ -131,7 +131,7 @@ def unwrapped(answer: Any) -> Any:
     if isinstance(answer, str):
         values = _json_in(answer)
         return answer if not values else unwrapped(values[0] if len(values) == 1 else values)
-    is_result = isinstance(answer, dict) and bool(answer) and set(answer) <= _RESULT
+    is_result = isinstance(answer, dict) and set(answer) <= _RESULT
     if is_result and answer.get("isError"):
         return {"isError": True, "message": unwrapped({"content": answer.get("content")})}
     if is_result and answer.get("structuredContent"):
@@ -154,7 +154,7 @@ def _read(path: Path) -> Tuple[Any, str]:
     if error_in(answer):
         return answer, f"the answer that was saved is an error: {error_in(answer)}"
     if not isinstance(answer, str):
-        return answer, what_it_lacks(answer, "the MCP") if words_in(answer) else EMPTY
+        return answer, what_it_lacks(answer, "the MCP") or ("" if words_in(answer) else EMPTY)
     if shows_layers(answer):
         return answer, ""  # a design may be about an error, and an outline has its words in its tags
     words = " ".join(rich_text(answer).strip("# \n").split())
@@ -184,7 +184,7 @@ def _text_of(answer: Any, wrong: str, name: str) -> str:
     """All words of an answer in which no ticket and no page was recognised. `Unreadable` says why there are none."""
     text = answer if isinstance(answer, str) else "\n\n".join(_spelled_out(answer))
     if not words_in(answer) or error_in(answer):
-        raise Unreadable(wrong or EMPTY)
+        raise Unreadable(wrong)
     if _names(answer, name) and max(map(len, words_in(answer))) < MOST_CHARS_OF_AN_EXCERPT:
         raise Unreadable(NO_TEXT)
     return text
@@ -194,7 +194,7 @@ def read_tickets(path: Path, key: str) -> List[Dict[str, Any]]:
     """The ticket that an agent saved, or `Unreadable`. Whatever form it has, all its words are there."""
     answer, wrong = _read(path)
     tickets = tickets_in(answer) or [{"key": key, "fields": {"summary": "", "description": _text_of(answer, wrong, key)}}]
-    return [{**ticket, "missing": [*(ticket.get("missing") or []), wrong]} for ticket in tickets] if wrong else tickets
+    return [{**ticket, "missing": list(filter(None, [*(ticket.get("missing") or []), wrong]))} for ticket in tickets]
 
 
 def read_page(path: Path, page_id: str) -> Dict[str, Any]:
@@ -212,17 +212,17 @@ def read_rows(path: Path) -> Tuple[List[Dict[str, Any]], str]:
     rows = [{"text": line} for line in answer.splitlines() if line.strip()] if isinstance(answer, str) else rows_in(answer)
     if not rows and (rows is None or error_in(answer) or isinstance(answer, str)):
         raise Unreadable(wrong or "the answer that was saved has no results")
-    return rows or [], wrong if rows else ""
+    return rows or [], "" if wrong == EMPTY else wrong
 
 
-def read_comments(path: Path) -> Any:
-    """What people wrote in a ticket, which an MCP gives in an answer of its own, or `Unreadable`."""
+def read_comments(path: Path) -> Tuple[Any, str]:
+    """What people wrote in a ticket, which an MCP gives in an answer of its own, and what is wrong with it, or `Unreadable`."""
     answer, wrong = _read(path)
     rows = [{"body": answer}] if isinstance(answer, str) and answer.strip() else rows_in(answer)
     if rows is None or error_in(answer):
         raise Unreadable(wrong or "the answer that was saved has no comments")
     known = answer if isinstance(answer, dict) else rows
-    return known if spoken_in(known) or not rows else [{"body": "\n\n".join(_spelled_out(answer))}]
+    return known if spoken_in(known) or not rows else [{"body": "\n\n".join(_spelled_out(answer))}], "" if wrong == EMPTY else wrong
 
 
 # ---------------------------------------------------------------------------
@@ -312,7 +312,7 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
 
 def _is_outline(text: str) -> Optional[bool]:
     """Whether an answer about a design has only the names of its layers. None when it does not show that."""
-    if not re.search(r"</|/>", text) or not _LAYER_RE.search(text):
+    if not re.search(r"</|/>", text):
         return None
     return "data-node-id" not in text and bool(_NODE_RE.search(text)) and not re.search(r">[^<>]*\w[^<>]*</", text)
 
@@ -370,7 +370,7 @@ def _design_in(answer: Any) -> Tuple[Dict[str, Any], str]:
 
 def _read_remarks(answer: Any, wrong: str, what: str) -> Dict[str, Any]:
     if error_in(answer) or not (isinstance(answer, (dict, list)) or answer):
-        raise Unreadable(wrong or EMPTY)
+        raise Unreadable(wrong)
     design, text = _design_in({"comments": answer} if isinstance(answer, list) else answer)
     lines = [*design["lines"], *_layers_in(_REMARK_LINK_RE.sub("", text))]
     design.update(lines=[(place, f"[{what}] {words}") for place, words in lines], has_words=False)

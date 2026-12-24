@@ -1029,8 +1029,9 @@ class _Investigation:
         gaps = {} if "description" in fields_of(ticket) else {"the description": f"{not_there} it"}
         unheard = unheard_in(ticket)
         if unheard != "":
-            said, broken = self.saved_copy(f"twg-jira-{key}-comments.json", read_comments)
-            if said is not None:
+            answer, broken = self.saved_copy(f"twg-jira-{key}-comments.json", read_comments)
+            if answer:
+                said, gaps["the comments"] = answer
                 ticket = {**ticket, "comments": said}
             else:
                 self._ask_for_comments(key)
