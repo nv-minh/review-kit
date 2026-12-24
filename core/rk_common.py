@@ -863,18 +863,19 @@ def twg_run_json(
     *,
     timeout: int = 90,
 ) -> Tuple[Optional[Any], Optional[str]]:
-    """Run Atlassian Teamwork Graph CLI (`twg`) in agent JSON mode and return (data, error).
+    """Run Atlassian Teamwork Graph CLI (`twg`) and return (data, error).
 
     Both are set when `twg` answers with partial results, e.g. for a batch of tickets of which one does not exist.
+    The mode for agents is off, also when the shell has it: there a long answer is only a summary.
     """
     twg_bin = resolve_binary("twg")
     if not twg_bin:
         return None, "twg CLI not installed"
-    env = dict(os.environ)
-    env["TWG_AGENT_DEFAULTS"] = "1"
+    env = {name: value for name, value in os.environ.items() if name != "TWG_AGENT_DEFAULTS"}
     try:
         proc = subprocess.run(
             [twg_bin, *args],
+            stdin=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
             capture_output=True,
@@ -894,8 +895,8 @@ def read_twg_answer(exit_code: int, out: str, err: str = "") -> Tuple[Optional[A
         return None, f"twg exited {exit_code}: {(err or ' '.join(out.split()))[:300]}"
     if not out:
         return None, "twg returned empty output"
-    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer
-        named = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
+    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer. Before 1.4.3 `twg` prints it for every agent
+        named = re.search(r"""^\s*stdout\s*[:=]\s*["']?(\S.*?)["']?\s*$""", out, re.MULTILINE)
         if not named or not Path(named[1]).is_file():
             return None, f"could not locate JSON payload in twg output: {out[:160]}"
         out = Path(named[1]).read_text(encoding="utf-8", errors="replace")

@@ -204,12 +204,25 @@ class JiraTicketTests(TicketTestCase):
         for answer, said in (({"data": [1]}, ""), ({"data": [1], "skipped": ["google-drive"]}, ": google-drive")):
             self.assertEqual(rk.read_twg_answer(3, json.dumps(answer), "PAY-8 timed out"), (answer, f"twg returned partial results{said}: PAY-8 timed out"))
 
+    def test_twg_is_asked_for_the_whole_answer_also_in_the_shell_of_an_agent(self) -> None:
+        saved = self.write("answer.json", json.dumps({"data": ["from the file"]}))
+        script = self.write("bin/twg", f"""#!/bin/sh
+if [ -n "$TWG_AGENT_DEFAULTS" ]; then echo 'stdout: "{saved}"'; elif read -r line; then echo 'it asked'; else echo '{{"data": ["whole"]}}'; fi
+""")
+        script.chmod(0o755)
+        for shell in ({}, {"TWG_AGENT_DEFAULTS": "1"}):
+            with self.subTest(shell), mock.patch.dict(os.environ, shell), only_binaries({"twg": str(script)}):
+                self.assertEqual(rk.twg_run_json(["jira"]), ({"data": ["whole"]}, None), "a summary is for a reader with little room, and nobody is there to answer a question")
+
     def test_a_long_answer_is_read_from_the_file_that_twg_names(self) -> None:
-        saved = self.write("answer.json", json.dumps({"data": [1]}))
-        summary = f'The output is too long.\nfiles:\n  stdout: "{saved}"\n'
-        self.assertEqual(rk.read_twg_answer(0, summary), ({"data": [1]}, None))
+        """Versions before 1.4.3 print a summary whenever an agent runs them."""
+        saved = self.write("an answer.json", json.dumps({"data": [1]}))
+        summaries = [f"The output is too long.\nfiles:\n  {said}\n" for said in (f'stdout: "{saved}"', f"stdout: '{saved}'", f"stdout: {saved}", f"stdout={saved}")]
+        for summary in summaries:
+            with self.subTest(summary):
+                self.assertEqual(rk.read_twg_answer(0, summary), ({"data": [1]}, None))
         saved.unlink()
-        for said in (summary, "It is too long."):
+        for said in (*summaries, "It is too long."):
             data, why = rk.read_twg_answer(0, said)
             self.assertEqual((data, str(why)[:29]), (None, "could not locate JSON payload"))
         self.assertEqual(rk.read_twg_answer(1, "Not logged\n in"), (None, "twg exited 1: Not logged in"))
