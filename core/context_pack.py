@@ -52,9 +52,9 @@ MIN_EXCERPT_LINES = 9
 SERIOUS = ("BLOCKER", "CRITICAL", "HIGH")
 # A MEDIUM or LOW rule is listed this often; the pack only counts the rest.
 MAX_MINOR_FINDINGS_PER_RULE = 5
-# Characters of a description. One or two pull requests get the first number, and each of many the last.
-MAX_DESCRIPTION_CHARS, MAX_DESCRIPTIONS_CHARS, MIN_DESCRIPTION_CHARS = 4000, 8000, 1200
-MAX_COMMENTS_CHARS = 8000  # of the comments of all pull requests
+# Characters of a description, in which authors also paste a spec. One or two pull requests get the first number, and each of many the last.
+MAX_DESCRIPTION_CHARS, MAX_DESCRIPTIONS_CHARS, MIN_DESCRIPTION_CHARS = 20_000, 40_000, 4000
+MAX_COMMENTS_CHARS = 20_000  # of the comments of all pull requests
 SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
 MAX_DOCUMENT_CHARS = 80_000  # of the texts of all documents, unless `discovery_limits.max_document_chars` says otherwise
 MAX_UNREAD = 60

@@ -172,9 +172,9 @@ class DescriptionTests(unittest.TestCase):
         sliced = diff_slicer.slice_diff_texts([({**meta, "number": n, "id": f"shop#{n}", "body": body}, new_file("a.py", "x = 1")) for n, body in enumerate(bodies, 1)], RULES)
         return [pr["body"] for pr in context_pack.build_llm_pack(slice_data=sliced, rules=RULES, probe_data={})["prs"]]
 
-    def test_a_description_of_usual_length_is_whole(self) -> None:
-        body = "\n".join([*(f"- Part {n} reads the rows of one export." for n in range(80)), "- [ ] The other pull request is merged"])
-        self.assertGreater(len(body), 3000)
+    def test_a_description_with_a_whole_spec_is_not_cut(self) -> None:
+        body = "\n".join([*(f"- Part {n} reads the rows of one export." for n in range(400)), "- [ ] The other pull request is merged"])
+        self.assertGreater(len(body), 15_000)
         self.assertEqual(self.descriptions(body), [body])
 
     def test_a_hint_of_the_template_that_nobody_sees_is_left_out(self) -> None:
@@ -196,24 +196,24 @@ class DescriptionTests(unittest.TestCase):
 
     def test_a_long_description_says_how_much_is_missing(self) -> None:
         line = "This line has forty characters, or so.\n"
-        (body,) = self.descriptions(line * 200)
+        (body,) = self.descriptions(line * 1000)
         self.assertRegex(body, r"or so\.\n\[\d+ more characters in slice\.json\]$")
         kept, missing = body.rsplit("\n", 1)
-        self.assertEqual(len(kept) + 1 + int(re.findall(r"\d+", missing)[0]), len((line * 200).strip()))
-        self.assertLessEqual(len(kept), 4000)
+        self.assertEqual(len(kept) + 1 + int(re.findall(r"\d+", missing)[0]), len((line * 1000).strip()))
+        self.assertLessEqual(len(kept), 20_000)
 
     def test_a_long_paragraph_is_cut_between_two_words(self) -> None:
-        for paragraph, end in (("The export keeps the rows in memory. " * 200, r" \w+\.?\n"), ("書出しは全行をメモリに持つ。" * 400, r"\w。?\n")):
+        for paragraph, end in (("The export keeps the rows in memory. " * 1000, r" \w+\.?\n"), ("書出しは全行をメモリに持つ。" * 2000, r"\w。?\n")):
             text = f"## Summary\n\n{paragraph}\n\nMerge #41 first."
             (body,) = self.descriptions(text)
             kept, missing = body.rsplit("\n", 1)
-            self.assertTrue(3950 < len(kept) <= 4000, len(kept))
+            self.assertTrue(19_950 < len(kept) <= 20_000, len(kept))
             self.assertRegex(body, end + r"\[\d+ more")
             self.assertAlmostEqual(len(kept) + int(re.findall(r"\d+", missing)[0]), len(text), delta=1)
 
     def test_several_descriptions_share_the_place(self) -> None:
-        for count, least, most in ((2, 3900, 4100), (4, 1900, 2100), (12, 1100, 1300)):
-            lengths = [len(body) for body in self.descriptions(*["This line has forty characters, or so.\n" * 200] * count)]
+        for count, least, most in ((2, 19_900, 20_100), (4, 9900, 10_100), (12, 3900, 4100)):
+            lengths = [len(body) for body in self.descriptions(*["This line has forty characters, or so.\n" * 1000] * count)]
             self.assertTrue(all(least < length < most for length in lengths), lengths)
 
 
@@ -292,8 +292,8 @@ class ListBudgetTests(unittest.TestCase):
         self.assertEqual(shown, [f"dev{n}" for n in range(20 - len(shown), 20)], "in the order of the thread")
         self.assertTrue(4 <= len(shown) < 20, shown)
         self.assertEqual((pr["comments"][-1]["body"], pr["comments_left_out"]), (comments[-1]["body"].strip(), 23 - len(shown)))
-        (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": comments[:2]})["prs"]
-        self.assertEqual((len(pr["comments"]), pr.get("comments_left_out")), (2, None))
+        (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": comments[:12]})["prs"]
+        self.assertEqual((len(pr["comments"]), pr.get("comments_left_out")), (12, None))
 
     def test_a_comment_that_is_too_long_says_how_much_is_missing(self) -> None:
         (pr,) = build([new_file("svc/a.py", "x = 1")], meta={"comments": [{"author": "dev", "body": "The bank wants it so. " * 2000}]})["prs"]
