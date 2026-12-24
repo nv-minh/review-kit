@@ -151,7 +151,9 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             if biz and biz.get("score") is not None
             else f"`{(biz or {}).get('status', 'NO_SPEC')}`"
         )
-        lines.append(f"- **Dual Scorecard:** Code Quality {cq_str} · Business Accuracy {biz_str}")
+        aside = (biz or {}).get("out_of_scope_reqs")
+        note = f", without {aside} requirement(s) that `rk-biz` calls not about this change" if aside else ""
+        lines.append(f"- **Dual Scorecard:** Code Quality {cq_str} · Business Accuracy {biz_str}{note}")
 
     secp = board.get("security_posture") or {}
     if secp and (secp.get("total_security_findings") or secp.get("triggers")):

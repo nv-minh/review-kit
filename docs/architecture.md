@@ -52,7 +52,7 @@ Lenses read `$RUN/llm-pack.json` and the language-matched SSOT docs. Only `rk-bi
 
 What an agent reads stays in its context, and each later step pays for it again. A file that five agents read in 20 steps each costs a hundred times its size, most of it at the lower price of a cache. So each reader gets only what it needs:
 - **`rk find` (`core/find_in_documents.py`)** looks up a name of the code in all documents, however it is written, and shows the closest lines with their places. Nobody has to open the contract or a whole document for one detail.
-- **`rk-biz` writes rows only for what is about the change.** It names all other requirements and documents once, in `not_about_this_change[]`.
+- **`rk-biz` writes rows only for what is about the change.** It names all other requirements and documents once, in `not_about_this_change[]`, with the reason. The page shows them apart. What the ticket asks stays open in any case, and one row counts the fields that no result names (`core/spec_answers.py`).
 - **`agents/rk-lens.md`** is an agent for Claude Code that starts with only the tools of a lens. A general agent starts with the descriptions of all tools and skills on the machine, and with the instructions of the project.
 
 Two answers are required, whatever else a lens finds. `rk verify` warns when one is missing:

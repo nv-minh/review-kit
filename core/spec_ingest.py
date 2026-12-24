@@ -132,7 +132,6 @@ OWN_VALUE = 2.0  # so much closer is a document of the pull request itself than 
 NAME_VALUE = 1.0  # what each name of the new code adds to the closeness of a text
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
 MOST_CODE_NAMES = 8  # so many names of the new code are listed for a document, the rarest first
-TICKETS = ("jira", "github_issue")
 MOST_OF_A_TICKET = 80  # so many of its requirements are kept, whatever the limit for the other documents is
 MOST_DOCUMENT_CHARS = 400_000  # of the text of one document; the rest is only counted
 COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
@@ -997,7 +996,7 @@ class SpecAccumulator:
             if doc.source["type"] == "pr_body":
                 last += best
             else:
-                (of_ticket if doc.source["type"] in TICKETS else own).append((1, best))
+                (of_ticket if doc.source["type"] in rk.TICKETS else own).append((1, best))
         return _in_turns(of_ticket), _in_turns([(1, _in_turns(own)), (1, sorted(around, key=distance))]) + last
 
     def _keep_requirements(self, compared: _Comparison) -> List[Dict[str, Any]]:
@@ -1024,7 +1023,7 @@ class SpecAccumulator:
             if there < stated:
                 doc.source.update(requirements_kept=there, requirements_stated=stated)
                 if doc.limit is None and doc.source["type"] != "pr_body":
-                    limit = f"a ticket has at most {MOST_OF_A_TICKET}" if doc.source["type"] in TICKETS else f"max_total_spec_requirements={self.max_total_reqs}"
+                    limit = f"a ticket has at most {MOST_OF_A_TICKET}" if doc.source["type"] in rk.TICKETS else f"max_total_spec_requirements={self.max_total_reqs}"
                     warnings.append(f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept ({limit})")
         return warnings
 
@@ -1045,7 +1044,7 @@ class SpecAccumulator:
             words = redact("\n".join(line for _, line in doc.text.lines)).split("\n")
             lines = [(place, line) for (place, _), line in zip(doc.text.lines, words)]
             parts = cut_into_parts(lines, doc.text.headers)
-            is_ticket, is_design = doc.source["type"] in TICKETS, doc.source["type"] == "figma"
+            is_ticket, is_design = doc.source["type"] in rk.TICKETS, doc.source["type"] == "figma"
             closeness = [compared.closeness("\n".join(words[part["first"]: part["first"] + part["count"]])) for part in parts]
             first = closeness.index(max(closeness)) if doc.is_own and not is_design else -1
             for at, (part, near) in enumerate(zip(parts, closeness)):

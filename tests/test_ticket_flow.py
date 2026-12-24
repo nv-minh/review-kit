@@ -709,6 +709,91 @@ class BoardTests(TicketTestCase):
         self.assertEqual(self.marked(self.MET, not_about_this_change=aside), [], "that it is about something else is an answer")
         self.assertEqual(self.marked(), [], "the lens did not run")
 
+    def test_a_title_names_a_document_only_where_documents_are_named(self) -> None:
+        """A page called `Refund` is not meant by each text with that word, and two pages can have one title."""
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + "".join(f"\nSee {page_url(n)}" for n in (901, 902, 903)))
+        for number, title in ((901, "Refund"), (902, "Rules"), (903, "Rules")):
+            self.twg.add_page(str(number), title, f"{self.PROSE} Part {number}.")
+        self.review(title="PAY-7 Refund list", twg=True)
+        pages = ["Refund (901)", "Rules (902)", "Rules (903)"]
+        self.assertEqual(self.marked(self.MET, data_sources=[{"source": "refund", "status": "MATCH", "note": "The rules of a refund."}]), pages)
+        places = {
+            "Refund, L3": pages[:1], "rules (902) L3": pages[1:2], "Rules(902)": pages[1:2], "the page (903)": pages[2:], "confluence:902#L3; Refund": pages[:2],
+            "Rules L3": [], "Refunds": [], "Refund list!R5": [], "Order export, section Refund": [],
+        }
+        for place, named in places.items():
+            with self.subTest(place):
+                self.assertEqual(self.marked(self.MET, data_sources=[{"source": "orders", "status": "MATCH", "source_ref": place}]), [page for page in pages if page not in named])
+        for documents, named in ((["refund", "Rules (902)"], pages[:2]), (["Rules"], []), (["All about a refund"], []), (["confluence:903"], pages[2:])):
+            with self.subTest(documents):
+                self.assertEqual(self.marked(self.MET, not_about_this_change=[{"why": "The mail.", "documents": documents}]), [page for page in pages if page not in named])
+
+    def test_the_page_can_say_why_a_document_is_set_aside(self) -> None:
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + f"\nSee {page_url(901)} and {page_url(902)}")
+        for number, title in ((901, "Refund mail"), (902, "Refund rules")):
+            self.twg.add_page(str(number), title, self.PROSE)
+        self.review(title="PAY-7 Refund list", twg=True)
+        board = self.board(self.MET, not_about_this_change=[{"why": "It is about the mail.", "documents": ["Refund mail (901)"]}, {"documents": ["Refund rules (902)"]}])
+        self.assertEqual({s["title"]: s["not_about"] for s in board["spec_sources"] if "not_about" in s}, {"Refund mail (901)": "It is about the mail.", "Refund rules (902)": "rk-biz không nêu lý do"})
+
+    def test_what_the_ticket_asks_cannot_be_set_aside(self) -> None:
+        """A page describes many screens, so `rk-biz` says which of them are about something else. A ticket describes this change."""
+        criteria = "## Acceptance Criteria\n\n- AC1: The refund list shows at most 100 rows.\n- AC2: A buyer must not see the refunds of others.\n"
+        self.twg.add_issue("PAY-7", "Refund list", f"{criteria}\nDesign: {page_url(901)}")
+        self.twg.add_page("901", "Refunds", "## Requirements\n\n- REQ-5: The refund dialog must ask for a reason.\n")
+        self.review(title="PAY-7 Refund list", twg=True)
+
+        def rows(*written: Dict[str, Any], **output: Any) -> Tuple[Dict[str, Tuple[str, str]], str]:
+            board = self.board({"req_id": "AC1", "status": "MATCH"}, *written, **output)
+            return {r["req_id"]: (r["status"], r["note"]) for r in board["spec_coverage"][1:]}, board["verdict"]["status"]
+
+        why = "It is about another screen."
+        expected = {"AC2": ("UNVERIFIABLE", why), "REQ-5": ("OUT_OF_SCOPE", why)}, "APPROVE_WITH_NOTES"
+        self.assertEqual(rows(not_about_this_change=[{"why": why, "requirements": ["AC2", "REQ-5"]}]), expected)
+        self.assertEqual(rows(*({"req_id": req_id, "status": "OUT_OF_SCOPE", "note": why} for req_id in ("AC2", "REQ-5"))), expected, "also when the lens writes the row itself")
+        board = self.board(not_about_this_change=[{"why": why, "requirements": ["AC1", "AC2", "REQ-5"]}])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((board["verdict"]["status"], card["status"], card["score"], card["unverified_reqs"]), ("APPROVE_WITH_NOTES", "PENDING_AUDIT", None, 2))
+        self.assertNotIn("chạy", card["summary"], "it did run")
+
+    def test_a_ticket_that_is_set_aside_as_a_whole_is_an_open_point(self) -> None:
+        self.twg.add_issue("PAY-7", "Refund list", self.PROSE)
+        self.twg.add_page("901", "Refund mail", self.PROSE)
+        self.review(title="PAY-7 Refund list", body=page_url(901), twg=True)
+
+        def verdict(document: str) -> Dict[str, Any]:
+            return self.board({"req_id": "BIZ-1", "status": "MATCH"}, not_about_this_change=[{"why": "It is about the mail.", "documents": [document]}])["verdict"]
+
+        for name in ("Jira PAY-7: Refund list", "PAY-7"):
+            with self.subTest(name):
+                self.assertEqual((verdict(name)["status"], "`Jira PAY-7: Refund list`" in verdict(name)["headline"]), ("APPROVE_WITH_NOTES", True))
+        self.assertEqual(verdict("Refund mail (901)")["status"], "LOOKS_GOOD")
+
+    def test_the_fields_that_no_result_names_are_counted(self) -> None:
+        """A workbook has hundreds of fields, so they do not get a row each. But who reads the page has to know that nobody compared them."""
+        fields = "| Screen item | Table | Column | Required |\n|---|---|---|---|\n| Order | orders | order_id | yes |\n| Refund amount | refunds | amount_cents | yes |\n| Reason | refunds | reason | no |\n"
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + f"\nDesign: {page_url(901)}")
+        self.twg.add_page("901", "Refund columns", f"## Mapping\n\n{fields}")
+        self.twg.add_page("902", "Lunch", f"The menu of PAY-7.\n\n{fields.replace('Order', 'Soup')}")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(902), "title": "Lunch", "snippet": "PAY-7"}]
+        self.review(title="PAY-7 Refund list", twg=True)
+        first = self.contract()["field_mappings"][0]
+        self.assertEqual((first["id"], first["screen_item"], first["source_ref"]), ("MAP-01", "Order", "confluence:901!R7"))
+
+        def left(*checks: Dict[str, Any], **output: Any) -> List[Tuple[str, str, str]]:
+            board = self.board(self.MET, field_mapping_checks=list(checks), **output)
+            self.assertEqual(board["verdict"]["status"], "LOOKS_GOOD", "it is a note, and no open point")
+            return [(r["screen_item"], r["status"], r["note"]) for r in board["field_mapping_checks"][len(checks):]]
+
+        said = "{} trường của spec không có trong kết quả của rk-biz".format
+        self.assertEqual(left(), [(said(3), "UNVERIFIABLE", "Refund amount, Order, Reason")], "the closest to the change first")
+        for check in ({"field": "`order`"}, {"field": "The number", "source_ref": "confluence:901#R7"}, {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
+            with self.subTest(check):
+                self.assertEqual(left({"status": "MATCH", **check}), [(said(2), "UNVERIFIABLE", "Refund amount, Reason")])
+        self.assertEqual(left({"status": "MATCH", "field": "The number", "source_ref": "confluence:901#R70"})[0][0], said(3))
+        self.assertEqual(left(not_about_this_change=[{"why": "The mail.", "documents": ["Refund columns (901)"]}]), [])
+        self.assertEqual(len(self.board()["field_mapping_checks"]), 6, "without the lens each of them waits")
+
     def test_a_design_that_only_a_search_found_is_marked_too(self) -> None:
         self.twg.add_page("902", "Lunch", "The menu of PAY-7.")
         self.twg.add_page("903", "Preview", "`loadPreview` reads each `rowSource` with a `SampleReader`.")

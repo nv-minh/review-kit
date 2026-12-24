@@ -1201,7 +1201,10 @@ class AnotherFileQuestionTests(unittest.TestCase):
         checked = [{"req_id": "REQ-2", "status": "MATCH"}]
         self.assertEqual([q["topic"] for q in self.asked(spec=spec, spec_coverage=checked)], ["export.csv"])
         self.assertEqual(self.asked(spec=spec, spec_coverage=[*checked, {"req_id": "REQ-1", "status": "PARTIAL"}]), [], "the lens has a row about it")
-        self.assertEqual(self.asked(spec=spec, spec_coverage=checked, not_about_this_change=[{"why": "Another export.", "requirements": ["REQ-1"]}]), [])
+        aside = {"spec_coverage": checked, "not_about_this_change": [{"why": "Another export.", "requirements": ["REQ-1"]}]}
+        self.assertEqual(self.asked(spec=spec, **aside), [])
+        ticket = {"sources": [{"type": "jira", "title": "PAY-7", "ref": "PAY-7", "status": "parsed"}], "documents": [{"source": 0, "title": "PAY-7", "src": "confluence:9#", "text": ["L1 x"], "parts": []}]}
+        self.assertEqual([q["topic"] for q in self.asked(spec={**spec, **ticket}, **aside)], ["export.csv"], "what the ticket asks stays open")
 
     def test_a_row_that_calls_the_change_right_is_no_answer(self):
         for status in ("MATCH", "match", "MATCH (see note)", "COVERED", "PASS"):
@@ -1343,6 +1346,22 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual((card["matched_reqs"], card["total_reqs"], card["unverified_reqs"], card["out_of_scope_reqs"]), (1, 2, 1, 2))
         self.assertIn("1/2 REQ", card["summary"])
 
+    def test_only_what_another_document_states_can_be_set_aside(self):
+        kinds = (("jira:PAY-7#", "jira", {}), ("gh:acme/shop#70#", "github_issue", {}), ("jira:PAY-70#", "jira", {"from": "background"}), ("confluence:900#", "confluence", {}))
+        spec = {
+            "sources": [{"type": kind, "title": src, "ref": src, "status": "parsed", **more} for src, kind, more in kinds],
+            "documents": [{"source": n, "title": src, "src": src, "text": ["L1 x"], "parts": [], **more} for n, (src, _, more) in enumerate(kinds)],
+            "requirements": [{"id": f"REQ-{n}", "title": "t", "statement": "s", "source_ref": f"{src}L1"} for n, (src, _, _) in enumerate(kinds)],
+        }
+        by_document = ["UNVERIFIABLE", "UNVERIFIABLE", "OUT_OF_SCOPE", "OUT_OF_SCOPE"]
+        by_list = lens(name="rk-biz", not_about_this_change=[{"why": "Another screen.", "requirements": [f"REQ-{n}" for n in range(4)]}])
+        by_row = lens(name="rk-biz", spec_coverage=[{"req_id": f"REQ-{n}", "status": "out_of_scope"} for n in range(4)])
+        unknown = lens(name="rk-biz", spec_coverage=[{"req_id": f"MINE-{n}", "requirement": "r", "status": "OUT_OF_SCOPE", "source_ref": f"{src}L9"} for n, (src, _, _) in enumerate(kinds)])
+        for output in (by_list, by_row, unknown):
+            self.assertEqual([r["status"] for r in verify(self.s, self.p, spec_data=spec, lens_outputs=[output])["spec_coverage"][:4]], by_document)
+        nowhere = lens(name="rk-biz", spec_coverage=[{"req_id": "MINE", "requirement": "r", "status": "OUT_OF_SCOPE"}])
+        self.assertEqual(verify(self.s, self.p, spec_data=spec, lens_outputs=[nowhere])["spec_coverage"][0]["status"], "UNVERIFIABLE", "nobody can tell who asks for it")
+
     def test_documents_that_are_all_about_something_else_are_no_spec(self):
         _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01", "REQ-02", "REQ-03", "REQ-10"]}])
         card = board["scorecards"]["business_accuracy"]
@@ -1352,10 +1371,14 @@ class LensResultTests(unittest.TestCase):
 
     def test_fields_wait_for_the_business_lens_only_when_it_did_not_run(self):
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [], "field_mappings": [{"screen_item": "Total", "db_path": "orders.total"}]}
-        self.assertEqual([len(verify(self.s, self.p, spec_data=spec, lens_outputs=outputs)["field_mapping_checks"]) for outputs in ([], [lens()], [lens(name="rk-biz")])], [1, 1, 0])
+        checks = [verify(self.s, self.p, spec_data=spec, lens_outputs=outputs)["field_mapping_checks"] for outputs in ([], [lens()], [lens(name="rk-biz")])]
+        self.assertEqual([[(row["screen_item"], row["code_mapping"]) for row in rows] for rows in checks[:2]], [[("Total", "Pending rk-biz")]] * 2)
+        self.assertEqual([(row["note"], row["code_mapping"]) for row in checks[2]], [("Total", "")], "one row counts those that the lens left out")
 
     def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
         self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
+        aside = [{"why": "Another screen.", "requirements": ["REQ-2"]}]
+        self.assertEqual(self.coverage("AC1", "AC2", not_about_this_change=aside)[0], [("AC1", "MATCH"), ("AC2", "MATCH"), ("REQ-02", "OUT_OF_SCOPE")], "but what it calls not about this change has a reason to show")
 
     def test_only_a_brief_says_that_the_description_matches_the_diff(self):
         def intent(body="Implements an export limit for the billing page.", **kw):

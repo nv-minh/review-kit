@@ -110,9 +110,11 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 }
 ```
 
-- `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements. They are not part of the business score, and no open point.
+- `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements, with the reason as its `note`. They are not part of the business score, and no open point.
+- What a ticket of the change asks cannot be set aside. Such a requirement stays `UNVERIFIABLE`, with the reason, also when the lens writes the row itself. When the lens sets the whole ticket aside, the verdict is `APPROVE_WITH_NOTES` at most.
 - A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
-- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either.
+- Fields are only counted. When no result names some fields of the documents, the last row of `field_mapping_checks[]` says how many, and has the first 25 names.
+- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either. Its address (`confluence:900`), its link, `(900)` and the id of a requirement in it name a document anywhere. Its title does so only in `documents` and at the beginning of a `source_ref`, and only when no other document has it.
 
 ## How the business score is made
 
@@ -166,7 +168,7 @@ There is neither for `--staged` and for a range without an end, because that cha
 
 Without `--out`, `rk pack` prints all in one, with the spec pack under `spec`.
 
-On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
+On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it, and the reason in `not_about` when the lens sets it aside. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
 
 ## What `rk investigate` asks an agent
 

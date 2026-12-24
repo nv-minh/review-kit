@@ -417,18 +417,19 @@ class OverviewTests(CockpitTestCase):
             {"type": "confluence", "title": "Design", "ref": "https://acme.example/wiki/9", "status": "unavailable", "note": "HTTP 403"},
         ]
         own += [{**around("Preview", "parsed"), "names_the_code": True, "not_named": True}]  # only a search found it, and it is the design
+        own += [{**around("Mail", "parsed"), "names_the_code": True, "not_about": "It is about the mail."}]
         others = [around(f"Epic{n}", "parsed") for n in range(3)] + [around(f"Wiki{n}", "unavailable") for n in range(20)]
         lineage = [{"title": "Design", "ref": "https://acme.example/wiki/9", "status": "parsed"}]  # the list of documents knows better
         for language, read, unread in (
-            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
-            ("en", "Ticket (in part), Preview (no result names it), 3 around the change", "Design, 20 around the change"),
+            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), Mail (AI cho là của phần khác), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
+            ("en", "Ticket (in part), Preview (no result names it), Mail (set aside by the AI), 3 around the change", "Design, 20 around the change"),
         ):
             with self.subTest(language):
                 board = {**self.board, "project_brand": {"ui_lang": language}, "spec_sources": own + others, "ticket_brief": {"context_lineage": lineage}}
                 page = self.play([], board=board)[0]
                 self.assertIn(read, page["home"])
                 self.assertIn(unread, page["home"])
-                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/9"])
+                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/Mail", "https://acme.example/wiki/9"])
 
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}

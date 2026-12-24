@@ -321,7 +321,17 @@ def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = 
 
 def mentions_key(text: str, key: str) -> bool:
     """True when `key` stands on its own in `text`: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
-    return re.search(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![0-9])", text or "") is not None
+    before = r"(?<![A-Za-z0-9])" if key[:1] != "(" else ""  # `Rules(900)`
+    return key in (text or "") and re.search(rf"{before}{re.escape(key)}(?![0-9])", text) is not None
+
+
+def texts_in(value: Any) -> Iterator[str]:
+    """All texts in nested rows."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for part in value.values() if isinstance(value, dict) else value:
+            yield from texts_in(part)
 
 
 def read_json_file(path: Path) -> Optional[Any]:
@@ -1529,6 +1539,7 @@ def plain_req_id(value: Any) -> str:
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
+TICKETS = ("jira", "github_issue")  # the types of the sources that ask for a change; all others describe a product
 PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
 
 

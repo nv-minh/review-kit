@@ -128,6 +128,14 @@ class MarkdownTableTests(unittest.TestCase):
         self.assertEqual(re.findall(r"\+\d+", page(17)), ["+12", "+12", "+2", "+9"], "weaknesses, checks, resolved findings and stops")
         self.assertEqual(re.findall(r"\+\d+", page(5)), [])
 
+    def test_it_says_how_much_of_the_spec_was_set_aside(self):
+        def line(outside):
+            board = {**_board([]), "scorecards": {"business_accuracy": {"score": 100, "status": "PASS", "out_of_scope_reqs": outside}}}
+            return next(row for row in exporters.export_markdown(board).splitlines() if "Business Accuracy" in row)
+
+        self.assertTrue(line(54).endswith("**100/100** (`PASS`), without 54 requirement(s) that `rk-biz` calls not about this change"), line(54))
+        self.assertTrue(line(0).endswith("**100/100** (`PASS`)"))
+
     def test_it_says_what_the_change_does_and_what_to_ask_the_author(self):
         """`rk-cockpit` makes its report from this page. The board is a hundred times larger, and whoever opens it pays for all of it."""
         questions = [{"priority": "HIGH", "question_vi": "File nào\nđúng?", "draft_en": "Which file is right?", "source_ref": "confluence:900#L24"}, {"question_vi": "", "draft_en": "How long?"}, {}, "x"]
