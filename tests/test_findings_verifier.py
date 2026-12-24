@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -320,6 +321,12 @@ class OneDefectTests(unittest.TestCase):
             found = {f["title"]: [part["title"] for part in f.get("merged_from") or []] for f in self.board(self.same(fid, main))["findings"]}
             self.assertEqual(found, {self.biz["title"]: [], title: [{self.impact["title"]: self.audit["title"], self.audit["title"]: self.impact["title"]}[title]]})
 
+    def test_a_warning_names_the_two_that_are_protected(self):
+        scanned = {"findings": [finding(id="S-1", rule_id="SEC-LIMIT", category="SECURITY", evidence_tier="T4", title="No limit", file="src/billing/limits.py")]}
+        board = self.board(self.same("S-1", "rk-audit:A-01"), self.same("A-01", "rk-biz:B-01"), security_data=scanned)
+        self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"S-1": [], "B-01": ["A-01"], "I-01": []})
+        self.assertIn("Both `security.json:S-1` and `rk-biz:B-01` stay", " ".join(board["warnings"]))
+
     def test_two_protected_findings_are_one_card_only_in_one_file(self):
         def left(**place):
             scanned = {"findings": [finding(id="S-1", rule_id="SEC-LIMIT", category="SECURITY", evidence_tier="T4", title="No limit", **place)]}
@@ -360,6 +367,67 @@ class OneDefectTests(unittest.TestCase):
         for nothing in ("none", "N/A", "-"):
             found, warning = cards(drop("A-01", nothing))
             self.assertEqual(([name for name, *_ in found], warning), (["B-01", "I-01"], ""), nothing)
+
+    def test_a_duplicate_has_the_fate_of_the_finding_that_it_repeats(self):
+        """Its verdict only says that the defect is reported twice, however sure the judge is of that."""
+        disproved, unsure = {"finding_id": "rk-biz:B-01", "decision": "DROP"}, {"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 20}
+        one_card, both_gone, apart = {"B-01": ["A-01"], "I-01": []}, {"B-01": []}, {"A-01": [], "B-01": []}
+        for main, others, said, expected in (
+            ("rk-biz:B-01", [disproved], {"decision": "DROP"}, one_card),  # it is about the business, so it stays
+            ("rk-biz:B-01", [], {"confidence": 20}, one_card),
+            ("rk-biz:B-01", [], {"decision": "DROP", "confidence": 0}, one_card),
+            ("rk-impact:I-01", [unsure], {"confidence": 20}, both_gone),
+            ("rk-impact:I-01", [unsure], {"decision": "DROP"}, both_gone),
+            ("rk-impact:I-01", [unsure], {}, apart),
+        ):
+            with self.subTest(main=main, others=others, said=said):
+                board = self.board(*others, self.same("A-01", main, **said))
+                self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, expected)
+        self.impact["file"] = "src/billing/unknown.py"
+        for said in ({"decision": "DROP"}, {"confidence": 20}):
+            board = self.board({"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 50}, self.same("A-01", "rk-impact:I-01", **said))
+            self.assertEqual(sorted(f["id"] for f in board["findings"]), ["A-01", "B-01"], "nobody speaks against the defect, only the place of the other report is wrong")
+
+    def test_a_report_at_a_wrong_place_does_not_break_the_row(self):
+        """The judge names a finding that cannot be shown. The others of the row still are one defect."""
+        nowhere, a_to_i = "src/billing/unknown.py", ("A-01", "rk-impact:I-01")
+        for decision in ("KEEP", "DROP"):
+            for wrong, following, expected in (
+                (self.impact, "rk-biz:B-01", {"B-01": ["A-01"]}),
+                (self.impact, "rk-audit:A-01", {"A-01": [], "B-01": []}),
+                (self.audit, "rk-audit:A-01", {"I-01": [], "B-01": []}),
+            ):
+                with self.subTest(decision=decision, wrong=wrong["id"], following=following), mock.patch.dict(wrong, file=nowhere):
+                    board = self.board(*(self.same(fid, main, decision=decision) for fid, main in (a_to_i, ("I-01", following))))
+                    self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, expected)
+
+    def test_the_verdict_on_a_duplicate_that_becomes_the_card(self):
+        for said, status in (({"verification_status": "NEEDS_HUMAN_CHECK"}, "NEEDS_HUMAN_CHECK"), ({"decision": "DROP", "verification_status": "DROPPED"}, "LIKELY")):
+            card = by_id(self.board(self.same("B-01", "rk-audit:A-01", **said)), "B-01")
+            self.assertEqual((card["verification_status"], "DROP" in (card.get("challenge_note") or "")), (status, False), said)
+
+    def test_the_judge_can_name_the_other_one_in_a_list(self):
+        for names in (["rk-biz:B-01"], ["rk-biz:B-01", "rk-impact:I-01"]):
+            board = self.board(self.same("A-01", names))
+            self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"B-01": ["A-01"], "I-01": []}, names)
+            self.assertFalse(board.get("warnings"), names)
+
+    def test_an_id_needs_no_number(self):
+        for decision in ("KEEP", "DROP"):
+            board = self.board({"finding_id": "rk-audit:SETTINGS", "decision": decision, "duplicate_of": "rk-biz:LIMIT"}, biz={"id": "LIMIT"}, audit={"id": "SETTINGS"})
+            self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"LIMIT": ["SETTINGS"], "I-01": []}, decision)
+        for name, category in (("B-01", "BIZ"), ("LIMIT", "BIZ"), ("limit", "CORRECTNESS")):
+            for named, defects in ((name, 1), ("none", 2), ("see above", 2), ("B-07", 2)):
+                rows = [{"req_id": "REQ-9", "requirement": "r", "status": "MATCH"}], [{"screen_item": f"Field {n}", "status": "DRIFT", "finding_ids": [named]} for n in range(2)]
+                board = verify(self.s, self.p, lens_outputs=[lens({**self.audit, "id": name, "category": category}, name="rk-biz", spec_coverage=rows[0], field_mapping_checks=rows[1])])
+                of_the_finding = 5 if category == "BIZ" and named != name else 0  # half of a HIGH one, and less than the row
+                self.assertEqual(board["scorecards"]["business_accuracy"]["score"], 100 - 10 * defects - of_the_finding, (name, named))
+
+    def test_a_row_belongs_to_the_finding_about_the_business(self):
+        """Two findings name its requirement. The one of `rk-audit` counts in the other score."""
+        rows = {"spec_coverage": [{"req_id": "REQ-9", "requirement": "r", "status": "MATCH"}], "field_mapping_checks": [{"req_id": "REQ-1", "screen_item": "Limit", "status": "DRIFT"}]}
+        board = verify(self.s, self.p, lens_outputs=[lens(self.biz, name="rk-biz", **rows), lens({**self.audit, "req_ids": ["REQ-1"], "file": "src/billing/limits.py"})])
+        self.assertEqual((len(board["findings"]), board["scorecards"]["business_accuracy"]["score"]), (2, 90))
 
     def test_two_pull_requests_have_a_card_each(self):
         meta = {"owner": "acme", "sha": "abc", "title": "feat: export limit", "body": "", "author": "mallory"}
@@ -413,6 +481,17 @@ class DisprovedProfileRuleTests(unittest.TestCase):
         self.assertEqual((board["verdict"]["status"], board["verdict"]["highest_severity"]), ("LOOKS_GOOD", "CLEAN"))
         self.assertIn("1 finding bị bác", board["verdict"]["headline"])
         self.assertEqual((board["summary"]["severity_counts"]["CRITICAL"], board["summary"]["disproved_count"]), (0, 1))
+
+    def test_what_a_lens_repeats_of_it_has_the_same_fate(self):
+        def cards(**verdict):
+            judged = judge({"finding_id": "quality.json:Q-1", "decision": "DROP", "challenge_note": self.REASON}, {"finding_id": "rk-audit:A-01", "duplicate_of": "quality.json:Q-1", **verdict})
+            s, p = make_slice()
+            quality = {"findings": [finding(id="Q-1", rule_id="ACME-ERR", custom_rule=True, title="Raise a billing error", line=44)]}
+            board = verify(s, p, quality_data=quality, lens_outputs=[lens(finding(id="A-01", rule_id="AUD-1", title="Nobody handles the error", line=42))], judge_data=judged)
+            return [(f["id"], bool(f.get("disproved")), [part["id"] for part in f.get("merged_from") or []]) for f in board["findings"]]
+
+        self.assertEqual(cards(decision="DROP"), [("Q-1", True, [])])
+        self.assertEqual(cards(decision="KEEP"), [("Q-1", False, ["A-01"])], "the judge does not speak against the other report")
 
     def test_nobody_is_asked_to_look_at_it(self):
         board = self.board(decision="DROP", challenge_note=self.REASON)

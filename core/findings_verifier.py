@@ -248,7 +248,7 @@ class _Judged(NamedTuple):
     """What the judge says, by the place of each candidate in the list."""
 
     verdicts: Dict[int, Dict[str, Any]]
-    same_as: Dict[int, int]  # a finding that reports the defect of another one
+    same_as: Dict[int, int]  # each duplicate, and the last finding in its row of duplicates: itself when nobody knows the one that it names
     warnings: List[str]
 
 
@@ -283,20 +283,17 @@ def _match_judge_verdicts(candidates: Sequence[Dict[str, Any]], judge_data: Opti
             at = find(f"{verdict.get('decision')} for", str(verdict.get("lens") or verdict.get("source") or ""), str(verdict.get("finding_id") or ""))
             if at is not None:
                 by_index[at] = verdict
-    duplicates = {at: name for at, name in ((at, str(verdict.get("duplicate_of") or "")) for at, verdict in by_index.items()) if _is_an_id(name)}
-    named = {at: find("duplicate of", "", name) for at, name in duplicates.items()}
-    same_as = {at: main for at, main in sorted(named.items()) if main is not None and main != at}
+    named = {at: find("duplicate of", "", name) for at, verdict in sorted(by_index.items()) for name in rk.as_str_list(verdict.get("duplicate_of"))[:1] if not rk.says_nothing(name)}
+    repeats = {at: main for at, main in named.items() if main is not None}
 
-    def is_disproved(at: int) -> bool:
-        """Whether the judge disproves this finding, or the last one in its row of duplicates. A duplicate by itself is a defect that is there, only not twice."""
-        passed: Set[int] = set()
-        while at in same_as and at not in passed:
+    def last_of(at: int) -> int:
+        passed = {at}
+        while repeats.get(at, at) not in passed:
+            at = repeats[at]
             passed.add(at)
-            at = same_as[at]
-        return at not in duplicates and _is_drop(by_index.get(at, {}))
+        return at
 
-    kept = {at: {**verdict, "decision": "KEEP", "verification_status": None} for at, verdict in by_index.items() if _is_drop(verdict) and not is_disproved(at)}
-    return _Judged({**by_index, **kept}, same_as, warnings)
+    return _Judged(by_index, {at: last_of(at) for at in named}, warnings)
 
 
 def _is_drop(verdict: Dict[str, Any]) -> bool:
@@ -377,20 +374,18 @@ def _categories(card: Dict[str, Any]) -> List[str]:
     return [rk.infer_finding_category(part) for part in (card, *(card.get("merged_from") or ()))]
 
 
-def _is_an_id(name: str) -> bool:
-    """The ids of findings have a number. An AI also writes `none` or `N/A` where there is no finding to name."""
-    return any(map(str.isdigit, name))
-
-
-def _cost_of_the_defects(findings: Sequence[Dict[str, Any]], coverage: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> int:
+def _cost_of_the_defects(
+    findings: Sequence[Dict[str, Any]], biz_findings: Sequence[Dict[str, Any]], coverage: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]
+) -> int:
     """What the differences from the spec cost. A finding and the rows that name it are one defect, which costs as much as the worst of them."""
-    finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in findings for req_id in rk.as_str_list(f.get("req_ids"))}
+    known = {str(f.get("id")) for f in findings}
+    finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in biz_findings for req_id in rk.as_str_list(f.get("req_ids"))}
     costs: Dict[str, int] = defaultdict(int)
-    for f in findings:
+    for f in biz_findings:
         costs[str(f.get("id"))] = SEVERITY_PENALTY.get(f["severity"], 0) // 2
     for table, cost_of in ((coverage, COST_OF_A_ROW), (checks, COST_OF_A_CHECK)):
         for row in table:
-            named = [*filter(_is_an_id, rk.as_str_list(row.get("finding_ids"))), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
+            named = [*filter(known.__contains__, rk.as_str_list(row.get("finding_ids"))), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
             defect = next(filter(None, named), None) or f"row {id(row)}"
             costs[defect] = max(costs[defect], cost_of.get(_status(row), 0))
     return sum(costs.values())
@@ -455,7 +450,7 @@ def _business_card(
     compared = len(rows) - scope_creep - unverified
     # When nothing was compared, only the findings below can lower the score.
     base = round((matched + 0.5 * partial + 0.7 * count["UNTESTED"]) / compared * 100) if compared else 100
-    score = max(0, min(base, 100 - _cost_of_the_defects(biz_findings, rows, checks)))
+    score = max(0, min(base, 100 - _cost_of_the_defects(findings, biz_findings, rows, checks)))
     severities = {f["severity"] for f in biz_findings}
     best = "D" if missing or "BLOCKER" in severities else "C" if drift or "CRITICAL" in severities else "A"
     grade = _letter_grade(score, max_grade=best)
@@ -1197,6 +1192,27 @@ class _Firewall:
         confidence = rk.percent(f.pop("confidence", None))
         if confidence is not None:
             f["confidence"] = confidence
+
+    def admit_all(self, candidates: Sequence[Dict[str, Any]], judged: _Judged) -> List[Dict[str, Any]]:
+        """The findings for the board. Duplicates come after the others, because each has the fate of the finding that it repeats.
+
+        Its own verdict says that the defect is reported twice, not that it is not there. So a `DROP` or a low confidence only
+        counts when the other finding is gone because of what the judge says about it.
+        """
+        admitted: Dict[int, bool] = {}
+
+        def is_disproved(at: int) -> bool:
+            verdict = judged.verdicts.get(at) or {}
+            confidence = rk.percent(verdict.get("confidence"))
+            stays = at in judged.same_as or admitted[at] and not candidates[at].get("disproved")
+            return not stays and (_is_drop(verdict) or confidence is not None and confidence < self.min_confidence)
+
+        for at in sorted(range(len(candidates)), key=judged.same_as.__contains__):
+            verdict = judged.verdicts.get(at) or {}
+            if at in judged.same_as and not is_disproved(judged.same_as[at]):
+                verdict = {**verdict, "confidence": None, **({"decision": "KEEP", "verification_status": None} if _is_drop(verdict) else {})}
+            admitted[at] = self.admit(candidates[at], verdict)
+        return [f for at, f in enumerate(candidates) if admitted[at]]
 
     def admit(self, f: Dict[str, Any], verdict: Optional[Dict[str, Any]]) -> bool:
         """Run a finding through the gates, which correct it where needed. False when it must not reach the board."""
@@ -2063,8 +2079,8 @@ def verify_and_assemble(
         firewall.normalize(candidate)
     judged = _match_judge_verdicts(candidates, judge_data)
     warnings = judged.warnings
-    findings = firewall.merge_same_cause([f for i, f in enumerate(candidates) if firewall.admit(f, judged.verdicts.get(i))])
-    findings = firewall.merge_duplicates(findings, [(candidates[i], candidates[main]) for i, main in judged.same_as.items()])
+    findings = firewall.merge_same_cause(firewall.admit_all(candidates, judged))
+    findings = firewall.merge_duplicates(findings, [(candidates[at], candidates[main]) for at, main in judged.same_as.items()])
     findings.sort(key=_importance)
     cards = _give_unique_ids(findings)
 

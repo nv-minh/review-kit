@@ -32,6 +32,11 @@ class CandidateTests(PipelineTestCase):
         self.printed = printed.getvalue().strip()
         return json.loads((self.tmp / "run/judge-candidates.json").read_text(encoding="utf-8"))
 
+    def test_a_field_of_the_lens_does_not_replace_the_name(self) -> None:
+        """A verdict has to use that name, and two lenses can write the same `finding_id`."""
+        found = self.candidates(audit=[{**finding("A-01", "HIGH"), "finding_id": "F-01"}], biz=[{**finding("B-01", "HIGH"), "finding_id": "F-01"}])
+        self.assertEqual(sorted(f["finding_id"] for f in found["candidates"]), ["rk-audit:A-01", "rk-biz:B-01"])
+
     def test_the_judge_gets_what_is_severe_and_the_names_of_the_rest(self) -> None:
         found = self.candidates(
             probe=[finding("F-01", "HIGH")], audit=[finding("F-01", "critical", rule_id="AUD-1"), finding("F-02", "MEDIUM")], sec=[finding("S-01", "MEDIUM", "SECURITY"), finding("S-02", "LOW", "SECURITY")],

@@ -28,7 +28,6 @@ _ID_RE = re.compile(
 )
 _DETAIL_RE = re.compile(DETAIL)
 CHANGES = ("new", "changed", "removed", "same")
-_NOTHING = {"n/a", "na", "none", "null", "unknown", "tbd", "không có", "không rõ", "chưa rõ"}
 _AROUND = " \t\n.,:*_\"'“”‘’()[]{}<>"
 
 
@@ -183,7 +182,7 @@ class Sources:
             kind = self.names.get(_plain(m[0]), "")
             found.append((m[0], kind or ("repo" if m["pr"] else ""), "" if kind else self.not_in_spec))
         plain = _plain(text)
-        if found or not re.search(r"\w", plain) or plain in _NOTHING:
+        if found or rk.says_nothing(plain):
             return found
         for name, kind in self.names.items():
             if plain.startswith(name) and (re.match(r"[/?#&]", plain[len(name) :]) if "://" in name else _DETAIL_RE.match(plain, len(name))):

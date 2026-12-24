@@ -21,7 +21,7 @@ from core import rk_common as rk
 FILE = "judge-candidates.json"
 # How to fix it and what to write to the author say nothing about whether a finding is true, and the name of a candidate tells who reports it.
 # Everything else goes to the judge, also a field that only one lens knows, such as `exploit_scenario` or `spec_refs`.
-NOT_FOR_THE_JUDGE = {"id", "origin", "source", "action", "draft_comment", "comment_kind", "pass_name", "verification_status"}
+NOT_FOR_THE_JUDGE = {"id", "finding_id", "origin", "source", "action", "draft_comment", "comment_kind", "pass_name", "verification_status"}
 
 
 def _shown(finding: Dict[str, Any]) -> Dict[str, Any]:

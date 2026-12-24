@@ -1371,6 +1371,15 @@ def percent(value: Any) -> Optional[int]:
     return int(max(0.0, min(100.0, number * 100 if 0 < number <= 1 else number)) + 1e-9)  # 0.57 * 100 is 56.99…
 
 
+_NOTHING = {"n/a", "na", "no", "none", "null", "nothing", "unknown", "tbd", "không", "không có", "không rõ", "chưa rõ", "なし"}
+
+
+def says_nothing(text: Any) -> bool:
+    """Whether a field is empty in the words of an AI, such as `N/A`, `none` or `-`."""
+    plain = str(text or "").strip().lower()
+    return plain in _NOTHING or not re.search(r"\w", plain)
+
+
 def as_str_list(value: Any) -> List[str]:
     """A list of texts from untrusted JSON, where a single text or `null` may stand for the list."""
     if value is None or value == "":
