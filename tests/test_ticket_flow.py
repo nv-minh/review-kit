@@ -990,6 +990,14 @@ class SpecCommandTests(TicketTestCase):
         self.spec("--fetch-atlassian", "--confluence-id=901")
         self.assertEqual(self.contract()["sources"][0]["missing"], ["what Markdown has no form for, such as status marks and macros"])
 
+    def test_what_was_fetched_is_there_when_nobody_can_fetch_it_again(self) -> None:
+        self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))
+        self.twg.add_page("901", "Checkout", "The name is needed.")
+        asked = ("--jira-key=PAY-7", "--confluence-id=901")
+        self.spec("--fetch-atlassian", *asked)
+        self.spec("--investigate", *asked, has_twg=False)
+        self.assertEqual([d["title"] for d in self.contract()["documents"]], ["Jira PAY-7: Payment limit", "Checkout (901)"])
+
     def test_comments_that_nobody_could_read_are_said_once(self) -> None:
         for n in (901, 902):
             self.twg.add_page(str(n), f"Page {n}", "Once a day.")

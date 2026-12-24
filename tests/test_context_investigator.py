@@ -417,6 +417,7 @@ class FindPagesTests(InvestigationTestCase):
             {"app": "Confluence", "url": page_url(18), "title": "Notes", "text": "for PAY-7"},
             {"source": "drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
             {"source": "jira-work-item", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"},
+            {"source": "jira", "url": "https://jira.acme.io/browse/PAY-7", "title": "The ticket itself"},
             *({"source": "jira", "url": f"https://{site}/jira/software/projects/PAY/boards/1", "title": "Board of PAY-7"} for site in (SITE, "other.atlassian.net")),
             {"source": "confluence", "url": "https://other.atlassian.net/wiki/spaces/PAY/pages/17/Rules", "title": "Other site"},
             {"source": "chat", "url": "https://acme.slack.com/archives/C1/p17", "title": "Talk about PAY-7"},
