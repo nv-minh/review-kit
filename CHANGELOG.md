@@ -11,7 +11,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 
 - **Reviews read more, so they need more tokens.** Every lens gets the texts of the documents, up to 80,000 characters together. That is about 20,000 tokens of English, and up to 80,000 of Japanese. `max_document_chars` in `discovery_limits` changes it.
 - **The limits for reading are higher:** 10 tickets (4 before), 8 issues (4), 30 pages (8), 12 searches (6), and 4 pages whose child pages are looked up (2). If your profile sets a limit, yours counts.
-- **A review with an unread document is not ready to approve.** When nobody could read a document that the pull request or its ticket links, the verdict is `APPROVE_WITH_NOTES` at most.
+- **A review with an unread document is not ready to approve.** When nobody could read the ticket, or a document that the pull request or the ticket links, the verdict is `APPROVE_WITH_NOTES` at most.
 - **Without `twg`, an agent has more to ask.** `mcp_handoff_queries` now also has the searches, the comments of the tickets, and each part of a design, each with a file name in `save_as`. Copies of the skills `rk-spec`, `rk-orchestrator` and `rk-biz` outside the kit need an update.
 - **`recommended_ssot_docs` in `llm-pack.json` are whole paths,** and only of files that exist. The names without a file are in `ssot_docs_not_found`.
 - **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of `custom_rules` or `custom_probes` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count, and so do those of a probe that passes `custom_rule=False`.
@@ -60,6 +60,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, the arrows of a board, the names of sections and screens such as "Refund, managers only", the variant of a component, and what a comment said that is resolved now.
   - One damaged workbook, one address such as `http://[acme`, one value in an answer of Jira, Confluence or Figma that nobody expects, or `null` as a limit in the profile stopped the whole review. Now it costs only the document that it is about, and that one is named.
+  - A key such as `PAY-404` that is no ticket took the tickets with it that were asked for in the same call, when `twg` is older than 1.3.5. Now each is asked for on its own then.
   - Of a ticket and a page only the fields that the kit knows were read: not the steps of a test, a number or a day in a field of the team, a reply to a reply, or comments in another form. Now everything that people wrote there reaches the lenses, and what the kit does not expect stands under "Also in the answer".
   - A JSON file with a `key` and a `description`, or an `id`, a `title` and a `body`, such as a list of errors or the description of an API, was taken for a ticket or a page, and the rest of it was gone.
   - An answer that says itself that it is cut or goes on, for example with `hasMore`, looked complete.
