@@ -695,6 +695,8 @@ class ReadPagesTests(InvestigationTestCase):
         self.assertEqual(unread_around(inv), {"pages below Checkout 41": "not looked for: `twg` is not installed"}, "the other pages are gaps themselves")
         inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
         self.assertEqual(unread_around(inv), {"pages below Checkout 42, Checkout 43": "not looked for: over the limit max_tree_expansions=1"})
+        inv = self.investigate(explicit_urls=[page_url(41), page_url(44)], limits={"max_tree_expansions": 1})
+        self.assertEqual(list(unread_around(inv)), [f"pages below {page_url(44)}"], "nobody could read that page, so nobody knows its title")
         self.assertEqual(unread_around(self.investigate(explicit_urls=links)), {})
 
     def test_a_page_comes_before_the_pages_below_it(self) -> None:
@@ -954,7 +956,7 @@ class ClosestFirstTests(InvestigationTestCase):
         over = "over the limit max_figma_nodes=3"
         self.assertEqual((unread(inv), unread_around(inv)), ({}, {"List": over, "Empty list": over, "Mail": over}), "the designs of other screens are no gaps")
         contract = self.compile(inv, self.tmp / "screens.xlsx")
-        self.assertEqual([u["title"] for u in rk.unread_specs(contract) if u["reason"] == over], [], "also when the file that links them is read once more")
+        self.assertEqual([u["title"] for u in rk.unread_specs(contract)], ["Row SCR-012", "Details", "Error"], "also when the file that links them is read once more")
         self.assertEqual(unread_around(contract), {"List": over, "Empty list": over, "Mail": over})
         inv = self.investigate(options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 5})
         self.assertEqual(unread(inv), {design_url("13-1"): "over the limit max_figma_nodes=5"}, "nobody knows the screen of the change")

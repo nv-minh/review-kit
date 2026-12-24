@@ -103,6 +103,9 @@ class ClonesTests(PipelineTestCase):
             with self.subTest(when=when, branch=branch):
                 row = self.clones(repos=["shop-web"], updated_at=when, branch=branch)[1]
                 self.assertEqual((row["repo"], row.get("commit", "")), ("shop-web", commits.get(day, "")))
+        self.git(web, "remote", "set-head", "origin", "--delete")
+        row = self.clones(repos=["shop-web"], updated_at="2026-03-04T08:00:00Z", branch="")[1]
+        self.assertEqual(row.get("commit"), commits["2026-03-01"], "a clone does not always know its default branch")
 
     def test_a_clone_that_does_not_have_the_change_is_a_warning(self) -> None:
         shop, gh = self.make_repo("work/shop", {"src/a.py": "x = 0\n"}), FakeGitHub()

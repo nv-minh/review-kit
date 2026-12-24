@@ -916,13 +916,17 @@ class _Investigation:
 
         return sorted(self.designs.items(), key=rank)
 
+    def name_of_design(self, design: Dict[str, Any]) -> str:
+        """The words where it is linked. A file of Figma has many designs, so its name says little."""
+        mentions = self.mentions.get(read_link(design["url"]).key, [])
+        return next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or str(design["file_name"])
+
     def name_unread_design(self, design: Dict[str, Any], why: str) -> None:
         """A design that the documents only link for other screens is no gap in the spec of this one."""
         mentions = self.mentions.get(read_link(design["url"]).key, [])
         screens = {screen for mention in mentions for screen in self._screens_in(f"{mention.words}\n{mention.around}")}
         is_elsewhere = self.knows_the_screen and bool(screens) and not screens & set(self.signals["screen_ids"])
-        title = next((mention.words[:MOST_WORDS] for mention in mentions if mention.words), "") or design["file_name"]
-        self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=title, background=not design["is_spec"], elsewhere=is_elsewhere)
+        self.log_lookup("figma", design["url"], "unavailable", why, hop=design["hop"], title=self.name_of_design(design), background=not design["is_spec"], elsewhere=is_elsewhere)
 
     def register_drive_file(self, url: str, *, title: str, found_in: str, is_spec: bool) -> bool:
         """False when the file is already known."""
@@ -1853,7 +1857,7 @@ def investigate_context(
     inv.name_what_nobody_can_look_up(rk.given_ticket_keys(explicit_jira_keys, rules), explicit_confluence_ids, explicit_figma_urls)
 
     pages = inv.ranked_pages()
-    designs = [design for key, design in inv.ranked_designs() if key in reader.tried]
+    designs = [{**design, "title": inv.name_of_design(design)} for key, design in inv.ranked_designs() if key in reader.tried]
     first_issue = inv.github_issues[0]["key"] if inv.github_issues else "context-investigation"
     first_key = signals["jira_keys"][0] if signals["jira_keys"] else ""
     payload = {

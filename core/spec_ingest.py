@@ -2688,7 +2688,7 @@ def ingest_investigation_data(
                 parse_file(acc, there[0], reader=functools.partial(parse_design, others=there[1:], screen=str(ft.get("screen_hint") or ""), missing=missing))
         elif address or gone:
             reason = lost or str(ft.get("reason") or HOW_TO_READ["figma"])
-            acc.add_unavailable("figma", address or gone[0], reason, title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
+            acc.add_unavailable("figma", address or gone[0], reason, title=str(ft.get("title") or ft.get("file_name") or ""), background=not ft.get("is_spec", True))
 
     # 4. Google Drive / Sheets links
     for gd in acc.google_drive_links:

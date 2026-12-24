@@ -405,12 +405,12 @@ Keep a width > 320 px.''')
         """In one review half of the designs had been deleted. The kit read their errors as designs, and four that are there stayed unread."""
         links = [link(f"{n}:1") for n in range(1, 7)]
 
-        def review(*gone: int) -> Tuple[List[str], List[str], Dict[str, str]]:
+        def review(*gone: int, in_full: int = 2) -> Tuple[List[str], List[str], Dict[str, str]]:
             """The designs that are read, those that are asked for, and why the others are neither."""
             for n in gone:
                 self.save(f"figma-items-{KEY}_{n}_1.json", GONE)
                 self.save(f"figma-comments-{KEY}_{n}_1.json", "The node ID provided was invalid. Please ensure the node ID was extracted correctly from the URL.")
-            contract = self.read(*links, limits={"max_figma_nodes": 2})
+            contract = self.read(*links, limits={"max_figma_nodes": 2, "max_figma_design_context_nodes": in_full})
             asked = [f"{call['tool']} {call['arguments']['nodeId']}" for call in self.investigation["mcp_handoff_queries"] if call["tool"] in ("get_design_context", "get_metadata")]
             return list(texts(contract)), asked, {ref[-3:]: reason for ref, reason in unread(contract).items() if "Ready for" not in reason}
 
@@ -418,6 +418,7 @@ Keep a width > 320 px.''')
         self.save(f"figma-items-{KEY}_2_1.json", design("2:1", *WORDS))
         self.assertEqual(review(1), ([links[1]], ["get_design_context 3:1"], {"1-1": is_gone, "4-1": no_room, "5-1": no_room, "6-1": no_room}))
         self.assertEqual([(t["status"], t["normalized_node_id"]) for t in self.investigation["figma_targets"]], [("unavailable", "1:1"), ("parsed", "2:1"), ("pending_mcp", "3:1")])
+        self.assertEqual(review(1, in_full=1)[1], ["get_design_context 3:1"], "the one that is gone was to be read in full, and nobody has to ask for the second one")
         self.assertEqual(review(3), ([links[1]], ["get_design_context 4:1"], {"1-1": is_gone, "3-1": is_gone, "5-1": no_room, "6-1": no_room}))
         self.assertEqual(review(4), ([links[1]], [], {"1-1": is_gone, "3-1": is_gone, "4-1": is_gone, "5-1": no_room, "6-1": no_room}), "there is an end: as many again as the limit allows")
 
