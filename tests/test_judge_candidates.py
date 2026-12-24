@@ -48,6 +48,11 @@ class CandidateTests(PipelineTestCase):
         self.assertFalse({"draft_comment", "action", "pass_name"} & first.keys(), "they say nothing about whether it is true")
         self.assertIn("3 findings for the judge, and 2 others", self.printed)
 
+    def test_the_judge_sees_the_severity_that_the_board_gives(self) -> None:
+        self.write("run/lens-biz.json", json.dumps({"schema": "review-kit.lens.v1", "lens": "biz", "findings": [finding("B-01", "LOW", "BIZ")], "data_sources": [{"source": "all.csv", "status": "DRIFT", "finding_ids": ["B-01"]}]}))
+        (first,) = self.candidates(tier="deep")["candidates"]
+        self.assertEqual((first["finding_id"], first["severity"], first["challenge_note"]), ("rk-biz:B-01", "MEDIUM", fv.ANOTHER_SOURCE_NOTE))
+
     def test_what_a_lens_says_about_a_finding_is_not_lost(self) -> None:
         """The judge is told to check the attack, the document that is cited and the rule of the profile. It cannot, when nobody shows them."""
         said = {"exploit_scenario": "Anybody reads the orders of others.", "cwe": "CWE-639", "spec_refs": ["confluence:900#L24"], "custom_rule": True, "pinned": False, "not_known_yet": "x"}

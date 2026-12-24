@@ -1621,6 +1621,9 @@ LIMIT_QUESTIONS = {
 QUOTES_PER_QUESTION = 3
 MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
+LATIN_LETTER_WITH_A_MARK_RE = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")  # Vietnamese, but not a Japanese document that somebody quotes
+NAME_IN_TEXT_RE = re.compile(r"(?<![\w.-])(?=[\w.-]*[A-Za-z])(?:\w[\w-]*(?:[._]\w[\w-]*)+|(?<=`)\w[\w-]*(?=`))", re.ASCII)  # `orders`, order_items or preview.csv
+ANOTHER_SOURCE_NOTE = "At least MEDIUM: a document names another source than the code uses."
 # The part of an entry point that is the same in every language: "GET /orders", "gRPC OrderService.Export", "job nightly-mails" or "loadOrders".
 ENTRY_NAME_RE = re.compile(
     r"(?<!\S)(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|g?RPC|mutation|query|subscription|job) )?"
@@ -1677,6 +1680,42 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     return questions
 
 
+def _words_in(rows: Any) -> Set[str]:
+    return {word.strip(".-").lower() for text in rk.texts_in(rows) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+
+
+def _questions_about_sources(rows: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], asked: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What to ask the author about data that the code uses in another way than a document says.
+
+    Two documents can disagree, and only the author knows which one is right. A HIGH finding asks for the correction already.
+    """
+    topics, words = {q.get("topic") for q in asked}, _words_in(asked)
+    settled = {f["id"] for f in findings if rk.SEVERITY_RANK[f["severity"]] <= rk.SEVERITY_RANK["HIGH"] or f["title"][:90] in topics}
+    open_rows = []
+    for row in rows:
+        source, said, place = (str(row.get(name) or "").strip() for name in ("source", "spec_expected", "source_ref"))
+        names = [name for name in dict.fromkeys(NAME_IN_TEXT_RE.findall(said)) if name.lower() not in source.lower()]
+        if row["status"] != "DRIFT" or not source or settled & set(row["finding_ids"]) or words & {name.lower() for name in names}:
+            continue
+        quote = f"“{said}”" if said else ""
+        in_english = ", ".join(f"`{name}`" for name in names) if LATIN_LETTER_WITH_A_MARK_RE.search(said) else quote
+        open_rows.append((source.replace("`", ""), quote, in_english, place))
+    if not open_rows:
+        return []
+    sources, quotes, drafts, places = zip(*open_rows)
+
+    def listed(texts: Sequence[str]) -> str:
+        return " ".join(f"`{source}`" + (f": {text}" if text and at < QUOTES_PER_QUESTION else "") for at, (source, text) in enumerate(zip(sources, texts)))
+
+    return [{
+        "priority": "HIGH",
+        "topic": ", ".join(sources),
+        "question_vi": f"Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? {listed(quotes)}",
+        "draft_en": f"The design says something else about the data that this change uses. Is that intended? {listed(drafts)}",
+        "source_ref": ", ".join(filter(None, places)),
+    }]
+
+
 def _questions_about_files(
     slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, said: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
@@ -1692,7 +1731,7 @@ def _questions_about_files(
     names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if answers.is_about_the_change(n.get("source_ref"))]
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
     differences = [row for table in tables for row in table if _status(row) not in MATCHED and id(row) not in results.not_checked]
-    words = {word.strip(".-").lower() for text in rk.texts_in([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+    words = _words_in([sources, differences, *said])
     open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
         return []
@@ -2042,11 +2081,22 @@ def all_candidates(
     sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
     sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
     return [
-        {**item, "origin": origin, "source": source}
+        {**item, **({"severity": "MEDIUM", "challenge_note": ANOTHER_SOURCE_NOTE} if is_small and str(item.get("id")) in elsewhere else {}), "origin": origin, "source": source}
         for data, origin, source in sources
+        for elsewhere in [_about_another_source(data or {})]
         for item in (data or {}).get("findings") or []
         if isinstance(item, dict)
+        for is_small in [str(item.get("severity")).upper() == "LOW"]
     ]
+
+
+def _about_another_source(output: Dict[str, Any]) -> Set[str]:
+    """The findings of a lens about a file or a table for which a document names another one.
+
+    When two documents disagree, a lens is not sure, and it likes to write LOW. But whoever gets the wrong data has no small problem.
+    """
+    rows = [row for row in output.get("data_sources") or [] if isinstance(row, dict) and _read_status(row.get("status")) == "DRIFT"]
+    return {fid for row in rows for fid in rk.as_str_list(row.get("finding_ids"))}
 
 
 def verify_and_assemble(
@@ -2183,6 +2233,7 @@ def verify_and_assemble(
     )
     brief = merge_ticket_brief(brief, brief_data)
     asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
+    asked = [*_questions_about_sources(results.data_sources, findings, asked), *asked]
     asked = [*_questions_about_files(slice_data, spec_data, results, answers, [*shown, *asked]), *asked]
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):

@@ -1308,7 +1308,8 @@ class AnotherFileQuestionTests(unittest.TestCase):
 
     def test_nobody_is_asked_about_what_the_review_already_says(self):
         self.assertEqual(self.asked(row={"source": "`Export.csv` (bucket)"}), [], "the change uses it")
-        self.assertEqual(self.asked(row={"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}), [], "the row is open")
+        row = {"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}
+        self.assertEqual([q["topic"] for q in self.asked(row=row)], ["converted.csv (bucket)"], "the row is a question of its own")
         about_it = finding(id="B-01", category="BIZ", title="The export reads the large file", why="The design says `export.csv`.")
         self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[about_it])], "a finding is about it")
         about_another = {**about_it, "why": "Nobody deletes `old_export.csv`."}
@@ -1361,6 +1362,63 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(len(self.asked(row={"source": "bucket"}, diff=DIFF.replace("too big", "too big for all.csv"))), 1, "its code names one")
         self.assertEqual(self.asked(row={"source": "bucket"}, diff=DIFF.replace("out = []", "out = open('all.csv')")), [], "only old code names one")
         self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
+
+
+class AnotherSourceTests(unittest.TestCase):
+    """The code reads one file or table, and a document names another one. In one review two documents disagreed, so the lens was not sure and wrote LOW.
+
+    The finding was the last one of the page, nobody asked the author, and the next commit read the other file.
+    """
+
+    ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "DRIFT", "spec_expected": "The export reads `export.csv`.", "source_ref": "confluence:9#L4", "finding_ids": ["B-01"]}
+    BRIEF = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"priority": "HIGH", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+
+    def board(self, *rows, severity="LOW", brief=BRIEF, title="Another file", **kw):
+        found = finding(id="B-01", category="BIZ", rule_id="BIZ-SOURCE", severity=severity, confidence=60, title=title)
+        output = lens(found, name="rk-biz", data_sources=[{**self.ROW, **row} for row in rows or ({},)])
+        return verify(*make_slice(), lens_outputs=[output], brief_data=brief, **kw)
+
+    def questions(self, *rows, **kw):
+        return self.board(*rows, **kw)["ticket_brief"]["reviewer_questions"]
+
+    def test_a_finding_about_it_is_no_small_remark(self):
+        def got(row=None, **kw):
+            (f,) = self.board(row or {}, **kw)["findings"]
+            return f["severity"], f.get("challenge_note")
+
+        self.assertEqual(got(), ("MEDIUM", "At least MEDIUM: a document names another source than the code uses."))
+        for severity in ("MEDIUM", "HIGH"):
+            self.assertEqual(got(severity=severity), (severity, None))
+        for row in ({"status": "MATCH"}, {"status": "UNVERIFIABLE"}, {"finding_ids": []}, {"finding_ids": ["B-02"]}):
+            self.assertEqual(got(row), ("LOW", None), row)
+
+    def test_the_author_is_asked_which_one_is_right(self):
+        question, other = self.questions()
+        self.assertEqual((question["topic"], question["source_ref"], question["priority"], other["topic"]), ("converted.csv (bucket)", "confluence:9#L4", "HIGH", "Scope"))
+        self.assertEqual(question["question_vi"], "Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? `converted.csv (bucket)`: “The export reads `export.csv`.”")
+        self.assertEqual(question["draft_en"], "The design says something else about the data that this change uses. Is that intended? `converted.csv (bucket)`: “The export reads `export.csv`.”")
+        self.assertEqual([q["topic"] for q in self.questions({"finding_ids": []})], ["converted.csv (bucket)", "Scope"], "a row without a finding")
+
+    def test_several_sources_share_one_question(self):
+        question, _ = self.questions({}, {"source": "`orders`", "spec_expected": "It reads `order_snapshots`.", "source_ref": "confluence:9#L7"}, {"source": "users", "status": "MATCH"})
+        self.assertEqual((question["topic"], question["source_ref"]), ("converted.csv (bucket), orders", "confluence:9#L4, confluence:9#L7"))
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: “The export reads `export.csv`.” `orders`: “It reads `order_snapshots`.”"), question["draft_en"])
+
+    def test_nobody_is_asked_twice(self):
+        self.assertEqual([q["topic"] for q in self.questions(severity="HIGH")], ["Scope"], "the finding asks for the correction")
+        for text in ("Sao không đọc `export.csv`?", "Is export.csv no longer used?"):
+            brief = {**self.BRIEF, "reviewer_questions": [{"topic": "Source", "question_vi": text}]}
+            self.assertEqual([q["topic"] for q in self.questions(brief=brief)], ["Source"])
+        about_the_other = {**self.BRIEF, "reviewer_questions": [{"topic": "Size", "question_vi": "File `converted.csv` lớn cỡ nào?"}]}
+        self.assertEqual([q["topic"] for q in self.questions(brief=about_the_other)], ["converted.csv (bucket)", "Size"], "this one is about the file of the code")
+        self.assertEqual([q["topic"] for q in self.questions(brief=None)], ["Another file"], "without a brief each finding is a question")
+
+    def test_the_draft_is_in_the_language_of_the_pull_request(self):
+        question, _ = self.questions({"spec_expected": "Tab export phải đọc `export.csv`."})
+        self.assertIn("“Tab export phải đọc `export.csv`.”", question["question_vi"])
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: `export.csv`"), question["draft_en"])
+        question, _ = self.questions({"spec_expected": "Tab export phải đọc file khác."})
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`"), question["draft_en"])
 
 
 class LensResultTests(unittest.TestCase):
