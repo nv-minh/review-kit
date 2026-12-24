@@ -240,7 +240,7 @@ class DocumentTests(unittest.TestCase):
         self.assertEqual(len(shown), spec_pack.MAX_UNREAD)
 
 
-class SpecPackTests(unittest.TestCase):
+class SpecPackTests(PipelineTestCase):
     """What a lens reads of the documents, and what it has to look up."""
 
     def pack(self, *texts: str, **limits: int) -> Dict[str, Any]:
@@ -271,6 +271,14 @@ class SpecPackTests(unittest.TestCase):
             [100, 25, 25, 20, 12], {"business_rules": 75, "field_mappings": 75, "ui_states": 80, "names_not_in_diff": 88},
         ))
         self.assertEqual([row["id"] for row in pack["business_rules"]], [f"X-{n}" for n in range(76, 101)])
+
+    def test_the_name_of_a_layer_is_no_state_of_the_screen(self) -> None:
+        """`TableCell` is how a designer built the page. A text is what people read there."""
+        layers = "".join(f'<instance id="1:{n}" name="RefundRow" />' for n in range(3, 40))
+        path = self.write("figma-items-A_1_2.json", f'<section id="1:2" name="Refund list">{layers}<text id="1:99" name="Refund of the order" /></section>')
+        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[path], slice_data=CHANGE, rules=RULES, discover_external=False)
+        pack = spec_pack.build(contract).pack
+        self.assertEqual((pack["ui_states"], pack["omitted"]), ([{"id": "UI-39", "screen": "figma-items-A_1_2", "label": "Refund of the order", "state": "structure", "node": "1:99"}], {"ui_states": 38}))
 
     def test_a_requirement_is_told_once(self) -> None:
         pack = self.pack("## Acceptance Criteria\n- When the order is not there, the refund list is empty\n")

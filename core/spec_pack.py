@@ -54,7 +54,7 @@ def build(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -
     requirements.sort(key=lambda r: order.get(r.get("source"), len(order)))
     told = {r.get("source_ref") for r in requirements}
     stated = {name: [row for row in spec_data.get(name) or [] if name != "business_rules" or row.get("source_ref") not in told] for name in MOST_ROWS}
-    rows = {name: _closest(stated[name], most) for name, most in MOST_ROWS.items()}
+    rows = {name: _closest([row for row in stated[name] if not _is_a_layer(row)], most) for name, most in MOST_ROWS.items()}
     unread = sorted(spec_data.get("unavailable_sources") or [], key=lambda u: u.get("from") == "background")
     omitted = {name: len(stated[name]) - len(kept) for name, kept in rows.items()}
     omitted["unavailable_sources"] = len(unread[MAX_UNREAD:])
@@ -98,7 +98,7 @@ def build(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -
                 "screen": u.get("screen"),
                 "label": u.get("label"),
                 "state": u.get("state_name"),
-                "expect": u.get("expected_behavior"),
+                "expect": u.get("expected_behavior") if u.get("state_name") != "structure" else "",
                 "node": u.get("figma_node"),
             }
             for u in rows["ui_states"]
@@ -140,6 +140,11 @@ def write(folder: Path, spec: Optional[SpecPack], pack_text: str = "") -> None:
     (folder / FILE).unlink(missing_ok=True)
     with contextlib.suppress(OSError):  # there is none, or something else is in it
         texts.rmdir()
+
+
+def _is_a_layer(row: Dict[str, Any]) -> bool:
+    """Whether a row only has the name of a layer of a design, such as `TableCell`. That tells how somebody built the page, and not what it says."""
+    return row.get("state_name") == "structure" and row.get("element_type") != "text"
 
 
 def _closest(rows: Sequence[Dict[str, Any]], most: int) -> Sequence[Dict[str, Any]]:

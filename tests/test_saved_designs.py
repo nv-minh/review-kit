@@ -189,6 +189,49 @@ class FormTests(SavedDesignTestCase):
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
 
+    def test_the_code_between_two_components_is_no_text_of_the_first_one(self) -> None:
+        """The answer has a function for each small component, and then the page that uses them."""
+        self.save(self.FILE, '''const assetPathPrefix = "https://www.figma.com/api/mcp/asset/1-2-3";
+import PencilIcon from "@acme/icons"
+
+const imgGroup = `${assetPathPrefix}/46a0.svg`;
+
+type LogoProps = {
+  className?: string;
+};
+
+function Logo({ className }: LogoProps) {
+  return (
+    <div className={className || "relative"} data-node-id="1:8">
+      <img alt="" src={imgGroup} />
+    </div>
+  );
+}
+
+export default function Component() {
+  return (
+    <div data-node-id="1:2" data-name="Checkout">
+      <p data-node-id="1:3">Pay now</p>
+    </div>
+  );
+}''')
+        contract = self.read(link("1:2"))
+        self.assertEqual(texts(contract)[link("1:2")], [
+            'outside import PencilIcon from "@acme/icons"', "outside type LogoProps = {", "outside className?: string;", "outside function Logo({ className }: LogoProps) {",
+            "outside export default function Component() {", "1:2 [div] Checkout", "1:3 [text] Pay now",
+        ])
+        self.assertEqual([row["label"] for row in contract["ui_states"]], ["Pay now"])
+
+    def test_what_the_tool_tells_the_agent_to_do_is_no_part_of_the_design(self) -> None:
+        """A lens would follow it, or read for nothing where the agent has its files."""
+        after = (
+            "The generated code contains image and SVG URL constants, e.g. const image = `${assetPathPrefix}/<asset file name>`. Download each asset into the project with curl -L.",
+            "IMPORTANT: This design contains prototype interactions. IMMEDIATELY call the `get_interaction_context` tool with the same node ID and file key.",
+            "[Image: source: /Users/ann/.claude/projects/shop/tool-results/blob-1.png]", "Only for buyers in Japan.",
+        )
+        self.save(self.FILE, "\n".join([CODE, *after]))
+        self.assertEqual([line for line in texts(self.read(link("1:2")))[link("1:2")] if line.startswith("outside")], ["outside export default function Checkout() {", "outside Only for buyers in Japan."])
+
     def test_code_and_an_outline_that_somebody_gives_are_a_design(self) -> None:
         for name, answer in (("checkout.tsx", CODE), ("checkout.jsx", CODE), ("checkout.xml", OUTLINE)):
             with self.subTest(name):
