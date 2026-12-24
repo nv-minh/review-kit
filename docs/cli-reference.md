@@ -105,6 +105,8 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
+`rk-judge` may not lower the severity of a scanner finding or of a protected one, such as a business finding. The verdict counts such a finding as it is, and the headline says when the judge rates it lower.
+
 `severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
 
 - `BLOCKER`: data is lost or leaks, or the service stops.

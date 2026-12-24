@@ -1409,7 +1409,7 @@ class _Firewall:
             return "low_confidence", f"Confidence {f['confidence']}% below drop threshold ({self.min_confidence}%)."
         if status in rk.VERIFICATION_STATUSES and (not locked or status in ("LIKELY", "NEEDS_HUMAN_CHECK", "UNVERIFIED")):
             f["verification_status"] = status
-        if locked and decision == "DOWNGRADE":
+        if locked and decision == "DOWNGRADE" and status != "PROVEN":
             f["verification_status"] = "NEEDS_HUMAN_CHECK"
         return None
 
@@ -1463,7 +1463,6 @@ class _Firewall:
                 continue
             card, other = sorted((card, other), key=lambda x: (x["category"] != "SECURITY", not self._is_locked(x)))
             _merge_into(card, other)
-            card["severity"] = rk.severity_max([card["severity"], other["severity"]])
             card["confidence"] = max(card["confidence"], other["confidence"])
             self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
             gone.add(id(other))
@@ -1526,9 +1525,19 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
     return _merge_into(winner, loser)
 
 
+def _rated(f: Dict[str, Any]) -> str:
+    """The severity that the judge gives a finding, also when it may not change it."""
+    return str(f.get("judge_severity") or f["severity"])
+
+
 def _merge_into(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]:
     if not (winner.get("disproved") and loser.get("disproved")):
         winner.pop("disproved", None)
+    rated = rk.severity_max([_rated(winner), _rated(loser)])
+    winner["severity"] = rk.severity_max([winner["severity"], loser["severity"]])
+    winner.pop("judge_severity", None)
+    if rated != winner["severity"]:
+        winner["judge_severity"] = rated
     winner["req_ids"] = list(dict.fromkeys([*winner["req_ids"], *loser["req_ids"]]))
     winner["merged_from"] = [*(winner.get("merged_from") or []), *(loser.get("merged_from") or []), rk.merged_part(loser)]
     if winner["category"] == "SECURITY":
@@ -1570,6 +1579,7 @@ def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
     return (
         bool(f.get("disproved")),
         rk.SEVERITY_RANK.get(f["severity"], 9),
+        rk.SEVERITY_RANK.get(_rated(f), 9),
         {"BIZ": 0, "QUALITY": 2, "TEST": 2}.get(f["category"], 1),
         -int(f.get("confidence", 0)),
         f["repo"],
@@ -2205,6 +2215,10 @@ def verify_and_assemble(
         unchecked=unchecked + [str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
+    lower = {s: sum(1 for f in counted if f["severity"] == s != _rated(f)) for s in ("BLOCKER", "CRITICAL", "HIGH")}
+    if any(lower.values()):
+        names = ", ".join(f"{number} {severity}" for severity, number in lower.items() if number)
+        headline += f"; the judge rates {names} lower" if is_en else f"; judge xếp {names} thấp hơn"
     disproved = len(findings) - len(counted)
     if disproved:
         headline += f"; {disproved} disproved finding(s) not counted" if is_en else f"; {disproved} finding bị bác, không tính"

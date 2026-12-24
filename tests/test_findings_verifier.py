@@ -256,6 +256,7 @@ class JudgeVerdictTests(unittest.TestCase):
             ({"verification_status": "LIKELY"}, "LIKELY", 90),
             ({"verification_status": "DROPPED"}, "NEEDS_HUMAN_CHECK", 90),
             ({"decision": "DOWNGRADE", "new_severity": "LOW"}, "NEEDS_HUMAN_CHECK", 90),
+            ({"decision": "DOWNGRADE", "new_severity": "LOW", "verification_status": "PROVEN"}, "PROVEN", 90),
             ({"confidence": 10}, "PROVEN", 50),
             ({"confidence": 99}, "PROVEN", 90),
         ):
@@ -288,6 +289,16 @@ class OneDefectTests(unittest.TestCase):
 
     def same(self, fid, main, **verdict):
         return {"finding_id": fid, "lens": {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "security.json"}[fid[0]], "decision": "KEEP", "duplicate_of": main, **verdict}
+
+    def test_the_judge_rates_the_card_as_the_worse_of_its_findings(self):
+        lower = {"decision": "DOWNGRADE", "new_severity": "LOW"}
+        for of_the_others, rated in (({}, None), (lower, "MEDIUM")):
+            (card,) = self.board(
+                {"finding_id": "B-01", "lens": "rk-biz", "decision": "DOWNGRADE", "new_severity": "MEDIUM"},
+                self.same("A-01", "rk-biz:B-01", **of_the_others),
+                self.same("I-01", "rk-biz:B-01", **of_the_others),
+            )["findings"]
+            self.assertEqual((card["severity"], card.get("judge_severity")), ("HIGH", rated), of_the_others)
 
     def test_it_is_one_card_and_counts_once(self):
         apart = self.board()
@@ -1762,6 +1773,18 @@ class VerdictTests(unittest.TestCase):
                 got = self.verdict(*severities, lang=lang)
                 self.assertEqual((got["status"], got["highest_severity"]), (status, highest))
                 self.assertIn(text, got["headline"])
+
+    def test_the_headline_names_what_the_judge_rates_lower(self):
+        """It counted two HIGH findings, and did not say that one of them was only MEDIUM for the judge."""
+        s, p = make_slice()
+        found = [finding(id=f"B-{n}", severity=sev, rule_id=f"BIZ-{n}", title=f"t{n}", category="BIZ") for n, sev in enumerate(("HIGH", "HIGH", "MEDIUM"))]
+        for lowered, words in (((0, 2), ("; the judge rates 1 HIGH lower", "; judge xếp 1 HIGH thấp hơn")), ((2,), ("", ""))):
+            verdicts = judge(*({"finding_id": f"B-{n}", "decision": "DOWNGRADE", "new_severity": "LOW"} for n in lowered))
+            for lang, base, tail in (("en", "Changes requested — 2 HIGH findings require resolution before merge", words[0]), ("vi", "Cần sửa — 2 HIGH finding cần xác nhận trước khi merge", words[1])):
+                rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+                board = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, lens_outputs=[lens(*found, name="rk-biz")], judge_data=verdicts)
+                self.assertEqual((board["verdict"]["status"], board["verdict"]["headline"]), ("NEEDS_CHANGES", base + tail))
+                self.assertEqual([f["id"] for f in board["findings"]], ["B-1", "B-0", "B-2"] if 0 in lowered else ["B-0", "B-1", "B-2"], "the ones that the judge rates lower come after the others")
 
     def test_the_headline_counts_only_what_is_there(self):
         s, p = make_slice()

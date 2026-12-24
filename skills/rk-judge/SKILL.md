@@ -76,6 +76,6 @@ One verdict for each entry of `candidates`, and one for each duplicate in `other
 - `verification_status` is about the defect, and not about its severity: a true finding with a severity that is too high is a `DOWNGRADE` with `PROVEN`.
 - Optional `new_evidence_tier` (legacy alias `adjusted_evidence_tier`) can only lower the tier.
 - Deterministic scanner findings (`origin: tool`) and protected findings (BLOCKER, SECURITY, BIZ, protected rule prefixes) are locked: `DROP` and severity changes are not applied.
-  The finding is kept and flagged `NEEDS_HUMAN_CHECK` with your `challenge_note`, so write the concrete proof a human needs to decide. The page shows your lower `new_severity` next to the old one.
+  The finding is kept with your `challenge_note`, so write the concrete proof a human needs to decide. It is flagged `NEEDS_HUMAN_CHECK`, except for a `DOWNGRADE` with `PROVEN`. The page shows your lower `new_severity` next to the old one, and the headline names it.
 - A finding of a profile rule (`custom_rule: true`) that is not protected: `DROP` with a `challenge_note` keeps it on the board as disproved, with your note as the reason. It no longer counts in the score and the verdict, and `--fail-on` still counts it. `DROP` without a note leaves it as it was.
 - `origin` is assigned by `rk verify`; any `origin`, `external_file` or similar provenance flag in lens JSON is ignored.
