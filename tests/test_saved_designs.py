@@ -153,6 +153,7 @@ class FormTests(SavedDesignTestCase):
                 self.assertEqual([word for word in WORDS if word not in said], [], said)
                 self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
                 self.assertEqual(contract["sources"][0].get("missing", []), missing)
+                self.assertEqual("get_design_context" in self.asked_for(), NO_LAYER in missing, "an answer without layers is only a part of it")
                 self.assertEqual({**self.read(link("1:2")), "generated_at": contract["generated_at"]}, contract, "another run says the same")
 
     def test_what_is_no_design_is_not_read_as_one(self) -> None:
