@@ -903,6 +903,14 @@ class LocalReviewTests(TicketTestCase):
         body = pr["body"] if isinstance(pr["body"], list) else pr["body"].split("\n")
         self.assertEqual((body[0], body[-1], len(body), pr["commit_count"]), ("- Step 12", "- and 2 more", 11, 12))
 
+    def test_the_review_of_a_branch_is_not_about_the_one_that_is_checked_out(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-7-limit")
+        self.commit(repo, {"a.py": "A = 1\n"}, "Limit payments")
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-9-refunds", "main")
+        self.prepare(git_range="main..feature/PAY-7-limit", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(self.artifact("slice.json")["prs"][0]["jira_keys"], ["PAY-7"])
+
     def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})
         self.git(repo, "checkout", "-q", "-b", "limit")
