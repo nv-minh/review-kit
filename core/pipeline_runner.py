@@ -204,8 +204,11 @@ def run_prepare_pipeline(
                 workspace_root=ws,
             )
             return res, int((time.monotonic() - st) * 1000), ""
-        except (rk.ReviewKitError, OSError) as exc:
-            err_msg = str(exc)
+        except Exception as exc:  # without its documents a review says less, but it says what it lacks
+            is_known = isinstance(exc, (rk.ReviewKitError, OSError))
+            if rk.is_debugging() and not is_known:
+                raise
+            err_msg = str(exc) if is_known else f"an error in review-kit: {type(exc).__name__}: {exc}"
             degraded: Dict[str, Any] = {
                 "schema": "review-kit.investigation.v1",
                 "profile_id": str(rules.get("id") or "default"),

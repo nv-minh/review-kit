@@ -22,7 +22,9 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import datetime as dt
+import functools
 import hashlib
 import itertools
 import json
@@ -33,14 +35,16 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
-from typing import Any, Callable, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host, with_site
-from core.document_text import Unreadable, fields_of, figma_text, related_tickets, still_valid, ticket_to_markdown, unheard_in
-from core.tool_answers import MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of
+from core.document_text import dicts_in, fields_of, figma_text, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
+from core.tool_answers import (
+    MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
+)
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
 
@@ -261,8 +265,8 @@ def extract_figma_tree_to_items(
     seen_labels: Set[Tuple[str, str]] = set()
     seen_states: Set[Tuple[str, str]] = set()
 
-    answers = [figma_payload, *(entry for entry in (figma_payload.get("nodes") or {}).values() if isinstance(entry, dict))]
-    parts = [part for answer in answers for kind in ("components", "componentSets") for part in (answer.get(kind) or {}).values()]
+    answers = [figma_payload, *dicts_in(list((figma_payload.get("nodes") or {}).values()))]
+    parts = [part for answer in answers for kind in ("components", "componentSets") for part in dicts_in(list((answer.get(kind) or {}).values()))]
     about: Dict[str, List[str]] = {}  # the words about a component or a layer
     for part in parts:
         about[f"component {part.get('name')}"] = [str(part.get("description") or ""), *(str(link.get("uri") or "") for link in part.get("documentationLinks") or [])]
@@ -306,7 +310,7 @@ def extract_figma_tree_to_items(
         nid = str(node.get("id") or "")
         name = str(node.get("name") or "").strip()
         ntype = str(node.get("type") or "").upper()
-        children = [child for child in node.get("children") or [] if isinstance(child, dict)]
+        children = dicts_in(node.get("children"))
 
         # Detect UI state frames/variants (Empty, Error, Loading, Disabled, Selected, Modal)
         if ntype in ("FRAME", "COMPONENT", "COMPONENT_SET", "INSTANCE", "SECTION", "GROUP") and name:
@@ -321,10 +325,10 @@ def extract_figma_tree_to_items(
         # A text, but also a sticky note, a shape or a table cell of a FigJam board
         clean = figma_text(node) or (name if ntype in ("LINK_UNFURL", "EMBED", "WIDGET") else "")
         said[nid] = clean or name
-        status = node.get("devStatus") or {}
-        notes = [("annotation", note.get("label")) for note in node.get("annotations") or []] + [(str(status.get("type")).replace("_", " ").lower(), status.get("description"))]
+        notes = [("annotation", note.get("label")) for note in dicts_in(node.get("annotations"))]
+        notes += [(str(status.get("type")).replace("_", " ").lower(), status.get("description")) for status in dicts_in([node.get("devStatus")])]
         remarks += [{"kind": kind, "author": "", "message": " ".join(words.split()), "node": nid} for kind, words in notes if words]
-        actions = [action for what in node.get("interactions") or [] for action in what.get("actions") or [] if action and action.get("type") in ("NODE", "URL")]
+        actions = [action for what in dicts_in(node.get("interactions")) for action in dicts_in(what.get("actions")) if action.get("type") in ("NODE", "URL")]
         leads[nid] = [str(action.get("url") or action.get("destinationId") or "") for action in actions if action.get("navigation") != "CHANGE_TO"]  # that is only another look
         ends = [str((node.get(end) or {}).get("endpointNodeId") or "") for end in ("connectorStart", "connectorEnd")]
         if (clean or any(ends)) and (clean, nid) not in seen_labels:
@@ -549,6 +553,15 @@ def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
         return list(pool.map(fn, items))
 
 
+@contextlib.contextmanager
+def _or(miss: Callable[[str], Any]) -> Iterator[None]:
+    """Whatever is wrong with one document, the others are read, and `miss` gets the reason why this one is not."""
+    try:
+        yield
+    except Exception as exc:
+        miss(why_unreadable(exc))
+
+
 def _some(names: Sequence[str]) -> str:
     return ", ".join(rk.first_of(names, 20))
 
@@ -618,7 +631,7 @@ class _Investigation:
         self.ticket_search_failed: Optional[Tuple[str, Incomplete]] = None
 
     def limit(self, name: str, default: int) -> int:
-        return int(self.rules.get("discovery_limits", {}).get(name, default))
+        return rk.limit(self.rules, name, default)
 
     # --- what was looked up -------------------------------------------------
 
@@ -642,8 +655,8 @@ class _Investigation:
             return None, ""
         try:
             return read(path, *what), ""
-        except (Unreadable, OSError) as exc:
-            return None, str(exc)
+        except Exception as exc:
+            return None, why_unreadable(exc)
 
     def saved_page(self, page_id: str) -> Tuple[Any, str]:
         return self.saved_copy(f"twg-confluence-{page_id}.json", read_page, page_id)
@@ -970,7 +983,7 @@ class _Investigation:
         room = max(0, self.max_jira - len(self.tickets_read))
         if is_sure:
             for key in pending[room:]:
-                self._miss_ticket(key, f"over the limit max_jira_issues={self.max_jira}", bucket)
+                self._miss_ticket(key, f"over the limit max_jira_issues={self.max_jira}", bucket=bucket)
             self.tickets_tried.update(pending[room:])
         else:
             self._miss_mentioned(dict.fromkeys(pending[room:], f"over the limit max_jira_issues={self.max_jira}"))
@@ -983,14 +996,15 @@ class _Investigation:
         for issue in issues:
             key = str(issue.get("key") or "").strip()
             if key and key not in self.tickets_read:
-                self.tickets_read.add(key)
-                loaded.append(self._ticket_record(key, issue, LINK_RELEVANCE[bucket]))
+                with _or(functools.partial(self._miss_ticket, key, bucket=bucket)):
+                    loaded.append(self._ticket_record(key, issue, LINK_RELEVANCE[bucket]))
+                    self.tickets_read.add(key)
         self.tickets[bucket].extend(loaded)
         tool = "twg.jira.get" if self.has_twg else "mcp_handoff.jira"
         self.log_query(1, tool, ", ".join(pending), len(loaded), [t["key"] for t in loaded], why_not_all or reason)
         return loaded
 
-    def _miss_ticket(self, key: str, why: str, bucket: str) -> None:
+    def _miss_ticket(self, key: str, why: str, *, bucket: str) -> None:
         # A screen in the title looks like a ticket. It is none when the pull request names one that is, or when Jira does not know it.
         tickets = [k for k in self.own_tickets if not rk.may_be_no_ticket(k, self.rules)]
         is_gap = bucket == "primary_issues" and (key in tickets or not (tickets or is_unknown(why) or why == NOT_RETURNED))
@@ -1023,7 +1037,7 @@ class _Investigation:
                     self.log_lookup("jira", self._ticket_url(key), "stale", why.get(key, NOT_RETURNED))
                 continue
             if is_sure:
-                self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket)
+                self._miss_ticket(key, why.get(key, NOT_RETURNED), bucket=bucket)
             else:
                 mentioned[key] = why.get(key, NOT_RETURNED)
             if not self.has_twg and (is_sure or not (is_unknown(why[key]) or rk.may_be_no_ticket(key, self.rules))):
@@ -1175,7 +1189,10 @@ class _Investigation:
     def _take_search_results(self, search: _Search, data: Optional[Any], error: Optional[str]) -> None:
         rows = rows_in(data) or []
         take = self._take_rovo_row if search.kind == "rovo" and self.has_twg else self._take_page_row
-        selected = [found for found in (take(row, search) for row in rows) if found]
+        selected: List[str] = []
+        for row in rows:
+            with _or(functools.partial(self._miss_hits, search, is_gap=True)):
+                selected += filter(None, [take(row, search)])
         if rows and not selected and not self.has_twg:
             data, error = None, f"the answer that was saved names no page: {', '.join(words_in(rows))[:MOST_WORDS]}"
         if data is None and not self.has_twg:
@@ -1183,14 +1200,15 @@ class _Investigation:
             asked = {"cql": query, "limit": search.most}
             self.hand_over(2, "searchConfluence", asked, search.label, self._answer_file(search), ("searchConfluenceUsingCql", asked))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
-            failed = _why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)
-            self.searches_failed.setdefault(failed, {})[search.term] = None
+            self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)))
             return
         if error or len(rows) >= search.most:
-            failed = _why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {search.most} hits of the search", False)
-            self.searches_failed.setdefault(failed, {})[search.term] = None
+            self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {search.most} hits of the search", False)))
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
+
+    def _miss_hits(self, search: _Search, why: str, is_gap: bool) -> None:
+        self.searches_failed.setdefault(Incomplete(why, is_gap), {})[search.term] = None
 
     def _take_page_row(self, row: Dict[str, Any], search: _Search) -> str:
         """Register the page of a Confluence search result and return its id."""
@@ -1260,11 +1278,12 @@ class _Investigation:
             return self.run_twg(["confluence", "tree", "--target", parent["page_id"], "--depth", "2", "--site", self.site, "-o", "json"])
 
         for parent, (data, error) in zip(parents, _in_parallel(fetch_tree, parents)):
-            below = ((data.get("data") or {}).get("descendants") or []) if isinstance(data, dict) else []
+            below = pages_below_in(data)
+            error = error or ("the answer has no list of pages" if below is None else None)
             added: List[str] = []
-            for child in below:
-                child_id = str(child.get("id") or "").strip() if isinstance(child, dict) else ""
-                if not child_id.isdigit() or child_id == parent["page_id"]:
+            for child in below or []:
+                child_id = str(child.get("id") or "").strip()
+                if not child_id.isdecimal() or child_id == parent["page_id"]:
                     continue
                 title, kind = str(child.get("title") or ""), str(child.get("type") or "").lower()
                 if kind in ("whiteboard", "database", "embed"):
@@ -1280,7 +1299,7 @@ class _Investigation:
                     self.linked_by[child_id] = max(parent["relevance_score"], self.linked_by.get(child_id, 0))
                     self.pages_below.add(child_id)
                     added.append(child_id)
-            self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below), added, error or f"Expanded child tree of {parent['title']}")
+            self.log_query(3, "twg.confluence.tree", parent["page_id"], len(below or []), added, error or f"Expanded child tree of {parent['title']}")
             if error:
                 self.log_lookup("search", f"pages below {parent['url']}", "unavailable", _why_incomplete(data, error).why, hop=3, background=True)
         return len(parents)
@@ -1296,7 +1315,8 @@ class _Investigation:
                 self.pages_tried.add(page["page_id"])
                 if content is None:
                     self._report_unread_page(page, why)
-                else:
+                    continue
+                with _or(functools.partial(self._report_unread_page, page)):
                     self._take_page(page, content, why, from_copy)
         return len(self.pages_tried) - before
 
@@ -1374,8 +1394,8 @@ class _SavedDesign(NamedTuple):
 def _saved_design(path: Path) -> _SavedDesign:
     try:
         design = read_design(path)
-    except (Unreadable, OSError) as exc:
-        return _SavedDesign(path, {}, str(exc), ("", ""))
+    except Exception as exc:
+        return _SavedDesign(path, {}, why_unreadable(exc), ("", ""))
     keys = [key for key in (_figma_key(design["figma_url"]), _figma_key(design["source"])) if key[0]]
     key = next((key for key in keys if key[1]), keys[0] if keys else ("", ""))
     return _SavedDesign(path, design if design["status"] == "ok" else {}, design["reason"] if design["status"] != "ok" else "", key)
@@ -1460,7 +1480,11 @@ class _DesignReader:
         can_fetch = bool(self.token and not self.inv.offline and target["kind"] in ("design", "file", "proto", "board"))
         failed = ""
         if can_fetch and (is_old or not any(saved.design.get("has_words") for saved in files)):
-            copy, failed = self._read_with_token(target)
+            copy: Optional[Path] = None
+            try:
+                copy, failed = self._read_with_token(target)
+            except Exception as exc:
+                failed = why_unreadable(exc)
             if copy:
                 files, is_old = [_saved_design(copy), *(saved for saved in files if not self._was_asked_for(saved, target))], False
         design = self._use(target, files, failed)

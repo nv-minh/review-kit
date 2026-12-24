@@ -48,7 +48,7 @@ from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, count_pictures, counted, cut_into_parts, decode, has_a_name, join_runs, links_without_address, numbered_lines, office_xml,
-    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
+    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, why_unreadable, without_data,
 )
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
@@ -1350,9 +1350,9 @@ def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look],
     """What people see in a cell."""
     ns, kind, style = f"{{{XML_MAIN_NS}}}", cell.get("t", ""), cell.get("s", "")
     value, formula = cell.findtext(f"{ns}v") or "", cell.findtext(f"{ns}f")
-    look = looks[int(style)] if style.isdigit() and int(style) < len(looks) else _Look()
+    look = looks[int(style)] if style.isdecimal() and int(style) < len(looks) else _Look()
     if kind == "s":
-        text = shared[int(value)] if value.isdigit() and int(value) < len(shared) else ""
+        text = shared[int(value)] if value.isdecimal() and int(value) < len(shared) else ""
     elif kind == "inlineStr":
         text = _xlsx_text(cell.find(f"{ns}is"))
     elif kind == "b":
@@ -2193,7 +2193,7 @@ def discover_external_sources(
                     reason = f"[{active_key} in {ext_path.name}] {HOW_TO_READ.get(kind, NOT_FETCHED)}"
                     acc.add_unavailable(kind or "external_link", url, reason, title=titles.get(url, ""), background=active_key not in own_keys, linked_in=f"{ext_path.name} ({active_key})")
 
-    background = int((rules.get("discovery_limits") or {}).get("max_reqs_per_background_doc", 15))
+    background = rk.limit(rules, "max_reqs_per_background_doc", 15)
     for rel_dir in ssot.get("local_spec_dirs") or []:
         folder = rk.resolve_workspace_path(str(rel_dir), rules, workspace_root=ws)
         if not folder.is_dir():
@@ -2291,9 +2291,7 @@ def ingest_investigation_data(
 
     `given` are files that somebody gave for this review, so a design in one of them is about the change.
     """
-    limits = (rules or {}).get("discovery_limits", {})
-    primary = int(limits.get("max_reqs_per_primary_doc", 45))
-    background = int(limits.get("max_reqs_per_background_doc", 15))
+    primary, background = (rk.limit(rules or {}, name, most) for name, most in (("max_reqs_per_primary_doc", 45), ("max_reqs_per_background_doc", 15)))
     signals = inv_data.get("pr_signals") or {}
     acc.add_tickets(*map(str, signals.get("jira_keys") or []))
 
@@ -2482,10 +2480,8 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
         else:
             _parse_text(acc, path, read_file(path), name, src_type)
         acc.mark_read(acc._name_of("file", str(path.resolve())))
-    except Unreadable as exc:
-        acc.add_broken(path, str(exc))
     except Exception as exc:
-        acc.add_broken(path, f"it cannot be read here ({type(exc).__name__}: {exc})")
+        acc.add_broken(path, why_unreadable(exc))
     finally:
         acc.folder = None
 
@@ -2531,7 +2527,6 @@ def ingest_specs(
     fm_home: Optional[Path] = None,
     workspace_root: Optional[Path] = None,
 ) -> Dict[str, Any]:
-    limits = (rules or {}).get("discovery_limits", {})
     ws = workspace_root or fm_home
     resolved_site = (
         atlassian_site
@@ -2540,7 +2535,7 @@ def ingest_specs(
     )
     acc = SpecAccumulator(
         spec_id=spec_id,
-        max_total_reqs=int(limits.get("max_total_spec_requirements", 120)),
+        max_total_reqs=rk.limit(rules, "max_total_spec_requirements", 120),
         slice_data=slice_data,
         site=site_host(resolved_site),
         rules=rules,
@@ -2602,8 +2597,8 @@ def ingest_specs(
             site=acc.site,
             explicit_page_ids=confluence_ids,
             explicit_jira_keys=jira_keys,
-            max_tickets=int(limits.get("max_jira_issues", 10)),
-            max_pages=int(limits.get("max_confluence_pages", 30)),
+            max_tickets=rk.limit(rules, "max_jira_issues", 10),
+            max_pages=rk.limit(rules, "max_confluence_pages", 30),
             cache_dir=cache_dir,
         )
 

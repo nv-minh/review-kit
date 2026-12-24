@@ -873,7 +873,7 @@ def build_llm_pack(
         for st in slice_data.get("reading_tour", [])
     ]
 
-    document_chars = int((rules.get("discovery_limits") or {}).get("max_document_chars", MAX_DOCUMENT_CHARS))
+    document_chars = rk.limit(rules, "max_document_chars", MAX_DOCUMENT_CHARS)
     spec_digest = _digest_spec(spec_data, document_chars) if spec_data else None
 
     workspace = (slice_data.get("given") or {}).get("workspace")  # what `rk prepare` was given for this review

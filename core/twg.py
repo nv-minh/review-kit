@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 
-from core.document_text import KEPT, LOST_IN_MARKDOWN, page_to_markdown, pages_in, tickets_in, what_a_page_lacks
+from core.document_text import KEPT, LOST_IN_MARKDOWN, page_to_markdown, pages_in, tickets_in, what_a_page_lacks, why_unreadable
 from core.tool_answers import NO_TEXT, errors_in
 
 Run = Callable[[Sequence[str]], Tuple[Optional[Any], Optional[str]]]
@@ -22,7 +22,10 @@ def get_tickets(run: Run, site: str, keys: Sequence[str]) -> Tuple[List[Dict[str
     if not keys:
         return [], {}
     data, error = run(["jira", "workitem", "get", *keys, "--site", site, "--full", "-o", "json"])
-    issues, said = tickets_in(data), errors_in(data)
+    try:
+        issues, said = tickets_in(data), errors_in(data)
+    except Exception as exc:
+        return [], dict.fromkeys(keys, why_unreadable(exc))
     if len(issues) >= len(keys):  # what the answer lacks is a part of these tickets
         return [{**issue, "missing": [error]} for issue in issues] if error else issues, {}
     read = {issue["key"] for issue in issues}

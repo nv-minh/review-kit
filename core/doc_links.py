@@ -10,7 +10,6 @@ Python 3.9+ standard library only.
 from __future__ import annotations
 
 import base64
-import binascii
 import re
 from typing import Dict, Iterable, List, NamedTuple, Optional
 from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
@@ -113,7 +112,7 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
 
 
 _PAGE_RE = re.compile(r"/(?:pages|blog)/(?:edit-v2/|edit/|\d{4}/\d\d/\d\d/)?(\d+)(?:/|$)")
-_TINY_RE = re.compile(r"/x/([\w-]+)/?$")
+_TINY_RE = re.compile(r"/x/([A-Za-z0-9_-]+)")  # behind it may stand a word of the text that somebody took for a part of the address
 # Whiteboards and databases have no text to fetch; `display` has the title of a page, and not its number.
 # Neither has the first page of a space, and a short address does not show the number.
 _NO_NUMBER_RE = re.compile(r"/((?:whiteboard|database|embed|folder|display|download/attachments|external|access-link)/.+|wiki/spaces/[^/]+(?=(?:/overview)?/?$)|l/cp?/.+)")
@@ -127,7 +126,7 @@ def _confluence(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     page, tiny, other = _PAGE_RE.search(path), _TINY_RE.search(path), _NO_NUMBER_RE.search(path)
     in_the_query = next(filter(None, map(query.get, ("pageId", "draftId", "homepageId"))), "")
     number = page.group(1) if page else in_the_query or (_tiny_number(tiny.group(1)) if tiny else "")
-    if number.isdigit():
+    if number.isdecimal():
         return Link("confluence", number, host, True)
     return Link("confluence", other.group(1).rstrip("/"), host) if other else None
 
@@ -137,7 +136,7 @@ def _tiny_number(key: str) -> str:
     digits = key.replace("-", "/").replace("_", "+")
     try:
         return str(int.from_bytes(base64.b64decode(digits + "A" * (-len(digits) % 4)), "little"))
-    except binascii.Error:
+    except ValueError:
         return ""
 
 

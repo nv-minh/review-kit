@@ -59,7 +59,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - The pages below a page that a search found were never looked for, and a page could lose its place to the pages below another one.
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, and the arrows of a board.
-  - A damaged workbook, or a saved answer in an unknown form, stopped the whole review.
+  - One damaged workbook, one address such as `http://[acme`, one value in an answer of Jira, Confluence or Figma that nobody expects, or `null` as a limit in the profile stopped the whole review. Now it costs only the document that it is about, and that one is named.
   - A workbook that was saved as "Strict Open XML", one with only pictures, and a design that somebody had deleted in Figma counted as read. A formula that no program had calculated was an empty cell.
   - Of the documents, settings and templates that a pull request changes itself, such as `docs/orders.md` or `config.yaml`, the lenses got only the names. Now they get the changed lines, after those of the code. What a diff does not show, such as a new Word file, is named with the reason.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.

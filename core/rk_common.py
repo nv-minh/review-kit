@@ -135,6 +135,20 @@ def load_rules(
     return prof
 
 
+def is_debugging() -> bool:
+    """Whether somebody wants to see where an error in this kit comes from, instead of a line about it."""
+    return os.environ.get("REVIEW_KIT_DEBUG", "").strip() not in ("", "0")
+
+
+def limit(rules: Dict[str, Any], name: str, default: int) -> int:
+    """A number of `discovery_limits` in the profile. Without one, and with `null`, the default holds."""
+    value = (rules.get("discovery_limits") or {}).get(name)
+    try:
+        return int(default if value is None else value)
+    except (TypeError, ValueError):
+        raise ReviewKitError(f"`discovery_limits.{name}` in the profile must be a number: {value!r}") from None
+
+
 def get_state_dir() -> Path:
     return pl.get_state_dir()
 

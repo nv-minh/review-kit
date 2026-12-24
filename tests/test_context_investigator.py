@@ -619,6 +619,19 @@ class ReadPagesTests(InvestigationTestCase):
         inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_confluence_pages": 4})
         self.assertEqual(read_pages(inv), ["59", "51", "52", "53"], "only one of the seven names something of the change")
 
+    def test_the_pages_below_are_found_in_any_form_of_the_answer(self) -> None:
+        for n in (41, 42, 43):
+            self.add_page(n, f"Checkout {n}")
+        answer, rows = self.twg.run, [{"id": "42", "title": "Checkout 42", "children": [{"id": 43, "title": "Checkout 43", "children": []}, "x"]}, {"id": None}, {"id": "41"}]
+        for data in ({"data": {"id": "41", "ancestors": [{"id": "7"}], "descendants": rows}}, {"data": rows}, rows, {"data": {"results": rows}}):
+            with self.subTest(str(data)[:40]), mock.patch.object(self.twg, "run", lambda args: (data, None) if "tree" in args else answer(args)):
+                inv = self.investigate(explicit_urls=[page_url(41)])
+                self.assertEqual((sorted(read_pages(inv)), unread_around(inv)), (["41", "42", "43"], {}))
+        for data in ({"data": {"descendants": {"id": "42"}}}, {"data": "2 pages"}, {}):
+            with self.subTest(str(data)), mock.patch.object(self.twg, "run", lambda args: (data, None) if "tree" in args else answer(args)):
+                inv = self.investigate(explicit_urls=[page_url(41)])
+                self.assertEqual(unread_around(inv), {f"pages below {page_url(41)}": "the search is not complete: the answer has no list of pages"})
+
     def test_a_list_of_the_pages_below_that_failed_is_said(self) -> None:
         self.add_page(41, "Checkout")
         answer = self.twg.run

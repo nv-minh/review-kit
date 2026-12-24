@@ -55,6 +55,11 @@ class Unreadable(Exception):
     """Why a file has no text that this kit can read."""
 
 
+def why_unreadable(exc: Exception) -> str:
+    """The words for a document that nobody can read. What nobody expected names the kind of the error too."""
+    return str(exc) if isinstance(exc, Unreadable) else f"it cannot be read here ({type(exc).__name__}: {exc})"
+
+
 # What goes wrong with a damaged or locked file that is a zip of XML parts, such as a workbook or a Word file.
 DAMAGED = (zipfile.BadZipFile, zlib.error, ET.ParseError, LookupError, ValueError, EOFError, RuntimeError, OSError)
 
@@ -192,7 +197,7 @@ Cell = Tuple[str, Any, Any]  # its text, and how many columns and rows it covers
 
 
 def _span(value: Any) -> int:
-    return max(1, min(int(value), MOST_SPANNED)) if str(value).isdigit() else 1
+    return max(1, min(int(value), MOST_SPANNED)) if str(value).isdecimal() else 1
 
 
 def _table(rows: Iterable[Iterable[Cell]]) -> str:
@@ -279,13 +284,13 @@ def adf_to_markdown(node: Any) -> str:
     if kind == "hardBreak":
         return "\n"
     if kind in ("bulletList", "orderedList", "decisionList"):
-        first = int(attrs["order"]) if str(attrs.get("order") or "").isdigit() else 1
+        first = int(attrs["order"]) if str(attrs.get("order") or "").isdecimal() else 1
         items = [text for text in map(adf_to_markdown, children) if text.strip()]
         return "\n".join(_item(f"{n}." if kind == "orderedList" else "-", text) for n, text in enumerate(items, first))
     if kind == "taskList":
         return "\n".join(filter(None, map(_task, children)))
     if kind == "table":
-        rows = [_dicts(child.get("content")) if isinstance(child, dict) else [] for child in children]
+        rows = [dicts_in(child.get("content")) if isinstance(child, dict) else [] for child in children]
         around = [adf_to_markdown(child) for child, cells in zip(children, rows) if not cells]
         return "\n\n".join(filter(None, [*around, _table(map(_adf_cell, cells) for cells in rows)]))
 
@@ -294,7 +299,7 @@ def adf_to_markdown(node: Any) -> str:
         is_bold = all(isinstance(c, dict) and any(m.get("type") == "strong" for m in c.get("marks") or []) for c in children)
         return f"**{inside.strip()}**" if is_bold and inside.strip() else inside.strip()  # people write headings like this
     if kind == "heading":
-        level = int(attrs["level"]) if str(attrs.get("level") or "").isdigit() else 2
+        level = int(attrs["level"]) if str(attrs.get("level") or "").isdecimal() else 2
         return f"{'#' * max(1, min(6, level))} {' '.join(inside.split())}" if inside.strip() else ""
     if kind == "codeBlock":
         return f"```{attrs.get('language') or ''}\n{inside}\n```"
@@ -328,7 +333,7 @@ def _extension(name: str, parameters: Any, bodies: Sequence[str], title: str = "
     if name == "jira" and given.get("key"):
         return given["key"]
     if any(bodies):
-        titles = [str(tab.get("title") or "") for tab in _dicts(parameters.get("tabs"))] or [given.get("title", "")]
+        titles = [str(tab.get("title") or "") for tab in dicts_in(parameters.get("tabs"))] or [given.get("title", "")]
         rows = itertools.zip_longest(titles, bodies, fillvalue="")
         return "\n\n".join(part for title, body in rows for part in (f"**{title}**" if title else "", body) if part)
     url = next((value for value in given.values() if _is_address(value)), "")
@@ -455,7 +460,7 @@ def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
     while isinstance(said, dict):
         about.update(said)
         said = next((said[name] for name in ("comments", "results", "items", "data") if isinstance(said.get(name), (list, dict))), None)
-    return _dicts(said), about
+    return dicts_in(said), about
 
 
 def spoken_in(answer: Any) -> List[str]:
@@ -522,7 +527,7 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
             lines.append(f"- {name}: {words}")
     lists = [("Fields", lines), ("Tickets around it", _tickets_around(issue)), ("Links", _remote_links(issue, fields))]
 
-    files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in _dicts(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
+    files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in dicts_in(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
     lists.append(("Attachments", [f"- {name}" for name in files]))
     spoken, unheard = _comments_on(issue)
     lists.append(("Jira Comments", spoken))
@@ -606,7 +611,8 @@ def beside_documents(data: Any) -> Any:
     return {name: rest for name, value in data.items() if (name != "comments" or len(tickets) != 1) and (rest := beside_documents(value))} or None
 
 
-def _dicts(value: Any) -> List[Dict[str, Any]]:
+def dicts_in(value: Any) -> List[Dict[str, Any]]:
+    """The rows of a list, without what is no row."""
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
@@ -617,7 +623,7 @@ def _person(value: Any) -> str:
 def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tuple[str, Any, str]]:
     """The fields that may say something about the work, each with its words, long texts first."""
     own = fields.get("customFields")
-    more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in _dicts(own)]
+    more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in dicts_in(own)]
     known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value, key in names) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK]
     rows = [*known, *((name, value, True) for name, value in more)]
     named = [(name, value, _field_text(value, has_name)) for name, value, has_name in rows if name.lower() not in _NOT_ABOUT_THE_WORK]
@@ -675,7 +681,7 @@ def _tickets_around(issue: Dict[str, Any]) -> List[str]:
 
 
 def _remote_links(issue: Dict[str, Any], fields: Dict[str, Any]) -> List[str]:
-    rows = _dicts(issue.get("remoteLinks") or issue.get("remote_links") or fields.get("remoteLinks"))
+    rows = dicts_in(issue.get("remoteLinks") or issue.get("remote_links") or fields.get("remoteLinks"))
     links = [row["object"] if isinstance(row.get("object"), dict) else row for row in rows]
     return [f"- {_link(str(link.get('title') or ''), str(link['url']))}" for link in links if link.get("url")]
 
@@ -842,7 +848,7 @@ def _render(tag: _Tag) -> str:
         language = next((m[1] for code in tag.all("code") for m in [re.search(r"language-(\w+)", code.attrs.get("class", ""))] if m), "")
         return _code(tag.raw(), language)
     if name in ("ul", "ol", "select", "datalist"):
-        first = int(attrs["start"]) if attrs.get("start", "").isdigit() else 1
+        first = int(attrs["start"]) if attrs.get("start", "").isdecimal() else 1
         items = [text for text in (_blocks_in(c, "\n") if isinstance(c, _Tag) and c.name in ("li", "option") else _words(c) for c in tag.children) if text]
         return "\n".join(_item(f"{n}." if name == "ol" else "-", text) for n, text in enumerate(items, first))
     if name == "table":

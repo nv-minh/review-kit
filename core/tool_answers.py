@@ -84,6 +84,13 @@ def rows_in(answer: Any) -> Optional[List[Dict[str, Any]]]:
     return next(filter(None, lists), lists[0] if lists else None)
 
 
+def pages_below_in(answer: Any) -> Optional[List[Dict[str, Any]]]:
+    """The pages in the answer about a tree of pages, also when one stands inside of another. None when it has no list of them."""
+    data = answer.get("data", answer) if isinstance(answer, dict) else answer
+    rows = rows_in(data["descendants"] if isinstance(data, dict) and "descendants" in data else data)
+    return None if rows is None else [page for row in rows for page in (row, *(pages_below_in(row.get("children")) or []))]
+
+
 # ---------------------------------------------------------------------------
 # What an agent saved
 # ---------------------------------------------------------------------------
