@@ -212,7 +212,7 @@ This is not possible for a `BLOCKER`, a finding about security or business, or a
 
 Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds the others, each with all its fields. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
 
-`also_in[]` names the other places of the problem, such as `src/limits.py:43`: in another file, or more than five lines away. `rk verify` makes it from `merged_from[]`. The page, the exports, the comment for the author, `fix-handoff.md` and the reading tour name each place. In the next round each place is fixed by itself: `prior_open_findings[]` has an entry for each of them, with an id such as `A-01@src/limits.py:43` for the others.
+`also_in[]` names the other lines of the problem, such as `src/limits.py:43`, first those in the file of the card. `rk verify` makes it from `merged_from[]`. The page, the exports, the comment for the author and `fix-handoff.md` name each of them, and the reading tour each file. In the next round each line is fixed by itself: `prior_open_findings[]` has an entry for each of them, with an id such as `A-01@src/limits.py:43` for the others. `resolved_findings[]` does not list a line that is at most five lines away from one of the same card that is as severe and still open.
 
 Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
 

@@ -1276,7 +1276,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if prev_rev_path is not None:
         result["delta_context"] = dt_mod.build_delta_context(
             prev_rev_path,
-            result.get("prs") or [],
+            result,
             repo_path=local_repo_path,
             enable_remote_compare=not is_offline,
         )

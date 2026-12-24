@@ -21,6 +21,7 @@ import subprocess
 import tempfile
 import unicodedata
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, unquote
@@ -1485,41 +1486,52 @@ def merged_part(finding: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def findings_by_place(card: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
-    """A finding and everything that was merged into it, each as a finding of its own. Those that are near each other in one file are one place.
+    """A finding and everything that was merged into it, each as a finding of its own, by the line where it is.
 
-    The first place is that of the card, with its own finding first. What is in another one can be fixed by itself.
+    The first place is that of the card, with its own finding first, then come the others in its file. What is at another line can be fixed by itself.
     """
     own = merged_part(card)
-    # Boards before 3.7.0 only merged what was in one place, and did not write where a part is.
-    findings = [own, *(part if "file" in part else {**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict))]
-    order = {id(f): n for n, f in enumerate(findings)}
-    places: List[List[Dict[str, Any]]] = []
-    for f in sorted(findings, key=place_of):
-        repo, file, line = place_of(f)
-        before = place_of(places[-1][-1]) if places else None
-        if before and before[:2] == (repo, file) and line - before[2] <= NEAR:
-            places[-1].append(f)
-        else:
-            places.append([f])
-    for place in places:
-        place.sort(key=lambda f: (f is not own, SEVERITY_RANK.get(str(f.get("severity")), 9), order[id(f)]))
-    return sorted(places, key=lambda place: (place[0] is not own, order[id(place[0])]))
+    here = place_of(own)
+    places: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {here: [own]}
+    # Boards before 3.7.0 only merged what was in one file, and did not write in which.
+    for part in (part if "file" in part else {**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict)):
+        places.setdefault(place_of(part), []).append(part)
+    for place in places.values():
+        place.sort(key=lambda f: SEVERITY_RANK.get(str(f.get("severity")), 9))  # that of a card is the worst of all
+    return [places[at] for at in sorted(places, key=lambda at: (at != here, at[:2] != here[:2], at))]
 
 
 def place_of(finding: Dict[str, Any]) -> Tuple[str, str, int]:
     return str(finding.get("repo") or ""), str(finding.get("file") or ""), coerce_line(finding.get("line"))
 
 
+def are_near(finding: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    (*file, line), (*other_file, other_line) = place_of(finding), place_of(other)
+    return file == other_file and abs(line - other_line) <= NEAR
+
+
+def place_name(finding: Dict[str, Any], card: Dict[str, Any]) -> str:
+    """`src/limits.py:43`, and with its repository when that is not the one of the card."""
+    repo, file, line = place_of(finding)
+    return f"{'' if repo == place_of(card)[0] else f'{repo}/'}{file}:{line}"
+
+
 def also_in(card: Dict[str, Any]) -> List[str]:
-    """The other places of a defect, such as `src/limits.py:43`."""
-    here, *others = (place_of(place[0]) for place in findings_by_place(card))
-    return [f"{'' if repo == here[0] else f'{repo}/'}{file}:{line}" for repo, file, line in others if file and not file.startswith("(")]
+    """The other places of a defect."""
+    return [place_name(f, card) for f, *_ in findings_by_place(card)[1:] if str(f.get("file") or "")[:1] not in ("", "(")]
 
 
 def comment_text(finding: Dict[str, Any]) -> str:
     """What the author reads about a finding: its draft, and the other places of the defect that the draft does not name."""
-    text = str(finding.get("draft_comment") or finding.get("action") or "")
-    others = [place for place in as_str_list(finding.get("also_in")) if not re.search(rf"(?<![\w.-]){re.escape(place.rsplit('/', 1)[-1])}(?!\w)", text)]
+    text, places = str(finding.get("draft_comment") or finding.get("action") or ""), as_str_list(finding.get("also_in"))
+    short = Counter(place.rsplit("/", 1)[-1] for place in (place_name(finding, finding), *places))
+
+    def is_named(place: str) -> bool:
+        name = place.rsplit("/", 1)[-1]
+        # Two places can have the same name in different folders. Then only the whole path tells which one is meant.
+        return re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)" if short[name] == 1 else rf"(?<![\w./-]){re.escape(place)}(?!\w)", text) is not None
+
+    others = [place for place in places if not is_named(place)]
     if not text or not others:
         return text
     named = ", ".join(f"`{place}`" for place in others)

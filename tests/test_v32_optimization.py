@@ -202,7 +202,7 @@ class OptimizationV32Tests(unittest.TestCase):
             s2_delta = ds.slice_diff_texts([(meta_r2, diff_r2)], rules)
             s2_delta["delta_context"] = dt_mod.build_delta_context(
                 prev_path,
-                s2_delta["prs"],
+                s2_delta,
                 enable_remote_compare=False,
                 explicit_delta_files=["app/file1.py"],
             )

@@ -128,7 +128,7 @@ class ReconcileTests(unittest.TestCase):
                             "prs": []}),
                 encoding="utf-8",
             )
-            ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
+            ctx = dtm.build_delta_context(path, {}, enable_remote_compare=False)
         self.assertEqual(ctx["prior_open_findings"][0]["line"], 7)
 
     def test_the_lenses_are_not_told_to_look_for_what_the_judge_disproved(self):
@@ -137,17 +137,35 @@ class ReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.json"
             path.write_text(json.dumps(board), encoding="utf-8")
-            ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
+            ctx = dtm.build_delta_context(path, {}, enable_remote_compare=False)
         self.assertEqual(([f["id"] for f in ctx["prior_open_findings"]], ctx["prior_findings_count"]), (["F-1"], 1))
 
     def test_the_lenses_know_every_place_of_a_defect(self):
         here, near, there = (llm_finding(id=n, file=file, line=line, title=f"What {n} says") for n, file, line in (("A-01", "a.py", 7), ("Q-01", "a.py", 9), ("I-01", "b.py", 7)))
+        less = llm_finding(id="Q-02", file="b.py", line=7, title="What Q-02 says", severity="LOW")
         old = {k: v for k, v in rk.merged_part(near).items() if k not in ("repo", "file")}  # 3.6.0 did not write where a part is
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "review.json"
-            path.write_text(json.dumps({"review_id": "r1", "prs": [], "findings": [dict(here, merged_from=[old, rk.merged_part(there)])]}), encoding="utf-8")
-            ctx = dtm.build_delta_context(path, [], enable_remote_compare=False)
-        self.assertEqual([(f["id"], f["file"], f["line"], f["title"]) for f in ctx["prior_open_findings"]], [("A-01", "a.py", 7, here["title"]), ("A-01@b.py:7", "b.py", 7, there["title"])])
+            path.write_text(json.dumps({"review_id": "r1", "prs": [], "findings": [dict(here, merged_from=[old, *map(rk.merged_part, (less, there))])]}), encoding="utf-8")
+            ctx = dtm.build_delta_context(path, {}, enable_remote_compare=False)
+        self.assertEqual([(f["id"], f["file"], f["line"], f["title"]) for f in ctx["prior_open_findings"]],
+                         [("A-01", "a.py", 7, here["title"]), ("A-01@a.py:9", "a.py", 9, near["title"]), ("A-01@b.py:7", "b.py", 7, there["title"])])
+
+    def test_the_lenses_get_the_names_that_the_board_compares(self):
+        """Also when the earlier commit is gone and only the slice knows that a file has another name now."""
+        prior = llm_finding(id="A-01", pr_id="", merged_from=[rk.merged_part(llm_finding(id=name, file=file, repo=repo, pr_id="")) for name, file, repo in (("Q-01", "svc/old.go", "api"), ("I-01", "svc/user.go", "web"))])
+        pr = {"owner": "acme", "repo": "api", "number": 12, "id": "api#12", "sha": "b" * 40}
+        sliced = {"prs": [pr, dict(pr, repo="web", id="web#3", number=3)], "logic_files": [{"pr_id": "api#12", "repo": "api", "filename": "svc/new.go", "previous_filename": "svc/old.go"}]}
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            path.write_text(json.dumps(prev_board(prior)), encoding="utf-8")
+            sliced["delta_context"] = ctx = dtm.build_delta_context(path, sliced, enable_remote_compare=False)
+        ids = [f["id"] for f in ctx["prior_open_findings"]]
+        self.assertEqual(ids, ["A-01", "A-01@svc/new.go:2", "A-01@web/svc/user.go:2"])
+        for n, fixed in enumerate(ids):
+            left, resolved, _ = dtm.reconcile_findings_delta([], prev_board(prior), delta_context=ctx, slice_data=dict(sliced, generated_files=[{"repo": repo, "filename": "svc/user.go"} for repo in ("api", "web")]),
+                                                             lens_outputs=[{"resolved_prior_findings": [fixed]}])
+            self.assertEqual(([f["id"] for f in resolved], len(rk.findings_by_place(left[0]))), ([("A-01", "Q-01", "I-01")[n]], 2), fixed)
 
     def test_every_earlier_finding_and_commit_counts(self):
         old, new = "a" * 40, "b" * 40
@@ -157,7 +175,7 @@ class ReconcileTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(rk, "gh_api_json", lambda *_: answer):
             path = Path(tmp) / "review.json"
             path.write_text(json.dumps({"review_id": "r1", "prs": [dict(pr, sha=old)], "findings": findings}), encoding="utf-8")
-            ctx = dtm.build_delta_context(path, [pr])
+            ctx = dtm.build_delta_context(path, {"prs": [pr]})
         self.assertEqual((len(ctx["prior_open_findings"]), ctx["new_commit_count"]), (60, 300))  # `rk pack` cuts, and says how many
 
     def test_a_finding_with_the_same_words_goes_before_one_that_only_looks_like_it(self):
@@ -173,7 +191,7 @@ class ReconcileTests(unittest.TestCase):
         by_word = [dict(rule, line=n * 3, title=f"The key {word} has no text") for n, word in enumerate(words)]
         by_number = [dict(rule, line=n * 3, title=f"The key {n} has no text") for n in range(600)]
         cards = [dict(by_number[n], merged_from=by_number[n + 1:n + 60]) for n in range(0, 600, 60)]
-        for earlier in (by_word, cards):
+        for earlier in (by_word, by_number, cards):
             start = time.process_time()
             annotated, resolved, _ = dtm.reconcile_findings_delta([dict(f, line=f["line"] + 1) for f in earlier], prev_board(*earlier))
             self.assertLess(time.process_time() - start, 1)
@@ -339,6 +357,7 @@ class RoundTwoTests(unittest.TestCase):
             with self.subTest(**locked):
                 prior = dict(self.AUDIT, id="B-01", rule_id="OTHER-KEY", **locked)
                 self.assertEqual(self.round_two(prior, audit=[self.AUDIT], judge_data=self.DROP), ([("B-01", "MEDIUM", "STILL_OPEN", [])], []))
+        self.assertEqual(self.round_two(dict(self.AUDIT, line=100), audit=[self.AUDIT], judge_data=self.DROP), ([], []), "the same words at another line")
         self.assertEqual(self.round_two(dict(self.AUDIT, id="Q-01", rule_id="OTHER-KEY", source="quality"), audit=[self.AUDIT], judge_data=self.DROP), ([], []))
 
     def test_a_scanner_that_did_not_run_keeps_its_part_of_a_card(self):
@@ -412,11 +431,25 @@ class RoundTwoTests(unittest.TestCase):
             left, = self.in_the_code(self.board(card, changed=["svc/user.go"], **more))
             self.assertEqual((left["id"], left["file"], left["delta_status"]), ("Q-01", place, "STILL_OPEN"))
 
-    def test_a_defect_far_away_in_the_same_file_is_fixed_by_itself(self):
-        near, far = dict(self.HERE, id="Q-01", line=5), dict(self.HERE, id="I-01", line=300)  # the same words: only the line tells them apart
-        card = dict(self.HERE, merged_from=[rk.merged_part(near), rk.merged_part(far)])
-        annotated, resolved, _ = dtm.reconcile_findings_delta([], prev_board(card), lens_outputs=[dict(self.LENS, resolved_prior_findings=["A-01"])])
-        self.assertEqual(([(f["id"], f["line"]) for f in annotated], [(f["id"], f["line"]) for f in resolved]), ([("I-01", 300)], [("A-01", 2)]))
+    def test_each_line_of_a_defect_is_fixed_by_itself(self):
+        """The same words: only the line tells them apart. What is fixed near one that is as bad and still open is no fixed defect, and lines near each other are one."""
+        def fate(*fixed, now=(), severity="HIGH", more=()):
+            near, far = dict(self.HERE, id="Q-01", line=7, severity=severity), dict(self.HERE, id="I-01", line=300)
+            card = dict(self.HERE, merged_from=[rk.merged_part(f) for f in (near, *more, far)])
+            left, resolved, summary = dtm.reconcile_findings_delta(list(now), prev_board(card), lens_outputs=[dict(self.LENS, resolved_prior_findings=[f"A-01{at}" for at in fixed])])
+            self.assertEqual((summary["still_open_count"], summary["resolved_count"]), (len(left), len(resolved)))
+            return [[rk.place_of(place[0])[2] for place in rk.findings_by_place(f)] for f in left], [f["line"] for f in resolved]
+
+        second, third = "@svc/user.go:7", "@svc/user.go:300"
+        self.assertEqual(fate(), ([[2, 7, 300]], []))
+        self.assertEqual(fate(""), ([[7, 300]], []))
+        self.assertEqual(fate("", severity="LOW"), ([[300, 7]], [2]), "what is left there is not as bad")
+        self.assertEqual(fate("", second), ([[300]], [2]))
+        self.assertEqual(fate("", second, third), ([], [2, 300]))
+        self.assertEqual(fate(second, third), ([[2]], [300]))
+        self.assertEqual(fate("", second, third, now=[dict(self.HERE, id="Q-07", line=6)]), ([[6]], [300]), "it is still reported next to them")
+        self.assertEqual(fate("", second, third, now=[dict(self.HERE, id="Q-07", line=106)]), ([[106]], [300]), "and 99 lines came in before it")
+        self.assertEqual(fate(second, third, "@svc/user.go:297", more=[dict(self.HERE, id="I-02", line=297, severity="LOW")]), ([[2]], [300]), "the worst one stands for its neighbours")
 
     def test_a_finding_follows_its_file_to_another_name(self):
         for changed, fate in (((), "open"), (["svc/account.go"], "resolved")):
@@ -565,7 +598,7 @@ class ChangedSinceTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td, mock.patch.object(rk, "gh_api_json", api):
             prev = Path(td) / "review.json"
             prev.write_text(json.dumps({"schema": "review-kit.board.v1", "findings": [], "prs": [dict(pr, sha=old)]}), encoding="utf-8")
-            got, = dtm.build_delta_context(prev, [pr])["pr_deltas"]
+            got, = dtm.build_delta_context(prev, {"prs": [pr]})["pr_deltas"]
         return got["delta_files"], got["renamed"]
 
     @staticmethod

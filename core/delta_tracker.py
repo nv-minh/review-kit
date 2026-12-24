@@ -253,7 +253,7 @@ def compute_local_git_delta(
 
 def build_delta_context(
     prev_review_path: Path,
-    current_prs: Sequence[Dict[str, Any]],
+    slice_data: Dict[str, Any],
     *,
     repo_path: Optional[Path] = None,
     enable_remote_compare: bool = True,
@@ -272,7 +272,7 @@ def build_delta_context(
     delta_file_paths: List[str] = []
     total_new_commits = 0
 
-    for cp in current_prs:
+    for cp in slice_data.get("prs") or []:
         if not isinstance(cp, dict):
             continue
         key = _pr_match_key(cp)
@@ -335,7 +335,7 @@ def build_delta_context(
             "title": str(f.get("title") or "")[:140],
         }
         for card in prev_board.get("findings") or [] if isinstance(card, dict) and not card.get("disproved")
-        for known_as, (f, *_) in _places(_as_of_this_round(card, pr_deltas))
+        for known_as, (f, *_) in _places(_as_of_this_round(card, pr_deltas, slice_data))
     ]
 
     return {
@@ -392,13 +392,16 @@ def _as_of_this_round(prior: Dict[str, Any], pr_deltas: Sequence[Dict[str, Any]]
     return {**PRIOR_DEFAULTS, **prior, "pr_id": pr_id, "repo": repo, "file": path, **({"merged_from": parts} if parts else {})}
 
 
-def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
+def _findings_match(curr: Dict[str, Any], prev: Dict[str, Any]) -> bool:
     """True when findings of two rounds are the same problem.
 
     In doubt they are not: a match replaces the earlier finding, and one without a match stays on the board.
     """
-    if rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev):
-        return True
+    return rk.compute_finding_fingerprint(curr) == rk.compute_finding_fingerprint(prev) or _look_alike(curr, prev)
+
+
+def _look_alike(curr: Dict[str, Any], prev: Dict[str, Any], *, line_tolerance: int = 15) -> bool:
+    """Whether two findings are the same problem although their fingerprints differ."""
     c_repo = str(curr.get("repo") or "").strip().lower()
     p_repo = str(prev.get("repo") or "").strip().lower()
     c_file = rk.normalize_repo_path(curr.get("file"))
@@ -425,10 +428,10 @@ def _rank(finding: Dict[str, Any]) -> int:
 
 
 def _places(card: Dict[str, Any]) -> List[Tuple[str, List[Dict[str, Any]]]]:
-    """The findings of a card by the place where they are, each place with the id by which the lenses know it: that of the card, or `A-01@src/limits.py:43`."""
+    """The findings of a card by the line where they are, each line with the id by which the lenses know it: that of the card, or `A-01@src/limits.py:43`."""
     card_id = str(card.get("id") or "")
     here, *others = rk.findings_by_place(card)
-    return [(card_id, here), *((f"{card_id}@{place[0]['file']}:{rk.coerce_line(place[0].get('line'))}", place) for place in others)]
+    return [(card_id, here), *((f"{card_id}@{rk.place_name(place[0], card)}", place) for place in others)]
 
 
 def _reports(card: Dict[str, Any]) -> Dict[Tuple[str, str], Dict[str, Any]]:
@@ -550,37 +553,35 @@ def reconcile_findings_delta(
     for i, (_, _, report) in enumerate(earlier):
         for clue in _clues(report):
             by_clue[clue].append(i)
+    line_of = [rk.coerce_line(report.get("line")) for _, _, report in earlier]
     matched: Set[int] = set()
-    continued_by: Dict[int, List[Tuple[str, Dict[str, Any]]]] = defaultdict(list)  # the place of the earlier card, and the finding that is there now
+    continued_by: Dict[int, List[Tuple[Dict[str, Any], Dict[str, Any]]]] = defaultdict(list)  # a report of the earlier card, and the finding that is there now
 
-    def continues(item: Dict[str, Any], report: Dict[str, Any], clues: Iterable[Tuple[Any, ...]]) -> bool:
+    def continues(item: Dict[str, Any], report: Dict[str, Any], fingerprint: str, clues: Iterable[Tuple[Any, ...]]) -> bool:
         """Whether the report of a current finding is an earlier one that no other report has taken."""
+        line = rk.coerce_line(report.get("line"))
         found = min(
             (
                 i for i in {i for clue in clues for i in by_clue.get(clue, ())} - matched
-                if _findings_match(report, earlier[i][2]) and pr_in_round(earlier[i][2]) in ("", report.get("pr_id") or pr_in_round(earlier[i][2]))
+                if (earlier[i][1][1] == fingerprint or _look_alike(report, earlier[i][2])) and pr_in_round(earlier[i][2]) in ("", report.get("pr_id") or pr_in_round(earlier[i][2]))
             ),
-            key=lambda i: (
-                rk.compute_finding_fingerprint(earlier[i][2]) != rk.compute_finding_fingerprint(report),
-                abs(rk.coerce_line(earlier[i][2].get("line")) - rk.coerce_line(report.get("line"))),
-                i,
-            ),
+            key=lambda i: (abs(line_of[i] - line), i),
             default=-1,
         )
         if found < 0:
             return False
         matched.add(found)
-        n, (known_as, _), _ = earlier[found]
-        continued_by[n].append((known_as, item))
+        n, _, before = earlier[found]
+        continued_by[n].append((before, item))
         if item["delta_status"] == "NEW":
             item.update(delta_status="STILL_OPEN", first_seen_review_id=str(cards[n].get("first_seen_review_id") or prev_review_id))
         return True
 
     annotated = [{**f, "delta_status": "NEW"} for f in current_findings]
     # A finding with the words of an earlier one goes first, so that another one that only looks like it cannot take its place.
-    others = [(item, report) for item in annotated for report in _reports(item).values() if not continues(item, report, [(rk.compute_finding_fingerprint(report),)])]
-    for item, report in others:
-        continues(item, report, _clues(report, (-1, 0, 1)))
+    others = [(item, report, fingerprint) for item in annotated for (_, fingerprint), report in _reports(item).items() if not continues(item, report, fingerprint, [(fingerprint,)])]
+    for item, report, fingerprint in others:
+        continues(item, report, fingerprint, _clues(report, (-1, 0, 1)))
     new_count = sum(item["delta_status"] == "NEW" for item in annotated)
 
     used_ids = {str(f.get("id")) for f in annotated}
@@ -609,12 +610,12 @@ def reconcile_findings_delta(
                 rest["verification_status"] = "NEEDS_HUMAN_CHECK"
                 rest["challenge_note"] = f"Carried over from the previous round: not reported again, but {doubts[still_there[0]]}."
                 annotated.append(rest)
-        # A place is fixed when nothing as bad is left there.
-        open_there = [*continued_by[n], *((at[0], reports[at]) for at in still_there)]
-        for place in dict.fromkeys(known_as for known_as, _ in reports):
-            fixed = min((report for at, report in reports.items() if at[0] == place and not doubts[at]), key=_rank, default=None)
-            if fixed is None or any(known_as == place and _rank(f) <= _rank(fixed) for known_as, f in open_there):
+        # What is fixed near something as bad that is left, or that is in the list already, is no fixed defect of its own.
+        around = [*continued_by[n], *((reports[at], reports[at]) for at in still_there)]
+        for fixed in sorted((report for at, report in reports.items() if not doubts[at]), key=_rank):
+            if any(rk.are_near(before, fixed) and _rank(now) <= _rank(fixed) for before, now in around):
                 continue
+            around.append((fixed, fixed))
             resolved.append(
                 {
                     "id": str(fixed.get("id") or ""),

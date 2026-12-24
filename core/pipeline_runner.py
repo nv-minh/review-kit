@@ -157,7 +157,7 @@ def run_prepare_pipeline(
     if prev_rev_path is not None:
         slice_data["delta_context"] = dt_mod.build_delta_context(
             prev_rev_path,
-            slice_data.get("prs") or [],
+            slice_data,
             repo_path=resolved_repo_path,
             enable_remote_compare=not is_offline,
         )

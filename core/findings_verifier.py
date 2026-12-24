@@ -1436,10 +1436,6 @@ class _Firewall:
     def _one_card(self, group: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         card = functools.reduce(_merge_pair, group)
         self._card_of.update({id(f): card for f in group})
-        elsewhere = ", ".join(str(line) for line in sorted({f["line"] for f in group} - {card["line"]}))
-        if elsewhere:
-            is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
-            card["why"] = f"{card.get('why') or ''} ({'also on line' if is_en else 'cũng ở dòng'} {elsewhere})".strip()
         return card
 
     def merge_duplicates(self, cards: Sequence[Dict[str, Any]], same_as: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> List[Dict[str, Any]]:

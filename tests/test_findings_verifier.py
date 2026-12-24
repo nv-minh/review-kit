@@ -300,6 +300,14 @@ class OneDefectTests(unittest.TestCase):
         self.assertEqual(board["spec_coverage"][0]["finding_ids"], ["B-01"])
         self.assertEqual(self.board(self.same("A-01", "rk-biz:B-01", decision="DROP"), self.same("I-01", "rk-biz:B-01", decision="DROP"))["findings"][0]["merged_from"], card["merged_from"], "a duplicate is not disproved")
 
+    def test_every_line_of_the_defect_is_named(self):
+        """The judge joins what stands at different statements, however near they are."""
+        places = ((41, "export"), (46, "limits"), (42, "limits"), (45, "limits"), (46, "limits"))
+        found = [finding(id=f"Q-{n}", title=f"Report {n}", line=line, file=f"src/billing/{name}.py") for n, (line, name) in enumerate(places)]
+        verdicts = [{"finding_id": f"rk-quality:Q-{n}", "decision": "KEEP", "duplicate_of": "rk-impact:I-01"} for n in range(len(places))]
+        (card,) = verify(self.s, self.p, lens_outputs=[lens(self.impact, name="rk-impact"), lens(*found, name="rk-quality")], judge_data=judge(*verdicts))["findings"]
+        self.assertEqual((card["line"], card["also_in"]), (43, [f"src/billing/{place}" for place in ("limits.py:42", "limits.py:45", "limits.py:46", "export.py:41")]), "those of its own file first")
+
     def test_each_file_of_the_defect_knows_it(self):
         def stops(board):
             return {stop["files"][0]["filename"].split("/")[-1]: (stop["finding_ids"], stop["highest_severity"], stop["focus_checks"][-1]) for stop in board["reading_tour"]}
@@ -820,9 +828,9 @@ class DedupTraceTests(unittest.TestCase):
 
     def test_a_card_names_the_other_lines_of_its_problem(self):
         only, = self.merged(finding(id="A-01"), finding(id="A-02", line=44), finding(id="A-03", line=43), finding(id="A-04"))
-        self.assertEqual((only["line"], only["why"]), (42, "amount*qty can overflow (cũng ở dòng 43, 44)"))
+        self.assertEqual((only["line"], only["why"], only["also_in"]), (42, "amount*qty can overflow", ["src/billing/export.py:43", "src/billing/export.py:44"]))
         only, = self.merged(finding(id="A-01"), finding(id="A-02"))
-        self.assertEqual(only["why"], "amount*qty can overflow")
+        self.assertNotIn("also_in", only)
 
     def test_a_lens_that_repeats_a_scanner_hit_is_merged_with_it_once(self):
         probe = {"findings": [finding(id="P-1", rule_id="REV-SQL-INJECTION", category="SECURITY", title="SQL từ chuỗi", line=42, evidence_tier="T4")]}
@@ -918,7 +926,7 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
             part, = only["merged_from"]
             self.assertEqual([part[k] for k in ("id", "category", "severity", "why", "action")], ["I-01", "IMPACT", "LOW", "The pipeline writes it.", "Rename it."])
         only, = self.board(audit, {**impact, "line": 44})["findings"]
-        self.assertTrue(only["why"].endswith("(cũng ở dòng 44)"), "lenses do not always choose the same line")
+        self.assertEqual(only["also_in"], ["src/billing/export.py:44"], "lenses do not always choose the same line")
 
     def test_titles_that_only_look_alike_are_two_problems(self):
         """The second card would be hidden, so one other word is enough to keep it."""

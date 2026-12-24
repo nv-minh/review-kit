@@ -12,7 +12,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import exporters  # noqa: E402
+from core import exporters, rk_common as rk  # noqa: E402
 
 
 def _board(findings):
@@ -71,13 +71,15 @@ class SarifTests(unittest.TestCase):
     def test_a_defect_in_two_files_names_both(self):
         there = _f(id="F-2", file="app/b c.py", line=7, title="The same here")
         near, far = _f(id="F-3", line=12), _f(id="F-4", line=99)
-        board = _board([_f(also_in=["app/b c.py:7", "app/main.py:99"], merged_from=[there, near, far])])
+        places = ["app/main.py:12", "app/main.py:99", "app/b c.py:7"]
+        board = _board([_f(also_in=places, merged_from=[there, far, near])])
         one, = _results(board)
-        self.assertEqual([(place["physicalLocation"]["artifactLocation"]["uri"], place["physicalLocation"]["region"]["startLine"]) for place in one["relatedLocations"]], [("app/b%20c.py", 7), ("app/main.py", 99)])
-        self.assertIn("Also in: app/b c.py:7, app/main.py:99", one["message"]["text"])
-        self.assertIn("| `demo/app/main.py:10`, `app/b c.py:7`, `app/main.py:99` |", exporters.export_markdown(board))
-        for old in ({}, {"merged_from": [{"id": "F-5", "title": "Without a file", "line": 11}]}):
-            self.assertNotIn("relatedLocations", _results(_board([_f(**old)]))[0])
+        self.assertEqual([(place["physicalLocation"]["artifactLocation"]["uri"], place["physicalLocation"]["region"]["startLine"]) for place in one["relatedLocations"]], [("app/main.py", 12), ("app/main.py", 99), ("app/b%20c.py", 7)])
+        self.assertIn(f"Also in: {', '.join(places)}", one["message"]["text"])
+        self.assertIn("| `demo/app/main.py:10`, `app/main.py:12`, `app/main.py:99`, `app/b c.py:7` |", exporters.export_markdown(board))
+        self.assertEqual(rk.also_in(_f(merged_from=[_f(file="(cross-repo)"), _f(file=""), there])), ["app/b c.py:7"], "only what is a file")
+        for old, lines in (({}, []), ({"merged_from": [{"id": "F-5", "title": "Without a file", "line": 11}]}, [11]), ({"merged_from": [{"id": "F-5", "title": "Without a place"}]}, [])):
+            self.assertEqual([place["physicalLocation"]["region"]["startLine"] for place in _results(_board([_f(**old)]))[0].get("relatedLocations", [])], lines, old)
 
     def test_uri_is_percent_encoded(self):
         res = _results(_board([_f(file="src/my dir/café #1.py")]))

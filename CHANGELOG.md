@@ -34,7 +34,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **`rk-lens`, a lean agent for Claude Code,** runs one lens with only the tools that it needs, and without your instruction files.
 - **`llm-pack.json` says where the code of each repository is,** and which commit is the change (`clones`). Before, each lens had to be told the folder or to look for it, and could read the code of another branch. When the clone does not have the commit, `rk prepare` prints the command that gets it.
 - **`rk candidates <run>` writes the list for the judge:** the findings that it has to check, and all others in one line each. Before, the judge read all files of the lenses for a few findings. The command also says when nobody has to start the judge.
-- **One defect is one card, also when two lenses describe it with other words or in two files.** The judge names the other finding in `duplicate_of`. The card has the worst severity of them, and the headline and the scores count it once. The card and the comment for the author name each place, and the next round follows each place by itself.
+- **One defect is one card, also when two lenses describe it with other words or in two files.** The judge names the other finding in `duplicate_of`. The card has the worst severity of them, and the headline and the scores count it once. The card and the comment for the author name each line of it, and the next round follows each line by itself.
 - **The page shows the severity that the judge suggests** when the finding is one that the judge may not change, such as one about security or business.
 - **`rk-biz` names once what is not about the change.** A document often describes more than one screen. The page shows these requirements and documents apart, each with the reason, and neither the score nor the open points count them. What the ticket asks cannot be set aside: it stays an open point.
 - **One row counts the fields of the spec that `rk-biz` did not compare,** and names the closest to the change.
@@ -67,6 +67,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - A page that only the epic or a linked ticket links ranks below the pages of the ticket itself.
 - Within a document that is cut, lines with an ID, with rare words of the diff, or with a limit stay first.
 - Only a cut in a document of the pull request itself is a warning in the terminal.
+- The other lines of a problem stand next to its place, and in the comment for the author. Before, they stood only at the end of the reason, such as `(also on line 44)`.
 - The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
 - The first thing to check names each reason once why documents were not read. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
 - In `ticket_key_pattern` and `screen_id_patterns` of a profile, `\w` and `\b` know ASCII letters only, so that a name can stand next to a Japanese word. And `\b` is also between a name and an underscore.
