@@ -13,41 +13,52 @@ from __future__ import annotations
 import argparse
 import math
 import re
+import unicodedata
 from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from core import rk_common as rk
+from core.document_text import split_place
 
 MOST_LINES = 8  # for each name
 LINES_AROUND = 6  # before and after a place
 BEFORE, MOST_OF_A_LINE = 110, 320  # characters of a long line: before the name, and in all
 MOST_OF_A_HEADING = 80
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_A-Za-z]+")
+PARTED = r"[\W_]{0,3}"  # what can stand between the words of a name
+_LATIN = r"a-z0-9\u00c0-\u024f\u1e00-\u1eff"  # with the letters of Vietnamese; `A-Z` begin the next word of `orderId`
+_RANGE_RE = re.compile(r"((?:.+?!)?)[LR](\d+)(?:\s?[-–~]\s?(?:.+?!)?[LR]?(\d+))?")  # `L12`, `L12-L15`, or `Order list!R5` in a workbook
 
 
 class Hit(NamedTuple):
     rank: float
     document: Dict[str, Any]
     at: int  # the line in its text
-    found: "re.Match[str]"
+    found: "re.Match[str]"  # in the words of the line
 
     def show(self) -> str:
-        place, _, words = self.document["text"][self.at].partition(" ")
+        place, words = split_place(self.document["src"], self.document["text"][self.at])
         shown = words
         if len(words) > MOST_OF_A_LINE:
-            start = max(0, self.found.start() - len(place) - 1 - BEFORE)
+            start = max(0, self.found.start() - BEFORE)
             shown = ("…" if start else "") + words[start : start + MOST_OF_A_LINE] + ("…" if start + MOST_OF_A_LINE < len(words) else "")
         heading = _heading_above(self.document, self.at)
         return f"{self.document['src']}{place} {f'[{heading}] ' if heading else ''}{shown}"
 
 
 def _pattern_of(name: str) -> "re.Pattern[str]":
-    """A name however somebody writes it: `order_id` is also `orderId`, `ORDER-IDs` and `Order ID`, but no part of `reorder_idle`."""
-    words = r"[\W_]{0,3}".join(map(re.escape, _WORD_RE.findall(name)))
+    """A name however somebody writes it: `order_id` is also `orderId`, `ORDER-IDs` and `Order ID`, but no part of `reorder_idle`.
+
+    Japanese has no spaces, so its words have no borders: `出力` is a word of `CSV出力は`.
+    """
+    name = unicodedata.normalize("NFC", name)
+    words = _WORD_RE.findall(name)
     if not words:
         return re.compile(re.escape(name))
-    return re.compile(rf"(?:(?<![A-Za-z0-9])|(?<=[a-z0-9])(?=[A-Z]))(?i:{words})[sS]?(?![a-z0-9])")
+    begins = rf"(?:(?<![A-Z{_LATIN}])|(?<=[a-z0-9])(?=[A-Z]))" if re.match(f"[A-Z{_LATIN}]", words[0]) else ""
+    ends = rf"[sS]?(?![{_LATIN}])" if re.search(f"[A-Z{_LATIN}]$", words[-1]) else ""
+    return re.compile(rf"{begins}(?i:{PARTED.join(map(re.escape, words))}){ends}")
 
 
 def _part_of(document: Dict[str, Any], at: int) -> Dict[str, Any]:
@@ -56,7 +67,7 @@ def _part_of(document: Dict[str, Any], at: int) -> Dict[str, Any]:
 
 def _heading_above(document: Dict[str, Any], at: int) -> str:
     """The heading that a line stands under, or the first row of its table in a workbook."""
-    lines = [line.partition(" ")[2] for line in document["text"][: at + 1]]
+    lines = [split_place(document["src"], line)[1] for line in document["text"][: at + 1]]
     if lines[at].startswith("#"):
         return ""
     above = [lines[n] for n in _part_of(document, at).get("above") or [] if n < at]
@@ -70,7 +81,7 @@ def find_name(documents: Sequence[Dict[str, Any]], name: str, most: int, only: s
     hits: List[Hit] = []
     for document in documents:
         for at, line in enumerate(document["text"]):
-            found = pattern.search(line, line.find(" ") + 1)
+            found = pattern.search(split_place(document["src"], line)[1])
             if found:
                 hits.append(Hit(_part_of(document, at).get("rank", math.inf), document, at, found))
     if not hits:
@@ -84,15 +95,32 @@ def find_name(documents: Sequence[Dict[str, Any]], name: str, most: int, only: s
 
 
 def find_place(documents: Sequence[Dict[str, Any]], place: str, around: int) -> Optional[List[str]]:
-    """The lines around a place such as `confluence:900#L24`. None when the text does not begin like the place of a document."""
-    document = max((d for d in documents if place.startswith(d["src"])), key=lambda d: len(d["src"]), default=None)
-    if document is None:
+    """The lines around a place such as `confluence:900#L24` or `#L24-L30`. None when the text does not begin like the address of a document."""
+    if place.startswith("pr:"):
+        return [f"`{place}`: the description of a pull request is in `prs` of `llm-pack.json`"]
+    src = max((d["src"] for d in documents if re.match(rf"{re.escape(d['src'][:-1])}(?!\w)", place)), key=len, default="")
+    if not src:
         return None
-    text, wanted = document["text"], place[len(document["src"]):]
-    at = next((n for n, line in enumerate(text) if wanted and line.startswith(f"{wanted} ")), None)
-    if at is None:
-        return [f"`{place}`: {document['title']} has no such place"]
-    return [f"`{place}`: {document['title']}", *text[max(0, at - around) : at + around + 1]]
+    named = [d for d in documents if d["src"] == src]  # several designs in one file of Figma, with different layers
+    shown: List[str] = []
+    for document in named:
+        lines = _lines_at(document, place[len(src):])
+        if lines:
+            shown += [f"`{place}`: {document['title']}", *document["text"][max(0, lines[0] - around) : lines[-1] + around + 1]]
+    return shown or [f"`{place}`: {', '.join(d['title'] for d in named)} {'has' if len(named) == 1 else 'have'} no such place"]
+
+
+def _lines_at(document: Dict[str, Any], wanted: str) -> List[int]:
+    """The lines of a document that stand at a place, or in a range of places. For an empty line it is the next one, and without a place the first one."""
+    places = [split_place(document["src"], line)[0] for line in document["text"]]
+    exact = [n for n, place in enumerate(places) if place == wanted or not wanted and n == 0]
+    asked = _RANGE_RE.fullmatch(wanted)
+    if exact or not asked:
+        return exact
+    first, last = int(asked[2]), int(asked[3] or asked[2])
+    there = ((n, _RANGE_RE.fullmatch(place)) for n, place in enumerate(places))
+    behind = [(n, int(row[2])) for n, row in there if row and row[1] == asked[1] and int(row[2]) >= first]
+    return [n for n, number in behind if number <= max(last, behind[0][1])]
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:

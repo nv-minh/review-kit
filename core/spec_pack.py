@@ -19,6 +19,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 from core import rk_common as rk
 from core.doc_links import read_link
+from core.document_text import split_place
 
 
 FILE = "spec-pack.json"
@@ -30,7 +31,6 @@ MAX_DOCUMENT_CHARS = 24_000  # of the texts of all documents, unless `discovery_
 MAX_UNREAD = 30
 MAX_SECTIONS = 25  # of a document of the pull request that is not shown as a whole
 _TEXT_FILE_RE = re.compile(r"\d{2,}-[\w-]*\.txt")
-_PLACE_RE = re.compile(r"(?:(?P<sheet>.+?)!)?R\d+(?= )|\S+")  # `L12`, or `Order list!R5` in a workbook
 _HEADING_RE = re.compile(r"(L\d+) (#{1,6}) +(.+)")
 
 
@@ -180,7 +180,7 @@ def _list_documents(spec_data: Dict[str, Any], room: int) -> Tuple[List[Dict[str
             files[name] = _whole_text(document)
             left_out = len(lines) - len(shown)
             row.update(src=document["src"], file=name, compare=rk.is_of_the_change(document) or None, lines=len(lines), names=document.get("names"), lines_left_out=left_out or None)
-            row["sections"] = _sections(lines) if left_out and not source.get("from") else None
+            row["sections"] = _sections(document) if left_out and not source.get("from") else None
         else:
             row["status"] = source.get("status")
         row.update({key: source.get(key) for key in ("from", "requirements_kept", "requirements_stated", "missing")})
@@ -214,14 +214,15 @@ def _with_gaps(lines: Sequence[str], shown: Set[int]) -> List[str]:
 
 def _whole_text(document: Dict[str, Any]) -> str:
     lines = document["text"]
-    first = _PLACE_RE.match(lines[0]) if lines else None
-    how_to_cite = f"A line begins with its place. To cite it, write that behind {document['src']}, for example {document['src']}{first[0] if first else ''}"
+    first = split_place(document["src"], lines[0])[0] if lines else ""
+    how_to_cite = f"A line begins with its place. To cite it, write that behind {document['src']}, for example {document['src']}{first}"
     return rk.TAG_CHARS_RE.sub("", "\n".join([" ".join(str(document["title"]).split()), how_to_cite, *lines])) + "\n"
 
 
-def _sections(lines: Sequence[str]) -> List[str]:
+def _sections(document: Dict[str, Any]) -> List[str]:
     """What there is to look up in a document: the sheets of a workbook, or its headings, as many levels of them as have room."""
-    sheets = dict.fromkeys(place["sheet"] for place in map(_PLACE_RE.match, lines) if place and place["sheet"])
+    src, lines = document["src"], document["text"]
+    sheets = dict.fromkeys(split_place(src, line)[0].rpartition("!R")[0] for line in lines) if src.startswith("xlsx:") else {}
     headings = [heading for heading in map(_HEADING_RE.match, lines) if heading]
     levels = [level for level in range(1, 7) if sum(len(heading[2]) <= level for heading in headings) <= MAX_SECTIONS]
     top = max(levels, default=min((len(heading[2]) for heading in headings), default=0))

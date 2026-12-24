@@ -12,6 +12,7 @@ import unicodedata
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core.document_text import split_place
 from core.file_changes import FileChange
 
 # After the name of a file: `:39`, `#L39-L41`, `:39,45`. `:-39` is line 39 of the old file.
@@ -119,9 +120,7 @@ class Sources:
                 self._add(kind, record.get("id"), record.get("source_ref"), record.get("figma_node"), *ids_in_text)
         for document in spec.get("documents") or []:
             src = str(document.get("src") or "")  # `confluence:900#`, and each line of the text begins with its place there: `L12`
-            place = r".*?!R\d+" if src.startswith("xlsx:") else r"\S+"  # a sheet can have the name `Rules (1)`
-            places = (re.match(place, line) for line in document.get("text") or [])
-            self._add("pr" if src.startswith("pr:") else "spec", src[:-1], *(src + m[0] for m in places if m))
+            self._add("pr" if src.startswith("pr:") else "spec", src[:-1], *(src + split_place(src, line)[0] for line in document.get("text") or []))
         for source in [*(spec.get("sources") or []), *(spec.get("discovery_lineage") or [])]:
             if str(source.get("status") or "").startswith("parsed"):
                 title = str(source.get("title") or "")

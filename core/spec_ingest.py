@@ -49,7 +49,7 @@ from core.doc_links import DOCUMENT_FILE_RE, Mention, find_links, find_places, l
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
-    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, what_a_page_lacks, why_unreadable, without_data, without_escapes,
+    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, split_place, still_valid, struck_out, ticket_to_markdown, tickets_in, what_a_page_lacks, why_unreadable, without_data, without_escapes,
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
@@ -609,6 +609,7 @@ class SpecAccumulator:
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
         self.folder: Optional[Path] = None  # where that document stands, when it is a file
+        self._files: Dict[Path, Tuple[str, ...]] = {}  # the folders and the name of each local file that is known here
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
         self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
@@ -707,6 +708,20 @@ class SpecAccumulator:
         named = {key: rk.mentions_key(name, key) for key in tickets if rk.mentions_key(f"{name}\n{text[:FIRST_CHARS]}", key)}
         self.about.update({key: in_name or self.about.get(key, False) for key, in_name in named.items()})
         return bool(named)
+
+    def add_files(self, paths: Iterable[Path]) -> None:
+        """Make known which files there are, before the first one is read and gets its name."""
+        self._files.update((path.resolve(), Path(os.path.abspath(path)).parts) for path in paths)
+
+    def name_of_file(self, path: Path, name: str) -> str:
+        """What to call a file: its name, with as many of its folders in front as it takes to mean no other file, as in `admin/spec.md`."""
+        self.add_files([path])
+        parts = self._files[path.resolve()]
+        others = [folders for file, folders in self._files.items() if file != path.resolve()]
+        size = name.count("/") + 1
+        while size < len(parts) and any("/".join(other[-size:]).casefold() == "/".join(parts[-size:]).casefold() for other in others):
+            size += 1
+        return "/".join(parts[-size:])
 
     def was_read(self, path: Path) -> bool:
         return self._name_of("file", str(path.resolve())) in self._read
@@ -1136,9 +1151,12 @@ def _ingest_table_rows(
     rows: List[Tuple[int, List[str], Optional[str]]],
     *,
     source_prefix: str,
+    row_sign: str = "!R",
     harvest_jira_keys: bool = True,
 ) -> int:
     """Ingest a structured table into field_mappings, requirements, and business_rules.
+
+    The number of a row stands behind `row_sign` in its `source_ref`. In a page it is the number of the line, `#L`.
 
     A column without a field of its own ends up in the text as `Header: cell`: it may hold a limit or a default.
     """
@@ -1194,7 +1212,7 @@ def _ingest_table_rows(
         row_text = " | ".join(non_empty)
         if harvest_jira_keys:
             acc.add_jira_keys(row_text)
-        source_ref = f"{source_prefix}!R{row_num}"
+        source_ref = f"{source_prefix}{row_sign}{row_num}"
         # The first cell with text that is not just the row number.
         filled = [idx for idx, c in enumerate(cells) if str(c or "").strip()]
         first_idx = next((idx for idx in filled if idx != role_to_idx.get("no")), filled[0])
@@ -1873,7 +1891,7 @@ def parse_markdown_text(
                 rows.append((i + 1, _table_cells(lines[i]), None))
                 i += 1
             if kind != "skip":
-                _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, harvest_jira_keys=harvest_jira_keys)
+                _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, row_sign="#L", harvest_jira_keys=harvest_jira_keys)
             continue
         elif i in scenarios and i >= criterion_end and kind != "skip":
             name, statement = scenarios[i]
@@ -2068,7 +2086,8 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         sources = data.get("sources") or []
         for document in data.get("documents") or []:
             source = sources[document["source"]]
-            acc.add_lines(str(document.get("src") or ""), (tuple(line.split(" ", 1)) for line in document.get("text") or [] if " " in line))
+            src = str(document.get("src") or "")
+            acc.add_lines(src, (split_place(src, line) for line in document.get("text") or [] if " " in line))
             acc.note_missing(*source.get("missing") or ())
             acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document['source']}", note="from a merged contract")
             acc.mark_read(acc._name_of(str(source.get("type")), str(source.get("url") or source.get("ref"))))
@@ -2565,7 +2584,7 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
     }
     if acc.was_read(path):
         return  # somebody gave it, and it lies in the folder of the profile, too
-    name = name or path.name
+    name = acc.name_of_file(path, name or path.name)
     acc.folder = path.parent
     try:
         acc.note_missing(doubt_about_letters(path.read_bytes()))
@@ -2642,6 +2661,7 @@ def ingest_specs(
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
     of_designs = {Path(file).resolve() for ft in (investigation_data or {}).get("figma_targets") or [] if ft.get("status") == "parsed" for file in ft.get("saved_files") or ()}
+    acc.add_files(p for p in doc_paths if p.is_file())
     for p in doc_paths:
         if not p.is_file():
             acc.add_unavailable("file", str(p), "there is no such file")

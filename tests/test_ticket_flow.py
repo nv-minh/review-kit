@@ -778,7 +778,7 @@ class BoardTests(TicketTestCase):
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(902), "title": "Lunch", "snippet": "PAY-7"}]
         self.review(title="PAY-7 Refund list", twg=True)
         first = self.contract()["field_mappings"][0]
-        self.assertEqual((first["id"], first["screen_item"], first["source_ref"]), ("MAP-01", "Order", "confluence:901!R7"))
+        self.assertEqual((first["id"], first["screen_item"], first["source_ref"]), ("MAP-01", "Order", "confluence:901#L7"))
 
         def left(*checks: Dict[str, Any], **output: Any) -> List[Tuple[str, str, str]]:
             board = self.board(self.MET, field_mapping_checks=list(checks), **output)
@@ -787,10 +787,10 @@ class BoardTests(TicketTestCase):
 
         said = "{} trường của spec không có trong kết quả của rk-biz".format
         self.assertEqual(left(), [(said(3), "UNVERIFIABLE", "Refund amount, Order, Reason")], "the closest to the change first")
-        for check in ({"field": "`order`"}, {"field": "The number", "source_ref": "confluence:901#R7"}, {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
+        for check in ({"field": "`order`"}, {"field": "The number", "source_ref": "confluence:901#L7"}, {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
             with self.subTest(check):
                 self.assertEqual(left({"status": "MATCH", **check}), [(said(2), "UNVERIFIABLE", "Refund amount, Reason")])
-        self.assertEqual(left({"status": "MATCH", "field": "The number", "source_ref": "confluence:901#R70"})[0][0], said(3))
+        self.assertEqual(left({"status": "MATCH", "field": "The number", "source_ref": "confluence:901#L70"})[0][0], said(3))
         self.assertEqual(left(not_about_this_change=[{"why": "The mail.", "documents": ["Refund columns (901)"]}]), [])
         self.assertEqual(len(self.board()["field_mapping_checks"]), 6, "without the lens each of them waits")
 

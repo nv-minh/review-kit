@@ -185,6 +185,19 @@ def numbered_lines(text: str, *, longest: int = LONGEST_LINE) -> List[Tuple[str,
     return [(f"L{number}", part) for number, line in enumerate(text.splitlines(), 1) for part in split_line(line.rstrip(), longest)]
 
 
+_ROW_OF_A_SHEET_RE = re.compile(r".+?!R\d+(?= |$)")
+
+
+def split_place(src: str, line: str) -> Tuple[str, str]:
+    """A line of a document in its two parts: the place, such as `L12`, and the words. `src` is the address of the document.
+
+    In a workbook, a place has the name of the sheet, and that can have several words: `Order list!R5`.
+    """
+    row = _ROW_OF_A_SHEET_RE.match(line) if src.startswith("xlsx:") else None
+    place = row[0] if row else line.partition(" ")[0]
+    return place, line[len(place) + 1 :]
+
+
 def split_line(line: str, longest: int = LONGEST_LINE) -> List[str]:
     """A line in parts that are not too long. Each one ends with a word, if there is one in its second half."""
     parts: List[str] = []

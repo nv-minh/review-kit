@@ -80,7 +80,7 @@ class WholeTextTests(DocumentTestCase):
             "L1 # Page 900", "L3 The export writes files in prose too.", "L5 ## Files", "L7 | File | Rows |", "L8 |---|---|", "L9 | preview_new.csv | 100 |",
             "L11 ```sql", "L12 SELECT re\\_name", "L13 ```", "L15 ## Acceptance criteria", "L17 - [ ] Every order has a receipt",
         ])
-        self.assertEqual([r["source_ref"] for r in contract["requirements"]], ["confluence:900!R9", "confluence:900#L17"], "the numbers are those of the lines")
+        self.assertEqual([r["source_ref"] for r in contract["requirements"]], ["confluence:900#L9", "confluence:900#L17"], "the numbers are those of the lines")
 
     def test_a_page_around_the_change_is_marked(self) -> None:
         for relevance, mark in ((100, None), (85, "background"), (55, "background")):
