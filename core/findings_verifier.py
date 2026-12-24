@@ -1604,8 +1604,8 @@ def _not_named(spec_data: Dict[str, Any], outputs: Sequence[Dict[str, Any]]) -> 
     silent = set()
     for document in spec_data.get("documents") or []:
         address = str(document["src"])[:-1]  # `confluence:900`, `gh:acme/shop#70`, `xlsx:Rules.xlsx`
-        kind, _, name = address.partition(":")
-        if kind == "pr" or (document.get("from") and not document.get("names_the_code")):
+        name = address.partition(":")[2]
+        if document.get("from") and not document.get("names_the_code"):
             continue
         source = spec_data["sources"][document["source"]]
         names = [address, f"/pages/{name}" if name.isdigit() else name, *re.findall(r"#\d+$", name), re.sub(r" \(\d+\)$", "", source["title"]), source["ref"], source.get("url")]

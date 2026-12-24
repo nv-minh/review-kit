@@ -650,10 +650,11 @@ class BoardTests(TicketTestCase):
 
     def test_a_document_in_prose_waits_for_the_comparison(self) -> None:
         self.twg.add_issue("PAY-7", "Order list", self.PROSE)
-        self.review(title="PAY-7 Order list", twg=True)
+        self.review(title="PAY-7 Order list", body="It shows the orders.", twg=True)
         for board in (self.board(), self.board(human_must_check=[])):
             card = board["scorecards"]["business_accuracy"]
             self.assertEqual((card["status"], card["score"], "`rk-biz`" in card["summary"]), ("PENDING_AUDIT", None, True), card)
+            self.assertEqual((card["spec_sources_count"], "1 tài liệu" in card["summary"]), (1, True), "the description is no document of its own")
             self.assertIn(card["summary"], board["verdict"]["human_must_check"])
         self.assertEqual(self.board(self.MET)["scorecards"]["business_accuracy"]["status"], "PASS")
 
@@ -668,28 +669,35 @@ class BoardTests(TicketTestCase):
             "Order export": ("unavailable", None), "Orders of PAY-7, part 903": ("unavailable", "background"), "Old tool": ("unavailable", "background"),
         })
 
+    def marked(self, *rows: Dict[str, Any], **output: Any) -> List[str]:
+        """The documents that no result names, by the page and by the warning for the agent."""
+        board = self.board(*rows, **output)
+        titles = [s["title"] for s in board["spec_sources"] if s.get("not_named")]
+        warned = [w for w in board.get("warnings") or [] if "Lens rk-biz: no result names" in w]
+        self.assertEqual((len(warned), [title for title in titles if title not in warned[0]]), (min(len(titles), 1), []), "one warning names them all")
+        return titles
+
     def test_a_document_that_no_result_names_is_marked(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\n[Order export]({page_url(901)})")
         self.twg.add_page("901", "Order export", self.PROSE)
         self.twg.add_page("902", "Lunch", "The menu of PAY-7.")
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(902), "title": "Lunch", "snippet": "PAY-7"}]
         self.review(title="PAY-7 Limit payments", twg=True)
-
-        def marked(*rows: Dict[str, Any], **output: Any) -> List[str]:
-            board = self.board(*rows, **output)
-            titles = [s["title"] for s in board["spec_sources"] if s.get("not_named")]
-            warned = [w for w in board.get("warnings") or [] if "Lens rk-biz: no result names" in w]
-            self.assertEqual((len(warned), [title for title in titles if title not in warned[0]]), (min(len(titles), 1), []), "one warning names them all, for the agent")
-            return titles
-
-        self.assertEqual(marked(self.MET), ["Order export (901)"], "the ticket is named by its requirement, and the page about lunch is not of the change")
-        for source_ref in ("confluence:901#L2", "ORDER EXPORT, the first part", page_url(901)):
+        self.assertEqual(self.marked(self.MET), ["Order export (901)"], "the ticket is named by its requirement, and the page about lunch is not of the change")
+        for source_ref, expected in (("confluence:901#L2", []), ("ORDER EXPORT, the first part", []), (page_url(901), []), ("at most 901 orders", ["Order export (901)"])):
             with self.subTest(source_ref):
-                self.assertEqual(marked(self.MET, data_sources=[{"source": "orders", "status": "MATCH", "source_ref": source_ref}]), [])
+                self.assertEqual(self.marked(self.MET, data_sources=[{"source": "orders", "status": "MATCH", "source_ref": source_ref}]), expected)
         (stated,) = self.contract()["requirements"]
-        self.assertEqual((stated["id"], marked({"req_id": "BIZ-1", "status": "MATCH"})), ("BIZ-01", ["Order export (901)"]))
-        self.assertEqual(marked(data_sources=[]), ["Jira PAY-7: Payment limit", "Order export (901)"])
-        self.assertEqual(marked(), [], "the lens did not run")
+        self.assertEqual((stated["id"], self.marked({"req_id": "BIZ-1", "status": "MATCH"})), ("BIZ-01", ["Order export (901)"]))
+        self.assertEqual(self.marked(data_sources=[]), ["Jira PAY-7: Payment limit", "Order export (901)"])
+        self.assertEqual(self.marked(), [], "the lens did not run")
+
+    def test_a_design_that_only_a_search_found_is_marked_too(self) -> None:
+        self.twg.add_page("902", "Lunch", "The menu of PAY-7.")
+        self.twg.add_page("903", "Preview", "`loadPreview` reads each `rowSource` with a `SampleReader`.")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(n), "title": title, "snippet": "PAY-7"} for n, title in ((902, "Lunch"), (903, "Preview"))]
+        self.review(title="PAY-7 Preview", twg=True, path="svc/preview.py", patch="@@ -0,0 +1,3 @@\n+def loadPreview(): ...\n+rowSource = 1\n+class SampleReader: ...")
+        self.assertEqual(self.marked(data_sources=[]), ["Preview (903)"], "it names the new code")
 
     def test_the_log_counts_only_the_gaps_in_the_spec_of_the_change(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500) + f"\nSee {page_url(901)} and https://tool.acme.io/orders")
