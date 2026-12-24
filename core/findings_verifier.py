@@ -255,13 +255,14 @@ def _match_judge_verdicts(candidates: Sequence[Dict[str, Any]], judge_data: Opti
     """Pair verdicts with candidates. One applies only when it names exactly one finding: two lenses can both emit `F-01`."""
     by_index: Dict[int, Dict[str, Any]] = {}
     warnings: List[str] = []
+    ids = [str(cand.get("id") or "").strip().lower() for cand in candidates]
 
     def find(what: str, scope: str, fid: str) -> Optional[int]:
         """The finding with this name. Without one, or with several, there is a warning."""
         scope, fid = scope.strip(), fid.strip()
-        if not scope and ":" in fid:
+        if ":" in fid and fid.lower() not in ids:
             scope, fid = (part.strip() for part in fid.split(":", 1))
-        hits = [i for i, cand in enumerate(candidates) if str(cand.get("id") or "").strip().lower() == fid.lower()]
+        hits = [i for i, name in enumerate(ids) if name == fid.lower()]
         if scope:
             # `rk-quality` and `lens-quality.json` are the lens, `quality.json` is the scanner, `quality` is either
             origins = {"llm"} if scope.lower().startswith(("rk-", "lens-")) else {"tool"} if scope.endswith(".json") else {"llm", "tool"}
@@ -281,15 +282,20 @@ def _match_judge_verdicts(candidates: Sequence[Dict[str, Any]], judge_data: Opti
             at = find(f"{verdict.get('decision')} for", str(verdict.get("lens") or verdict.get("source") or ""), str(verdict.get("finding_id") or ""))
             if at is not None:
                 by_index[at] = verdict
-    same_as: Dict[int, int] = {}
-    for at, verdict in by_index.items():
-        main = find("duplicate of", "", str(verdict["duplicate_of"])) if verdict.get("duplicate_of") else None
-        if main is not None and main != at:
-            same_as[at] = main
-    for at, main in same_as.items():
-        if _is_drop(by_index[at]) and not _is_drop(by_index.get(main, {})):
-            by_index[at] = {**by_index[at], "decision": "KEEP", "verification_status": None}  # the defect is there, only not twice
-    return _Judged(by_index, same_as, warnings)
+    duplicates = {at: name for at, name in ((at, str(verdict.get("duplicate_of") or "")) for at, verdict in by_index.items()) if _is_an_id(name)}
+    named = {at: find("duplicate of", "", name) for at, name in duplicates.items()}
+    same_as = {at: main for at, main in sorted(named.items()) if main is not None and main != at}
+
+    def is_disproved(at: int) -> bool:
+        """Whether the judge disproves this finding, or the last one in its row of duplicates. A duplicate by itself is a defect that is there, only not twice."""
+        passed: Set[int] = set()
+        while at in same_as and at not in passed:
+            passed.add(at)
+            at = same_as[at]
+        return at not in duplicates and _is_drop(by_index.get(at, {}))
+
+    kept = {at: {**verdict, "decision": "KEEP", "verification_status": None} for at, verdict in by_index.items() if _is_drop(verdict) and not is_disproved(at)}
+    return _Judged({**by_index, **kept}, same_as, warnings)
 
 
 def _is_drop(verdict: Dict[str, Any]) -> bool:
@@ -357,6 +363,16 @@ def _status(row: Dict[str, Any]) -> str:
     return str(row.get("status") or "").strip().upper()
 
 
+def _categories(card: Dict[str, Any]) -> List[str]:
+    """The category of a card, and those of the findings that are merged into it: one defect can be about security and about the business."""
+    return [rk.infer_finding_category(part) for part in (card, *(card.get("merged_from") or ()))]
+
+
+def _is_an_id(name: str) -> bool:
+    """The ids of findings have a number. An AI also writes `none` or `N/A` where there is no finding to name."""
+    return any(map(str.isdigit, name))
+
+
 def _cost_of_the_defects(findings: Sequence[Dict[str, Any]], coverage: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]) -> int:
     """What the differences from the spec cost. A finding and the rows that name it are one defect, which costs as much as the worst of them."""
     finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in findings for req_id in rk.as_str_list(f.get("req_ids"))}
@@ -365,7 +381,7 @@ def _cost_of_the_defects(findings: Sequence[Dict[str, Any]], coverage: Sequence[
         costs[str(f.get("id"))] = SEVERITY_PENALTY.get(f["severity"], 0) // 2
     for table, cost_of in ((coverage, COST_OF_A_ROW), (checks, COST_OF_A_CHECK)):
         for row in table:
-            named = [*rk.as_str_list(row.get("finding_ids")), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
+            named = [*filter(_is_an_id, rk.as_str_list(row.get("finding_ids"))), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
             defect = next(filter(None, named), None) or f"row {id(row)}"
             costs[defect] = max(costs[defect], cost_of.get(_status(row), 0))
     return sum(costs.values())
@@ -380,7 +396,7 @@ def _business_card(
     lens_ran: bool = False,
 ) -> Dict[str, Any]:
     """How much of an independent spec the change meets. What nobody could verify does not lower the score, and what is about something else does not count."""
-    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
+    biz_findings = [f for f in findings if "BIZ" in _categories(f)]
     documents = [s for s in (spec_data or {}).get("sources", []) if str(s.get("status")).startswith("parsed") and s.get("type") != "pr_body"]
     rows = [row for row in spec_coverage if _status(row) != OUT_OF_SCOPE]
     outside = len(spec_coverage) - len(rows)
@@ -476,7 +492,7 @@ def compute_scorecards(
     # --- 1. Code Quality Scorecard (non-BIZ, non-hygiene findings across 4 dimensions; capped per rule family) ---
     def category_in_the_code(f: Dict[str, Any]) -> str:
         """The category that counts for the code. A defect that also another lens than `rk-biz` reports is one of the code too."""
-        return next((category for category in map(rk.infer_finding_category, (f, *(f.get("merged_from") or ()))) if category != "BIZ"), "")
+        return next((category for category in _categories(f) if category != "BIZ"), "")
 
     cq_findings = [f for f in findings if category_in_the_code(f) and f.get("id") not in hygiene_ids]
     dim_buckets: Dict[str, List[Dict[str, Any]]] = {
@@ -712,8 +728,7 @@ def build_baseline_ticket_brief(
 
     pr_body = str(p0.get("body") or "").strip()
     pr_claimed = rk.shorten(re.sub(r"\s+", " ", pr_body), 220) if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
-    biz_drifts = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
-    if biz_drifts:
+    if any("BIZ" in _categories(f) for f in findings):
         intent_status = "DRIFT_DETECTED"
     elif len(pr_body) < 40:
         intent_status = "SPARSE_PR_DESC"
@@ -726,7 +741,7 @@ def build_baseline_ticket_brief(
 
     reviewer_questions: List[Dict[str, Any]] = []
     for f in findings:
-        if rk.infer_finding_category(f) == "BIZ" or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
+        if "BIZ" in _categories(f) or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
             reviewer_questions.append(
                 {
                     "priority": f["severity"],
@@ -1790,14 +1805,14 @@ class _LensResults:
             req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(text)) if is_only_one else (req["id"].lower(), text)
             return bool(re.search(rf"(?<![\w-]){re.escape(req_id)}(?![\w-]|\.\d)", text))
 
-        reported = [str(row.get("req_id") or "") for row in self.spec_coverage]
+        reported = [str(row.get("req_id") or "") for row in self.spec_coverage if _status(row) != "SCOPE_CREEP"]  # no document asks for that
         open_ones = [r for r in requirements if not is_named(r, reported)]
-        if self.spec_coverage:
+        if self.spec_coverage or self.of_business_lens:
             hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
         else:
             hint = "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động"
         # A lens that names none of the requirements numbers them its own way: nobody can say which ones it left out.
-        knows_the_ids = not self.spec_coverage or len(open_ones) < len(requirements)
+        knows_the_ids = not reported or len(open_ones) < len(requirements)
         for req in open_ones:
             why = next((answers.reason(row) for row in answers.set_aside if is_named(req, rk.as_str_list(row.get("requirements")))), "")
             is_open = not why or answers.is_asked_by_the_ticket(req.get("source_ref"))

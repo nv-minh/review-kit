@@ -341,6 +341,26 @@ class OneDefectTests(unittest.TestCase):
             board = self.board(dropped, self.same("A-01", "rk-impact:I-01", decision=decision))
             self.assertEqual(sorted(f["id"] for f in board["findings"]), left, "the main one is disproved")
 
+    def test_a_row_of_duplicates_shares_the_fate_of_the_last_one(self):
+        """A duplicate is a defect that is there. Only a verdict that names no other finding disproves one, in whatever order they stand."""
+        def cards(*verdicts):
+            boards = [self.board(*order, audit={"severity": "CRITICAL"}) for order in (verdicts, verdicts[::-1])]
+            found = [sorted((f["id"], f["severity"], sorted(part["id"] for part in f.get("merged_from") or [])) for f in board["findings"]) for board in boards]
+            self.assertEqual(found[0], found[1], "the order of the verdicts")
+            return found[0], " ".join(boards[0].get("warnings") or [])
+
+        def drop(fid, main):
+            return self.same(fid, main, decision="DROP")
+
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", "rk-biz:B-01")), ([("B-01", "CRITICAL", ["A-01", "I-01"])], ""))
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", None)), ([("B-01", "HIGH", [])], ""), "the last one is disproved")
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", "rk-audit:A-01")), ([("B-01", "HIGH", []), ("I-01", "CRITICAL", ["A-01"])], ""), "each only names the other")
+        found, warning = cards(drop("A-01", "rk-biz:B-09"))
+        self.assertEqual(([name for name, *_ in found], "`rk-biz:B-09`" in warning), (["A-01", "B-01", "I-01"], True), "nobody knows which defect it is")
+        for nothing in ("none", "N/A", "-"):
+            found, warning = cards(drop("A-01", nothing))
+            self.assertEqual(([name for name, *_ in found], warning), (["B-01", "I-01"], ""), nothing)
+
     def test_two_pull_requests_have_a_card_each(self):
         meta = {"owner": "acme", "sha": "abc", "title": "feat: export limit", "body": "", "author": "mallory"}
         s = ds.slice_diff_texts([({**meta, "repo": repo, "number": n, "id": f"{repo}#{n}"}, DIFF) for repo, n in (("svc", 7), ("web", 8))], RULES)
@@ -479,6 +499,11 @@ class JudgeLensNameTests(unittest.TestCase):
             with self.subTest(written=written, emitted=emitted):
                 self.assertEqual(self.drop({"finding_id": "A-01", "lens": written}, lens(finding(), name=emitted)), ([], ""))
                 self.assertEqual(self.drop({"finding_id": f"{written}:A-01"}, lens(finding(), name=emitted)), ([], ""))
+
+    def test_a_verdict_can_name_the_lens_twice(self):
+        for written in ("rk-audit", "lens-audit.json", "rk-judge"):
+            with self.subTest(written):
+                self.assertEqual(self.drop({"finding_id": "rk-audit:A-01", "lens": written}, lens(finding(), name="audit")), ([], ""), "the name in the list of the judge counts")
 
     def test_a_verdict_that_matches_no_finding_is_reported(self):
         for verdict in ({"finding_id": "A-99"}, {"finding_id": "A-01", "lens": "rk-biz"}):
@@ -1333,7 +1358,7 @@ class LensResultTests(unittest.TestCase):
     def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
         rows, board = self.coverage("req-1", "REQ-02, REQ-03")
         self.assertEqual(rows, [("req-1", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
-        self.assertNotIn("rk-biz to verify", board["spec_coverage"][-1]["code_evidence"], "the lens did run")
+        self.assertEqual(board["spec_coverage"][-1]["code_evidence"], "Không có trong kết quả của rk-biz", "the lens did run")
         self.assertEqual(self.coverage("REQ-1", "REQ-2/REQ-3", "REQ-10 (AC 4)")[0][3:], [], "nothing was skipped")
 
     def test_what_is_about_something_else_is_no_open_point(self):
@@ -1379,6 +1404,14 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
         aside = [{"why": "Another screen.", "requirements": ["REQ-2"]}]
         self.assertEqual(self.coverage("AC1", "AC2", not_about_this_change=aside)[0], [("AC1", "MATCH"), ("AC2", "MATCH"), ("REQ-02", "OUT_OF_SCOPE")], "but what it calls not about this change has a reason to show")
+
+    def test_behaviour_that_no_document_asks_for_says_nothing_about_the_requirements(self):
+        """Its row has a name of its own, but that does not mean that the lens numbers the requirements its own way."""
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        for rows in ([], [{"req_id": "NEW-1", "requirement": "r", "status": "scope_creep"}]):
+            row = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])["spec_coverage"][-1]
+            self.assertEqual((row["req_id"], row["status"], row["code_evidence"]), ("REQ-01", "UNVERIFIABLE", "Không có trong kết quả của rk-biz"))
+        self.assertIn("Chạy rk-biz", verify(self.s, self.p, spec_data=spec)["spec_coverage"][-1]["code_evidence"], "the lens did not run")
 
     def test_only_a_brief_says_that_the_description_matches_the_diff(self):
         def intent(body="Implements an export limit for the billing page.", **kw):
@@ -1551,6 +1584,16 @@ class ScorecardTests(unittest.TestCase):
         self.assertEqual(score([{"req_id": "REQ-1", **drift}], drift, missing), 82)
         self.assertEqual(score([{"req_id": "REQ-1", "status": "DRIFT"}], drift), 82, "the finding names the requirement")
         self.assertEqual(score([], drift, other, {"status": "DRIFT"}, {"status": "DRIFT"}), 60, "a row without a finding is a defect of its own")
+        for nothing in ("none", "N/A", "-"):
+            rows = [{"status": "DRIFT", "finding_ids": [nothing]} for _ in range(3)]
+            self.assertEqual(score([], *rows, findings=()), 70, nothing)
+
+    def test_a_defect_of_the_business_costs_also_on_a_card_about_security(self):
+        part = {"id": "B-01", "category": "BIZ", "title": "Everybody can open the list"}
+        for severity, expected in (("HIGH", (95, "A", "WARN")), ("CRITICAL", (89, "C", "WARN"))):
+            card = finding(id="S-1", severity=severity, category="SECURITY", merged_from=[part])
+            business = self.business("MATCH", findings=[card, finding(id="S-2", severity=severity, category="SECURITY")])
+            self.assertEqual((business["score"], business["grade"], business["status"]), expected)
 
     def test_behaviour_outside_the_spec_alone_costs_only_its_own_penalty(self):
         card = self.business("SCOPE_CREEP")

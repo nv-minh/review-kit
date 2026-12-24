@@ -210,6 +210,7 @@ Two lenses give one problem two rule names. Their findings share a card when the
 Only the judge can tell that two findings with other words, or in two files, are one defect. Its verdict on the one has `duplicate_of`, the name of the other as `<lens>:<id>`:
 
 - They become one card with the worst severity of them. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
+- A `DROP` with `duplicate_of` disproves nothing: the finding shares the fate of the one that it names, and of the last one in a row of duplicates. The order of the verdicts does not matter.
 - A protected finding stays the card itself. Two protected ones, or two of a scanner, share a card only when they are in one file, and `rk verify` prints a warning when it does not follow the judge.
 - Findings of two pull requests keep a card each, because each author gets a comment.
 
