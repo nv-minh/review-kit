@@ -1421,10 +1421,56 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
+NEAR = 5  # lines: findings in one file that are not further apart can be about one line of code
+_OF_THE_CARD = ("merged_from", "corroborated_by", "also_in")  # what a card has, and none of the findings on it
+
+
 def merged_part(finding: Dict[str, Any]) -> Dict[str, Any]:
-    """What a card keeps of a finding that was merged into it. The next round can need it as a finding again."""
-    texts = ("id", "rule_id", "scanner", "origin", "source", "pass_name", "severity", "category", "evidence_tier", "title", "why", "action")
-    return {**{k: str(finding.get(k) or "") for k in texts}, **{k: finding[k] for k in ("line", "confidence")}}
+    """What a card keeps of a finding that was merged into it: all of it, because the next round can need it as a finding again."""
+    return {k: v for k, v in finding.items() if k not in _OF_THE_CARD}
+
+
+def findings_by_place(card: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+    """A finding and everything that was merged into it, each as a finding of its own. Those that are near each other in one file are one place.
+
+    The first place is that of the card, with its own finding first. What is in another one can be fixed by itself.
+    """
+    own = merged_part(card)
+    # Boards before 3.7.0 only merged what was in one place, and did not write where a part is.
+    findings = [own, *(part if "file" in part else {**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict))]
+    order = {id(f): n for n, f in enumerate(findings)}
+    places: List[List[Dict[str, Any]]] = []
+    for f in sorted(findings, key=place_of):
+        repo, file, line = place_of(f)
+        before = place_of(places[-1][-1]) if places else None
+        if before and before[:2] == (repo, file) and line - before[2] <= NEAR:
+            places[-1].append(f)
+        else:
+            places.append([f])
+    for place in places:
+        place.sort(key=lambda f: (f is not own, SEVERITY_RANK.get(str(f.get("severity")), 9), order[id(f)]))
+    return sorted(places, key=lambda place: (place[0] is not own, order[id(place[0])]))
+
+
+def place_of(finding: Dict[str, Any]) -> Tuple[str, str, int]:
+    return str(finding.get("repo") or ""), str(finding.get("file") or ""), coerce_line(finding.get("line"))
+
+
+def also_in(card: Dict[str, Any]) -> List[str]:
+    """The other places of a defect, such as `src/limits.py:43`."""
+    here, *others = (place_of(place[0]) for place in findings_by_place(card))
+    return [f"{'' if repo == here[0] else f'{repo}/'}{file}:{line}" for repo, file, line in others if file and not file.startswith("(")]
+
+
+def comment_text(finding: Dict[str, Any]) -> str:
+    """What the author reads about a finding: its draft, and the other places of the defect that the draft does not name."""
+    text = str(finding.get("draft_comment") or finding.get("action") or "")
+    others = [place for place in as_str_list(finding.get("also_in")) if not re.search(rf"(?<![\w.-]){re.escape(place.rsplit('/', 1)[-1])}(?!\w)", text)]
+    if not text or not others:
+        return text
+    named = ", ".join(f"`{place}`" for place in others)
+    is_japanese = re.search("[\u3040-\u30ff]", text)
+    return f"{text}\n\n{named} も同じです。" if is_japanese else f"{text}\n\nAlso in {named}."
 
 
 _EXACT_RE = re.compile(rf"{_CODE_NAME_RE.pattern}|\d+(?:[.,]\d+)*")

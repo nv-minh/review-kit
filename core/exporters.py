@@ -196,7 +196,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             icon = _SEV_ICON.get(sev, "•")
             dtag = (f" (judge: {f['judge_severity']})" if f.get("judge_severity") else "") + (f" `{f['delta_status']}`" if f.get("delta_status") else "")
             cat = str(f.get("category") or "QUALITY")
-            loc = rk.table_cell(f"`{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}`")
+            loc = rk.table_cell(", ".join(f"`{place}`" for place in (f"{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}", *rk.as_str_list(f.get("also_in")))))
             title = rk.table_cell(f.get("title"))
             sec_meta = " ".join(
                 f"`{tok}`" for tok in (f.get("cwe"), f.get("owasp"), f.get("scanner")) if tok and str(tok) != "builtin"
@@ -250,6 +250,10 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
     results: List[Dict[str, Any]] = []
     hash_seen: Dict[str, int] = {}
 
+    def physical(repo: str, file: str, line: int) -> Dict[str, Any]:
+        path = f"{repo}/{file}" if should_prefix and repo and file and not file.startswith("(") else file or "(slice)"
+        return {"artifactLocation": {"uri": quote(path, safe="/")}, "region": {"startLine": line}}
+
     for f in findings:
         rid = str(f.get("rule_id") or f.get("id") or "RK-FINDING").strip()
         sev = str(f.get("severity") or "MEDIUM").upper()
@@ -283,17 +287,14 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
                 "properties": rprops,
             }
 
-        repo = str(f.get("repo") or "").strip()
-        fname = str(f.get("file") or "").strip()
-        if should_prefix and repo and fname and not fname.startswith("("):
-            uri = f"{repo}/{fname}"
-        else:
-            uri = fname or "(slice)"
-        uri = quote(uri, safe="/")
         line_no = _parse_line(f.get("line"))
+        here = physical(str(f.get("repo") or "").strip(), str(f.get("file") or "").strip(), line_no)
+        others = [rk.place_of(place[0]) for place in rk.findings_by_place(f)[1:]]
         msg_parts = [str(f.get("title") or "")]
         if f.get("why"):
             msg_parts.append(str(f["why"]))
+        if others:
+            msg_parts.append(f"Also in: {', '.join(rk.also_in(f))}")
         if f.get("action"):
             msg_parts.append(f"Action: {f['action']}")
 
@@ -301,16 +302,10 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
             "ruleId": rid,
             "level": level,
             "message": {"text": " — ".join(p for p in msg_parts if p)},
-            "locations": [
-                {
-                    "physicalLocation": {
-                        "artifactLocation": {"uri": uri},
-                        "region": {"startLine": line_no},
-                    }
-                }
-            ],
+            "locations": [{"physicalLocation": here}],
+            **({"relatedLocations": [{"id": n, "physicalLocation": physical(repo, file, max(1, line))} for n, (repo, file, line) in enumerate(others, 1)]} if others else {}),
             "partialFingerprints": {
-                "primaryLocationLineHash": _line_hash(f, uri, line_no, hash_seen),
+                "primaryLocationLineHash": _line_hash(f, here["artifactLocation"]["uri"], line_no, hash_seen),
                 "reviewKitFingerprint/v1": rk.compute_finding_fingerprint(f),
             },
             "properties": {

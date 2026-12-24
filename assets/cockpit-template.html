@@ -253,6 +253,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "ask": "Hỏi author",
       "mark_read": "Đánh dấu đã đọc",
       "read": "Đã đọc",
+      "also_in": "Cũng ở",
       "exploit": "Cách bị khai thác",
       "disproved": "Đã bị bác",
       "disproved.why": "Vì sao không tính vào điểm và kết luận",
@@ -483,6 +484,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "ask": "Ask the author",
       "mark_read": "Mark as read",
       "read": "Read",
+      "also_in": "Also in",
       "exploit": "How it can be exploited",
       "disproved": "Disproved",
       "disproved.why": "Why it does not count in the score and the verdict",
@@ -692,7 +694,11 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   ];
   const samePr = (a, b) => a.repo === b.repo && (!a.pr_id || !b.pr_id || a.pr_id === b.pr_id);
   const fileOf = (f) => files.find((file) => file.filename === f.file && samePr(file, f));
-  const findingsIn = (file) => findings.filter((f) => fileOf(f) === file);
+  const filesOf = new Map();  // of a finding: its own file, and those of the other places of the same defect
+  const findingsIn = (file) => findings.filter((f) => {
+    if (!filesOf.has(f)) filesOf.set(f, [fileOf(f), ...placesIn(list(f.also_in).join(" ")).map((place) => place.file).filter((other) => samePr(other, f))]);
+    return filesOf.get(f).includes(file);
+  });
 
   const STATUSES = ["MISSING", "GAP", "DRIFT", "PARTIAL", "UNTESTED", "SCOPE_CREEP", "UNVERIFIABLE", "DISPROVED", "MATCH", "OUT_OF_SCOPE"];
   const isSettled = (check) => ["DISPROVED", "MATCH", "OUT_OF_SCOPE"].includes(check.status);
@@ -899,7 +905,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
 
   /* ---- Lists: groups of rows. `sev` colours the mark on the right; without it the mark is a decision of the reviewer. */
   const matches = (...texts) => state.query.split(/\s+/).every((part) => texts.join(" ").toLowerCase().includes(part));
-  const findingRow = (f) => ({ key: f.key, title: f.title, tip: f.file, meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) });
+  const findingRow = (f) => ({ key: f.key, title: f.title, tip: [f.file, ...list(f.also_in)].join("\n"), meta: base(f.file) + (f.line ? `:${f.line}` : ""), mark: isDone(f) && word("act", decisions.get(f.id).act), done: isDone(f) });
   const checkRow = (check) => ({ key: check.key, title: check.title, meta: check.meta, mark: word("status", check.status), sev: STATUS_COLOUR[check.status] || "ink-2", done: isSettled(check) });
   function fileRow(file) {
     const inside = findingsIn(file), done = state.read.has(file.key), twins = files.some((other) => other.filename !== file.filename && base(other.filename) === base(file.filename));
@@ -911,7 +917,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       items: findings,
       groups: () => GROUPS.map(({ name, sev, has }) => ({
         name, sev,
-        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, ...list(f.also_in), f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
       })),
     },
     check: {
@@ -975,6 +981,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       [
         block(t("disproved.why"), f.disproved && para(f.challenge_note)),
         para(f.why),
+        list(f.also_in).length > 0 && h("p", {}, t("also_in"), " ", reference(f.also_in.join(", "))),
         block(t("exploit"), para(f.exploit_scenario)),
         block(t("action"), para(f.action)),
         h("details", {}, h("summary", {}, checked), facts([
@@ -1241,7 +1248,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       ...(delta ? [`- **Delta:** ${delta.resolved_count || 0} resolved · ${delta.still_open_count || 0} still open · ${delta.new_count || 0} new`] : []), "",
       `### Verified Findings (${findings.length})`,
       ...(findings.length ? ["| Sev | Cat | Location | Finding | Action |", "|---|---|---|---|---|"] : ["_No blocking or quality findings reported._"]),
-      ...findings.map((f) => `| **${f.severity}**${f.judge_severity ? ` (judge: ${f.judge_severity})` : ""}${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
+      ...findings.map((f) => `| **${f.severity}**${f.judge_severity ? ` (judge: ${f.judge_severity})` : ""}${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | ${[`${f.repo}/${f.file}:${f.line || 1}`, ...list(f.also_in)].map((place) => `\`${place}\``).join(", ")} | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
     ].join("\n") + "\n";
   }
   // Gives the decisions to the agent, or downloads them. Returns the name of the file.

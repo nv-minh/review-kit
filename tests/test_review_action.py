@@ -204,6 +204,23 @@ class ActionCommandTests(unittest.TestCase):
         self.assertEqual(code, 0)
         return [r["outcome"] for r in res["receipt"]]
 
+    def test_the_author_hears_about_every_file_of_a_defect(self):
+        def texts(action, note=None):
+            one = {"id": "F-1", "rule_id": "R-1", "repo": "api", "file": "a.py", "line": 2, "title": "t", "action": action, "also_in": ["svc/limits.py:43", "a.py:300"]}
+            items = [{"id": "F-1", "disposition": kind, **({"note": note} if note else {})} for kind in ("comment", "fix", "followup")]
+            self.assertEqual(self.action([one], items=items)[0], 0)
+            draft = json.loads((self.tmp / "draft-review-acme-api-7.json").read_text(encoding="utf-8"))
+            return [draft["comments"][0]["body"], *((self.tmp / name).read_text(encoding="utf-8") for name in ("fix-handoff.md", "followups.md"))]
+
+        comment, fix, ticket = texts("fix it")
+        self.assertEqual(comment, "fix it\n\nAlso in `svc/limits.py:43`, `a.py:300`.")
+        for text in (fix, ticket):
+            self.assertIn("`svc/limits.py:43`, `a.py:300`", text)
+        self.assertEqual(texts("`limits.py:43` has the same problem, see a.py:300")[0], "`limits.py:43` has the same problem, see a.py:300", "it says so already")
+        self.assertEqual(texts("limits.py:430 and data.py:300")[0], "limits.py:430 and data.py:300\n\nAlso in `svc/limits.py:43`, `a.py:300`.", "those are other names")
+        self.assertEqual(texts("上限を確認してください。")[0], "上限を確認してください。\n\n`svc/limits.py:43`, `a.py:300` も同じです。")
+        self.assertEqual(texts("fix it", note="Typed by a person")[0], "Typed by a person")
+
     def test_null_and_other_spellings_are_understood(self):
         self.assertEqual(self.decide({"id": "F-1", "disposition": "Comment", "note": None, "line": None}), ["planned-draft-comment"])
         draft = json.loads((self.tmp / "draft-review-acme-api-7.json").read_text(encoding="utf-8"))

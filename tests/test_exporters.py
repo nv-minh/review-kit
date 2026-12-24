@@ -68,6 +68,17 @@ class SarifTests(unittest.TestCase):
         for r in res:
             self.assertEqual(r["locations"][0]["physicalLocation"]["region"]["startLine"], 1)
 
+    def test_a_defect_in_two_files_names_both(self):
+        there = _f(id="F-2", file="app/b c.py", line=7, title="The same here")
+        near, far = _f(id="F-3", line=12), _f(id="F-4", line=99)
+        board = _board([_f(also_in=["app/b c.py:7", "app/main.py:99"], merged_from=[there, near, far])])
+        one, = _results(board)
+        self.assertEqual([(place["physicalLocation"]["artifactLocation"]["uri"], place["physicalLocation"]["region"]["startLine"]) for place in one["relatedLocations"]], [("app/b%20c.py", 7), ("app/main.py", 99)])
+        self.assertIn("Also in: app/b c.py:7, app/main.py:99", one["message"]["text"])
+        self.assertIn("| `demo/app/main.py:10`, `app/b c.py:7`, `app/main.py:99` |", exporters.export_markdown(board))
+        for old in ({}, {"merged_from": [{"id": "F-5", "title": "Without a file", "line": 11}]}):
+            self.assertNotIn("relatedLocations", _results(_board([_f(**old)]))[0])
+
     def test_uri_is_percent_encoded(self):
         res = _results(_board([_f(file="src/my dir/café #1.py")]))
         uri = res[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]

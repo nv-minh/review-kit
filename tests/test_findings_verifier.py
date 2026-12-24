@@ -293,11 +293,21 @@ class OneDefectTests(unittest.TestCase):
         (card,) = board["findings"]
         self.assertEqual((card["id"], card["category"], card["severity"], card["confidence"]), ("B-01", "BIZ", "HIGH", 95))
         self.assertEqual([(part["id"], part["title"]) for part in card["merged_from"]], [("A-01", self.audit["title"]), ("I-01", self.impact["title"])])
-        self.assertIn("src/billing/limits.py:43", card["why"], "where else it is")
+        self.assertEqual((card["also_in"], card["why"]), (["src/billing/limits.py:43"], self.biz["why"]), "where else it is")
         self.assertEqual((board["summary"]["severity_counts"]["HIGH"], board["verdict"]["status"]), (1, "APPROVE_WITH_NOTES"))
         self.assertEqual((board["scorecards"]["code_quality"]["score"], board["scorecards"]["business_accuracy"]["drift_reqs"]), (100 - 11, 1), "it is in the code too, and lowers that score once")
         self.assertEqual(board["spec_coverage"][0]["finding_ids"], ["B-01"])
         self.assertEqual(self.board(self.same("A-01", "rk-biz:B-01", decision="DROP"), self.same("I-01", "rk-biz:B-01", decision="DROP"))["findings"][0]["merged_from"], card["merged_from"], "a duplicate is not disproved")
+
+    def test_each_file_of_the_defect_knows_it(self):
+        def stops(board):
+            return {stop["files"][0]["filename"].split("/")[-1]: (stop["finding_ids"], stop["highest_severity"], stop["focus_checks"][-1]) for stop in board["reading_tour"]}
+
+        tour = [{**self.s["reading_tour"][0], "id": f"S{n}", "files": [file]} for n, file in enumerate(self.s["reading_tour"][0]["files"], 1)]
+        self.assertEqual([file["filename"] for stop in tour for file in stop["files"]], ["src/billing/export.py", "src/billing/limits.py"])
+        self.s["reading_tour"] = tour
+        found = stops(self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01")))
+        self.assertEqual(found, {name: (["B-01"], "HIGH", f"[HIGH · BIZ] {self.biz['title']} ({name}:{line})") for name, line in (("export.py", 42), ("limits.py", 43))})
 
     def test_the_protected_finding_is_the_card_with_the_worst_severity(self):
         """What the judge may not drop or lower must not disappear in another card."""

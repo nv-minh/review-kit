@@ -199,6 +199,23 @@ class CodeTests(CockpitTestCase):
             self.assertIn("**CRITICAL** (judge: MEDIUM) |", table)
 
 
+    def test_a_defect_in_two_files_opens_both(self) -> None:
+        first, second, _ = self.board["findings"]
+        board = {**self.board, "findings": [first, {**second, "also_in": ["svc/b.py:11"]}]}
+        j = ("key", "j")
+        opened, sent, there, copied, searched = self.play(
+            [j, j], [j, j, ("key", "c")], [j, j, ("click", "b.py:11")], [("key", "s"), ("click", "Copy Markdown")], [("search", "b.py")], board=board)
+        self.assertIn("Cũng ở b.py:11", opened["note"])
+        self.assertEqual(sent["items"][0]["note"], "please check\n\nAlso in `svc/b.py:11`.", "what is sent stands in the field")
+        self.assertIn("svc/b.py", there["code"])
+        self.assertEqual(there["hit"], "k = 1")
+        self.assertIn("1 finding trong file nàySecond", there["note"], "the second file does not say that it is clean")
+        for table in (copied["copied"], exporters.export_markdown(board)):
+            self.assertIn("`app/svc/a.py:201`, `svc/b.py:11`", table)
+        self.assertEqual(searched["rows"], ["Second"])
+        self.assertNotIn("Cũng ở", self.play([("key", "j")])[0]["note"])
+
+
 class ListTests(CockpitTestCase):
     def test_requirements_that_need_attention_come_first(self) -> None:
         def req(i: int, status: str, **more: object) -> dict:

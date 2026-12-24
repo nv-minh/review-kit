@@ -199,13 +199,15 @@ This is not possible for a `BLOCKER`, a finding about security or business, or a
 
 ## One card for several findings
 
-Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds what the others said: `id`, `rule_id`, `scanner`, `origin`, `source`, `pass_name`, `severity`, `category`, `evidence_tier`, `title`, `why`, `action`, `line` and `confidence`. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds the others, each with all its fields. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+
+`also_in[]` names the other places of the problem, such as `src/limits.py:43`: in another file, or more than five lines away. `rk verify` makes it from `merged_from[]`. The page, the exports, the comment for the author, `fix-handoff.md` and the reading tour name each place. In the next round each place is fixed by itself: `prior_open_findings[]` has an entry for each of them, with an id such as `A-01@src/limits.py:43` for the others.
 
 Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
 
 Only the judge can tell that two findings with other words, or in two files, are one defect. Its verdict on the one has `duplicate_of`, the name of the other as `<lens>:<id>`:
 
-- They become one card with the worst severity of them. `merged_from[]` has the other one, with `repo` and `file` when it is in another file. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
+- They become one card with the worst severity of them. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
 - A protected finding stays the card itself. Two protected ones, or two of a scanner, share a card only when they are in one file, and `rk verify` prints a warning when it does not follow the judge.
 - Findings of two pull requests keep a card each, because each author gets a comment.
 

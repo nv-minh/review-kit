@@ -1147,7 +1147,7 @@ class _Firewall:
         # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
         # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
-        for key in ("disproved", "judge_severity", "merged_from"):
+        for key in ("disproved", "judge_severity", "merged_from", "also_in"):
             f.pop(key, None)  # only the firewall says that, see `_judge` and `merge_same_cause`
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
@@ -1370,7 +1370,7 @@ class _Firewall:
         cards: List[Dict[str, Any]] = []
         for groups in by_file.values():
             # Reports about one line first: then a scanner's next line cannot take the place of its own report.
-            for reach in (0, 5):
+            for reach in (0, rk.NEAR):
                 merged: List[List[Dict[str, Any]]] = []
                 for group in groups:
                     home = next((known for known in merged if self._same_problem(known, group, reach)), None)
@@ -1385,23 +1385,17 @@ class _Firewall:
     def _same_problem(self, known: Sequence[Dict[str, Any]], group: Sequence[Dict[str, Any]], reach: int) -> bool:
         pairs = [(a, b) for a in known for b in group]
         return any(self._same_cause(a, b, reach) for a, b in pairs) and all(
-            self._same_cause(a, b, 5) for a, b in pairs if _reporter(a) == _reporter(b)
+            self._same_cause(a, b, rk.NEAR) for a, b in pairs if _reporter(a) == _reporter(b)
         )
 
     def _one_card(self, group: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         card = functools.reduce(_merge_pair, group)
         self._card_of.update({id(f): card for f in group})
-        self._say_where_else(card, group)
+        elsewhere = ", ".join(str(line) for line in sorted({f["line"] for f in group} - {card["line"]}))
+        if elsewhere:
+            is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
+            card["why"] = f"{card.get('why') or ''} ({'also on line' if is_en else 'cũng ở dòng'} {elsewhere})".strip()
         return card
-
-    def _say_where_else(self, card: Dict[str, Any], group: Sequence[Dict[str, Any]]) -> None:
-        """The other lines of a problem, and those in other files."""
-        is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
-        lines = ", ".join(str(line) for line in sorted({f["line"] for f in group if f["file"] == card["file"]} - {card["line"]}))
-        files = ", ".join(sorted({f"{f['file']}:{f['line']}" for f in group if f["file"] != card["file"]}))
-        for places, words in ((lines, "also on line" if is_en else "cũng ở dòng"), (files, "also in" if is_en else "cũng ở")):
-            if places:
-                card["why"] = f"{card.get('why') or ''} ({words} {places})".strip()
 
     def merge_duplicates(self, cards: Sequence[Dict[str, Any]], same_as: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> List[Dict[str, Any]]:
         """One card for a defect that several lenses report in words of their own, as the judge says. Each pair is a finding and the main one.
@@ -1422,7 +1416,6 @@ class _Firewall:
             _merge_into(card, other)
             card["severity"] = rk.severity_max([card["severity"], other["severity"]])
             card["confidence"] = max(card["confidence"], other["confidence"])
-            self._say_where_else(card, [other])
             self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
             gone.add(id(other))
         return [card for card in cards if id(card) not in gone]
@@ -1488,8 +1481,7 @@ def _merge_into(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]
     if not (winner.get("disproved") and loser.get("disproved")):
         winner.pop("disproved", None)
     winner["req_ids"] = list(dict.fromkeys([*winner["req_ids"], *loser["req_ids"]]))
-    place = {} if (loser["repo"], loser["file"]) == (winner["repo"], winner["file"]) else {"repo": loser["repo"], "file": loser["file"]}
-    winner["merged_from"] = [*(winner.get("merged_from") or []), *({**place, **part} for part in loser.get("merged_from") or []), {**rk.merged_part(loser), **place}]
+    winner["merged_from"] = [*(winner.get("merged_from") or []), *(loser.get("merged_from") or []), rk.merged_part(loser)]
     if winner["category"] == "SECURITY":
         seen_by = [
             *(winner.get("corroborated_by") or []),
@@ -1935,30 +1927,31 @@ def _link_reading_tour(
     stops: Sequence[Dict[str, Any]], patches: Dict[str, Dict[str, Any]], findings: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """The stops of the reading tour with the texts of the lenses and the findings in their files."""
-    by_file: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    by_file: Dict[Tuple[str, str], List[Tuple[Dict[str, Any], int]]] = defaultdict(list)  # a card, and its line in this file
     for f in findings:
-        by_file[(f["repo"], f["file"])].append(f)
+        for report, *_ in rk.findings_by_place(f):
+            repo, file, line = rk.place_of(report)
+            by_file[(repo, file)].append((f, line))
     tour: List[Dict[str, Any]] = []
     for stop in stops:
         patch = patches.get(stop.get("id", ""), {})
-        here = [
-            f
-            for changed in stop.get("files", [])
-            for f in by_file.get((changed["repo"], changed["filename"]), [])
-            if f["pr_id"] in ("", changed.get("pr_id"))
-        ]
-        counted = [f for f in here if not f.get("disproved")]
+        here: Dict[str, Tuple[Dict[str, Any], str]] = {}  # each card once, with the first place that it has in these files
+        for changed in stop.get("files", []):
+            for f, line in by_file.get((changed["repo"], changed["filename"]), []):
+                if f["pr_id"] in ("", changed.get("pr_id")):
+                    here.setdefault(f["id"], (f, f"{changed['filename'].split('/')[-1]}:{line}"))
+        counted = [(f, place) for f, place in here.values() if not f.get("disproved")]
         checks = rk.as_str_list(patch.get("focus_checks")) or list(stop.get("focus_checks", []))
-        for f in counted[:3]:
-            note = f"[{f['severity']} · {f['category']}] {f['title']} ({f['file'].split('/')[-1]}:{f['line']})"
+        for f, place in counted[:3]:
+            note = f"[{f['severity']} · {f['category']}] {f['title']} ({place})"
             if note not in checks:
                 checks.append(note)
         tour.append(
             {
                 **stop,
                 "title": patch.get("title") or stop.get("title"),
-                "finding_ids": [f["id"] for f in here],
-                "highest_severity": rk.severity_max([f["severity"] for f in counted]) if counted else "CLEAN",
+                "finding_ids": list(here),
+                "highest_severity": rk.severity_max([f["severity"] for f, _ in counted]) if counted else "CLEAN",
                 "focus_checks": checks or [stop.get("why_read", "Review logic correctness and edge cases.")],
             }
         )
@@ -2045,9 +2038,6 @@ def verify_and_assemble(
     warnings = judged.warnings
     findings = firewall.merge_same_cause([f for i, f in enumerate(candidates) if firewall.admit(f, judged.verdicts.get(i))])
     findings = firewall.merge_duplicates(findings, [(candidates[i], candidates[main]) for i, main in judged.same_as.items()])
-    for f in findings:
-        change = firewall.change_of(f)
-        _hydrate_finding_snippet(f, change.hunks if change else ())
     findings.sort(key=_importance)
     cards = _give_unique_ids(findings)
 
@@ -2073,6 +2063,11 @@ def verify_and_assemble(
             is_rejected=lambda prior: any(dt_mod._findings_match(prior, f) for f in firewall.rejected if is_locked(f) or not is_locked(prior)),
         )
         findings.sort(key=_importance)
+    for f in findings:
+        change = firewall.change_of(f)
+        _hydrate_finding_snippet(f, change.hunks if change else ())
+        f.pop("also_in", None)  # what an earlier round said
+        f.update({name: places for name, places in {"also_in": rk.also_in(f)}.items() if places})
 
     low_cap = int(rules.get("low_cap", 5))
     omitted = [f for f in findings if f["severity"] == "LOW"][low_cap:]
