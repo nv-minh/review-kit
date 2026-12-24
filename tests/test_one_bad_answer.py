@@ -88,7 +88,7 @@ class OneBadAnswerTests(TicketTestCase):
         ):
             root = {"id": "1:2", "type": "FRAME", "name": "Orders", "children": [{"id": "1:4", "type": "TEXT", "name": "t", "characters": "The total", **odd}]}
             answers = {"nodes": {"1:2": {"document": root, "components": {"9:1": None}}, "2:2": None}, "comments": comments, "dev_resources": []}
-            with self.subTest(odd=odd, comments=comments), mock.patch.dict(os.environ, {"FIGMA_ACCESS_TOKEN": "t"}), mock.patch.object(ci, "_default_figma_rest_fetch", lambda *_, **__: (answers, None)):
+            with self.subTest(odd=odd, comments=comments), mock.patch.dict(os.environ, {"FIGMA_ACCESS_TOKEN": "t"}), mock.patch.object(ci, "_default_figma_rest_fetch", lambda *_, answers=answers, **__: (answers, None)):
                 for saved in (self.tmp / "run").glob("specs/figma-*"):
                     saved.unlink()
                 self.review_with()

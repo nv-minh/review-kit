@@ -50,6 +50,7 @@ from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, count_pictures, counted, cut_into_parts, decode, has_a_name, join_runs, links_without_address, numbered_lines, office_xml,
     page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, why_unreadable, without_data,
 )
+from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
 from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
@@ -1303,18 +1304,7 @@ class _Look(NamedTuple):
     """What a cell of a workbook says without words."""
 
     is_struck: bool = False
-    shows: str = ""  # the signs of its number format: `y`, `m`, `d`, `h`, `s`, `%`
-    format: str = ""  # its number format, when the workbook has one of its own
-
-
-# The formats that every Excel knows by their number.
-_KNOWN_FORMATS = {
-    **dict.fromkeys(("9", "10"), "%"), **dict.fromkeys(("18", "19", "20", "21", "32", "33", "45", "47"), "h"), "22": "dh",
-    **dict.fromkeys(("14", "15", "16", "17", "27", "28", "29", "30", "31", "34", "35", "36", *map(str, range(50, 59))), "d"),
-}
-_NO_SIGN_RE = re.compile(r'"[^"]*"|\\.|\[[^\]]*\]|[_*].|;.*')  # words, colours and spaces in a number format, and what it is for numbers below zero
-# What a number format shows as it is, and the place of the number. The rest shows nothing.
-_FORMAT_RE = re.compile(r'"([^"]*)"|\\(.)|\[\$([^\]-]*)[^\]]*\]|(General|[0#?][0#?,.]*)|\[[^\]]*\]|[_*].|([ $]|[^\x00-\x7f])|.', re.IGNORECASE | re.DOTALL)
+    format: str = ""  # of its number, such as `yyyy/mm/dd`
 
 
 def _xlsx_looks(book: _Workbook) -> List[_Look]:
@@ -1324,38 +1314,8 @@ def _xlsx_looks(book: _Workbook) -> List[_Look]:
         return []
     struck = dict(enumerate(read_run("", font).is_struck for font in root.findall(f"{ns}fonts/{ns}font")))
     formats = {str(row.get("numFmtId")): str(row.get("formatCode")) for row in root.iter(f"{ns}numFmt")}
-    shows = {**_KNOWN_FORMATS, **{number: _NO_SIGN_RE.sub("", code).lower() for number, code in formats.items()}}
     looks = ((struck.get(int(cell.get("fontId") or 0), False), str(cell.get("numFmtId"))) for cell in root.findall(f"{ns}cellXfs/{ns}xf"))
-    return [_Look(is_struck, shows.get(number, ""), formats.get(number, "")) for is_struck, number in looks]
-
-
-def _in_its_format(number: str, code: str) -> str:
-    """A number with the words that its format puts around it, such as `¥` and `days`, or in its place, such as `none` for zero."""
-    parts = code.split(";")
-    found = _FORMAT_RE.findall(parts[2] if number == "0" and len(parts) > 2 else parts[0])
-    places = [place for _, _, _, place, _ in found if place]
-    before, _, behind = "".join(word or sign or money or (place and "\0") or letter for word, sign, money, place, letter in found).partition("\0")
-    if not places:
-        return before if before.strip(" -") else number
-    if len(places) > 1 or places[0].endswith(","):
-        return number  # the words stand inside of the number, or count its thousands
-    return before + (number.zfill(len(places[0])) if set(places[0]) == {"0"} else number) + behind
-
-
-def _shown_number(value: str, look: _Look, first_day: dt.datetime) -> str:
-    """A number of a workbook as people see it, when that says what it means: a day, a time, a percentage, a unit."""
-    shows = look.shows
-    with contextlib.suppress(ValueError, OverflowError):
-        number = float(value)
-        if "%" in shows:
-            return f"{number * 100:.10g}%"
-        has_day, has_time = bool(re.search(r"[yd]|^m+$", shows)), bool(re.search("[hs]", shows))
-        if has_day or has_time:
-            moment = first_day + dt.timedelta(seconds=round(number * 86400))
-            day, time = moment.date().isoformat(), moment.time().isoformat("seconds" if moment.second else "minutes")
-            return time if not has_day else f"{day} {time}" if has_time and time != "00:00" else day
-        return _in_its_format(f"{number:.15g}" if len(value) > 16 else value, look.format)  # 1.1 can be 1.1000000000000001 in the file
-    return value
+    return [_Look(is_struck, {**KNOWN_FORMATS, **formats}.get(number, "")) for is_struck, number in looks]
 
 
 def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look], first_day: dt.datetime) -> str:
@@ -1372,7 +1332,7 @@ def _xlsx_value(cell: ET.Element, shared: Sequence[str], looks: Sequence[_Look],
     elif kind not in ("", "n"):
         text = value
     else:
-        text = f"={formula}" if formula and not value else _shown_number(value, look, first_day)  # a program that writes a formula need not calculate it
+        text = f"={formula}" if formula and not value else shown_number(value, look.format, first_day)  # a program that writes a formula need not calculate it
     return struck_out(text.strip()) if look.is_struck else text.strip()
 
 

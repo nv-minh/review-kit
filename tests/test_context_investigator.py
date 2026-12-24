@@ -624,11 +624,11 @@ class ReadPagesTests(InvestigationTestCase):
             self.add_page(n, f"Checkout {n}")
         answer, rows = self.twg.run, [{"id": "42", "title": "Checkout 42", "children": [{"id": 43, "title": "Checkout 43", "children": []}, "x"]}, {"id": None}, {"id": "41"}]
         for data in ({"data": {"id": "41", "ancestors": [{"id": "7"}], "descendants": rows}}, {"data": rows}, rows, {"data": {"results": rows}}):
-            with self.subTest(str(data)[:40]), mock.patch.object(self.twg, "run", lambda args: (data, None) if "tree" in args else answer(args)):
+            with self.subTest(str(data)[:40]), mock.patch.object(self.twg, "run", lambda args, data=data: (data, None) if "tree" in args else answer(args)):
                 inv = self.investigate(explicit_urls=[page_url(41)])
                 self.assertEqual((sorted(read_pages(inv)), unread_around(inv)), (["41", "42", "43"], {}))
         for data in ({"data": {"descendants": {"id": "42"}}}, {"data": "2 pages"}, {}):
-            with self.subTest(str(data)), mock.patch.object(self.twg, "run", lambda args: (data, None) if "tree" in args else answer(args)):
+            with self.subTest(str(data)), mock.patch.object(self.twg, "run", lambda args, data=data: (data, None) if "tree" in args else answer(args)):
                 inv = self.investigate(explicit_urls=[page_url(41)])
                 self.assertEqual(unread_around(inv), {f"pages below {page_url(41)}": "the search is not complete: the answer has no list of pages"})
 
