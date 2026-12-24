@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Set, Tuple
 
 from core import rk_common as rk
+from core.document_text import still_valid
 
 # GitHub limits: owner is alphanumeric/hyphen up to 39 chars; repo is alphanumeric, `.`, `_`, `-` up to 100.
 _OWNER_PAT = r"[A-Za-z0-9][A-Za-z0-9-]{0,38}"
@@ -46,7 +47,7 @@ GH_HASH_ISSUE_RE = re.compile(
 GH_CLOSING_KEYWORDS = ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved")
 CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}[:：]?[ \t]{{0,5}}$", re.IGNORECASE | re.ASCII)
 # How clearly a pull request names an issue
-CLOSED, LINKED, MENTIONED = range(3)
+CLOSED, LINKED, MENTIONED, STRUCK_OUT = range(4)
 
 
 def is_valid_issue_target(owner: str, repo: str) -> bool:
@@ -63,7 +64,7 @@ def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]
     """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
 
     `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
-    `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read.
+    `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read. So is an issue that somebody has struck out.
     How many of them are fetched is up to `discovery_limits.max_github_issues`; the investigator names the others.
     In a commit message only `Fixes #70` and links count: a bare `#45` there is the pull request that the commit came with.
     """
@@ -107,16 +108,17 @@ def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]
         p_repo = str(p.get("repo") or "").strip()
         for issue in p.get("linked_issues") or []:
             _add(str(issue["owner"]), str(issue["repo"]), int(issue["number"]), "pr_sidebar", CLOSED)
-        for where, txt in rk.pr_texts(p):
+        texts = [(where, text[:MAX_TEXT_SCAN]) for where, text in rk.pr_texts(p)]
+        valid = [(where, still_valid(text), CLOSED) for where, text in texts]
+        for where, txt, clearest in [*valid, *((where, text, STRUCK_OUT) for where, text in texts if "~~" in text)]:
             src_label, in_commit = f"pr_{where}", where == "commit"
-            txt = txt[:MAX_TEXT_SCAN]
             for m in GH_ISSUE_URL_RE.finditer(txt):
                 closes = bool(CLOSES_WHAT_FOLLOWS_RE.search(txt[max(0, m.start() - 20) : m.start()]))
-                _add(m.group(1), m.group(2), int(m.group(3)), src_label, CLOSED if closes else LINKED)
+                _add(m.group(1), m.group(2), int(m.group(3)), src_label, max(clearest, CLOSED if closes else LINKED))
             for m in GH_CLOSING_CROSS_RE.finditer(txt):
                 closes = str(m.group("kw") or "").lower() in GH_CLOSING_KEYWORDS
                 if closes or not in_commit:
-                    _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, CLOSED if closes else MENTIONED)
+                    _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, max(clearest, CLOSED if closes else MENTIONED))
             if p_owner and p_repo:
                 for m in GH_HASH_ISSUE_RE.finditer(txt):
                     raw_num = m.group(1) or m.group(2)
@@ -126,15 +128,15 @@ def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]
                         head = txt[m.start() : m.end()].lower().lstrip("([ \t\n")
                         closing = kw_form and head.startswith(GH_CLOSING_KEYWORDS)
                         if closing or not in_commit:
-                            _add(p_owner, p_repo, int(raw_num), src_label, CLOSED if closing else MENTIONED)
+                            _add(p_owner, p_repo, int(raw_num), src_label, max(clearest, CLOSED if closing else MENTIONED))
         for key, how in named.items():
-            if how == min(named.values()):
+            if how == min(named.values()) and how != STRUCK_OUT:
                 found[key]["is_spec"] = True
 
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
     for e in ordered:
-        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] != MENTIONED})
+        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] < MENTIONED})
     return out
 
 

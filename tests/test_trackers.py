@@ -132,6 +132,12 @@ class GithubIssueExtraction(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(keys(pr(text)), [])
 
+    def test_an_issue_that_is_struck_out_is_no_spec(self):
+        link = "https://github.com/acme/api/issues"
+        found = gh.extract_github_issue_refs(pr(f"- ~~Fixes #12~~\n- ~~{link}/13~~\n- {link}/14, and ~~see #14~~\n- #16\n- ~~Closes acme/web#17~~"))
+        self.assertEqual([(r["number"], r["closing"], r["is_spec"]) for r in found], [(14, True, True), *((n, False, False) for n in (16, 13, 17, 12))])
+        self.assertEqual([(r["number"], r["is_spec"]) for r in gh.extract_github_issue_refs(pr("~~Fixes #12~~"))], [(12, False)], "also when there is no other")
+
     def test_path_like_tokens_do_not_crowd_out_a_real_closing_reference(self):
         body = "see docs/a#1 docs/b#2 docs/c#3 docs/d#4 docs/e#5 and Fixes #70"
         self.assertIn("acme/api#70", keys(pr(body)))
