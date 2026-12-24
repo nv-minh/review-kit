@@ -35,10 +35,31 @@ class LedgerRedactionTests(unittest.TestCase):
 
     def test_a_rule_about_passwords_is_no_password(self) -> None:
         """Documents say this about passwords, and a lens has to read it. A password has at least eight signs in a row that one can type."""
-        for rule in ("password: 8〜64文字（英大文字A-Z、数字0-9必須）", "- Password：最低8文字、A-Z・0-9必須", "password: 8–64ký_tự"):
-            self.assertEqual(secret_patterns.redact(rule), rule)
+        for rule in (
+            "password: 8〜64文字（英大文字A-Z、数字0-9必須）", "- Password：最低8文字、A-Z・0-9必須", "password: 8–64ký_tự", "password: 8〜64文字（A-Za-z0-9のみ）", "- password: 8〜64文字、A-Z,a-z,0-9を含む", "password: A-Z,a-z,0-9,!@#を含む",
+            "password: required|min:8|max:64", "password: string,min=8,max=64", "password: min8,max64,alphanumeric", '{"password": "string,min=8,max=64"}', "passwordRule: [A-Za-z0-9]", "access_token: string,required,maxLength=2048",
+            "refresh_token: HttpOnly;Secure;SameSite=Strict", "refresh_token: HttpOnly+Secure", "token: JWT/RS256/15min", "password: users.passwordHash", "authToken: sessionStorage/authToken", "password: パスワードpassword（A1不可）",
+            "The API uses the bearer authorization_code flow", "Authorization: Bearer access-token-of-the-login",
+        ):
+            with self.subTest(rule):
+                self.assertEqual(secret_patterns.redact(rule), rule)
         for line, secret in (("password: Tr0ub4dor&3（初期値）", "Tr0ub4dor&3"), ("password: Tr0ub4dor&3", "Tr0ub4dor&3")):
             self.assertNotIn(secret, secret_patterns.redact(line))
+
+    def test_words_that_look_like_a_rule_do_not_hide_a_password(self) -> None:
+        for secret in ("Winter.2026", "Correct-Horse", "tiger-lily9", "aB3|xY7;kL9", "Summer#2026!Sun", "min:8|Tr0ub4dor&3", "Zx9,Qw3;Er5Ty7", "A-Zebra#2026"):
+            for line in (f"password: {secret}", f'password = "{secret}"', f"password: {secret}（初期値）", f"password: '初期値{secret}'"):
+                with self.subTest(line):
+                    self.assertNotIn(secret, secret_patterns.redact(line))
+
+    def test_only_the_password_is_scrubbed_and_not_the_sentence(self) -> None:
+        for line, expected in (
+            ("password: Tr0ub4dor&3（初期値。初回に変更必須）", "password: Tr0u***（初期値。初回に変更必須）"), ("初期password: 'Tr0ub4dor&3、変更可'", "初期password: 'Tr0u***、変更可'"),
+            ('{"db_password": "Tr0ub4dor&3", "admin_password": "Xk9vP2mLq8", "rows": 500}', '{"db_password": "Tr0u***", "admin_password": "Xk9v***", "rows": 500}'),
+            (f'{{"password": "Tr0ub4dor&3", "api_key": "{BODY[:32]}"}}', f'{{"password": "Tr0u***", "api_key": "{BODY[:4]}***"}}'),
+        ):
+            with self.subTest(line):
+                self.assertEqual(secret_patterns.redact(line), expected)
 
     def test_a_credential_between_japanese_words_is_scrubbed(self) -> None:
         """Japanese has no spaces between words, so `トークンは` stands directly before a token."""

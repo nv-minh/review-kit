@@ -80,6 +80,12 @@ _TEMPLATED_VALUE_RE = re.compile(
 _PURE_HEX_RE = re.compile(r"^[0-9a-fA-F]{32,128}$")
 _UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
 _WORD_RE = re.compile(r"[A-Za-z]{1,15}\d{0,3}|\d{1,4}")
+# Japanese and Chinese have no spaces, so the sentence may go on right behind a password.
+_TYPED_RE = re.compile(r"[^\u2e80-\U0010ffff]+")
+# What a rule about passwords is made of: `A-Za-z0-9`, and words and numbers with these signs between them.
+_RANGES_RE = re.compile(r"(?:A-[ZF]|a-[zf]|[01]-9)+")
+_BETWEEN_RULES_RE = re.compile(r"[|,;=+.:/()\[\]_-]+")
+_RULE_WORD_RE = re.compile(r"(?:[A-Z]?[a-z]{2,}|[A-Z]{2,})(?:[A-Z][a-z]+){0,5}\d{0,4}|\d{1,5}[a-z]{0,8}")
 _CAMEL_NAME_RE = re.compile(r"[A-Za-z][a-z]{2,14}\d{0,2}(?:[A-Z][a-z]{2,14}\d{0,2}){2,}")
 
 _MAX_ASSIGN_LINE = 4000
@@ -125,8 +131,16 @@ def _is_machine_key(value: str) -> bool:
     return sum(classes) >= 3 and shannon_entropy(value) >= 4.3
 
 
+def _is_rule(value: str) -> bool:
+    """`required|min:8|max:64`, `HttpOnly;Secure`, `users.passwordHash`: what a document or a form says about a password. Two words with a dash between them may be one."""
+    words = list(filter(None, _BETWEEN_RULES_RE.split(value)))
+    is_said = len(words) > 2 or len(words) == 2 and not re.search(r"[\d_-]", value)
+    return is_said and all(map(_RULE_WORD_RE.fullmatch, words))
+
+
 def _is_password(value: str) -> bool:
-    if not re.search(r"[!-~]{8}", value):  # a rule about passwords, such as `8〜64文字（英大文字A-Z必須）`
+    said = _RANGES_RE.sub("", value)
+    if not re.search(r"[!-~]{8}", said) or _is_rule(said):
         return False
     if _TEMPLATED_VALUE_RE.search(value) or PLACEHOLDER_RE.search(value) or _is_label(value):
         return False
@@ -154,12 +168,13 @@ def assigned_credential(line: str, plain: bool = False) -> Optional[AssignedCred
     ):
         for rx in patterns if plain else patterns[:-1]:
             for m in rx.finditer(line):
-                if is_secret(m.group(1)):
-                    return AssignedCredential(m.group(1), machine)
+                for value in _TYPED_RE.findall(m.group(1)):
+                    if is_secret(value):
+                        return AssignedCredential(value, machine)
     return None
 
 
-_BEARER_RE = re.compile(r"(?a:\b)Bearer\s+([A-Za-z0-9._-]{16,})", re.IGNORECASE)
+_BEARER_RE = re.compile(r"(?a:\b)Bearer\s+(?![a-z]+(?:[._-][a-z]+)+(?![A-Za-z0-9._-]))([A-Za-z0-9._-]{16,})", re.IGNORECASE)  # but not `bearer authorization_code`
 # A private key up to its end mark. One that is cut off, by a snippet window or a length limit, ends with its hunk or with the text.
 _KEY_BLOCK_RE = re.compile(r"(-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----)((?:(?!-----(?:BEGIN|END) |\n@@ )[\s\S])*)")
 # What stands between the first mark and the key: line ends, quotes, the sign of a diff. And how a key begins: base64, or a header such as
@@ -180,8 +195,11 @@ _PLAIN_LINE_RE = re.compile(r"""[ +-]?\s*(?:-\s+)?(?:(?:export|ENV|ARG)\s+)?["']
 
 
 def _redact_assigned(line: str, mask: Callable[[str], str]) -> str:
-    found = assigned_credential(line, plain=bool(_PLAIN_LINE_RE.fullmatch(line.rstrip())))
-    return line.replace(found.value, mask(found.value)) if found else line
+    plain = bool(_PLAIN_LINE_RE.fullmatch(line.rstrip()))
+    found = assigned_credential(line, plain)
+    while found and (masked := line.replace(found.value, mask(found.value))) != line:
+        line, found = masked, assigned_credential(masked, plain)
+    return line
 
 
 def _redact_key(m: "re.Match[str]", mask: Callable[[str], str]) -> str:
