@@ -414,6 +414,9 @@ def strip_html_comments(text: Any) -> str:
     out: List[str] = []
     shown = pos = 0
     end = blank = -1  # the next `-->` and the next blank line; the length of the text when there is none
+    ticks: Dict[int, List[int]] = {}  # where so many backticks stand, the first place last
+    for run in reversed(list(re.finditer("`+", src))):
+        ticks.setdefault(len(run[0]), []).append(run.start())
     while True:
         m = _COMMENT_OR_FENCE_RE.search(src, pos)
         if not m:
@@ -427,8 +430,10 @@ def strip_html_comments(text: Any) -> str:
             blank_line = _BLANK_LINE_RE.search(src, pos)
             blank = blank_line.start() if blank_line else len(src)
         if m.group("code"):
-            close = re.compile(rf"(?<!`){m.group('code')}(?!`)").search(src, pos, blank)
-            pos = close.end() if close else pos
+            closing = ticks.get(len(m.group("code")), [])  # code ends at as many backticks, in the same paragraph
+            while closing and closing[-1] < pos:
+                closing.pop()
+            pos = closing[-1] + len(m.group("code")) if closing and closing[-1] < blank else pos
             continue
         if end < start + 2:  # `<!-->` is a whole comment
             end = src.find("-->", start + 2)

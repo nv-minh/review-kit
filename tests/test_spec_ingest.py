@@ -1029,7 +1029,7 @@ class VisibleTextTests(unittest.TestCase):
             self.assertEqual(rk.strip_html_comments(source), source)
 
     def test_a_hostile_text_takes_no_time(self) -> None:
-        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000, "a`" * 32_000, " ".join("`" * n for n in range(1, 360)), "`a``b" * 13_000):
+        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000, "a`" * 32_000, " ".join("`" * n for n in range(1, 900)), "`a``b" * 13_000):
             started = time.process_time()
             rk.strip_html_comments(source)
             self.assertLess(time.process_time() - started, 0.5, source[:12])
