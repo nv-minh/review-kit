@@ -88,6 +88,34 @@ class TicketTestCase(PipelineTestCase):
         return self.artifact("investigation.json")["mcp_handoff_queries"]
 
 
+class DocumentsOfTheChangeTests(TicketTestCase):
+    """A pull request can bring documents itself. The lenses see their new lines in the diff."""
+
+    BLOB = "https://github.com/acme/shop/blob"
+
+    def bring(self, *files: Dict[str, Any], body: str = "", **kw: Any) -> None:
+        url = self.gh.add_pr("acme/shop", 5, [{"filename": "svc/pay.py", "patch": PAY_PATCH}, *files], title="Limit payments", body=body)
+        with self.gh.installed():
+            self.prepare(prs=[url], profile="acme", **kw)
+
+    def test_a_document_that_a_diff_cannot_show_is_named(self) -> None:
+        names = ("docs/orders.docx", "docs/\u4ed5\u69d8.xlsx", "docs/flow.png", "testdata/orders.xlsx")
+        self.bring(*({"filename": name, "status": "added"} for name in names), {"filename": "docs/old.pdf", "status": "removed"})
+        why = "the pull request changes it, and a diff does not show what is in it; pass the file with `--doc`"
+        self.assertEqual((self.unread(), self.unread_around()), ({}, {f"{self.BLOB}/{5:040d}/docs/{name}": why for name in ("orders.docx", "%E4%BB%95%E6%A7%98.xlsx")}))
+
+    def test_it_is_not_named_when_somebody_gives_the_file(self) -> None:
+        self.bring({"filename": "docs/orders.csv", "status": "added"}, docs=[self.write("clone/docs/orders.csv", "Item,Required\nName,yes\n")])
+        self.assertEqual(self.unread_around(), {})
+
+    def test_a_link_to_a_new_document_of_the_change_is_no_gap(self) -> None:
+        new, changed = f"{self.BLOB}/feature/docs/orders.md", f"{self.BLOB}/main/docs/rules.md"
+        self.bring(
+            {"filename": "docs/orders.md", "status": "added", "patch": "@@ -0,0 +1,1 @@\n+The order."}, {"filename": "docs/rules.md", "patch": "@@ -9,1 +9,1 @@\n-One.\n+Two."}, body=f"See {new} and {changed}",
+        )
+        self.assertEqual(list(self.unread()), [changed], "of a changed document the diff shows only some lines")
+
+
 class JiraTicketTests(TicketTestCase):
     def test_the_ticket_named_in_the_title_is_the_spec(self) -> None:
         self.twg.add_issue("PAY-7", "Payment limit", limit_spec(500))

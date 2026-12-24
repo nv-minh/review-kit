@@ -314,6 +314,35 @@ class ListBudgetTests(unittest.TestCase):
         whole = build([new_file("svc/a.py", "x = 1")], [finding("svc/a.py", 1)])
         self.assertEqual([key for key in whole if key.endswith("_omitted")], [])
 
+    def test_a_document_of_the_change_is_shown_itself(self) -> None:
+        """Nothing else in the pack says what stands in it, or in the settings and templates that no layer has. A test is only listed, and so is its data."""
+        shown_files = ("README.md", "docs/orders.txt", "docs/unit-test/orders_test.md", "test/plan.md", "docs/orders.html", "specs/orders.feature", "locales/ja.json", "templates/mail.txt", "config.yaml", "jobs/clean.hql")
+        listed = ("tests/test_orders.py", "svc/orders_test.go", "testdata/orders.json", "tests/data/orders.csv", "tests/fixtures/page.html", "testdata/golden.txt")
+        pack = build([new_file(name, f"The order of {name}") for name in ("svc/orders.py", *shown_files, *listed)])
+        self.assertEqual({name: patch_of(pack, name).splitlines()[-1] for name in shown_files}, {name: f"+The order of {name}" for name in shown_files})
+        self.assertEqual({entry["file"] for entry in pack["test_index"]}, set(listed))
+        self.assertEqual(pack["prod_diffs"][0]["file"], "svc/orders.py", "the code comes first")
+
+    def test_a_document_takes_no_place_from_the_code(self) -> None:
+        pack = build([new_file("README.md", "words\n" * 900), *(new_file(f"svc/part_{n}.py", "x = 1\n" * 900) for n in range(4))], max_total_diff_lines=500)
+        self.assertEqual([(d["file"], "budget" in d.get("patch_omitted", "")) for d in pack["prod_diffs"]], [*((f"svc/part_{n}.py", False) for n in range(4)), ("README.md", True)])
+
+    def test_a_file_that_a_diff_does_not_show_says_why(self) -> None:
+        """An empty patch looks like a file in which nothing is wrong."""
+        def changed(name: str, status: str = "added", lines: int = 0, **more: Any) -> Dict[str, Any]:
+            return {"filename": name, "status": status, "additions": lines, "deletions": 0, "changes": lines, **more}
+
+        files = [changed("svc/orders.py", lines=3000), changed("svc/report.py", binary=True), changed("docs/orders.docx", binary=True), changed("svc/new.py", "renamed", previous_filename="svc/old.py"), changed("svc/__init__.py")]
+        pr = {"owner": "acme", "repo": "shop", "number": 5, "id": "shop#5", "sha": "a" * 40, "title": "Change", "body": "", "author": "dev"}
+        pack = build([], sliced=diff_slicer.slice_entries([(pr, files)], RULES))
+        self.assertEqual({d["file"]: (d.get("patch"), d["patch_omitted"]) for d in pack["prod_diffs"]}, {
+            "svc/orders.py": (None, "GitHub sends no diff of it: too many changed lines"),
+            "svc/report.py": (None, "a diff does not show what is in it: binary content"),
+            "docs/orders.docx": (None, "a diff does not show what is in it: binary content"),
+            "svc/new.py": (None, "only its name changed; it was svc/old.py"),
+            "svc/__init__.py": (None, "no line of it changed"),
+        })
+
     def test_the_names_of_the_tests_are_only_cut_when_there_are_many_files(self) -> None:
         """A test that the index does not name looks like a missing one."""
         tests = "\n".join(f"def test_step_{n}():\n    pass  # @AC-{n}" for n in range(60))

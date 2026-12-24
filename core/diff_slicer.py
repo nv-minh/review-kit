@@ -714,6 +714,7 @@ def slice_entries(
             layer_loc[lid] += loc
             layer_file_counts[lid] += 1
             reason = _why_unread(f, rules)
+            not_shown = "" if patch else reason or ("size" if f.get("cut") else "binary" if f.get("binary") else "")
             if reason:
                 unread_files.append({"pr_id": pr_meta["id"], "repo": repo, "filename": fname, "layer_id": lid, "loc": loc, "reason": reason})
 
@@ -807,6 +808,7 @@ def slice_entries(
                     "hunk_count": len(hunks),
                     "patch": patch,
                     "patch_truncated": truncated,
+                    **({"not_shown": not_shown} if not_shown else {}),
                     **old_name,
                 }
             )

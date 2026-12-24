@@ -1100,6 +1100,15 @@ def classify_file_layer(
     return by_id["L7"]
 
 
+_TEST_FILE_RE = re.compile(r"(?:^|/)(?:(?:contract-test|pact)/|test_[^/]+$)|(?:_test|\.test|\.spec|Test)\.\w+$")
+_PROSE_FILE_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|feature)$", re.IGNORECASE)
+
+
+def is_test_file(filename: str) -> bool:
+    """A test, or data of a test. The layer of the tests also has all that is no code: documents, settings, templates."""
+    return not _PROSE_FILE_RE.search(filename) and bool(_TEST_FOLDER_RE.search(filename) or _TEST_FILE_RE.search(filename))
+
+
 def estimate_review_minutes(layer: Dict[str, Any], real_loc: int) -> float:
     rate = float(layer.get("minutes_per_100_loc", 2.0))
     if real_loc <= 0:

@@ -39,12 +39,13 @@ from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
+from urllib.parse import quote
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import find_links, link_titles, read_link, site_host
+from core.doc_links import DOCUMENT_FILE_RE, find_links, link_titles, read_link, site_host
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, count_pictures, counted, cut_into_parts, decode, join_runs, links_without_address, numbered_lines, office_xml, page_to_markdown, pages_in,
     read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, without_data,
@@ -2446,6 +2447,20 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
         acc.add_broken(path, f"it cannot be read here ({type(exc).__name__}: {exc})")
 
 
+def note_changed_files(acc: SpecAccumulator, pr: Dict[str, Any], files: Sequence[Dict[str, Any]], given: Sequence[Path]) -> None:
+    """The documents that a pull request brings itself. The diff shows a new one, so it is read. What a diff cannot show is named, unless somebody gives the file."""
+    for file in files:
+        name = str(file.get("filename") or "")
+        if file.get("status") == "removed":
+            continue
+        address = f"https://github.com/{pr.get('owner')}/{pr.get('repo')}/blob/{pr.get('sha') or 'HEAD'}/{quote(name)}" if pr.get("url") else name
+        link = read_link(address, [str(pr.get("owner") or "")])
+        if file.get("patch") and file.get("status") == "added":
+            acc.mark_read(link.key)
+        elif file.get("not_shown") == "binary" and DOCUMENT_FILE_RE.search(name) and not rk.is_test_file(name) and not any(path.as_posix().endswith(f"/{name}") for path in given):
+            acc.add_unavailable(link.kind or "file", address, "the pull request changes it, and a diff does not show what is in it; pass the file with `--doc`", background=True)
+
+
 def ingest_specs(
     *,
     spec_id: str,
@@ -2509,6 +2524,7 @@ def ingest_specs(
             acc.note_links(rk.strip_html_comments(said))
         for what, why in (pr.get("not_read") or {}).items():
             acc.add_unavailable("github-pr", f"{pr.get('owner')}/{pr.get('repo')}#{pr.get('number')} {what}", str(why))
+        note_changed_files(acc, pr, [file for file in (slice_data or {}).get("logic_files") or [] if file.get("pr_id") == pr.get("id")], doc_paths)
 
     if investigation_data is not None:
         ingest_investigation_data(acc, investigation_data, rules=rules, given={p.resolve() for p in doc_paths})

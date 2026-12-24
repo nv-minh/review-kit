@@ -156,7 +156,7 @@ def _google(host: str, path: str, query: Dict[str, str]) -> Optional[Link]:
     return Link("google_sheets" if path.startswith("/spreadsheets") else "google_drive", name, host) if name else Link()
 
 
-_DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xmb]?|docx?|pptx?|pdf|rtf|od[tsp]|csv|tsv|msg|eml|mht(?:ml)?|drawio|vsdx?)$", re.IGNORECASE)
+DOCUMENT_FILE_RE = re.compile(r"\.(?:xls[xmb]?|docx?|pptx?|pdf|rtf|od[tsp]|csv|tsv|msg|eml|mht(?:ml)?|drawio|vsdx?)$", re.IGNORECASE)
 _TEXT_FILE_RE = re.compile(r"\.(?:mdx?|markdown|txt|adoc|rst|ya?ml|json|html?|puml|mmd)$", re.IGNORECASE)
 _REPO_PAGE_RE = re.compile(r"^/([^/]+)/([^/]+)/(?:(issues|discussions)/(\d+)|(wiki)(?:/(.+))?|(?:blob|raw|edit|tree)/[^/]+/(.+))$")
 
@@ -173,7 +173,7 @@ def _github(host: str, path: str, owners: Iterable[str]) -> Link:
     if what == "issues":
         return Link("github_issue", f"{owner}/{repo}#{number}".lower(), host)
     is_folder = path.split("/")[3] == "tree"
-    if file and not (is_folder or _TEXT_FILE_RE.search(file) or _DOCUMENT_FILE_RE.search(file)):
+    if file and not (is_folder or _TEXT_FILE_RE.search(file) or DOCUMENT_FILE_RE.search(file)):
         return Link()
     name = file or "/".join(filter(None, (what or wiki, number or title)))
     return Link("" if is_folder or owner.lower() not in owners else "github", f"{owner}/{repo}/{name}", host)
@@ -207,5 +207,5 @@ def _elsewhere(host: str, path: str, query: str, place: str) -> Link:
     is_script = re.search(r"\.(?:aspx|php|do)$", path)
     which = query if is_script else "&".join(f"{name}={value}" for name, value in parse_qsl(query) if _WHICH_RE.fullmatch(name))
     said = host.endswith(".slack.com") and path.startswith("/archives/")
-    kind = "document" if in_a_tool or said or _DOCUMENT_FILE_RE.search(path) else ""
+    kind = "document" if in_a_tool or said or DOCUMENT_FILE_RE.search(path) else ""
     return Link(kind, f"{host}{path.rstrip('/') or '/'}{f'?{which}' if which else ''}{place}", host)

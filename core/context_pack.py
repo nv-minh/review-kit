@@ -502,9 +502,12 @@ class _DiffSection:
         for lf in in_order:
             layer = str(lf.get("layer_id") or "L6")
             if layer == "L7":
-                self.test_index.append(_extract_test_index_entry(lf, tests_per_file))
-                continue
-            self.layers.add(layer)
+                listed = _extract_test_index_entry(lf, tests_per_file)
+                if rk.is_test_file(str(lf.get("filename") or "")) or listed.get("tests"):
+                    self.test_index.append(listed)
+                    continue
+            else:
+                self.layers.add(layer)
             entry = {
                 "pr": lf.get("pr_id", ""),
                 "repo": lf.get("repo", ""),
@@ -541,6 +544,15 @@ class _DiffSection:
     def _is_deleted(lf: Dict[str, Any]) -> bool:
         return str(lf.get("status") or "").lower() == "removed" and int(lf.get("additions", 0)) == 0
 
+    @staticmethod
+    def _why_empty(lf: Dict[str, Any]) -> str:
+        """Nobody can see from an empty patch whether nothing changed in a file, or nothing of it is shown."""
+        if lf.get("not_shown") == "binary":
+            return "a diff does not show what is in it: binary content"
+        if lf.get("not_shown") or lf.get("loc"):
+            return "GitHub sends no diff of it: too many changed lines"
+        return f"only its name changed; it was {lf['previous_filename']}" if lf.get("previous_filename") else "no line of it changed"
+
     def _add_patch(self, entry: Dict[str, Any], lf: Dict[str, Any]) -> None:
         marks = self._marks(lf)
         floor = MIN_DIFF_LINES if marks or entry["layer"] in ("L0", "L1", "L2", "L3") else 0
@@ -552,6 +564,9 @@ class _DiffSection:
             return
         hunk_lines = (line for hunk in lf.get("hunks") or [] for line in hunk.get("raw_lines", []))
         lines = rk.split_diff_lines(str(lf.get("patch") or "\n".join(hunk_lines) or lf.get("patch_preview") or ""))
+        if not lines:
+            entry["patch_omitted"] = self._why_empty(lf)
+            return
         positions = _patch_positions(lines)
         out: List[str] = []
         seen = 0
@@ -589,7 +604,7 @@ class _DiffSection:
 
     def usage(self) -> Dict[str, Any]:
         usage = {
-            "prod_files": len(self.files),
+            "prod_files": sum(entry["layer"] != "L7" for entry in self.files),
             "test_files_indexed": len(self.test_index),
             "diff_lines_included": self.used_lines,
             "files_truncated": self.truncated,
