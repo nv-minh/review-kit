@@ -26,6 +26,7 @@ SUBCOMMANDS: Dict[str, Tuple[str, str]] = {
     "quality": ("core.quality_probe", "Run zero-token code quality, golden pattern & AI-slop probes"),
     "security": ("core.security_scanner", "Run diff-scoped SCA (OSV.dev), optional external SAST/Secrets scanners & SARIF 2.1.0 ingestion"),
     "pack": ("core.context_pack", "Compile compact token-budgeted llm-pack JSON for LLM lenses"),
+    "find": ("core.find_in_documents", "Show where the documents of a run have a name of the code, however it is written"),
     "verify": ("core.findings_verifier", "Run 5-gate verification firewall, Delta reconciliation & Dual-Scorecard assembly"),
     "render": ("core.render_board", "Render review or triage board into interactive HTML, Markdown, or SARIF"),
     "export": ("core.exporters", "Export review board to GitHub Markdown or SARIF 2.1.0 with optional CI fail-on gate"),
