@@ -13,7 +13,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **The requirements are no longer in `llm-pack.json`.** They are in `spec-pack.json` next to it, with up to 24,000 characters of the texts of the documents (`max_document_chars` in `discovery_limits`). Only `rk-biz` and `rk-brief` read that file. Copies of the skills outside the kit need an update.
 - **The business grade of the same review can be another one.** Only the requirements about the change count, and each defect costs once. Before, a workbook with all screens of a product could mean 0 of 100.
 - **The limits for reading are higher:** 10 tickets (4 before), 8 issues (4), 30 pages (8), 12 searches (6), and 4 pages whose child pages are looked up (2). If your profile sets a limit, yours counts.
-- **A review with an unread document is not ready to approve.** When nobody could read the ticket, or a document that the pull request or the ticket links, the verdict is `APPROVE_WITH_NOTES` at most.
+- **A review with an unread document is not ready to approve.** When nobody could read the ticket, or a document that the pull request or the ticket links, the verdict is `APPROVE_WITH_NOTES` at most. This also holds for your sample cases of `rk eval`: when the title of a case names a ticket, put the key of the ticket into its `spec_markdown`, or expect the other verdict.
 - **Without `twg`, an agent has more to ask.** `mcp_handoff_queries` now also has the searches, the comments of the tickets, and each part of a design, each with a file name in `save_as`. Copies of the skills `rk-spec`, `rk-orchestrator` and `rk-biz` outside the kit need an update.
 - **`recommended_ssot_docs` in `llm-pack.json` are whole paths,** and only of files that exist. The names without a file are in `ssot_docs_not_found`.
 - **Findings of your own rules can stop counting.** When `rk-judge` disproves a finding of `custom_rules` or `custom_probes` and gives a reason, the scores and the verdict leave it out. The finding stays on the page, and `--fail-on` still stops on it. Findings about security and business always count, and so do those of a probe that passes `custom_rule=False`.
@@ -49,6 +49,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - The page says next to a document when it was read in part, when some of its requirements had no place ("15 of 45 requirements kept"), and when no result of the AI names it.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
 - `rk export --format markdown` says what the change does and what to ask the author.
+- `rk eval` prints the reason when a sample case gets another verdict than it expects.
 - The profiles guide describes `discovery_limits`, where `ssot` looks for documents and team rules, the pattern for ticket keys, and how to state a time limit once for all reviews.
 
 ### Changed
