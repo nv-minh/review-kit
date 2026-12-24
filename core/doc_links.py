@@ -16,9 +16,19 @@ from urllib.parse import parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
 
-# A link ends at a space, a bracket, a quotation mark or a `|`, and where Japanese goes on without a space.
-_LINK_RE = re.compile(r"https?://[^\s<>\"'`|)\]\[{}^\u0080-\U0010ffff]+")
-_TITLED_RE = re.compile(rf"\[([^\[\]\n]{{2,200}})\]\(<?({_LINK_RE.pattern})")
+# People leave out `https://` before a site that everybody knows, and a phone writes `Https://`.
+_START = r"(?:(?i:https?)://|(?<![A-Za-z0-9_./:@%=-])(?=(?:[A-Za-z0-9-]+\.atlassian\.net|(?:www\.)?figma\.com|(?:docs|drive)\.google\.com)/))"
+# In Markdown and between `<` and `>` an address has a clear end.
+_IN_MARKDOWN = rf"{_START}(?:[^\s<>()\"]|\([^\s<>()\"]*\))+"
+# In a text it ends at a space, a bracket, a quotation mark or a `|`, and where Japanese goes on without a space: `…/PAY-7を参照`.
+# So other letters than those of Latin belong to it only behind a sign such as `/`, or before one: `/docs/注文仕様.md`, `/docs/order注文/a.md`.
+_SIMPLE = r"[^\s<>\"'`|)\]\[{}^\u0080-\u00bf\u00d7\u00f7\u0250-\u02ff\u0370-\u1dff\u1f00-\U0010ffff]"
+_OTHER = r"[^\W\u0000-\u024f\u1e00-\u1eff]\u3099?\u309a?"
+_IN_A_TEXT = (
+    rf"{_START}{_SIMPLE}+(?:(?:(?<=[/_=+%&.~-])(?![をにのがへ])(?:{_OTHER})+|(?:{_OTHER})+(?=[/_=+%&-][\w%]|\.(?:[a-z][a-z0-9]{{1,4}}|[A-Z]{{2,5}})\b))(?!https?://){_SIMPLE}*)*"
+)
+_LINK_RE = re.compile(rf"\]\(<?({_IN_MARKDOWN})|<({_START}[^\s<>\"]+)>|({_IN_A_TEXT})")
+_TITLED_RE = re.compile(rf"\[([^\[\]\n]{{2,200}})\]\(<?({_IN_MARKDOWN})")
 _ESCAPED_RE = re.compile(r"\\([!-/:-@\[-`{-~])")
 
 
@@ -50,14 +60,15 @@ _AROUND_RE = re.compile(r"https?://(?:www\.google\.[a-z.]+/url\?|[\w.-]+\.safeli
 
 def _addresses(url: str) -> List[str]:
     """An address as it stands in a text, and the one that is in its query."""
-    outer = _clean(url).replace("://embed.figma.com/", "://www.figma.com/")
+    scheme, sign, rest = _clean(url).partition("://")
+    outer = (f"{scheme.lower()}://{rest}" if sign and "/" not in scheme else f"https://{scheme}{sign}{rest}").replace("://embed.figma.com/", "://www.figma.com/")
     inner = [value for _, value in parse_qsl(urlsplit(outer).query) if value.startswith(("https://", "http://"))]
     return inner if inner and _AROUND_RE.match(outer) else [outer, *inner]
 
 
 def find_links(text: str) -> List[str]:
     """The links in a text, each one once."""
-    return list(dict.fromkeys(address for url in _LINK_RE.findall(text) for address in _addresses(url)))
+    return list(dict.fromkeys(address for forms in _LINK_RE.findall(text) for address in _addresses("".join(forms))))
 
 
 def link_titles(text: str) -> Dict[str, str]:

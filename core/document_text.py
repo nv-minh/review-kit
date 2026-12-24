@@ -1336,7 +1336,7 @@ def _word_blocks(parent: Iterable[ET.Element], styles: ParagraphStyles) -> Itera
 def _word_gap(row: ET.Element) -> List[Cell]:
     """The place of the columns that a row leaves out at its beginning."""
     before = row.find(f"{_W}trPr/{_W}gridBefore")
-    return [("", before.get(f"{_W}val"), None)] if before is not None and before.get(f"{_W}val") != "0" else []
+    return [] if before is None else [("", before.get(f"{_W}val"), None)]
 
 
 def _word_cell(cell: ET.Element, styles: ParagraphStyles) -> Cell:

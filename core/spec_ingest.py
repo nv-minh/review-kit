@@ -662,7 +662,7 @@ class SpecAccumulator:
 
         Other pull requests and the addresses that nobody here knows are only listed for a document of the change itself, and never as a gap.
         """
-        links = find_links(text) if "://" in text else []
+        links = find_links(text)
         titles = link_titles(text) if links else {}
         around = self._limit is not None if background is None else background
         for url in links:

@@ -75,6 +75,13 @@ class ListNumberTests(unittest.TestCase):
         body = p("Refunds", look="Heading1") + p("Limits", look="Heading2") + p("One mail", look="Rule") + p("Mails", look="Own") + p("Notes", 0, look="Heading1") + p("Rows", look="Heading1")
         self.assertEqual(self.lines(body, numbering, styles), ["# 1 Refunds", "## 1.1 Limits", "      - 1.1.1 One mail", "   - 1.2 Mails", "# Notes", "# 2 Rows"])
 
+    def test_what_a_paragraph_says_itself_comes_before_its_style(self) -> None:
+        styles = f'<w:style w:styleId="2a"><w:name w:val="heading 2"/><w:pPr>{in_list(1)}</w:pPr></w:style>'
+        numbering = self.CHAPTERS + plan("1", level(0, "R%1"), level(1, "R%1-%2")) + use(1, "0") + use(2, "1")
+        only_a_level = '<w:numPr><w:ilvl w:val="1"/></w:numPr>'
+        body = p("a", look="2a") + p("b", 2, 0, look="2a") + p("c", look="2a", more=only_a_level) + p("d", look="2a", more="<w:rPr><w:b/></w:rPr>") + p("e", 0, look="2a") + p("f", 0)
+        self.assertEqual(self.lines(body, numbering, styles), ["## 1. a", "## R1 b", "## 1.1 c", "## 2. d", "## e", "f"])
+
     def test_two_lists_of_one_plan_go_on_unless_the_second_starts_anew(self) -> None:
         starts = '<w:lvlOverride w:ilvl="0"><w:startOverride w:val="5"/></w:lvlOverride>'
         other = f'<w:lvlOverride w:ilvl="0">{level(0, "R%1")}</w:lvlOverride>'
@@ -86,6 +93,14 @@ class ListNumberTests(unittest.TestCase):
         for more, last in (("", "- 4.1 e"), ('<w:lvlRestart w:val="0"/>', "- 4.3 e")):
             numbering = plan("0", level(0, "%1.", more='<w:start w:val="3"/>'), level(1, "%1.%2", more=more)) + use(1, "0")
             self.assertEqual(self.lines(p("a", 1) + p("b", 1, 1) + p("c", 1, 1) + p("d", 1) + p("e", 1, 1), numbering), ["3. a", "   - 3.1 b", "   - 3.2 c", "4. d", f"   {last}"])
+
+    def test_a_level_that_only_starts_again_below_the_first_one(self) -> None:
+        numbering = plan("0", level(0, "%1."), level(1, "%2)"), level(2, "%3", more='<w:lvlRestart w:val="1"/>')) + use(1, "0")
+        body = p("a", 1) + p("b", 1, 1) + p("c", 1, 2) + p("d", 1, 1) + p("e", 1, 2) + p("f", 1) + p("g", 1, 2)
+        self.assertEqual([line.strip() for line in self.lines(body, numbering)], ["1. a", "1) b", "- 1 c", "2) d", "- 2 e", "2. f", "- 1 g"])
+
+    def test_a_level_without_a_form_has_digits(self) -> None:
+        self.assertEqual(self.lines(p("a", 1), plan("0", '<w:lvl w:ilvl="0"><w:lvlText w:val="%1."/></w:lvl>') + use(1, "0")), ["1. a"])
 
     def test_a_level_without_the_one_above_it(self) -> None:
         self.assertEqual(self.lines(p("a", 1, 1) + p("b", 1, 1) + p("c", 1), self.CHAPTERS + use(1, "0")), ["   - 0.1 a", "   - 0.2 b", "1. c"])

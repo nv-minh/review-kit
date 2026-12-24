@@ -31,6 +31,38 @@ class FindLinksTests(unittest.TestCase):
             doc_links.find_links("https://www.figma.com/design/k\\_1/My\\-App?node\\-id=1\\-2&amp;t=x https://acme.io/a_(b)"),
             ["https://www.figma.com/design/k_1/My-App?node-id=1-2&t=x", "https://acme.io/a_(b"],
         )
+        self.assertEqual(doc_links.find_links("[the \\[b\\]](https://acme.io/a_(b)) and [c](https://acme.io/c_(d)_e \"tip\")"), ["https://acme.io/a_(b)", "https://acme.io/c_(d)_e"])
+
+    def test_an_address_may_have_letters_of_any_language(self) -> None:
+        docs = "https://github.com/acme/shop/blob/main/docs"
+        for address in (
+            f"{docs}/注文仕様.md", f"{docs}/注文/上限.md", f"{docs}/order注文.md", f"{docs}/注文_v2-最新.md", f"{docs}/Đặc-tả.md", f"{docs}/đặc tả.md".replace(" ", "%20"), f"{docs}/か\u3099いよう.md", f"{docs}/01.概要", f"{docs}/order注文/a.md",
+            f"{WIKI}/display/PAY/返金ルール", f"{WIKI}/display/PAY/Quy+định+hoàn+tiền", f"{WIKI}/display/PAY/Quy+định", "https://acme.sharepoint.com/sites/shop/仕様A.xlsx", "https://acme.io/search?q=注文&page=2", "https://acme.io/주문/규칙",
+        ):
+            for text in (f"See {address} for all", f"{address}", f"- {address}\n- b", f"（{address}）", f"{address}、他", f"[注文]({address})", f"[注文](<{address}>)", f"<{address}>を参照", f"[注文]({address} \"tip\")"):
+                with self.subTest(text):
+                    self.assertEqual(doc_links.find_links(text), [address])
+
+    def test_japanese_goes_on_behind_an_address_without_a_space(self) -> None:
+        for text, address in (
+            ("https://acme.io/browse/PAY-7を参照", "https://acme.io/browse/PAY-7"), ("https://acme.io/docs/を参照", "https://acme.io/docs/"), ("https://acme.io/docs/に記載.", "https://acme.io/docs/"), ("https://acme.io/a.mdを参照", "https://acme.io/a.md"),
+            ("https://acme.io/PAY-7です.See it", "https://acme.io/PAY-7"), ("https://acme.io/a?b=1の場合", "https://acme.io/a?b=1"), ("https://acme.io/PAY-7를 참고", "https://acme.io/PAY-7"), ("https://acme.io/PAY-7「上限」", "https://acme.io/PAY-7"),
+        ):
+            with self.subTest(text):
+                self.assertEqual(doc_links.find_links(text), [address])
+        for text in ("https://acme.io/aとhttps://acme.io/b", "https://acme.io/a、https://acme.io/b", "[a](https://acme.io/a)と<https://acme.io/b>"):
+            self.assertEqual(doc_links.find_links(text), ["https://acme.io/a", "https://acme.io/b"])
+        self.assertEqual(doc_links.find_links("https://acme.io/仕様とhttps://acme.io/b")[1:], ["https://acme.io/b"])
+
+    def test_an_address_as_a_phone_or_a_browser_writes_it(self) -> None:
+        for text in ("See Https://acme.atlassian.net/wiki/x/1", "HTTPS://acme.atlassian.net/wiki/x/1", "acme.atlassian.net/wiki/x/1", "[page](acme.atlassian.net/wiki/x/1)", "詳細はacme.atlassian.net/wiki/x/1を参照", "<Https://acme.atlassian.net/wiki/x/1>"):
+            with self.subTest(text):
+                self.assertEqual(doc_links.find_links(text), [f"{WIKI}/x/1"])
+        self.assertEqual(doc_links.find_links("www.figma.com/design/abc/App?node-id=1-2 figma.com/file/abc docs.google.com/document/d/1/edit"), [
+            "https://www.figma.com/design/abc/App?node-id=1-2", "https://figma.com/file/abc", "https://docs.google.com/document/d/1/edit",
+        ])
+        for text in ("ann@acme.atlassian.net/wiki", "ftp://acme.atlassian.net/wiki/x/1", "my.docs.google.com/a", "github.com/acme/shop/pay", "acme.atlassian.net", "https://acme.io/?u=acme.atlassian.net/wiki/x/1"):
+            self.assertEqual([url for url in doc_links.find_links(text) if "?u=" not in url], [], text)
 
     def test_each_link_is_there_once_and_in_order(self) -> None:
         self.assertEqual(doc_links.find_links("https://b.io https://a.io https://b.io"), ["https://b.io", "https://a.io"])
