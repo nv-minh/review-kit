@@ -435,6 +435,13 @@ def words_of(design: Dict[str, Any]) -> str:
     return "\n".join([*words_in(rows), *(words for _, words in design["lines"])])
 
 
+def name_of_the_frame(design: Dict[str, Any], node: str) -> str:
+    """What the designer calls the layer that a link leads to. Many links of a project lead to one file, so the name of the file does not say which design it is."""
+    rows = [re.match(r"\[(?!text\]|annotation\])[\w-]+\] (.+)", words) for place, words in design["lines"] if place == node]
+    named = [row[1] for row in rows if row] + [str(layer.get("name") or "") for layer in design["layers"] or () if layer.get("node") == node]
+    return named[0][:MOST_WORDS] if node and named else ""
+
+
 def how_much(design: Dict[str, Any]) -> str:
     """What there is of a design, in numbers."""
     return ", ".join(filter(None, (counted(len(design[rows] or ()), what) for rows, what in (("items", "label"), ("states", "state"), ("comments", "comment"), ("lines", "other line"), ("layers", "name")))))

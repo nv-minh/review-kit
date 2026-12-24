@@ -149,7 +149,9 @@ class FormTests(SavedDesignTestCase):
                 contract = self.read(link("1:2"))
                 self.assertEqual((list(texts(contract)), unread(contract)), ([link("1:2")], {}))
                 said = "\n".join(texts(contract)[link("1:2")])
-                self.assertIn(contract["sources"][0]["title"], ("Figma Shop", "Figma Checkout"), "the name in the link or in the answer")
+                says_the_screen = isinstance(answer, dict) and "screen" in answer or form == "blocks"
+                title = "Figma Checkout" if says_the_screen else "Figma Shop: Checkout" if form.startswith(("code", "an outline")) else "Figma Shop"
+                self.assertEqual(contract["sources"][0]["title"], title, "the name of its frame, and of the screen or the file")
                 self.assertEqual([word for word in WORDS if word not in said], [], said)
                 self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
                 self.assertEqual(contract["sources"][0].get("missing", []), missing)

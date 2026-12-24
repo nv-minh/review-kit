@@ -53,7 +53,7 @@ from core.document_text import (
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, read_design, shows_layers, unwrapped
+from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, name_of_the_frame, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -1995,10 +1995,11 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
             expected_behavior=f"Figma {kind} `{name}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
         )
     acc.note_missing(*(missing or design["missing"]))
-    for link in (read_link(address) for address in (design["figma_url"], design["source"], acc._url)):
-        if link.kind == "figma":
-            acc.mark_read(link.key)  # the file and the node: another node of the file is another design
-    acc.add_source("figma", f"Figma {screen}", design["figma_url"] or str(path), note=how_much(design))
+    links = [link for link in map(read_link, (design["figma_url"], design["source"], acc._url)) if link.kind == "figma"]
+    for link in links:
+        acc.mark_read(link.key)  # the file and the node: another node of the file is another design
+    frame = name_of_the_frame(design, next(filter(None, (link.name.partition("/")[2] for link in links)), ""))
+    acc.add_source("figma", f"Figma {frame}" if screen in frame else f"Figma {screen}: {frame}" if frame else f"Figma {screen}", design["figma_url"] or str(path), note=how_much(design))
 
 
 def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
