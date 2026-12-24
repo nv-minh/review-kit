@@ -109,8 +109,16 @@ class MarkdownTableTests(unittest.TestCase):
         page = exporters.export_markdown(_board([_f(title="First\nsecond | line", file="app/a|b.py", action="Do this\r\n\nthen | that")]))
         row = next(line for line in page.splitlines() if "First" in line)
         cells = [c.strip().replace("\\|", "|") for c in re.split(r"(?<!\\)\|", row)]
-        self.assertEqual(cells[3:6], ["`demo/app/a|b.py:10`", "First second | line", "Do this then | that"])
-        self.assertEqual(len(cells), 7)
+        self.assertEqual(cells[1:7], ["`F-1`", "🚫 **BLOCKER**", "`SECURITY`", "`demo/app/a|b.py:10`", "First second | line", "Do this then | that"])
+        self.assertEqual(len(cells), 8)
+
+    def test_a_severe_finding_says_why(self):
+        why = "Anybody can\nread | this. " + "x" * 400
+        page = exporters.export_markdown(_board([_f(id="A-01", severity="HIGH", title="No check", why=why), _f(id="A-02", severity="MEDIUM", title="A name", why="It is long.")]))
+        rows = {row.split("|")[1].strip(): row for row in page.splitlines() if row.startswith("| `A-")}
+        self.assertIn("No check: Anybody can read \\| this.", rows["`A-01`"])
+        self.assertLess(len(rows["`A-01`"]), 420, "the page has the rest")
+        self.assertNotIn("It is long", rows["`A-02`"])
 
     def test_a_resolved_finding_is_one_item(self):
         page = exporters.export_markdown({**_board([]), "resolved_findings": [_f(title="First\n\n# second")]})
@@ -148,6 +156,30 @@ class MarkdownTableTests(unittest.TestCase):
         many = exporters.export_markdown({**_board([]), "ticket_brief": {"reviewer_questions": questions[:1] * 8}})
         self.assertIn("+3 more in the Cockpit", many)
         self.assertNotIn("Questions for the Author", exporters.export_markdown(_board([])))
+
+    def test_it_says_whether_the_description_is_right(self):
+        def line(**said):
+            page = exporters.export_markdown({**_board([]), "ticket_brief": {"tech_summary": {"author_intent_vs_diff": said}}})
+            return next((row for row in page.splitlines() if "Description" in row), "")
+
+        texts = {"pr_claimed": "Only the\nlist changes.", "diff_actual": "The total changes too."}
+        self.assertEqual(line(status="DRIFT_DETECTED", **texts), "- **Description vs. diff:** `DRIFT_DETECTED`. Description: Only the list changes. Diff: The total changes too.")
+        self.assertEqual(line(status="ALIGNED", **texts), "- **Description vs. diff:** `ALIGNED`")
+        self.assertEqual(line(), "")
+
+    def test_it_names_what_nobody_could_read_and_why(self):
+        def row(n, note, **more):
+            return {"type": "figma", "title": f"Page {n}", "ref": f"https://acme.example/{n}", "status": "unavailable", "note": note, **more}
+
+        limit, gone = [row(n, "over the limit") for n in range(7)], row(8, "page 8\nnot found")
+        page = exporters.export_markdown({**_board([]), "spec_sources": [{"title": "Read", "status": "parsed"}, *limit, gone, row(9, "old", **{"from": "background"})]})
+        _, _, said = page.partition("### Documents That Nobody Read (8)\n")
+        self.assertEqual(said.splitlines()[:3], ["- over the limit: " + ", ".join(f"[Page {n}](https://acme.example/{n})" for n in range(5)) + ", +2", "- page 8 not found: [Page 8](https://acme.example/8)", ""])
+        self.assertNotIn("Nobody Read", exporters.export_markdown({**_board([]), "spec_sources": [{"title": "Read", "status": "parsed"}]}))
+        many = [row(n, f"page {n} not found", title=f"https://acme.example/{n}") for n in range(17)]
+        page = exporters.export_markdown({**_board([]), "spec_sources": many})
+        self.assertIn("- page 0 not found: https://acme.example/0\n", page)
+        self.assertIn("- _+2 more in the Cockpit_", page)
 
 
 if __name__ == "__main__":

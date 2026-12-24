@@ -113,6 +113,26 @@ def _questions(board: Dict[str, Any]) -> List[str]:
     return rows
 
 
+def _description(board: Dict[str, Any]) -> List[str]:
+    """Whether the author says what the diff does, as `rk-brief` found."""
+    said = ((board.get("ticket_brief") or {}).get("tech_summary") or {}).get("author_intent_vs_diff") or {}
+    if not said.get("status"):
+        return []
+    both = [f"{name}: {' '.join(str(said[key]).split())}" for name, key in (("Description", "pr_claimed"), ("Diff", "diff_actual")) if said.get(key)]
+    return [f"- **Description vs. diff:** `{said['status']}`" + (f". {' '.join(both)}" if both and said["status"] == "DRIFT_DETECTED" else "")]
+
+
+def _unread(board: Dict[str, Any]) -> List[str]:
+    """The documents of the change that nobody could read, by reason. The Cockpit also has those that only a document around it links."""
+    unread = [doc for doc in board.get("spec_sources") or [] if doc.get("status") == "unavailable" and doc.get("from") != "background"]
+    by_reason: Dict[str, List[str]] = {}
+    for doc in unread:
+        title, ref = str(doc.get("title") or ""), str(doc.get("ref") or "")
+        by_reason.setdefault(" ".join(str(doc.get("note") or "").split()), []).append(f"[{title}]({ref})" if title not in ("", ref) else ref)
+    rows = [f"- {reason}: {', '.join(rk.first_of(names, 5))}" for reason, names in by_reason.items()]
+    return ["", f"### Documents That Nobody Read ({len(unread)})", *rows[:15], *_more(rows, 15)] if rows else []
+
+
 def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     """Render a concise GitHub-Flavored Markdown review summary."""
     brand = (board.get("project_brand") or {}).get("name") or "Review Kit"
@@ -131,6 +151,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
         f"## {brand} — {board.get('title') or board.get('review_id') or 'PR Review'}",
         "",
         *([f"- **Change:** {' '.join(str(brief['one_liner']).split())}"] if brief.get("one_liner") else []),
+        *_description(board),
         f"- **Verdict:** `{verdict.get('status', 'UNKNOWN')}` — {verdict.get('headline', '')}",
         f"- **Scope:** {summary.get('prod_loc', summary.get('real_loc', 0)):,} prod LOC · "
         f"{summary.get('logic_files', 0)} logic file(s) · "
@@ -186,27 +207,29 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     questions = _questions(board)
     if questions:
         lines.extend(["", "### Questions for the Author", *questions[:5], *_more(questions, 5)])
+    lines.extend(_unread(board))
 
     lines.extend(["", f"### Verified Findings ({len(findings)})"])
     if not findings:
         lines.append("_No blocking or quality findings reported._")
     else:
-        lines.append("| Sev | Cat | Location | Finding | Action |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| ID | Sev | Cat | Location | Finding | Action |")
+        lines.append("|---|---|---|---|---|---|")
         for f in findings[:max_findings]:
             sev = str(f.get("severity") or "MEDIUM")
             icon = _SEV_ICON.get(sev, "•")
             dtag = (f" (judge: {f['judge_severity']})" if f.get("judge_severity") else "") + (f" `{f['delta_status']}`" if f.get("delta_status") else "")
             cat = str(f.get("category") or "QUALITY")
             loc = rk.table_cell(", ".join(f"`{place}`" for place in (f"{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}", *rk.as_str_list(f.get("also_in")))))
-            title = rk.table_cell(f.get("title"))
+            why = rk.shorten(" ".join(str(f.get("why") or "").split()), 200) if rk.SEVERITY_RANK.get(sev, 9) <= rk.SEVERITY_RANK["HIGH"] else ""
+            title = rk.table_cell(f"{f.get('title')}: {why}" if why else f.get("title"))
             sec_meta = " ".join(
                 f"`{tok}`" for tok in (f.get("cwe"), f.get("owasp"), f.get("scanner")) if tok and str(tok) != "builtin"
             )
             if sec_meta:
                 title = f"{title} ({sec_meta})"
             action = rk.table_cell(f"Disproved: {f.get('challenge_note')}" if f.get("disproved") else f.get("draft_comment") or f.get("action"), 180)
-            lines.append(f"| {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
+            lines.append(f"| `{f.get('id', '')}` | {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
         if len(findings) > max_findings:
             lines.append(f"\n_... +{len(findings) - max_findings} additional finding(s) omitted._")
 
