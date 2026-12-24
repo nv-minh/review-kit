@@ -1027,10 +1027,12 @@ class DesignTests(InvestigationTestCase):
         pay = {"id": "1:4", "type": "TEXT", "name": "label", "characters": "Pay"}
         screen = layer(3, "FRAME", "SCR-012 Refund, managers only", pay, layer(5, "INSTANCE", "Button", componentProperties=looks), layer(6, "INSTANCE", "Button", componentProperties=looks), layer(7, "INSTANCE", "Button", componentProperties=[]))
         automatic = [layer(20 + n, "FRAME", name) for n, name in enumerate(("Frame 12", "Group 3", "Vector", "vector 7", "Rectangle 1204", "Vector (Stroke)", "Mask group", "image 5", "", "12", "Component 1"))]
+        automatic.append(layer(40, "INSTANCE", "Component 1", componentProperties={"State": {"type": "VARIANT", "value": "Off"}}))
         root = layer(2, "SECTION", "Refund flow", screen, layer(8, "FRAME", "Frame 1", layer(9, "RECTANGLE", "Photo of the card"), *automatic), layer(11, "FRAME", "Old rules", visible=False))
         design = self.read_with_a_token(design_url("1-2"), root)
         self.assertEqual([(row["type"], row["name"], row["node"]) for row in design["layers"]], [
             ("section", "Refund flow", "1:2"), ("frame", "SCR-012 Refund, managers only", "1:3"), ("instance", "Button (State: Locked, Small: true)", "1:5"), ("instance", "Button", "1:7"), ("rectangle", "Photo of the card", "1:9"),
+            ("instance", "Component 1 (State: Off)", "1:40"),
         ])
 
     def test_what_was_not_read_of_a_design_is_said(self) -> None:

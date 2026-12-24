@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import unittest
 from typing import Any, Dict, List
@@ -82,6 +83,19 @@ class OneBadAnswerTests(TicketTestCase):
         with mock.patch.object(self.twg, "run", run):
             self.review(title="PAY-7 Limit payments", twg=True)
         self.assertEqual(sorted(self.texts()), self.all[:3])
+
+    def test_a_copy_of_what_was_asked_for_is_the_ticket_or_the_page_whatever_its_form_is(self) -> None:
+        """A file that somebody gives in this form can be anything, such as a list of errors."""
+        for name, saved in (("jira-PAY-7", {"key": "PAY-7", "description": "One mail", "severity": "high"}), ("confluence-900", {"id": 900, "title": "Orders", "body": "The order.", "team": "Shop"})):
+            self.write(f"run/specs/twg-{name}.json", json.dumps({"total": 7, "data": [saved]}))
+        self.review(title="PAY-7 Limit payments", body=page_url(900))
+        self.assertEqual(sorted(self.texts()), ["Jira PAY-7: ", "Orders (900)"])
+        self.assertFalse([name for name in self.all_unread() if "twg-" in name], "the rest of the list was not asked for")
+        self.assertIn("comments on Orders", self.all_unread())
+        for more in ({"comments": []}, {"footerComments": ["Not for gift cards"]}):
+            self.write("run/specs/twg-confluence-900.json", json.dumps({"id": 900, "title": "Orders", "body": "The order.", **more}))
+            self.review(title="PAY-7 Limit payments", body=page_url(900))
+            self.assertNotIn("comments on Orders", self.all_unread())
 
     def test_a_hit_of_a_search_that_nobody_can_read_is_said_and_the_others_count(self) -> None:
         self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}})
