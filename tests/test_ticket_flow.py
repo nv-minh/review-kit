@@ -634,11 +634,15 @@ class PullRequestTextTests(TicketTestCase):
         self.limit(max_figma_nodes=1, max_confluence_pages=1)
         for number in (44, 45):
             self.twg.add_page(str(number), f"Page {number}", "text")
-        self.review(body=f"- ~~Old list: {old_design}~~\n- List: {design}\n- ~~Old rules: {page_url(44)}~~\n- Rules: {page_url(45)}", twg=True)
+        body = f"- ~~Old list: {old_design}~~\n- List: {design}\n- ~~Old rules: {page_url(44)}~~\n- Rules: {page_url(45)}"
+        self.review(body=body, twg=True)
         found = self.artifact("investigation.json")
-        self.assertEqual([t["normalized_node_id"] for t in found["figma_targets"]], ["1:5"])
+        self.assertEqual([(t["normalized_node_id"], t["title"]) for t in found["figma_targets"]], [("1:5", "List:")])
         self.assertEqual([p["page_id"] for p in found["confluence_pages"] if p["fetched"]], ["45"])
         self.assertEqual((list(self.unread()), list(self.unread_around())), ([design], [old_design, page_url(44)]))
+        self.limit()
+        self.review(body=body, twg=True)
+        self.assertEqual([t["title"] for t in self.artifact("investigation.json")["figma_targets"]], ["List:", "Old list:"], "nobody loses it when there is room")
 
     def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
         self.write_profile("plain")

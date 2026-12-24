@@ -1020,7 +1020,9 @@ class _Investigation:
         self.issues_tried.update(ref["key"].lower() for ref in refs)
         issues, log = gh_tracker.hydrate_github_issues(refs[:room], cache_dir=self.cache_dir if self.use_cache else None, gh_fetcher=self.fetch_issue, refresh=self.refresh)
         self.github_issues += issues
-        self.discovery_log.extend(log)
+        for row in log:
+            is_elsewhere = self._is_for_another_screen(f"github_issue:{row['target'].lower()}")
+            self.discovery_log.append({**row, "from": "background", "of_another_screen": True} if is_elsewhere else row)
         for ref in refs[room:]:
             if ref.get("closing"):
                 self.log_lookup("github-issue", ref["key"], "unavailable", no_room, background=not ref.get("is_spec"))
@@ -1052,7 +1054,7 @@ class _Investigation:
         if not self.signals["jira_keys"] and self.has_twg:
             self._find_ticket_by_search()
         own = self.own_tickets
-        projects = {key.rpartition("-")[0] for key in own}
+        projects = {key.rpartition("-")[0] for key in own if not rk.may_be_no_ticket(key, self.rules)}  # with `SCR` as one, each screen would be a ticket
         primary += self._read_ticket_batch(own, "primary_issues", "Hydrate primary Jira ticket(s) from PR")
         self._read_ticket_batch([t["parent_key"] for t in primary], "parent_epics", "Hydrate parent Epic for overarching biz & Figma links")
 

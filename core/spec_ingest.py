@@ -616,7 +616,7 @@ class SpecAccumulator:
         self._texts_read: Dict[str, Tuple[str, str]] = {}  # the text of each document, and its key in `_documents`
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._here: Dict[str, Dict[str, Any]] = {}  # what the document states that is read now
-        self.own_tickets: Sequence[str] = ()  # the keys of the tickets of the change
+        self.own_tickets: Sequence[str] = ()  # those that the change is for
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
         self.folder: Optional[Path] = None  # where that document stands, when it is a file
@@ -637,6 +637,10 @@ class SpecAccumulator:
     def add_tickets(self, *keys: str) -> None:
         """Tickets that the change or one of its documents names."""
         self.jira_keys += [key for key in dict.fromkeys(keys) if key and key not in self.jira_keys]
+
+    def set_own_tickets(self, keys: Sequence[str]) -> None:
+        """The tickets that the change is for. What may as well be a screen, `SCR-12`, only counts when there is no other."""
+        self.own_tickets = [key for key in keys if not rk.may_be_no_ticket(key, self.rules)] or keys
 
     def add_jira_keys(self, *texts: Optional[str]) -> None:
         self.add_tickets(*rk.extract_jira_keys(*texts, profile=self.rules))
@@ -2481,7 +2485,7 @@ def read_local_documents(
     """
     acc = SpecAccumulator("local", slice_data={"prs": list(prs)}, site=site, rules=rules)
     acc.add_tickets(*tickets)
-    acc.own_tickets = own_tickets
+    acc.set_own_tickets(own_tickets)
     there = [doc for doc in docs if doc.is_file()]
     for doc in there:
         parse_file(acc, doc)
@@ -2809,7 +2813,7 @@ def ingest_specs(
     jira_keys = rk.given_ticket_keys(jira_keys, rules)
     ticket_keys = [*jira_keys, *(k for pr in prs for k in [*rk.own_ticket_keys(pr, rules), *rk.possible_ticket_keys(pr, rules)])]
     acc.add_tickets(*ticket_keys)
-    acc.own_tickets = [key for key in ticket_keys if not rk.may_be_no_ticket(key, rules)] or ticket_keys
+    acc.set_own_tickets(ticket_keys)
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
     of_designs = {Path(file).resolve() for ft in (investigation_data or {}).get("figma_targets") or [] if ft.get("status") == "parsed" for file in ft.get("saved_files") or ()}
