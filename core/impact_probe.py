@@ -59,13 +59,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         rev_path = Path(args.emit_review)
         rev_path.parent.mkdir(parents=True, exist_ok=True)
         rev_path.write_text(json.dumps(board, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
-        sc = board["summary"]["severity_counts"]
-        print(
-            f"review board JSON written: {rev_path} "
-            f"(verdict={board['verdict']['status']}, "
-            f"BLOCKER={sc['BLOCKER']} CRIT={sc['CRITICAL']} HIGH={sc['HIGH']} "
-            f"MED={sc['MEDIUM']} LOW={sc['LOW']})"
-        )
+        print(fv.written_board(board, rev_path))
     elif not args.out:
         print(json.dumps(probe, ensure_ascii=False, indent=2))
     return 0

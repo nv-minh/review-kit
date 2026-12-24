@@ -77,7 +77,7 @@ class StepCommandTests(PipelineTestCase):
             self.write(f"lens-{name}.json", json.dumps({**LENS, "lens": name, "findings": [found]}))
         for files in (["lens-*.json"], ["lens-a.json", "lens-b.json"]):
             code, printed = self.verify_with(*files)
-            self.assertEqual(code, 0, printed)
+            self.assertEqual((code, printed), (0, f"review board JSON written: {self.tmp / 'review.json'} (verdict=NEEDS_CHANGES, 3 HIGH)\n"), "whoever calls it knows that it is done")
             self.assertLessEqual({"Nobody checks who asks", "The result can be empty"}, {f["title"] for f in self.result("review.json")["findings"]}, files)
         code, printed = self.verify_with("lens-x*.json")
         self.assertEqual(code, 2)

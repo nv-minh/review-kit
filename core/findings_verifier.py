@@ -2367,6 +2367,12 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def written_board(board: Dict[str, Any], path: Path) -> str:
+    """What a command says about the board that it has written."""
+    counts = ", ".join(f"{number} {severity}" for severity, number in board["summary"]["severity_counts"].items() if number)
+    return f"review board JSON written: {path} (verdict={board['verdict']['status']}, {counts or 'no findings'})"
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     from core import exporters
 
@@ -2450,6 +2456,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(out_text + "\n", encoding="utf-8")
+        print(written_board(board, out_path))
     else:
         print(out_text)
 
