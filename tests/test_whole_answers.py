@@ -8,13 +8,13 @@ import sys
 import unittest
 from pathlib import Path
 from typing import Any, Dict, Iterator, List, Tuple
-from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+from pipeline_support import a_reader_that_fails  # noqa: E402
 from test_spec_documents import DocumentTestCase  # noqa: E402
 
 from core import document_text as dt  # noqa: E402
@@ -258,17 +258,16 @@ class OtherFileTests(DocumentTestCase):
         self.assertEqual([s["ref"] for s in contract["sources"]], [f"{path}#PAY-{n}" for n in (7, 8)])
         self.assertEqual([(r["id"], r["source_ref"]) for r in contract["requirements"]], [(f"AC-{n}", f"jira:PAY-{n}#L3") for n in (7, 8)])
 
-    def test_an_odd_ticket_in_an_export_costs_only_itself(self) -> None:
-        def read(ticket: Dict[str, Any]) -> Any:
-            if ticket["key"] == "PAY-8":
-                raise ValueError("nobody expected that")
-            return dt.ticket_to_markdown(ticket)
-
-        path = self.file("file.json", {"issues": [{"key": f"PAY-{n}", "summary": "Refund", "description": f"{n} mails"} for n in (7, 8, 9)]})
-        with mock.patch("core.spec_ingest.ticket_to_markdown", read):
-            contract = self.compile(path)
-        self.assertEqual([d["title"] for d in contract["documents"]], ["Jira PAY-7: Refund", "Jira PAY-9: Refund"])
-        self.assertEqual({u["ref"]: "nobody expected that" in u["reason"] for u in contract["unavailable_sources"]}, {f"{path}#PAY-8": True})
+    def test_an_odd_document_in_an_export_costs_only_itself(self) -> None:
+        for reader, export, read, unread in (
+            ("ticket_to_markdown", {"issues": [{"key": f"PAY-{n}", "summary": "Refund", "description": f"{n} mails"} for n in (7, 8, 9)]}, ["Jira PAY-7: Refund", "Jira PAY-9: Refund"], "PAY-8"),
+            ("page_to_markdown", {"results": [{"id": str(n), "title": f"Rules {n}", "body": f"{n} mails"} for n in (7, 8, 9)]}, ["Rules 7 (7)", "Rules 9 (9)"], "Rules 8"),
+        ):
+            path = self.file("file.json", export)
+            with self.subTest(reader), a_reader_that_fails(reader, "8"):
+                contract = self.compile(path)
+                self.assertEqual([d["title"] for d in contract["documents"]], read)
+                self.assertEqual({u["ref"]: "nobody expected that" in u["reason"] for u in contract["unavailable_sources"] if u["type"] == "file"}, {f"{path}#{unread}": True})
 
     def test_an_export_of_atlassian_is_one(self) -> None:
         page, ticket = {"id": "900", "title": "Rules", "body": "One mail"}, {"key": "PAY-7", "summary": "Refund", "description": "Two mails"}

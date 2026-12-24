@@ -20,7 +20,7 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
+from core import document_text, pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
 
 
 def new_file(path: str, text: str) -> str:
@@ -378,6 +378,18 @@ class FakeMcp:
         html = found.get("html") or ((found.get("body") or {}).get("storage") or {}).get("value")
         text = html or found["markdown"]
         return {"id": wanted, "title": found["title"], "body": text if self.is_old else {"format": "html" if html else "markdown", "value": text}}
+
+
+def a_reader_that_fails(name: str, number: str) -> Any:
+    """A reader of tickets or pages in which nobody expected the document with this number."""
+    real = getattr(document_text, name)
+
+    def read(document: Dict[str, Any]) -> Any:
+        if str(document.get("key") or document.get("id")).rpartition("-")[2] == number:
+            raise ValueError("nobody expected that")
+        return real(document)
+
+    return mock.patch(f"core.spec_ingest.{name}", read)
 
 
 def only_binaries(found: Dict[str, str]) -> Any:

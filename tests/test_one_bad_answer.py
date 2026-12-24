@@ -9,6 +9,7 @@ import unittest
 from typing import Any, Dict, List
 from unittest import mock
 
+from pipeline_support import a_reader_that_fails
 from test_ticket_flow import SITE, TicketTestCase, page_url, ticket_url
 
 from core import context_investigator as ci, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
@@ -54,6 +55,14 @@ class OneBadAnswerTests(TicketTestCase):
                 self.review_with(command, answer, about)
                 self.assertEqual(sorted(self.texts()), [other for other in self.all if other != title])
                 self.assertIn("it cannot be read here (RecursionError", self.all_unread()[name])
+
+    def test_a_document_that_breaks_when_the_spec_is_made_is_named_by_its_address(self) -> None:
+        for reader, number, name, title in (("ticket_to_markdown", "8", ticket_url("PAY-8"), self.all[1]), ("page_to_markdown", "900", page_url(900), self.all[2])):
+            with self.subTest(reader), a_reader_that_fails(reader, number):
+                self.review_with()
+                self.assertEqual(sorted(self.texts()), [other for other in self.all if other != title])
+                self.assertIn("nobody expected that", self.all_unread()[name])
+                self.assertFalse([s["ref"] for s in self.contract()["sources"] if "json#" in s["ref"]], "each is in a file of its own")
 
     def test_an_answer_that_is_too_deep_for_any_program(self) -> None:
         self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}})

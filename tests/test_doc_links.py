@@ -162,6 +162,9 @@ class ReadLinkTests(unittest.TestCase):
                 self.assertEqual((link.kind, link.is_page), (kind, False))
                 self.assertTrue(link.name)
 
+    def test_a_word_with_a_number_is_a_ticket_only_on_a_site_of_atlassian(self) -> None:
+        self.assertEqual([doc_links.read_link(f"https://{host}/browse/shoes-12").key for host in ("acme.atlassian.net", "shop.acme.io")], ["jira:SHOES-12", ""])
+
     def test_other_links_are_no_documents(self) -> None:
         for url in (
             "https://acme.io", "https://acme.io/#prices", "https://github.com/acme/shop/commit/ab12", "https://github.com/acme/shop/blob/main/svc/a.py", "https://github.com/acme",

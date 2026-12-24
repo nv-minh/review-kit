@@ -505,6 +505,9 @@ class TicketTests(InvestigationTestCase):
                 self.assertEqual([t["key"] for t in inv["jira_context"]["primary_issues"]], [key])
                 self.assertEqual((inv["pr_signals"]["jira_keys"], list(unread(inv))), ([key, "PAY-3"], [f"https://{SITE}/browse/PAY-3"]))
 
+    def test_what_is_no_key_is_named_as_somebody_typed_it(self) -> None:
+        self.assertEqual(rk.given_ticket_keys([" pay-7", "PAY-7 and PAY-8", "Refund, step 2", ""]), ["PAY-7", "PAY-8", "Refund, step 2"])
+
     def test_a_ticket_that_comes_back_under_its_new_key_was_read(self) -> None:
         self.twg.add_issue("WEB-3", "Limit", "text")
         self.twg.issues["PAY-7"] = self.twg.issues["WEB-3"]
