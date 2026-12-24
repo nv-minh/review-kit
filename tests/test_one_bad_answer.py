@@ -84,7 +84,7 @@ class OneBadAnswerTests(TicketTestCase):
         self.twg.add_issue("PAY-8", "Mails", f"See {address}")
         for odd, comments, says in (
             ({}, [], "[text] The total | "), ({"interactions": [None, {"actions": None}, {"actions": ["BACK"]}], "annotations": [None, "x"], "devStatus": "READY"}, [], "[text] The total | "),
-            ({}, [{"id": "1", "message": "New", "client_meta": [1]}], ""),
+            ({"componentProperties": [None], "annotations": "x"}, [{"id": "1", "message": "New", "client_meta": [1], "user": ["ux"]}], "[text] The total | [comment] New"), ({"connectorStart": "1:3"}, [], ""),
         ):
             root = {"id": "1:2", "type": "FRAME", "name": "Orders", "children": [{"id": "1:4", "type": "TEXT", "name": "t", "characters": "The total", **odd}]}
             answers = {"nodes": {"1:2": {"document": root, "components": {"9:1": None}}, "2:2": None}, "comments": comments, "dev_resources": []}
@@ -95,6 +95,7 @@ class OneBadAnswerTests(TicketTestCase):
                 texts = self.texts()
                 self.assertEqual([title for title in sorted(texts) if title.startswith(("Jira", "Orders", "Rules"))], self.all)
                 self.assertEqual([title for title in texts if title.startswith("Figma")], ["Figma Shop"] if says else [])
+                self.assertTrue(all(part in str(texts.get("Figma Shop")) for part in says.split(" | ")), texts)
                 self.assertEqual("AttributeError" in self.all_unread().get(address, ""), not says)
 
     def test_the_review_goes_on_when_nobody_can_look_for_documents_at_all(self) -> None:

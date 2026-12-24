@@ -242,6 +242,7 @@ _ABOUT = ("status", "reason", "screen", "source", "figma_url", "screenshot")
 _FINE = {"", "ok", "success", "done", "complete", "completed", "parsed", "true", "200"}
 _LISTS = {  # the rows of a design in the form of the kit: what has their words, and what else is known of them
     "items": (("label",), ("type", "required", "node")), "states": (("name", "note"), ("node",)), "comments": (("message",), ("author", "node", "kind")),
+    "layers": (("name",), ("type", "node")),
 }
 _REMARKS = {"figma-comments": "comment", "figma-variables": "variable"}  # the answers that have something else than the design, by the names of their files
 _NOT_SAID = {"id", "uuid", "file_key", "parent_id", "order_id", "created_at", "resolved_at", "reactions", "user", "client_meta"}  # what else Figma has of a comment
@@ -324,23 +325,31 @@ def _is_outline(text: str) -> Optional[bool]:
     return "data-node-id" not in text and bool(_NODE_RE.search(text)) and not re.search(r">[^<>]*\w[^<>]*</", text)
 
 
-def threads(rows: Sequence[Any], place: Any = None) -> Iterator[Any]:
-    """The comments of a design that nobody has resolved, each followed by its replies. A reply stands where its comment does.
+RESOLVED = "resolved comment"
+
+
+def _is_resolved(row: Any) -> bool:
+    return isinstance(row, dict) and bool(row.get("resolved_at"))
+
+
+def threads(rows: Sequence[Any], place: Any = None, is_resolved: bool = False) -> Iterator[Any]:
+    """The comments of a design, each followed by its replies. A reply stands where its comment does. What somebody has resolved comes last, as a `kind` of its own.
 
     Replies are in their comment, or they are rows of their own with its `parent_id`.
     """
     below: Dict[str, List[Any]] = {str(row["id"]): [] for row in rows if isinstance(row, dict) and row.get("id")}
     for row in sorted((row for row in rows if isinstance(row, dict)), key=lambda row: str(row.get("created_at") or "")):
         below.get(str(row.get("parent_id") or ""), []).append(row)
-    for row in rows:
+    for row in sorted(rows, key=_is_resolved):
         if not isinstance(row, dict):
             yield row
-        elif not row.get("resolved_at") and str(row.get("parent_id") or "") not in below:
+        elif str(row.get("parent_id") or "") not in below:
             inside = {name: value for name, value in row.items() if isinstance(value, list) and any(isinstance(part, dict) and part.get("message") for part in value)}
-            comment = {**{name: value for name, value in row.items() if name not in inside}, "client_meta": row.get("client_meta") or place}
+            is_done = is_resolved or _is_resolved(row)
+            comment = {**{name: value for name, value in row.items() if name not in inside}, "client_meta": row.get("client_meta") or place, **({"kind": RESOLVED} if is_done else {})}
             yield comment
             for replies in (*inside.values(), below.get(str(row.get("id") or ""), [])):
-                yield from threads(replies, comment["client_meta"])
+                yield from threads(replies, comment["client_meta"], is_done)
 
 
 def _row(row: Any, words: Sequence[str], more: Sequence[str]) -> Tuple[Dict[str, Any], List[str]]:
@@ -398,7 +407,7 @@ def read_design(path: Path) -> Dict[str, Any]:
             return _read_remarks(answer, wrong, what)
     design, text = _design_in(answer)
     design["lines"] += _layers_in(text)
-    design["has_words"] = any(design[name] for name in ("items", "states", "lines"))
+    design["has_words"] = any(design[name] for name in ("items", "states", "lines", "layers"))
     if error_in(answer) or not words_in(answer) or not (design["has_words"] or isinstance(answer, dict)):
         raise Unreadable(wrong or NO_TEXT)
     is_fine = design["status"].lower() in _FINE
@@ -423,7 +432,7 @@ def words_of(design: Dict[str, Any]) -> str:
 
 def how_much(design: Dict[str, Any]) -> str:
     """What there is of a design, in numbers."""
-    return ", ".join(filter(None, (counted(len(design[rows] or ()), what) for rows, what in (("items", "label"), ("states", "state"), ("comments", "comment"), ("lines", "other line")))))
+    return ", ".join(filter(None, (counted(len(design[rows] or ()), what) for rows, what in (("items", "label"), ("states", "state"), ("comments", "comment"), ("lines", "other line"), ("layers", "name")))))
 
 
 def joined(designs: Sequence[Dict[str, Any]]) -> Dict[str, Any]:

@@ -330,7 +330,7 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
         if comments is not None:
             self.save(self.FILES["get_comments"], comments)
         contract = self.read(link("1:2"))
-        return [line for line in texts(contract)[link("1:2")] if "[comment" in line], contract["sources"][0].get("missing", [])
+        return [line for line in texts(contract)[link("1:2")] if "comment" in line.partition("]")[0]], contract["sources"][0].get("missing", [])
 
     def test_each_call_has_a_file_of_its_own(self) -> None:
         self.read(link("1:2"))
@@ -348,10 +348,10 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
         told["reactions"] = [{"emoji": ":+1:", "user": {"handle": "dev"}}]
         done = {"message": "Old", "resolved_at": "2026-01-01"}
         for form, answer, lines in (
-            ("the API of Figma", {"comments": [told, done]}, ["1:3 [comment by ux] Use the red one"]), ("a list", [told], ["1:3 [comment by ux] Use the red one"]),
+            ("the API of Figma", {"comments": [done, told]}, ["1:3 [comment by ux] Use the red one", "root [resolved comment] Old"]), ("a list", [told], ["1:3 [comment by ux] Use the red one"]),
             ("blocks", in_blocks(json.dumps({"comments": [told]})), ["1:3 [comment by ux] Use the red one"]),
-            ("replies as rows", {"comments": [{"message": "Since when?", "user": {"name": "dev"}, "id": "2", "parent_id": "1", "client_meta": None}, told, {**done, "id": "3"}, {"message": "Yes", "id": "4", "parent_id": "3"}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
-            ("replies", {"comments": [{**told, "replies": [{"message": "Since when?", "user": {"name": "dev"}}]}, {**done, "replies": [told]}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?"]),
+            ("replies as rows", {"comments": [{"message": "Since when?", "user": {"name": "dev"}, "id": "2", "parent_id": "1", "client_meta": None}, told, {**done, "id": "3"}, {"message": "Yes", "id": "4", "parent_id": "3"}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?", "root [resolved comment] Old", "root [resolved comment] Yes"]),
+            ("replies", {"comments": [{**told, "replies": [{"message": "Since when?", "user": {"name": "dev"}}]}, {**done, "replies": [told]}]}, ["1:3 [comment by ux] Use the red one", "1:3 [comment by dev] Since when?", "root [resolved comment] Old", "1:3 [resolved comment by ux] Use the red one"]),
             ("other names", {"threads": [{"who": "ux", "said": "Use the red one"}]}, ["L1 [comment] who: ux", "L2 [comment] said: Use the red one"]),
             ("other names in a list", {"comments": [{"who": "ux", "said": "Use the red one"}]}, ["root [comment] who: ux; said: Use the red one"]),
             ("only words in a list", {"comments": ["Use the red one"]}, ["root [comment] Use the red one"]), ("a list in a comment", {"comments": [{"message": "Use the red one", "tags": ["style"]}]}, ["root [comment] Use the red one (tags: style)"]),
@@ -360,6 +360,19 @@ class OneFileForEachAnswerTests(SavedDesignTestCase):
             with self.subTest(form):
                 self.assertEqual(self.outcome(answer), (lines, []))
                 self.assertEqual(self.asked_for(), {})
+
+    def test_what_is_resolved_is_there_to_read_and_no_rule(self) -> None:
+        self.save(self.FILES["get_design_context"], {**GOOD, "comments": [{"message": "At most 50"}, {"message": "At most 30", "resolved_at": "2026-01-01"}]})
+        contract = self.read(link("1:2"))
+        self.assertEqual([rule["expected_outcome"] for rule in contract["business_rules"]], ["At most 50"])
+        self.assertIn("root [resolved comment] At most 30", texts(contract)[link("1:2")])
+
+    def test_the_names_of_the_layers_come_last(self) -> None:
+        layers = [{"name": "SCR-012 Refund, managers only", "type": "frame", "node": "1:3"}, {"name": "Refund flow", "note": "only for managers"}, "Cart"]
+        self.save(self.FILES["get_design_context"], {**GOOD, "layers": layers, "notes": {"component Card": "Only one"}})
+        contract = self.read(link("1:2"))
+        self.assertEqual(texts(contract)[link("1:2")][-5:], ["root note: only for managers", "L1 component Card: Only one", "1:3 [frame] SCR-012 Refund, managers only", "root [layer] Refund flow", "root [layer] Cart"])
+        self.assertNotIn("structure", [state["state_name"] for state in contract["ui_states"]], "the labels say more")
 
     def test_a_large_design_in_several_answers_is_read_whole(self) -> None:
         self.save(self.FILES["get_design_context"], in_blocks(OUTLINE, TOO_LARGE))

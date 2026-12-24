@@ -43,7 +43,7 @@ from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host, with_site
 from core.document_text import dicts_in, fields_of, figma_text, goes_on, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
-    MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
+    MOST_WORDS, NO_LAYER, ONLY_NAMES, RESOLVED, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
 )
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 from packs.trackers import github_issues as gh_tracker
@@ -243,6 +243,21 @@ def build_figma_mcp_calls(
     return calls
 
 
+# What Figma calls a layer when nobody gives it a name, and words that only say how a screen is put together
+_NO_NAME_RE = re.compile(
+    r"(?:(?:frame|group|section|component|instance|rectangle|ellipse|line|arrow|vector|polygon|star|slice|image|union|subtract|intersect|exclude|(?:mask|clip path) group"
+    r"|shape|path|layer|page|document|text|container|content|wrapper|background|box|row|column|stack)(?: \(stroke\))?)?[\s_-]*\d*",
+    re.IGNORECASE,
+)
+
+
+def _looks_of(node: Dict[str, Any]) -> str:
+    """Which variant of a component a layer shows, such as `State: Locked`."""
+    given = node.get("componentProperties")
+    looks = [(name.partition("#")[0], look.get("value")) for name, look in given.items() if isinstance(look, dict) and look.get("type") in ("VARIANT", "BOOLEAN")] if isinstance(given, dict) else []
+    return ", ".join(f"{name}: {str(value).lower() if isinstance(value, bool) else value}" for name, value in looks)
+
+
 def extract_figma_tree_to_items(
     figma_payload: Dict[str, Any],
     *,
@@ -301,6 +316,7 @@ def extract_figma_tree_to_items(
     arrows: List[Tuple[Dict[str, Any], List[str], str]] = []  # each with the nodes at its ends
     leads: Dict[str, List[str]] = {}  # the nodes and addresses that a click leads to
     said: Dict[str, str] = {}
+    layers: Dict[Tuple[str, str], str] = {}  # the names that people gave them, each with the first layer that has it
     # A list instead of a function that calls itself: a design may have any depth. The next node to read is the last one.
     waiting: List[Tuple[Dict[str, Any], str]] = [(root, "") for root in reversed(roots)]
     while waiting:
@@ -325,7 +341,10 @@ def extract_figma_tree_to_items(
         # A text, but also a sticky note, a shape or a table cell of a FigJam board
         clean = figma_text(node) or (name if ntype in ("LINK_UNFURL", "EMBED", "WIDGET") else "")
         said[nid] = clean or name
-        notes = [("annotation", note.get("label")) for note in dicts_in(node.get("annotations"))]
+        looks = _looks_of(node)
+        if not clean and (looks or not _NO_NAME_RE.fullmatch(name)):
+            layers.setdefault((ntype.lower(), f"{name} ({looks})" if looks else name), nid)
+        notes = [("annotation", note.get("label") or note.get("labelMarkdown")) for note in dicts_in(node.get("annotations"))]
         notes += [(str(status.get("type")).replace("_", " ").lower(), status.get("description")) for status in dicts_in([node.get("devStatus")])]
         remarks += [{"kind": kind, "author": "", "message": " ".join(words.split()), "node": nid} for kind, words in notes if words]
         actions = [action for what in dicts_in(node.get("interactions")) for action in dicts_in(what.get("actions")) if action.get("type") in ("NODE", "URL")]
@@ -363,10 +382,12 @@ def extract_figma_tree_to_items(
         msg = str(c.get("message") or "").strip()
         if not msg:
             continue
-        author = str((c.get("user") or {}).get("handle") or (c.get("user") or {}).get("name") or "")
-        c_node = str((c.get("client_meta") or {}).get("node_id") or node_id)
+        user, place = (value if isinstance(value, dict) else {} for value in (c.get("user"), c.get("client_meta")))
+        author, layer = str(user.get("handle") or user.get("name") or ""), str(place.get("node_id") or "")
         # Keep comments exclusively in `comments[]` (spec-ingest turns them into business_rules once; avoids 3x duplication)
-        parsed_comments.append({"author": author, "message": msg, "node": c_node})
+        is_done = c.get("kind") == RESOLVED
+        if not is_done or not layer or layer in said:  # the file may have hundreds of them on its other designs
+            parsed_comments.append({"author": author, "message": msg, "node": layer or node_id, **({"kind": RESOLVED} if is_done else {})})
 
     out: Dict[str, Any] = {
         "screen": screen or file_key,
@@ -376,6 +397,7 @@ def extract_figma_tree_to_items(
         "items": items,
         "states": states,
         "comments": parsed_comments,
+        "layers": [{"name": name, "type": kind, "node": nid} for (kind, name), nid in layers.items()],
         "missing": list(missing),
     }
     if screenshot_path:

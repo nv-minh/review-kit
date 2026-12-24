@@ -907,7 +907,7 @@ class DesignTests(InvestigationTestCase):
         self.assertEqual([(i["label"], i["type"], i["required"], i["node"]) for i in design["items"]], [("Pay now *", "button", True, "1:3"), ("Limit reached", "message", None, "1:6")])
         self.assertEqual([(s["name"], s["node"]) for s in design["states"]], [("error", "1:5")])
         self.assertIn("Limit reached", design["states"][0]["note"])
-        self.assertEqual(design["comments"], [{"author": "kim", "message": "Use the new red", "node": "1:5"}])
+        self.assertEqual(design["comments"], [{"author": "kim", "message": "Use the new red", "node": "1:5"}, {"author": "", "message": "done", "node": "1:2", "kind": "resolved comment"}])
         self.assertTrue(Path(first["screenshot_path"]).is_file())
         self.assertEqual([t["status"] for t in inv["figma_targets"]], ["parsed", "parsed"])
         self.assertEqual(asked.count("files/KEY/comments"), 1, "the comments of a file are read once")
@@ -941,12 +941,12 @@ class DesignTests(InvestigationTestCase):
         self.assertEqual((len(design["states"]), design["comments"][0]["message"], design["missing"]), (60, "y" * 900, []))
 
     def test_what_designers_write_for_developers_is_kept(self) -> None:
-        pay = {"id": "1:3", "type": "FRAME", "name": "Pay", "devStatus": {"type": "READY_FOR_DEV", "description": "The button is new"}, "annotations": [{"label": "Only for\nguests", "properties": [{"type": "width"}]}]}
+        pay = {"id": "1:3", "type": "FRAME", "name": "Pay", "devStatus": {"type": "READY_FOR_DEV", "description": "The button is new"}, "annotations": [{"label": "Only for\nguests", "properties": [{"type": "width"}]}, {"labelMarkdown": "**Not** for tips"}]}
         old = {"id": "1:4", "type": "FRAME", "name": "Old", "devStatus": {"type": "COMPLETED"}, "annotations": [{"properties": [{"type": "fills"}]}]}
         parts = {"7:1": {"name": "Card", "description": "Only one\non each screen", "documentationLinks": [{"uri": "https://acme.io/card"}]}, "7:2": {"name": "Icon", "description": ""}}
         for url in (design_url("1-2"), design_url()):
             design = self.read_with_a_token(url, {"id": "1:2", "type": "FRAME", "name": "Checkout", "children": [pay, old]}, components=parts, componentSets={"8:1": {"name": "Buttons", "description": "Red ones delete"}})
-            self.assertEqual([(c["kind"], c["message"], c["node"]) for c in design["comments"]], [("annotation", "Only for guests", "1:3"), ("ready for dev", "The button is new", "1:3")])
+            self.assertEqual([(c["kind"], c["message"], c["node"]) for c in design["comments"]], [("annotation", "Only for guests", "1:3"), ("annotation", "**Not** for tips", "1:3"), ("ready for dev", "The button is new", "1:3")])
             self.assertEqual(design["notes"], {"component Card": "Only one on each screen, https://acme.io/card", "component Buttons": "Red ones delete"})
         self.assertNotIn("notes", self.read_with_a_token(design_url("1-2"), old))
 
@@ -1011,7 +1011,24 @@ class DesignTests(InvestigationTestCase):
 
         comments = [said("5", "No, 100", "1"), said("4", "Really 50?", "1"), said("3", "Fixed", "2"), said("2", "Too small", resolved_at="2026-01-04"), said("1", "At most 50"), said("6", "Lost", "9")]
         design = self.read_with_a_token(design_url("1-2"), {"id": "1:2", "type": "FRAME", "name": "Checkout"}, comments)
-        self.assertEqual([(c["message"], c["node"]) for c in design["comments"]], [("At most 50", "1:3"), ("Really 50?", "1:3"), ("No, 100", "1:3"), ("Lost", "1:2")])
+        self.assertEqual([(c["message"], c["node"]) for c in design["comments"]], [("At most 50", "1:3"), ("Really 50?", "1:3"), ("No, 100", "1:3"), ("Lost", "1:2")], "what is resolved is on a layer of another design")
+        here = {"id": "1:2", "type": "FRAME", "name": "Checkout", "children": [{"id": "1:3", "type": "FRAME", "name": "Limits"}]}
+        said_here = [(c["message"], c.get("kind")) for c in self.read_with_a_token(design_url("1-2"), here, comments)["comments"]]
+        self.assertEqual(said_here, [("At most 50", None), ("Really 50?", None), ("No, 100", None), ("Lost", None), ("Too small", "resolved comment"), ("Fixed", "resolved comment")])
+
+    def test_the_names_that_designers_give_are_kept(self) -> None:
+        def layer(number: int, kind: str, name: str, *children: Dict[str, Any], **more: Any) -> Dict[str, Any]:
+            return {"id": f"1:{number}", "type": kind, "name": name, "children": list(children), **more}
+
+        looks = {"State": {"type": "VARIANT", "value": "Locked"}, "Small#1:0": {"type": "BOOLEAN", "value": True}, "Label#2:0": {"type": "TEXT", "value": "Pay"}, "Icon#3:0": {"type": "INSTANCE_SWAP", "value": "9:9"}, "Odd": 5}
+        pay = {"id": "1:4", "type": "TEXT", "name": "label", "characters": "Pay"}
+        screen = layer(3, "FRAME", "SCR-012 Refund, managers only", pay, layer(5, "INSTANCE", "Button", componentProperties=looks), layer(6, "INSTANCE", "Button", componentProperties=looks), layer(7, "INSTANCE", "Button", componentProperties=[]))
+        automatic = [layer(20 + n, "FRAME", name) for n, name in enumerate(("Frame 12", "Group 3", "Vector", "vector 7", "Rectangle 1204", "Vector (Stroke)", "Mask group", "image 5", "", "12", "Component 1"))]
+        root = layer(2, "SECTION", "Refund flow", screen, layer(8, "FRAME", "Frame 1", layer(9, "RECTANGLE", "Photo of the card"), *automatic), layer(11, "FRAME", "Old rules", visible=False))
+        design = self.read_with_a_token(design_url("1-2"), root)
+        self.assertEqual([(row["type"], row["name"], row["node"]) for row in design["layers"]], [
+            ("section", "Refund flow", "1:2"), ("frame", "SCR-012 Refund, managers only", "1:3"), ("instance", "Button (State: Locked, Small: true)", "1:5"), ("instance", "Button", "1:7"), ("rectangle", "Photo of the card", "1:9"),
+        ])
 
     def test_what_was_not_read_of_a_design_is_said(self) -> None:
         design = self.read_with_a_token(design_url(), {"type": "DOCUMENT"}, "Figma REST HTTP 403")

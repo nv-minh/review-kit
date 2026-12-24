@@ -679,7 +679,8 @@ def is_an_export(data: Any) -> bool:
     tickets, pages = tickets_in(data), [page for page in pages_in(data) if has_a_name(page)]
     if any(_is_of_atlassian(ticket, _OF_A_TICKET) for ticket in tickets) or any(_is_of_atlassian(page, _OF_A_PAGE) for page in pages):
         return True
-    return bool(pages) and not tickets and all({str(name).lower() for name in page} <= _OF_A_NOTE for page in pages) and beside_documents(data) is None
+    are_notes = all(isinstance(_body(page), str) and {str(name).lower() for name in page} <= _OF_A_NOTE for page in pages)
+    return bool(pages) and not tickets and are_notes and beside_documents(data) is None
 
 
 def _has_words(value: Any) -> bool:

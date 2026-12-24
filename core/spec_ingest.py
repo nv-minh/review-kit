@@ -53,7 +53,7 @@ from core.document_text import (
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import how_much, joined, read_design, shows_layers, unwrapped
+from core.tool_answers import RESOLVED, how_much, joined, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -1934,7 +1934,8 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         said, author, node = str(comment["message"]).strip(), str(comment.get("author") or ""), str(comment.get("node") or "root")
         what = str(comment.get("kind") or "comment")
         say(node, f"[{what}{f' by {author}' if author else ''}] {said}")
-        add_rule(what, said, node, author)
+        if what != RESOLVED:
+            add_rule(what, said, node, author)
     layers: List[Tuple[str, str, str]] = []
     for node, words in design["lines"]:
         say(node, words)
@@ -1943,6 +1944,8 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
             add_rule(row[1], row[2], node)
         elif row and row[1] in FIGMA_XML_TAGS and shown(row[2]):
             layers.append((node, row[1], shown(row[2])))
+    for layer in design["layers"] or []:
+        say(layer.get("node"), f"[{layer.get('type') or 'layer'}] {layer['name']}")
     for node, kind, name in layers[:MOST_LAYERS]:
         acc.add_ui_state(
             screen=screen, label=name[:140], element_type=kind, state_name="structure",

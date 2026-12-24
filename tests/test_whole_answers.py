@@ -111,6 +111,14 @@ class WholeAnswerTests(unittest.TestCase):
         self.assertIn("- Labels: draft", text.splitlines())
         self.assertIn("- limits.xlsx", text.splitlines())
         self.assertEqual(dt.what_a_page_lacks({**PAGE, **more}), ["1 attachment"])
+        file = {"size": 1, "results": more["attachments"]["results"]}
+        for other in ({"metadata": {"labels": more["labels"]}, "attachments": file}, {"metadata": {"labels": more["labels"]}, "children": {"attachment": file}}):
+            self.assertEqual(dt.page_to_markdown({**PAGE, **other}), text)
+
+    def test_only_what_is_new_in_another_form_of_a_text_is_shown(self) -> None:
+        view = "<p>At most 14 days after the order, see the law.</p><p>Not for vouchers &amp; tips</p>"
+        text = dt.page_to_markdown({**PAGE, "body": {**PAGE["body"], "view": {"value": view}}, "properties": {"notes": json.dumps({"items": [{"text": "Check the limit"}]})}})
+        self.assertEqual(text.partition("## Also in the answer")[2].strip().splitlines(), ["- value: Not for vouchers & tips", "- text: Check the limit"])
 
 
 class FieldTests(unittest.TestCase):
@@ -209,6 +217,7 @@ class CutAnswerTests(unittest.TestCase):
         for whole in ({"isLast": True}, {"nextPageToken": ""}, {"_links": {"self": SITE}}, {"data": []}):
             self.assertFalse(dt.goes_on({"issues": [], **whole}), whole)
         self.assertFalse(dt.goes_on([]) or dt.goes_on(None))
+        self.assertEqual([dt.is_longer({"total": 1}, count) for count in (0, 1, 2)], [True, False, False])
 
 
 class OtherFileTests(DocumentTestCase):
@@ -221,6 +230,7 @@ class OtherFileTests(DocumentTestCase):
         text = {"type": "string"}
         for data in (
             [{"id": "TC-1", "title": "Refund", "body": "Pay one order", "steps": ["Click on refund"], "expected": "One mail"}],
+            {"id": 1, "title": "Refund", "body": {"amount": 500, "note": "One order"}}, {"key": "MAX-1", "description": "Most rows", "summary": ""},
             [{"id": "I_1", "number": 5, "title": "Refund", "body": "One mail", "labels": [{"name": "bug"}], "comments": []}], [{"id": 2382, "number": 5, "title": "Refund", "body": "One mail", "state": "closed"}],
             {"errors": [{"key": "ERR-1001", "description": "Too late", "httpStatus": 409, "retryAfter": 60}]}, [{"key": "ERR-1001", "description": "Too late"}], {"key": "MAX-1", "description": "Most rows", "default": 500, "min": 1},
             {"components": {"schemas": {"Post": {"properties": {"id": {"type": "integer"}, "title": {**text, "maxLength": 120}, "body": text}}}}, "info": {"title": "The API of orders"}},
