@@ -949,7 +949,9 @@ class SpecAccumulator:
         source_ref: str,
         inputs: Optional[List[str]] = None,
         boundary_cases: Optional[List[str]] = None,
+        same_as: str = "",
     ) -> str:
+        """`same_as` is the id of the requirement that was made from the same words."""
         rname = re.sub(r"\s+", " ", rule_name).strip()[:160]
         cond = re.sub(r"\s+", " ", condition).strip()
         exp = re.sub(r"\s+", " ", expected_outcome).strip()
@@ -970,6 +972,7 @@ class SpecAccumulator:
                 "expected_outcome": exp,
                 "boundary_cases": boundary_cases or [],
                 "source_ref": source_ref,
+                **({"same_as": same_as} if same_as else {}),
             }
         )
         return bid
@@ -1212,18 +1215,19 @@ def _ingest_table_rows(
             if not cond_v or COUNT_ONLY_RE.match(cond_v):
                 continue
             rname = f"{rpc_v + ' · ' if rpc_v else ''}{param_v}: {cond_v}".strip()
+            rid = acc.add_requirement(
+                title=f"Validation [{param_v}]: {cond_v}",
+                statement=f"{rname} => {err_v}",
+                category="business_rule",
+                source_ref=source_ref,
+            )
             acc.add_business_rule(
                 rule_name=rname,
                 condition=f"{param_v} -> {cond_v}",
                 expected_outcome=err_v or "Validation error",
                 inputs=[param_v],
                 source_ref=source_ref,
-            )
-            acc.add_requirement(
-                title=f"Validation [{param_v}]: {cond_v}",
-                statement=f"{rname} => {err_v}",
-                category="business_rule",
-                source_ref=source_ref,
+                same_as=rid,
             )
             extracted += 1
         elif is_mapping_table:
@@ -1282,6 +1286,7 @@ def _ingest_table_rows(
                     condition=note or req_title,
                     expected_outcome=expected,
                     source_ref=source_ref,
+                    same_as=rid,
                 )
     return extracted
 
@@ -1764,12 +1769,12 @@ def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_sec
     own_id = _criterion_id(body)
     if _meaningful_len(body) < 12 and not own_id:
         return
-    is_rule = bool(RULE_SIGNAL_RE.search(body))
+    is_rule, rid = bool(RULE_SIGNAL_RE.search(body)), ""
     if own_id or in_spec_section:
         category = "business_rule" if (is_rule and not own_id) else "functional"
         if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", heading + " " + body, re.IGNORECASE):
             category = "nfr"
-        acc.add_requirement(
+        rid = acc.add_requirement(
             title=body[:120],
             statement=(f"[{heading}] {body}" if heading else body),
             category=category,
@@ -1784,6 +1789,7 @@ def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_sec
             condition=heading or "Spec constraint",
             expected_outcome=body,
             source_ref=source_ref,
+            same_as=rid,
         )
 
 

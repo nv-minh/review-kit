@@ -52,8 +52,8 @@ def build(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -
     order = {d["source"]: n for n, d in enumerate(documents)}
     requirements = [r for r in spec_data.get("requirements") or [] if isinstance(r, dict)]
     requirements.sort(key=lambda r: order.get(r.get("source"), len(order)))
-    told = {r.get("source_ref") for r in requirements}
-    stated = {name: [row for row in spec_data.get(name) or [] if name != "business_rules" or row.get("source_ref") not in told] for name in MOST_ROWS}
+    told = {r["id"] for r in requirements if r.get("id")}
+    stated = {name: [row for row in spec_data.get(name) or [] if row.get("same_as") not in told] for name in MOST_ROWS}
     rows = {name: _closest([row for row in stated[name] if not _is_a_layer(row)], most) for name, most in MOST_ROWS.items()}
     unread = sorted(spec_data.get("unavailable_sources") or [], key=lambda u: u.get("from") == "background")
     omitted = {name: len(stated[name]) - len(kept) for name, kept in rows.items()}

@@ -288,9 +288,25 @@ class SpecPackTests(PipelineTestCase):
         self.assertEqual((pack["ui_states"], pack["omitted"]), ([{"id": "UI-39", "screen": "figma-items-A_1_2", "label": "Refund of the order", "state": "structure", "node": "1:99"}], {"ui_states": 38}))
 
     def test_a_requirement_is_told_once(self) -> None:
-        pack = self.pack("## Acceptance Criteria\n- When the order is not there, the refund list is empty\n")
-        self.assertEqual(pack["requirements"], [{"id": "REQ-01", "stmt": "[Acceptance Criteria] When the order is not there, the refund list is empty", "src": "inline:1#L2"}])
+        pack = self.pack("## Acceptance Criteria\n- A refund must be <= 500 USD\n")
+        self.assertEqual(pack["requirements"], [{"id": "BIZ-01", "stmt": "[Acceptance Criteria] A refund must be <= 500 USD", "src": "inline:1#L2"}])
         self.assertNotIn("business_rules", pack)
+        table = self.pack("## Validation\n| Parameter | Condition | Error |\n|---|---|---|\n| order_id | not empty | The order is missing |\n")
+        self.assertEqual(([r["stmt"] for r in table["requirements"]], table.get("business_rules")), (["order_id: not empty => The order is missing"], None))
+
+    def test_a_rule_that_no_requirement_says_stays(self) -> None:
+        """The rows of a contract that somebody wrote by hand have one place in common, or none."""
+        for place in ({}, {"source_ref": "wiki/Refunds"}):
+            rules = [{"rule_name": "Limit", "condition": "refund", "expected_outcome": "At most 500 USD", **place}, {"rule_name": "Closed", "condition": "closed month", "expected_outcome": "No refund", **place}]
+            written = {"schema": "review-kit.spec.v1", "requirements": [{"id": "AC1", "title": "Refund", "statement": "No refund without an order", **place}], "business_rules": rules}
+            contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[self.write("spec.json", json.dumps(written))], slice_data=CHANGE, rules=RULES, discover_external=False)
+            for spec in (contract, written):
+                self.assertEqual([rule["expect"] for rule in spec_pack.build(spec).pack["business_rules"]], ["At most 500 USD", "No refund"], place)
+
+    def test_a_rule_stays_when_there_was_no_room_for_its_requirement(self) -> None:
+        path = self.write("spec.md", "## Acceptance Criteria\n- A refund must be <= 500 USD\n")
+        contract = spec_ingest.ingest_specs(spec_id="t", doc_paths=[path], slice_data=CHANGE, rules=RULES, discover_external=False)
+        self.assertEqual([len(spec_pack.build({**contract, "requirements": kept}).pack.get("business_rules") or []) for kept in (contract["requirements"], [])], [0, 1])
 
     def test_a_long_document_of_the_pull_request_lists_its_sections(self) -> None:
         page = "".join(f"## Part {n}\n\n" + f"The bank sends report {n}. " * 30 + "\n\n### Detail\n\nIt is short.\n\n" for n in range(20))
