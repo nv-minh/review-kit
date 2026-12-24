@@ -930,6 +930,12 @@ class SpecCommandTests(TicketTestCase):
         self.spec("--jira-key=PAY-7", "--doc", str(ticket), has_twg=False)
         self.assertEqual(self.unread(), {}, "somebody gave it")
 
+    def test_the_files_of_a_ticket_that_somebody_asked_for_are_read(self) -> None:
+        self.write_profile("acme", ssot={"local_spec_dirs": ["specs"]})
+        self.write("work/specs/PAY-7.md", "- AC-2: two mails")
+        self.spec("--jira-key=PAY-7", "--discover-external", f"--workspace={self.tmp / 'work'}", has_twg=False)
+        self.assertEqual([(d["title"], d.get("from")) for d in self.contract()["documents"]], [("PAY-7.md", None)])
+
     def test_a_page_and_a_ticket_are_asked_for_in_the_same_way_as_by_prepare(self) -> None:
         self.twg.add_page("901", "Checkout", "The name is needed.", html='<p>The name is <span data-type="status">OPTIONAL</span></p>')
         self.twg.comments["901"] = [{"author": {"displayName": "Ann"}, "body": {"value": "Since May"}}]

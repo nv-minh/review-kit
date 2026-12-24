@@ -515,6 +515,11 @@ class UnreadDocumentTests(DocumentTestCase):
     def investigated(self, *texts: str, **found: Any) -> Dict[str, Any]:
         return si.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=None, rules=RULES, discover_external=False, investigation_data=found)
 
+    def test_a_file_on_google_drive_that_an_older_version_only_noted_is_listed(self) -> None:
+        sheet = "https://docs.google.com/spreadsheets/d/1AbCdEfGhIjKlMnOpQrStUv/edit"
+        (row,) = self.investigated(google_drive_links=[{"url": sheet, "title": "Limits"}])["unavailable_sources"]
+        self.assertEqual((row["ref"], row["title"], row.get("from")), (sheet, "Limits", None))
+
     def test_a_ticket_that_the_investigation_only_found_is_listed(self) -> None:
         contract = self.investigated(jira_context={
             "primary_issues": [{"key": "PAY-7", "url": "https://acme.atlassian.net/browse/PAY-7", "cached_path": str(self.folder / "gone.json")}],
@@ -689,6 +694,9 @@ class SpecFolderTests(DocumentTestCase):
         (row,) = self.discover(files)["unavailable_sources"]
         self.assertEqual((row["from"], row["reason"]), ("background", "nobody can see here whether they are about this change: flow.pdf; no ticket of this change is named in orders.md, pay/PAY-70.md"))
         self.assertEqual([u["reason"].partition(":")[0] for u in self.discover({**files, "specs/PAY-7.md": "one"})["unavailable_sources"]], ["nobody can see here whether they are about this change"])
+
+    def test_a_folder_with_only_pictures_has_nothing_to_say(self) -> None:
+        self.assertEqual(self.discover({"specs/flow.png": b"\x89PNG\x00"})["unavailable_sources"], [])
 
     def test_a_file_that_cannot_be_read_is_listed(self) -> None:
         contract = self.discover({"specs/PAY-7-flow.pdf": b"%PDF-1.7", "specs/PAY-70-flow.pdf": b"%PDF-1.7", "specs/orders/flow.pdf": b"%PDF-1.7", "specs/flow.png": b"\x89PNG\x00"})
