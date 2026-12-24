@@ -182,6 +182,8 @@ class LinkTests(InvestigationTestCase):
         inv = self.investigate(jira_keys=["PAY-7"], explicit_urls=[there(1)])
         why = f"it is on other.atlassian.net, and this review reads {SITE}"
         self.assertEqual((unread(inv), unread_around(inv)), ({there(1): why}, {there(2): why}))
+        self.add_page(42, "Another page with the same number")
+        self.assertEqual(read_pages(self.investigate(explicit_urls=["https://wiki.other.io/pages/viewpage.action?pageId=42"])), [])
 
     def test_the_site_is_the_one_that_somebody_names(self) -> None:
         self.add_page(42, "Rules")
@@ -235,6 +237,8 @@ class FindPagesTests(InvestigationTestCase):
         for space, path in (("PAY", "spaces/PAY/pages/42"), ("", "pages/viewpage.action?pageId=42")):
             inv = self.investigate(atlassian={"space_key": space}, explicit_urls=[page_url(41)])
             self.assertEqual([p["url"] for p in inv["confluence_pages"] if p["page_id"] == "42"], [f"https://{SITE}/wiki/{path}"])
+        self.twg.found["SCR-012"] = [{"content": {"id": "43", "title": "SCR-012", "_links": {"webui": "/spaces/WEB/pages/43/SCR-012"}}}]
+        self.assertEqual([p["url"] for p in self.investigate(screen_ids=["SCR-012"])["confluence_pages"]], [f"https://{SITE}/wiki/spaces/WEB/pages/43/SCR-012"])
 
     def test_a_page_keeps_the_address_that_a_document_gives_it(self) -> None:
         self.write("specs/twg-confluence-41.json", json.dumps({"id": "41", "title": "Rules", "body": "Orders."}))
@@ -264,6 +268,14 @@ class FindPagesTests(InvestigationTestCase):
         self.assertTrue(all(q.startswith('space = "PAY"') for q in self.searches() if "title ~" in q), self.searches())
         self.assertEqual(sorted(read_pages(inv)), ["11", "13"])
 
+    def test_without_a_space_the_whole_site_is_searched(self) -> None:
+        for n, title in ((11, "SCR-012 checkout"), (13, "CreatePayment API"), (15, "支払い上限")):
+            self.add_page(n, title, found_by=f'title ~ "{title.split(" ")[0]}"')
+        for signals, pages in (({"screen_ids": ["SCR-012"], "rpc_ops": ["CreatePayment"]}, ["11", "13"]), ({"ui_labels_ja": ["支払い上限"]}, ["15"])):
+            self.twg.calls.clear()
+            self.assertEqual(sorted(read_pages(self.investigate(atlassian={"space_key": ""}, **signals))), pages)
+            self.assertTrue(all(q.startswith("type = page AND (title ~") for q in self.searches() if "title ~" in q), self.searches())
+
     def test_a_screen_that_the_ticket_or_the_issue_names_is_searched(self) -> None:
         def fetch(owner: str, repo: str, number: int) -> Tuple[Dict[str, Any], None]:
             return {"title": "Orders", "body": "The screen SCR-013"}, None
@@ -273,18 +285,29 @@ class FindPagesTests(InvestigationTestCase):
         self.twg.add_issue("PAY-8", "Limit", "text", parent={"key": "PAY-1"})
         self.twg.add_issue("PAY-1", "Payments", "The screen SCR-099")
         for signals, screens in (
-            ({"jira_keys": ["PAY-7"]}, ["SCR-012"]), ({"github_issues": [issue]}, ["SCR-013"]), ({"jira_keys": ["PAY-8"]}, ["SCR-099"]), ({"jira_keys": ["PAY-8"], "screen_ids": ["SCR-011"]}, ["SCR-011"]),
+            ({"jira_keys": ["PAY-7"]}, ["SCR-012"]), ({"github_issues": [issue]}, ["SCR-013"]), ({"jira_keys": ["PAY-7"], "screen_ids": ["SCR-011"]}, ["SCR-011", "SCR-012"]),
+            ({"jira_keys": ["PAY-8"]}, ["SCR-099"]), ({"jira_keys": ["PAY-8"], "screen_ids": ["SCR-011"]}, ["SCR-011"]),
         ):
             with self.subTest(signals):
+                self.twg.calls.clear()
                 inv = self.investigate(**signals, options={"gh_issue_fetcher": fetch})
                 self.assertEqual(inv["pr_signals"]["screen_ids"], screens, "what is around the change only helps when nothing else names a screen")
-                self.assertTrue(any(f'"{screens[0]}"' in query for query in self.searches()))
+                self.assertEqual([any(f'"{screen}"' in query for query in self.searches()) for screen in screens], [True] * len(screens))
 
     def test_a_page_is_worth_reading_for_the_lines_that_the_search_shows(self) -> None:
         self.add_page(11, "Checkout")
         for name in ("excerpt", "text"):
             self.twg.found["SCR-012"] = [{"content": {"id": "11", "title": "Checkout"}, name: "The screen SCR-012 shows"}]
             self.assertEqual(read_pages(self.investigate(screen_ids=["SCR-012"])), ["11"])
+
+    def test_a_page_about_another_ticket_or_screen_is_not_about_this_one(self) -> None:
+        self.twg.add_issue("PAY-7", "Limit", "text")
+        for name, signals in (("PAY-7", {"jira_keys": ["PAY-7"]}), ("SCR-01", {"jira_keys": ["PAY-7"], "screen_ids": ["SCR-01"]})):
+            rows = {41: (f"{name} rules", "s"), 42: (f"{name}2 rules", "s"), 43: ("Mails", f"for {name.lower()}の画面"), 44: ("Faxes", f"for {name}2")}
+            self.twg.found['"PAY-7"'] = [{"source": "confluence", "url": page_url(n), "title": title, "snippet": snippet} for n, (title, snippet) in rows.items()]
+            with self.subTest(name):
+                scores = {p["page_id"]: p["relevance_score"] for p in self.investigate(**signals)["confluence_pages"]}
+                self.assertEqual((scores["41"] > scores["42"], scores["43"] > scores["44"], scores["42"] == scores["44"]), (True, True, True), scores)
 
     def test_a_result_that_only_shows_a_link_is_a_page_of_this_site(self) -> None:
         self.add_page(11, "SCR-012 checkout")
@@ -320,6 +343,7 @@ class FindPagesTests(InvestigationTestCase):
             ({"partial": True}, "twg returned partial results", unread, unread_around),
             ({"partial": True, "skipped": ["confluence"]}, "twg returned partial results: confluence", unread, unread_around),
             ({"partial": True, "skipped": [{"source": "google-drive"}]}, "twg returned partial results: google-drive", unread_around, unread),
+            ({"partial": True, "skipped": ["google-drive", "confluence"]}, "twg returned partial results: google-drive, confluence", unread, unread_around),
             ({"warnings": ["Old results may be missing"]}, "twg warns: Old results may be missing", unread_around, unread),
         ):
             self.twg.left_out["search"] = {"resultInfo": about}

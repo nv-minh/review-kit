@@ -217,7 +217,7 @@ class NothingIsLostTests(PipelineTestCase):
     def review(self, run: str = "run", has_twg: bool = True, **discovery_limits: int) -> None:
         """`rk prepare`, for a person with `twg` who has saved the designs, or for an agent that can ask an MCP for both."""
         self.write_profile(
-            "acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, ssot={"local_spec_dirs": ["specs"], "external_sources": "sources.md"}, discovery_limits=discovery_limits,
+            "acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, ssot={"local_spec_dirs": ["specs"], "external_sources": "sources.md"}, discovery_limits=discovery_limits,
         )
         for name, items in self.design_items.items() if has_twg else ():
             self.write(f"{run}/specs/{name}", json.dumps(items))

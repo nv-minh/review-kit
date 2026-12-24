@@ -264,10 +264,13 @@ The documents of the pull request itself have a relevance of 100 and no limit of
 Together they get three of four places in `max_total_spec_requirements` and in `max_document_chars`, and more when the other documents need fewer.
 The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when the places run out.
 
-## 10. Where Tickets, Documents and Team Rules Are (`signals`, `ssot`)
+## 10. Where Tickets, Documents and Team Rules Are (`trackers`, `signals`, `ssot`)
 
 | Key | Meaning |
 |---|---|
+| `trackers.atlassian.site` | Your Atlassian site, such as `acme` or `acme.atlassian.net`. The tickets and pages of a change are looked up there. |
+| `trackers.atlassian.space_key` | The Confluence space of the project, such as `PAY`. Pages about the screens and operations of a change are searched there. Without it, the whole site is searched. |
+| `trackers.atlassian.folders` | The numbers of the pages below which such pages are: `fe_prds`, `mapping_docs` and `screen_testcases` for a screen, `api_docs` for an operation. Then only these are searched. |
 | `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. `\\w` and `\\b` know ASCII letters only, so the key may stand next to a Japanese word. |
 | `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too. |
 | `ssot.external_sources` | A Markdown file with a heading for each ticket, such as `## PAY-7`, and the links to its documents below that. |

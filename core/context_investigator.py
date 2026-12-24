@@ -457,18 +457,18 @@ def _score_confluence_candidate(
     e_low = (excerpt or "").lower()
 
     for sid in signals.get("screen_ids", []):
-        if sid.lower() in t_low:
+        if rk.mentions_key(t_low, sid.lower()):
             score += 55
             break
-        if sid.lower() in e_low:
+        if rk.mentions_key(e_low, sid.lower()):
             score += 35
             break
 
     for jk in signals.get("jira_keys", []):
-        if jk.lower() in t_low:
+        if rk.mentions_key(t_low, jk.lower()):
             score += 50
             break
-        if jk.lower() in e_low:
+        if rk.mentions_key(e_low, jk.lower()):
             score += 30
             break
 
@@ -1108,9 +1108,8 @@ class _Investigation:
 
         hits = [p for p in self.pages.values() if p["relevance_score"] >= self.min_score]
         terms = filter_meaningful_terms(self.signals["ui_labels_ja"] + self.signals["routes"], min_len=3)
-        if self.space_key and len(hits) < 2 and len(planned) < most and terms:
-            query = self._cql(f'space = "{self.space_key}"', terms[0])
-            search = _Search("cql", terms[0], query, "space_fallback", f"Confluence space fallback search for `{terms[0]}`")
+        if len(hits) < 2 and len(planned) < most and terms:
+            search = _Search("cql", terms[0], self._cql(self._space(), terms[0]), "space_fallback", f"Confluence fallback search for `{terms[0]}`")
             self._take_search_results(search, *self._run_search(search))
 
         # Nothing links a page that only a search finds, so nobody else would say that it is missing.
@@ -1123,13 +1122,16 @@ class _Investigation:
             terms = list(dict.fromkeys(search.term for search in planned[most:]))
             self.log_lookup("search", f"pages about {_some(terms)}", "unavailable", f"not searched for everywhere: over the limit max_search_queries={most}", hop=2, background=True)
 
+    def _space(self) -> str:
+        """Where to search when the profile names no folder: in the space of the project, or on the whole site."""
+        return f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
+
     def _cql(self, where: str, term: str) -> str:
         return " AND ".join(filter(None, (where, "type = page", f'(title ~ "{term}" OR text ~ "{term}")')))
 
     def _planned_searches(self) -> List[_Search]:
         """The tickets first, then the screens and the operations in turns."""
         folders = self.atlassian.get("folders") or self.registry.get("folders") or {}
-        space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
         tickets = [sanitize_cql_term(key) for key in self.own_tickets]
         searches = [_Search("rovo", key, f'"{key}"', "rovo", f"Rovo search for ticket {key}") for key in tickets if key]
 
@@ -1144,8 +1146,8 @@ class _Investigation:
                     folder = str(folders.get(kind) or "").strip()
                     if folder:
                         searches.append(_Search("cql", term, self._cql(f"ancestor = {folder}", term), kind, f"{label} folder search for {what} `{term}`"))
-                if space and not any(folders.get(kind) for kind, _ in wanted):
-                    searches.append(_Search("cql", term, self._cql(space, term), "space", f"Confluence space search for {what} `{term}`"))
+                if not any(folders.get(kind) for kind, _ in wanted):
+                    searches.append(_Search("cql", term, self._cql(self._space(), term), "space", f"Confluence search for {what} `{term}`"))
         return searches
 
     def _run_search(self, search: _Search) -> TwgAnswer:
@@ -1171,8 +1173,7 @@ class _Investigation:
         if rows and not selected and not self.has_twg:
             data, error = None, f"the answer that was saved names no page: {', '.join(words_in(rows))[:MOST_WORDS]}"
         if data is None and not self.has_twg:
-            space = f'space = "{sanitize_cql_term(self.space_key)}"' if self.space_key else ""
-            query = self._cql(space, search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
+            query = self._cql(self._space(), search.term) if search.kind == "rovo" else search.query  # an MCP searches Confluence only
             asked = {"cql": query, "limit": 6}
             self.hand_over(2, "searchConfluence", asked, search.label, self._answer_file(search), ("searchConfluenceUsingCql", asked))
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
