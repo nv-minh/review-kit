@@ -24,14 +24,15 @@ DETAIL = r"\s*[(\[:!§#>|–—]|\s+(?:-|(?:mục|phần|trang|dòng|bảng|sect
 _BEHIND_A_TITLE_RE = re.compile(rf"\s*(?:$|[,;])|{DETAIL}")
 _NUMBER_IN_A_TITLE_RE = re.compile(r" \([a-z]?\d[\di:;]*\)$")  # of the page or the layer, as in `Refund (900)`
 _LAYER_RE = re.compile(r"[a-z0-9]+(?:[:;][a-z0-9]+)*")
+_ANOTHER_FILE_RE = re.compile(r"[a-z_]\w*\.[a-z]\w{0,4}(?!\w)")  # `svc/a.py, line 11` stands behind the name of a document, too
 
 
 class _Lines(NamedTuple):
     """Regular expressions for lines, each with the first and the last one."""
 
-    behind_a_name: "re.Pattern[str]"  # `#L3`, `:3`
+    behind_a_name: "re.Pattern[str]"  # `#L3`, `:3`, and `?plain=1#L3` for the rest of an address
     behind_a_line: "re.Pattern[str]"  # `, 9`
-    anywhere: "re.Pattern[str]"  # `(L3)`, `line 3`
+    anywhere: "re.Pattern[str]"  # `(L3)`, `line 3`; in `svc/a.py#L3` it belongs to the word in front of it
 
 
 def _patterns(words: str, letters: str, to: str) -> _Lines:
@@ -39,9 +40,9 @@ def _patterns(words: str, letters: str, to: str) -> _Lines:
     line, dash = rf"(?:(?:{words}) ?|{letters})", rf"(?:[-‐–—~〜{to}]|\.\.)"
     end = rf"(?:(?: ?{dash} ?| to | đến ){line}(\d{{1,9}})|{dash}(\d{{1,9}}))?(?![a-z0-9_]|[.-][a-z0-9])"
     return _Lines(
-        re.compile(rf" ?[#!:](?: ?{line})?(\d{{1,9}}){end}"),
+        re.compile(rf"(?:[/?+&%][^\s,;]*)? ?[#!:](?: ?{line})?(\d{{1,9}}){end}"),
         re.compile(rf" ?(?:[,;/&+]|and |và ) ?#?{line}?(\d{{1,9}}){end}(?= ?(?:$|[,;/&+()\[\]]|and |và ))"),
-        re.compile(rf"(?<![a-z0-9_.-])(?:{words}) ?(\d{{1,9}}){end}"),
+        re.compile(rf"(?<![a-z0-9_.-])(?<![\w)][#!:])(?:{words}) ?(\d{{1,9}}){end}"),
     )
 
 
@@ -81,7 +82,7 @@ class Documents:
     """The `documents` of a `review-kit.spec.v1` contract, or some of them, and all its `sources`."""
 
     def __init__(self, documents: Sequence[Dict[str, Any]], sources: Sequence[Dict[str, Any]]) -> None:
-        self.documents = documents
+        self.documents = documents = [d for d in documents if d.get("src")]  # in a contract that somebody wrote, one can have no address
         self.sources = [next(iter(sources[d["source"] :]), {}) if "source" in d else {} for d in documents]
         self._keys = [[_key_of(d["src"], split_place(d["src"], line)[0]) for line in d.get("text") or []] for d in documents]  # the part and the number of each line
         self._parts = [dict.fromkeys(part for part, _ in keys if part) for keys in self._keys]
@@ -163,11 +164,14 @@ class Documents:
         pieces = re.split(rf"(?<![a-z0-9_])({sheets})(?![a-z0-9_])", re.sub(rf"(?<=[-‐–—~〜]) ?(?:{sheets})!", "", text)) if sheets else [text]
         part = part or (next(iter(parts)) if len(parts) == 1 else "")
         for n, (sheet, behind) in enumerate(zip([part, *pieces[1::2]], pieces[::2])):
+            behind, *of_another_file = _ANOTHER_FILE_RE.split(behind, maxsplit=1)
             lines = list(_lines_in(behind, patterns)) if sheet or not parts else []
             yield from (Place(document, sheet, *sorted(line)) for line in lines)
             is_next_to_the_name = n == 0 or n == 1 and not re.search(r"\w", pieces[0].replace("sheet", ""))
             if sheet and not lines and is_next_to_the_name and len(parts) > 1:
                 yield Place(document, sheet)
+            if of_another_file:
+                return
 
 
 def plain(text: Any) -> str:

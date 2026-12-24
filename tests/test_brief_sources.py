@@ -11,7 +11,9 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from core import diff_slicer, findings_verifier as fv, probe_runner, rk_common as rk
+from core.source_refs import Sources
 from security_test_support import AWS_KEY, RULES
+from test_document_places import DOCUMENTS, NOTHING as NO_PLACE, SOURCES, WAYS
 from test_multi_pr import change, pr
 
 SPEC = {
@@ -142,6 +144,19 @@ class SourceTests(unittest.TestCase):
         }
         board = verify({"biz_summary": {"key_business_rules": [{"rule": ref, "source_ref": ref} for ref in refs]}}, spec={**SPEC, "documents": documents})
         self.assertEqual({rule["rule"]: rule.get("doubt") for rule in board["ticket_brief"]["biz_summary"]["key_business_rules"]}, refs)
+
+    def test_every_way_to_name_a_place_of_a_document_is_a_source(self) -> None:
+        """`rk find` opens the place, so nobody may call it invented. What is left is only a part of a sentence, or a row without its sheet."""
+        sources = [{"type": "markdown", "title": d["title"], "status": "parsed", **source} for d, source in zip(DOCUMENTS, SOURCES)]
+        spec = {"requirements": [{"id": "AC1"}, {"id": "AC2"}], "documents": [{"source": n, **d} for n, d in enumerate(DOCUMENTS)], "sources": sources}
+        known = Sources({}, spec, {})
+        self.assertEqual({text: list(missing) for text in WAYS for missing in [known.look_up(text)[1]] if missing}, {
+            "md:refund.md#L3, 100 rows": ["100 rows"], "md:refund.md#L3, 2 GB": ["2 GB"], "md:refund.md, row 3": ["row 3"], "refund.md, section Mails": ["section Mails"],
+            "Screens.xlsx, row 2": ["row 2"], "Screens.xlsx, the limit of all orders": ["the limit of all orders"],
+        })
+        self.assertEqual({kind for text in WAYS for kind in known.look_up(text)[0]}, {"spec"})
+        self.assertEqual([text for text in map(str, NO_PLACE) if known.look_up(text)[0]], ["AC1", "figma:Shop", "figma:Shop:7:7"], "the last two are two designs that are there")
+        self.assertEqual(list(known.look_up("confluence:900#L3; confluence:999#L5, AC1, AC3")[1]), ["confluence:999#L5", "AC3"])
 
     def test_one_invented_source_among_others_is_enough(self) -> None:
         board = flow({"action": "a", "source_ref": "REQ-01, REQ-9"})

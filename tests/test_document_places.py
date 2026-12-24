@@ -108,11 +108,30 @@ class PlaceTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(shown(READER, text), places)
 
+    def test_a_line_belongs_to_the_name_in_front_of_it(self) -> None:
+        """The file or the document there can be one that nobody read, such as a file of the code."""
+        for text, places in {
+            **dict.fromkeys((
+                "md:refund.md#L3, svc/a.py#L11", "md:refund.md#L3; svc/a.py:11", "md:refund.md#L3; svc/a.py line 11", "md:refund.md#L3 (svc/a.py, line 11)", "refund.md#L3, prices.md#L5", "md:refund.md#L3; confluence:999#L5",
+                "md:refund.md#L3; Prices (999)#L5", "md:refund.md#L3; svc/a.py, line 11, L12", "md:refund.md#L3; svc/Makefile:L11", "docs/refund.md?plain=1#L3;Prices#L5", "docs/refund.md?plain=1#L3,Prices#L5",
+            ), ["md:refund.md 3"]),
+            "PAY-7, PAY-8#L5": ["jira:PAY-7 ?"], "Refund, prices.md#L5": ["confluence:900 ?"], "refund.md, prices.md, line 5": ["md:refund.md ?"], "docs/refund.md?plain=1 svc/Makefile:11": ["md:refund.md ?"],
+            **dict.fromkeys((f"{BOOK}!R2; Prices!R5", f"{BOOK}!R2, xlsx:Prices.xlsx:List!R5", f"{BOOK}!R2, Prices.xlsx:Orders!R5"), ["xlsx:Screens.xlsx order list 2"]),
+            **dict.fromkeys(("md:refund.md (see #L9)", "md:refund.md: #L9", "md:refund.md §2.3, line 9", "md:refund.md: at most 100 rows (line 9)", "md:refund.md: orders.amount_cents, line 9"), ["md:refund.md 9"]),
+        }.items():
+            with self.subTest(text):
+                self.assertEqual(shown(READER, text), places)
+
     def test_a_number_that_no_line_can_have_is_no_place(self) -> None:
         """Python refuses to read one with more than 4300 digits."""
         for text in ("md:refund.md#L{}", "md:refund.md#L3-L{}", "md:refund.md line {}", f"{BOOK}!A{{}}"):
             with self.subTest(text):
                 self.assertEqual(shown(READER, text.format("9" * 5000)), shown(READER, text.format("x")))
+
+    def test_a_document_without_an_address_changes_nothing(self) -> None:
+        """Somebody can write a contract by hand."""
+        reader = reader_of([{"title": "Notes", "text": ["L3 Some words."]}, *DOCUMENTS])
+        self.assertEqual((shown(reader, "Notes#L3; PAY-7#L3"), shown(reader, "Notes")), (["jira:PAY-7 3"], []))
 
     def test_what_is_like_a_name_names_nothing(self) -> None:
         for text in NOTHING:

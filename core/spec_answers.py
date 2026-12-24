@@ -30,7 +30,7 @@ class SpecAnswers:
 
     def __init__(self, spec_data: Optional[Dict[str, Any]], outputs: Sequence[Dict[str, Any]], is_en: bool = False) -> None:
         spec = spec_data or {}
-        self._documents = Documents([d for d in spec.get("documents") or [] if d.get("src") and "source" in d], spec.get("sources") or [])
+        self._documents = Documents([d for d in spec.get("documents") or [] if "source" in d], spec.get("sources") or [])
         self._fields = spec.get("field_mappings") or []
         self._requirements = _Ids(spec.get("requirements") or [])
         self._field_rows = [row for output in outputs for row in output.get("field_mapping_checks") or []]
