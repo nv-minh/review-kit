@@ -58,7 +58,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
   - From the third design on, only an outline was read, and nothing said so. The saved comments on a design replaced the design itself.
   - What designers write for developers in a design was not read: annotations, the note next to a status, descriptions of components, links, where the prototype leads to, and the arrows of a board.
   - A damaged workbook, or a saved answer in an unknown form, stopped the whole review.
-  - A workbook that was saved as "Strict Open XML", and one with only pictures, counted as read. A formula that no program had calculated was an empty cell.
+  - A workbook that was saved as "Strict Open XML", one with only pictures, and a design that somebody had deleted in Figma counted as read. A formula that no program had calculated was an empty cell.
   - Of the documents, settings and templates that a pull request changes itself, such as `docs/orders.md` or `config.yaml`, the lenses got only the names. Now they get the changed lines, after those of the code. What a diff does not show, such as a new Word file, is named with the reason.
   - `ssot.local_spec_dirs` was searched for Markdown only, and not in the folders below.
   - The documents were gone when a step ran once more and its command did not name them again: all of them in `rk pack` and `rk verify` without `--spec`, and the files of `--doc` in `rk spec` and in the next round of a review. A run folder of `rk prepare` now keeps what it was given and what it found.

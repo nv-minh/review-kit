@@ -314,6 +314,7 @@ Keep a width > 320 px.''')
         self.save(self.FILE, GOOD)
         (missing,) = self.read(link("1:2"), refresh=True)["sources"][0]["missing"]
         self.assertTrue(missing.startswith("what changed since an earlier run"), missing)
+        self.assertIn("it can only be read through the Figma MCP", missing)
 
 
 class OneFileForEachAnswerTests(SavedDesignTestCase):
@@ -454,6 +455,9 @@ class WhichDesignTests(SavedDesignTestCase):
         self.assertEqual((texts(contract), unread(contract)), ({}, {f"https://www.figma.com/design/{KEY}?node-id=1-2": why}))
         self.assertEqual(list(texts(self.read(link(), refresh=True)).values()), [["1:20 [text] Pay now"]], "this change links its file")
         self.assertEqual(list(texts(self.read()).values()), [["1:20 [text] Pay now"]], "the agent has saved it just now")
+        self.forget()
+        self.save("figma-items-checkout.json", design("1:2", "Pay now"))
+        self.assertEqual(list(texts(self.read(refresh=True)).values()), [["1:20 [text] Pay now"]], "a person saved it for this change")
 
     def test_a_file_that_does_not_say_which_design_it_has_is_read_too(self) -> None:
         path = self.save("figma-items-checkout.json", {"screen": "Checkout", "items": ["Pay now"], "comments": []})

@@ -1192,8 +1192,6 @@ class _Investigation:
         addresses = {link.name: url for url, link in links if link.is_page and link.host == self.site}
         named = _PAGE_ID_RE.fullmatch(str(content.get("id") or content.get("pageId") or content.get("contentId") or row.get("id") or "").strip())
         page_id = named[1] if named else next(iter(addresses), "")
-        if not page_id:
-            return ""
         url = addresses.get(page_id, "")
         self.register_page(
             page_id,
@@ -1520,6 +1518,8 @@ class _DesignReader:
         data, error = self.fetch(f"{file_path}/nodes?ids={urllib.parse.quote(node)}" if node else f"{file_path}?depth=3", self.token)
         if data is None:
             return None, str(error)
+        if node and not any((data.get("nodes") or {}).values()):  # somebody deleted it; Figma answers with an empty place
+            return None, f"there is no layer {node} in the file"
         comments, no_comments = self._of_the_file(file_key, "comments")
         links, no_links = self._of_the_file(target["root_file_key"], "dev_resources")
         too_deep = "" if node else "what is deeper than three levels in the file (link a frame of it)"

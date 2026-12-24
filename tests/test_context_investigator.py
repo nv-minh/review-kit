@@ -173,6 +173,29 @@ class LinkTests(InvestigationTestCase):
             inv = self.investigate(files=[self.new_file(name, page_url(42))], atlassian={"enabled": False, "site": "", "space_key": ""})
             self.assertEqual((inv["site"], self.twg.calls), ("", []), name)
 
+    def test_a_document_on_another_site_is_named_with_the_reason(self) -> None:
+        def there(n: int) -> str:
+            return f"https://other.atlassian.net/wiki/spaces/PAY/pages/{n}/x"
+
+        self.twg.add_issue("PAY-7", "Limit", "text", issuelinks=[{"outwardIssue": {"key": "PAY-8"}}])
+        self.twg.add_issue("PAY-8", "Mail", f"See {there(2)}")
+        inv = self.investigate(jira_keys=["PAY-7"], explicit_urls=[there(1)])
+        why = f"it is on other.atlassian.net, and this review reads {SITE}"
+        self.assertEqual((unread(inv), unread_around(inv)), ({there(1): why}, {there(2): why}))
+
+    def test_the_site_is_the_one_that_somebody_names(self) -> None:
+        self.add_page(42, "Rules")
+        for in_the_profile, options in (("other", {"site": SITE}), ("wiki.acme.io", {})):  # the second one is an address of their own for the same site
+            with self.subTest(in_the_profile):
+                self.assertEqual(read_pages(self.investigate(atlassian={"site": in_the_profile}, options=options, explicit_urls=[page_url(42)])), ["42"])
+
+    def test_a_ticket_that_only_a_found_page_links_is_not_looked_up(self) -> None:
+        self.add_found_pages(51)
+        self.twg.add_page("51", "PAY-7 part 51", f"Old: https://{SITE}/browse/PAY-3")
+        for key in ("PAY-7", "PAY-3"):
+            self.twg.add_issue(key, "Limit", "text")
+        self.assertEqual(self.investigate(jira_keys=["PAY-7"])["jira_context"]["linked_issues"], [])
+
     def test_a_ticket_of_the_project_that_a_new_line_names_is_read(self) -> None:
         for key in ("PAY-8", "PAY-9", "SHOP-3"):
             self.twg.add_issue(key, "Limit", "text")
@@ -240,6 +263,33 @@ class FindPagesTests(InvestigationTestCase):
         inv = self.investigate(screen_ids=["SCR-012"], rpc_ops=["CreatePayment"])
         self.assertTrue(all(q.startswith('space = "PAY"') for q in self.searches() if "title ~" in q), self.searches())
         self.assertEqual(sorted(read_pages(inv)), ["11", "13"])
+
+    def test_a_screen_that_the_ticket_or_the_issue_names_is_searched(self) -> None:
+        def fetch(owner: str, repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+            return {"title": "Orders", "body": "The screen SCR-013"}, None
+
+        issue = {"owner": "acme", "repo": "shop", "number": 70, "key": "acme/shop#70", "url": "", "closing": True, "is_spec": True}
+        self.twg.add_issue("PAY-7", "Limit", "The screen SCR-012", parent={"key": "PAY-1"})
+        self.twg.add_issue("PAY-8", "Limit", "text", parent={"key": "PAY-1"})
+        self.twg.add_issue("PAY-1", "Payments", "The screen SCR-099")
+        for signals, screens in (
+            ({"jira_keys": ["PAY-7"]}, ["SCR-012"]), ({"github_issues": [issue]}, ["SCR-013"]), ({"jira_keys": ["PAY-8"]}, ["SCR-099"]), ({"jira_keys": ["PAY-8"], "screen_ids": ["SCR-011"]}, ["SCR-011"]),
+        ):
+            with self.subTest(signals):
+                inv = self.investigate(**signals, options={"gh_issue_fetcher": fetch})
+                self.assertEqual(inv["pr_signals"]["screen_ids"], screens, "what is around the change only helps when nothing else names a screen")
+                self.assertTrue(any(f'"{screens[0]}"' in query for query in self.searches()))
+
+    def test_a_page_is_worth_reading_for_the_lines_that_the_search_shows(self) -> None:
+        self.add_page(11, "Checkout")
+        for name in ("excerpt", "text"):
+            self.twg.found["SCR-012"] = [{"content": {"id": "11", "title": "Checkout"}, name: "The screen SCR-012 shows"}]
+            self.assertEqual(read_pages(self.investigate(screen_ids=["SCR-012"])), ["11"])
+
+    def test_a_result_that_only_shows_a_link_is_a_page_of_this_site(self) -> None:
+        self.add_page(11, "SCR-012 checkout")
+        self.twg.found["SCR-012"] = [{"text": f"Old: https://other.atlassian.net/wiki/spaces/PAY/pages/12/x New: [SCR-012 checkout]({page_url(11)})"}]
+        self.assertEqual([p["page_id"] for p in self.investigate(screen_ids=["SCR-012"])["confluence_pages"]], ["11"])
 
     def test_a_label_or_route_is_tried_when_too_little_was_found(self) -> None:
         self.add_page(15, "支払い上限", found_by='title ~ "支払い上限"')
@@ -341,19 +391,26 @@ class FindPagesTests(InvestigationTestCase):
             self.write(f"specs/{name}", json.dumps({"results": found if query == "ancestor = 100" else []}))
         inv = investigate()
         self.assertEqual([h["arguments"].get("contentId") for h in inv["mcp_handoff_queries"]], ["11"], "what the agent saved is used, and the page that fits is asked for")
-        self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Holiday calendar", "SCR-012 checkout"]))
+        self.assertEqual((unread(inv), sorted(unread_around(inv)), unread_around(inv)["SCR-012 checkout"]), ({}, ["Holiday calendar", "SCR-012 checkout"], "`twg` is not installed"))
 
         self.write("specs/twg-confluence-11.json", json.dumps({"id": "11", "title": "SCR-012 checkout", "body": "text"}))
         inv = investigate()
         self.assertEqual((read_pages(inv), inv["mcp_handoff_queries"], list(unread_around(inv))), (["11"], [], ["pages below SCR-012 checkout", "Holiday calendar"]))
 
 
+    def test_without_a_space_the_agent_searches_the_whole_site(self) -> None:
+        inv = self.investigate(twg=False, atlassian={"space_key": ""}, jira_keys=["PAY-7"])
+        self.assertEqual([h["arguments"]["cql"] for h in inv["mcp_handoff_queries"] if "cql" in h["arguments"]], ['type = page AND (title ~ "PAY-7" OR text ~ "PAY-7")'])
+
+
 class TicketTests(InvestigationTestCase):
     def test_a_pull_request_without_a_ticket_finds_it_by_its_screen(self) -> None:
-        self.twg.add_issue("PAY-9", "Checkout screen", "text")
-        self.twg.found['"SCR-012"'] = [{"source": "jira", "url": f"https://{SITE}/browse/PAY-9", "title": "Checkout screen"}]
-        inv = self.investigate(screen_ids=["SCR-012"])
-        self.assertEqual([i["key"] for i in inv["jira_context"]["primary_issues"]], ["PAY-9"])
+        keys = ["PAY-9", "PAY-10", "PAY-11"]
+        for key in keys:
+            self.twg.add_issue(key, "Checkout screen", "text")
+        self.twg.found['"SCR-012"'] = [{"source": "jira", "url": f"https://{SITE}/browse/{key}", "title": "Checkout screen"} for key in keys]
+        context = self.investigate(screen_ids=["SCR-012"])["jira_context"]
+        self.assertEqual([[i["key"] for i in context[bucket]] for bucket in ("primary_issues", "linked_issues")], [keys[:2], keys[2:]])
 
     def test_a_ticket_that_a_person_names_is_read_whatever_its_key_looks_like(self) -> None:
         for given, asked, key in (("API-12", "API-12", "API-12"), (f"https://{SITE}/browse/PAY-7", "PAY-7", "PAY-7"), (" pay-7", "pay-7", "PAY-7")):
@@ -852,8 +909,9 @@ class DesignTests(InvestigationTestCase):
         self.assertEqual(design["missing"], ["what is deeper than three levels in the file (link a frame of it)", "the comments (Figma REST HTTP 403)"])
 
     def test_what_happens_to_a_design_that_cannot_be_read(self) -> None:
-        options = {"figma_token": "t", "figma_fetcher": lambda endpoint, token: (None, "Figma REST HTTP 403")}
-        for token_options, reason in ((options, "HTTP 403"), ({"figma_token": ""}, "FIGMA_ACCESS_TOKEN")):
+        refused = {"figma_token": "t", "figma_fetcher": lambda endpoint, token: (None, "Figma REST HTTP 403")}
+        gone = {"figma_token": "t", "figma_fetcher": lambda endpoint, token: ({"nodes": {"1:2": None}}, None)}
+        for token_options, reason in ((refused, "HTTP 403"), (gone, "there is no layer 1:2 in the file"), ({"figma_token": ""}, "FIGMA_ACCESS_TOKEN")):
             target = self.investigate(options=token_options, explicit_urls=[design_url("1-2")])["figma_targets"][0]
             self.assertEqual(target["status"], "unavailable")
             self.assertIn(reason, target["reason"])

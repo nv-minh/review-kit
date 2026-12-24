@@ -774,6 +774,10 @@ class StepAgainTests(TicketTestCase):
         self.assertEqual(board["scorecards"]["business_accuracy"]["status"], "PENDING_AUDIT")
 
     def test_what_is_named_comes_first(self) -> None:
+        other = self.write("other/specs/PAY-7.md", f"See {page_url(3)}").parent.parent
+        with self.twg.installed():
+            found = self.again(context_investigator, "investigation.json", f"--workspace={other}")["confluence_pages"]
+        self.assertEqual([page["page_id"] for page in found], ["3"])
         empty = {**self.contract(), "requirements": [], "documents": [], "sources": []}
         named = str(self.write("named.json", json.dumps(empty)))
         self.assertNotIn("documents", self.again(context_pack, "llm-pack.json", "--spec", named).get("spec_digest") or {})
