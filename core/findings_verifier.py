@@ -1818,7 +1818,7 @@ class _LensResults:
         requirements = spec_data.get("requirements", [])
 
         def words_of(*reqs: Dict[str, Any]) -> Dict[str, str]:
-            texts = [f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"] for req in reqs]
+            texts = [req["statement"] if req["title"] in req["statement"] else f"{req['title']} — {req['statement']}" for req in reqs]
             return {"requirement": "; ".join(rk.first_of(texts, 3)), "source_ref": ", ".join(dict.fromkeys(req.get("source_ref", "") for req in reqs))}
 
         unknown = dict.fromkeys(answers.unknown_ids)

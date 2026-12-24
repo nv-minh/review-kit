@@ -159,6 +159,34 @@ class MarkdownTableTests(unittest.TestCase):
         self.assertIn("+3 more in the Cockpit", many)
         self.assertNotIn("Questions for the Author", exporters.export_markdown(_board([])))
 
+    def test_it_names_the_points_of_the_spec_that_are_open(self):
+        """The headline has only their number, such as "1 missing REQ(s)"."""
+        coverage = [
+            {"req_id": "AC1", "status": "MATCH", "requirement": "At most 100 rows."},
+            {"req_id": "AC2", "status": "UNVERIFIABLE", "requirement": "Only an admin\nmay open it. " + "x" * 300, "source_ref": "jira:PAY-7#L6"},
+            {"req_id": "AC3", "status": "MISSING", "requirement": "The list has a search.", "source_ref": "jira:PAY-7#L7", "finding_ids": ["B-01", "B-02"]},
+            {"req_id": "AC4", "status": "OUT_OF_SCOPE", "requirement": "The buyer gets a mail."},
+            {"req_id": "AC5", "status": "UNTESTED", "requirement": "The list is sorted."},
+            {"status": "SCOPE_CREEP", "title": "A new column"},
+        ]
+        cases = [{"rule_id": "RULE-01", "status": "DRIFT", "input_condition": "no rows", "spec_expected": "an empty list", "code_actual": "an error"}, {"rule_id": "RULE-02", "status": "UNVERIFIABLE"}]
+        fields = [{"screen_item": "Total", "status": "MISSING", "required_spec": "orders.total", "source_ref": "confluence:900#L9"}, {"screen_item": "Buyer", "status": "MATCH"}, "x"]
+        page = exporters.export_markdown({**_board([]), "spec_coverage": coverage, "business_truth_table": cases, "field_mapping_checks": fields})
+        _, _, said = page.partition("### Open Points of the Spec (5)\n")
+        rows = said.splitlines()
+        self.assertEqual(rows[:4], [
+            "- **MISSING** AC3: The list has a search. (jira:PAY-7#L7) See B-01, B-02.",
+            "- **MISSING** Total: orders.total (confluence:900#L9)",
+            "- **DRIFT** RULE-01: no rows: an empty list. In the code: an error",
+            "- **SCOPE_CREEP** A new column",
+        ])
+        self.assertTrue(rows[4].startswith("- **UNVERIFIABLE** AC2: Only an admin may open it. xxx") and rows[4].endswith("… (jira:PAY-7#L6)"), rows[4])
+        self.assertLess(len(rows[4]), 250)
+        self.assertEqual(rows[5], "")
+        self.assertNotIn("Open Points", exporters.export_markdown({**_board([]), "spec_coverage": coverage[:1]}))
+        many = exporters.export_markdown({**_board([]), "spec_coverage": coverage[1:2] * 12})
+        self.assertEqual((many.count("**UNVERIFIABLE**"), "- _+4 more in the Cockpit_" in many), (8, True))
+
     def test_it_says_whether_the_description_is_right(self):
         def line(**said):
             page = exporters.export_markdown({**_board([]), "ticket_brief": {"tech_summary": {"author_intent_vs_diff": said}}})

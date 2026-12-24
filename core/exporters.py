@@ -122,6 +122,31 @@ def _description(board: Dict[str, Any]) -> List[str]:
     return [f"- **Description vs. diff:** `{said['status']}`" + (f". {' '.join(both)}" if both and said["status"] == "DRIFT_DETECTED" else "")]
 
 
+# What the headline counts as open, the worst first. Of the cases and the fields, only those are open where the code differs.
+_OPEN_STATUSES = ("MISSING", "GAP", "DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE")
+
+
+def _open_points(board: Dict[str, Any]) -> List[str]:
+    """Where the change is not as its documents say, or where nobody could compare the two. The headline has only their number."""
+
+    def rows(table: str, *statuses: str) -> List[Dict[str, Any]]:
+        return [row for row in board.get(table) or [] if isinstance(row, dict) and row.get("status") in statuses]
+
+    points = [
+        *((row, row.get("req_id"), row.get("requirement") or row.get("title"), "") for row in rows("spec_coverage", *_OPEN_STATUSES)),
+        *((row, row.get("rule_id"), f"{row.get('input_condition') or ''}: {row.get('spec_expected') or ''}", row.get("code_actual")) for row in rows("business_truth_table", "MISSING", "DRIFT")),
+        *((row, row.get("screen_item"), row.get("required_spec"), row.get("code_mapping")) for row in rows("field_mapping_checks", "MISSING", "DRIFT")),
+    ]
+    lines = []
+    for row, name, said, in_code in sorted(points, key=lambda point: _OPEN_STATUSES.index(point[0]["status"])):
+        what = rk.shorten(" ".join(f"{name or ''}: {said or ''}".split()).strip(": "), 160)
+        code = f". In the code: {rk.shorten(' '.join(str(in_code).split()), 100)}" if in_code else ""
+        place = f" ({row['source_ref']})" if row.get("source_ref") else ""
+        findings = ", ".join(rk.as_str_list(row.get("finding_ids")))
+        lines.append(f"- **{row['status']}** {what}{code}{place}" + (f" See {findings}." if findings else ""))
+    return ["", f"### Open Points of the Spec ({len(lines)})", *lines[:8], *_more(lines, 8)] if lines else []
+
+
 def _unread(board: Dict[str, Any]) -> List[str]:
     """The documents of the change that nobody could read, by reason. The Cockpit also has those that only a document around it links."""
     unread = [doc for doc in board.get("spec_sources") or [] if doc.get("status") == "unavailable" and doc.get("from") != "background"]
@@ -205,6 +230,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     questions = _questions(board)
     if questions:
         lines.extend(["", "### Questions for the Author", *questions[:5], *_more(questions, 5)])
+    lines.extend(_open_points(board))
     lines.extend(_unread(board))
 
     lines.extend(["", f"### Verified Findings ({len(findings)})"])

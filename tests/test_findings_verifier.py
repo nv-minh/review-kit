@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import time
@@ -307,6 +308,10 @@ class OneDefectTests(unittest.TestCase):
         verdicts = [{"finding_id": f"rk-quality:Q-{n}", "decision": "KEEP", "duplicate_of": "rk-impact:I-01"} for n in range(len(places))]
         (card,) = verify(self.s, self.p, lens_outputs=[lens(self.impact, name="rk-impact"), lens(*found, name="rk-quality")], judge_data=judge(*verdicts))["findings"]
         self.assertEqual((card["line"], card["also_in"]), (43, [f"src/billing/{place}" for place in ("limits.py:42", "limits.py:45", "limits.py:46", "export.py:41")]), "those of its own file first")
+        parts = [finding(id=name, line=line, severity=severity, **more) for name, line, severity, more in (
+            ("Q-1", 43, "LOW", {}), ("Q-2", 43, "HIGH", {"disproved": True}), ("Q-3", 60, "LOW", {}), ("Q-4", 60, "HIGH", {}))]
+        by_place = rk.findings_by_place(finding(id="A-01", line=43, severity="MEDIUM", merged_from=parts))
+        self.assertEqual([[f["id"] for f in place] for place in by_place], [["A-01", "Q-2", "Q-1"], ["Q-4", "Q-3"]], "that of the card itself, then the worst")
 
     def test_each_file_of_the_defect_knows_it(self):
         def stops(board):
@@ -1456,8 +1461,24 @@ class LensResultTests(unittest.TestCase):
         requirements = [{"id": f"REQ-{n:02d}", "title": f"t{n}", "statement": f"s{n}", "category": "functional", "source_ref": "x"} for n in (1, 2, 3, 10)]
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": requirements}
         rows = [{"req_id": req_id, "requirement": "r", "status": "MATCH"} for req_id in req_ids]
-        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows, **output)])
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", **{"spec_coverage": rows, **output})])
         return [(r["req_id"], r["status"]) for r in board["spec_coverage"]], board
+
+    def test_a_requirement_does_not_say_the_same_twice(self):
+        """The title is the beginning of the statement, which also has the heading above it."""
+        said = [("At most 100 rows", "[Rules] At most 100 rows. Then a link."), ("Total", "Total — orders.total — required"), ("Paging", "At most 100 rows.")]
+        spec = {"sources": [], "requirements": [{"id": f"REQ-{n}", "title": title, "statement": statement, "source_ref": "x"} for n, (title, statement) in enumerate(said, 1)]}
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz")])
+        self.assertEqual([row["requirement"] for row in board["spec_coverage"]], [said[0][1], said[1][1], "Paging — At most 100 rows."])
+
+    def test_the_summary_names_every_point_that_the_headline_counts(self):
+        case = {"rule_id": "R-1", "input_condition": "no rows", "spec_expected": "an empty list", "code_actual": "an error", "source_ref": "spec.md"}
+        for statuses, status in ((("DRIFT", "MATCH"), "DRIFT"), (("PARTIAL", "SCOPE_CREEP", "UNTESTED"), "MISSING"), (("UNVERIFIABLE", "MATCH"), "UNVERIFIABLE")):
+            with self.subTest(statuses):
+                rows = [{"req_id": f"REQ-{n:02d}", "requirement": "r", "status": said} for n, said in enumerate(statuses, 1)]
+                _, board = self.coverage(spec_coverage=rows, business_truth_table=[{**case, "status": status}])
+                (counted,) = re.findall(r"\d+", board["verdict"]["headline"])
+                self.assertIn(f"### Open Points of the Spec ({counted})\n", exporters.export_markdown(board), board["verdict"]["headline"])
 
     def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
         rows, board = self.coverage("req-1", "REQ-02, REQ-03")

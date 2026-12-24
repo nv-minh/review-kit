@@ -52,7 +52,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long people work on the ticket comes last.
 - The page says next to a document when it was read in part, when some of its requirements had no place ("15 of 45 requirements kept"), and when no result of the AI names it.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
-- `rk export --format markdown` says what the change does, whether the description of the pull request is right, what to ask the author, and which documents nobody read. Each finding has its ID, and a severe one its reason.
+- `rk export --format markdown` says what the change does, whether the description of the pull request is right, what to ask the author, where the code differs from the spec, and which documents nobody read. Each finding has its ID, and a severe one its reason.
 - `rk eval` prints the reason when a sample case gets another verdict than it expects.
 - The profiles guide describes `discovery_limits`, where `ssot` looks for documents and team rules, the pattern for ticket keys, and how to state a time limit once for all reviews.
 

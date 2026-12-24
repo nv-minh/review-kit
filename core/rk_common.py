@@ -1497,7 +1497,7 @@ def findings_by_place(card: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
     for part in (part if "file" in part else {**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict)):
         places.setdefault(place_of(part), []).append(part)
     for place in places.values():
-        place.sort(key=lambda f: SEVERITY_RANK.get(str(f.get("severity")), 9))  # that of a card is the worst of all
+        place.sort(key=lambda f: (f is not own, SEVERITY_RANK.get(str(f.get("severity")), 9)))
     return [places[at] for at in sorted(places, key=lambda at: (at != here, at[:2] != here[:2], at))]
 
 
