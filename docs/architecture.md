@@ -22,7 +22,7 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/review-pipeline-dark.png">
-    <img src="diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares one file without AI, up to 6 AI reviewers and a judge work with it, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
+    <img src="diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares two short files without AI, up to 6 AI reviewers and a judge work with them, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
   </picture>
 </p>
 
@@ -37,25 +37,30 @@ Review Kit v3 separates **portable review infrastructure** from **language/frame
    - **Without `twg` or a Figma token,** it lists what an agent has to ask its MCP. The answers are read in whatever form they were saved (`core/tool_answers.py`).
 3. **`rk spec` (`core/spec_ingest.py`):** Turns every document into text (`core/document_text.py`) and normalizes its requirements into `review-kit.spec.v1` with noise filtering, fenced-code safety, and requirement caps:
    - **One ledger:** a document that was found is either read, or listed with the reason why not. What a document lacks, such as a picture, stands next to it. All addresses of a document count as one (`core/doc_links.py`).
-   - **Places:** the ticket of the PR, and the pages and designs it links, get three of four places; the epic, linked tickets and other pages share the rest. When the requirements of a document are cut, lines with an id, with rare words of the diff, or with a limit such as "2 GB" stay, and the contract says how many were left out.
+   - **Places:** the ticket of the PR is kept whole. Everything else is compared with the change: words of its title, paths and functions, and names of its new code. What is closest gets a place, wherever it comes from, and the contract says how many requirements were left out.
    - **Names:** data files and tables that a document names and no new line of the diff has, each with its sentence, also from plain text and from the part that was cut.
 4. **`rk probe` & `rk quality` (`core/probe_runner.py`):** Auto-activates matching Stack Packs, evaluates profile declarative JSON rules, executes optional `probes.py` structural hooks, runs batched cross-repo `git -C ... grep` consumer tracing (and names the repos that have no clone to search), and builds the 4-axis Impact Vector.
-5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with the diffs of `L0–L6` and of the documents, settings and templates of the change (a file with a HIGH+ finding gets its lines first, and a long file shows the code around its findings), the text of the documents (the parts closest to the change first), `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`. Next to each list that is cut stands how much is left out, because a list that just ends looks complete.
+5. **`rk pack` (`core/context_pack.py`):** Compiles all Stage 0 outputs into one compact, token-budgeted `review-kit.llm-pack.v1` with the diffs of `L0–L6` and of the documents, settings and templates of the change (a file with a HIGH+ finding gets its lines first, and a long file shows the code around its findings), `L7` test function & `@AC-*` index only, language-gated `recommended_ssot_docs[]`, and adaptive `routing`. `clones[]` says where the code of each repository is on this machine and which commit is the change, so that no lens looks for it or reads another branch. Next to each list that is cut stands how much is left out, because a list that just ends looks complete. The documents go into files of their own (`core/spec_pack.py`), because only two lenses need them: `spec-pack.json` has the requirements and the passages closest to the change, and `spec-texts/` has each document as a whole for a search.
 
 `tests/test_nothing_is_lost.py` puts one word into every part of every kind of document, and runs this stage with each limit at its smallest value. A word has to reach the lenses, or the document that lost it has to be named.
 
 ### Stage 1 & 2 — Adaptive Clean-Context Lenses
-Lenses read **only** `$RUN/llm-pack.json` and the language-matched SSOT docs:
+Lenses read `$RUN/llm-pack.json` and the language-matched SSOT docs. Only `rk-biz` and `rk-brief`, which compare the change with the documents, also read `$RUN/spec-pack.json`:
 - **`quick` tier** (`prod_loc < 150`, single repo, no `L0`/`L2`/spec/probe triggers): minimal `rk-brief` (peer) + light `rk-audit`.
 - **`standard` tier** (`150 <= prod_loc < 800` or spec present): parallel `rk-brief` *(absorbs tour polish)*, isolated `rk-biz` *(skipped on `NO_SPEC`)*, combined language-gated `rk-audit+quality`, conditional `rk-impact`.
 - **`deep` tier** (`prod_loc >= 800`, multi-repo/PR, or `L0`/`L2`/critical probe hits): full separation across all 5 lenses.
+
+What an agent reads stays in its context, and each later step pays for it again. A file that five agents read in 20 steps each costs a hundred times its size, most of it at the lower price of a cache. So each reader gets only what it needs:
+- **`rk find` (`core/find_in_documents.py`)** looks up a name of the code in all documents, however it is written, and shows the closest lines with their places. Nobody has to open the contract or a whole document for one detail.
+- **`rk-biz` writes rows only for what is about the change.** It names all other requirements and documents once, in `not_about_this_change[]`, with the reason. The page shows them apart. What the ticket asks stays open in any case, and one row counts the fields that no result names (`core/spec_answers.py`).
+- **`agents/rk-lens.md`** is an agent for Claude Code that starts with only the tools of a lens. A general agent starts with the descriptions of all tools and skills on the machine, and with the instructions of the project.
 
 Two answers are required, whatever else a lens finds. `rk verify` warns when one is missing:
 - **`rk-biz` → `data_sources[]`:** does the change read and write the files, tables and APIs that the spec names for this step?
 - **`rk-audit` → `input_limits[]`:** does the largest input finish before the time limit? When nobody states one of the two numbers, `rk verify` writes the question for the author.
 
 ### Stage 3 — Adversarial Verification Firewall & Dual Scorecards
-1. **`rk-judge`:** Runs in a fresh, isolated context on qualifying `HIGH+` (standard) or `MEDIUM+` (deep) candidates, issuing `KEEP`, `DROP`, or `DOWNGRADE` verdicts backed by exact code/spec proof.
+1. **`rk-judge`:** Runs in a fresh, isolated context on qualifying `HIGH+` (standard) or `MEDIUM+` (deep) candidates, issuing `KEEP`, `DROP`, or `DOWNGRADE` verdicts backed by exact code/spec proof. `rk candidates` (`core/judge_candidates.py`) writes these findings into one list, with one line for each other finding, so that the Judge can also say which of them are one defect.
 2. **`rk verify` (`core/findings_verifier.py`):** Enforces 5 deterministic gates:
    - **Gate 1 — Diff & Line Grounding:** Drops hallucinated file paths; downgrades lines outside the diff.
    - **Gate 2 — Generated & Linter Exclusion:** Suppresses `L8` and formatter-owned nitpicks (`gofmt`, `Prettier`, etc.).
@@ -73,7 +78,7 @@ Two answers are required, whatever else a lens finds. `rk verify` warns when one
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="diagrams/token-economy-dark.png">
-    <img src="diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests and specs." width="700">
+    <img src="diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests. What the specs say has a file of its own, for two of the reviewers." width="700">
   </picture>
 </p>
 

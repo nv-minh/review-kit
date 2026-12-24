@@ -742,7 +742,7 @@ def resolve_repo_local_path(
     workspace_root: Optional[Path] = None,
 ) -> Optional[Path]:
     checkout = ((profile.get("_meta") or {}).get("checkouts") or {}).get(repo_name)  # from `--repo-path`
-    if checkout:
+    if checkout and Path(checkout).is_dir():
         return Path(checkout)
     entry = find_repo_entry(profile, repo_name)
     if entry and entry.get("local_path"):

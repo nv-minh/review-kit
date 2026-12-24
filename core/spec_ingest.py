@@ -35,7 +35,7 @@ import tempfile
 import unicodedata
 import xml.etree.ElementTree as ET
 import zipfile
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Container, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
@@ -45,15 +45,15 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
+from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
-    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, what_a_page_lacks, why_unreadable, without_data, without_escapes,
+    page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, split_place, still_valid, struck_out, ticket_to_markdown, tickets_in, what_a_page_lacks, why_unreadable, without_data, without_escapes,
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import RESOLVED, how_much, joined, read_design, shows_layers, unwrapped
+from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, name_of_the_frame, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -107,8 +107,8 @@ QUANTITY_RE = re.compile(
     rf"(?P<scale>[\s-]?(?:thousand|million|billion|nghìn|ngàn|triệu|tỷ){_WORD_END}|[千万億]+)?"
     rf"(?:[\s-]?(?:(?P<length>(?:characters?|digits?|ký tự){_WORD_END}|文字|桁)"
     rf"|(?P<price>(?:USD|EUR|JPY|VND|yen|dollars?|đồng){_WORD_END}|円|%)"
-    rf"|(?P<load>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?|m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}"
-    r"|(?:キロ|メガ|ギガ|テラ)?バイト|(?:ミリ)?秒|分(?!の))"
+    rf"|(?P<size>(?:[KMGT]i?B|(?:kilo|mega|giga|tera)?bytes?){_WORD_END}|(?:キロ|メガ|ギガ|テラ)?バイト)"
+    rf"|(?P<time>(?:m?s|secs?|(?:milli)?seconds?|mins?|minutes?|giây|phút){_WORD_END}|(?:ミリ)?秒|分(?!の))"
     r"|(?P<count>(?:h|hours?|days?|weeks?|months?|years?|rows?|records?|lines?|items?|files?|requests?|users?|times"
     rf"|giờ|ngày|tuần|(?:tháng|năm)(?!\s?\d)|dòng|bản ghi|lần|người dùng){_WORD_END}"
     r"|(?:時間|日間?(?!まで)|週間|[かカヶ]月|年間|件|行|回|人(?![日月時])|名)(?!目))))?",
@@ -121,13 +121,18 @@ LABELED_TIME_RE = re.compile(
 )
 EFFORT_LABEL_RE = re.compile(r"(?<![A-Za-z])(?:ETA|est|estimate[sd]?(?: (?:time|effort))?|efforts?|工数|見積(?:も?り)?|ước (?:tính|lượng)|công sức)\W*$", re.IGNORECASE)
 SMALL_NUMBER_RE = re.compile(r"\d{1,3}(?:[.,]\d{1,2})?|(?:19|20)\d\d")  # or a year
+KINDS_OF_LIMITS = ("size", "time", "count", "other")
 # The half-width forms of full-width letters, digits and signs. One character stays one, so that places in a text stay the same.
 HALF_WIDTH = {0x3000: 0x20, **{0xFF01 + n: 0x21 + n for n in range(94)}}
-QUANTITY_VALUE = 4.0  # as much as a word of the change that one requirement in fifty has
-MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them, without those that its 80 requirements state
+QUANTITY_VALUE = 1.0  # a requirement with a size, a number or a time comes before another one that is as far from the change
+MAX_LIMITS_IN_PROSE = 120  # `rk pack` shows a few of them
 MORE_SENTENCES = 2  # so many sentences about a name, besides the one that is closest to the change
 SUBJECT_VALUE = 3.0  # as much as three words of its code: a word of the title, of a file name or of a function that the change is in
+OWN_VALUE = 2.0  # so much closer is a document of the pull request itself than the same words in a page that a search found
+NAME_VALUE = 1.0  # what each name of the new code adds to the closeness of a text
 CODE_NAMES_OF_A_DESIGN = 3  # a page with so many names of the new code is about it
+MOST_CODE_NAMES = 8  # so many names of the new code are listed for a document, the rarest first
+MOST_OF_A_TICKET = 80  # so many of its requirements are kept, whatever the limit for the other documents is
 MOST_DOCUMENT_CHARS = 400_000  # of the text of one document; the rest is only counted
 COMMON_COLUMNS = frozenset("userid createdat updatedat deletedat createdby updatedby".split())  # but every table has these
 # Words of a title or a path that say nothing about what a change is about.
@@ -136,7 +141,7 @@ EMPTY_WORDS = GENERIC_SIGNAL_STOPWORDS | frozenset(
         "about after again all also before between both during each every first into last more most new next now old one only other out over own per same some than "
         "then their them they two under until via "
         "allow change changes chore docs enable feat find fix implement improve make move refactor rename show support "
-        "api cmd controller core handler internal lib module pkg repository service services web "
+        "api cmd controller core handler internal lib module pkg repository service services testing unit web "
         "一覧 作成 修正 処理 削除 変更 実装 対応 更新 機能 表示 追加 エラー ファイル データ"
     ).split()
 )
@@ -145,7 +150,6 @@ KEYWORD_RE = re.compile(
     r"\b(?:abstract|async|await|class|const|def|enum|export|extends|final|fn|func|function|impl|implements|import|interface|internal|let|override|package|private|promise|protected"
     r"|pub|readonly|return|self|static|string|struct|throws?|var|void)\b", re.IGNORECASE
 )
-OWN_SHARE = 3  # so many places for the pull request's own documents, for each place of the others
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
 DATA_FILE_RE = re.compile(
@@ -155,8 +159,10 @@ DATA_FILE_RE = re.compile(
 FILE_ENDING_RE = re.compile(rf"""(?:(?<=%[a-z])|(?<=[}}"'`]))[_-][A-Za-z0-9_.-]{{0,100}}\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])""", re.IGNORECASE)
 PATH_RE = re.compile(r"(?<![^\s`|])[^\s`|/]*/[^\s`|]*[._{}:]\w[^\s`|]*")  # `s3://exports/{order_id}/preview.csv`, but not "and/or"
 _NAME, _SNAKE_NAME = r"[A-Za-z_][A-Za-z0-9_.$]{0,100}", r"[A-Za-z][A-Za-z0-9]{0,50}(?:_[A-Za-z0-9]{1,50}){1,20}"
-# `order_id`, `loadOrder` or `FindOpenOrder`, but no name of a product, such as GitHub or BigQuery.
-CODE_NAME_RE = re.compile(rf"{_SNAKE_NAME}|[a-z][a-z0-9]{{1,50}}[A-Z][A-Za-z0-9]{{0,100}}|(?:[A-Z][a-z0-9]{{1,50}}){{2,20}}[A-Z][A-Za-z0-9]{{0,100}}")
+# `order_id`, `loadOrder` or `FindOpenOrder`. A name of two words may be a product, such as GitHub or BigQuery, so the new code has to define it.
+CODE_NAME_RE = re.compile(rf"(?<![A-Za-z0-9])(?:{_SNAKE_NAME}|(?:[a-z][a-z0-9]{{1,50}}|[A-Z][A-Za-z0-9]{{0,50}}?[a-z0-9])[A-Z][A-Za-z0-9]{{0,100}})")
+TWO_WORDS_RE = re.compile(r"(?:[A-Z][a-z0-9]+|[A-Z]+)(?:[A-Z][a-z0-9]+|[A-Z]+)")
+DEFINED_NAME_RE = re.compile(r"\b(?:type|class|interface|struct|enum|message|service|rpc|trait|record|def|fn|func|function|const|var|val|let)\s+(?:\([^()\n]{0,100}\)\s*)?([A-Z][A-Za-z0-9]{1,100})")
 # "the table below" names nothing, so a table needs backticks or an underscore; what stands right before テーブル is always a name.
 TABLE_RE = re.compile(
     rf"(?:\b[Tt]ables?|テーブル|\b[Bb]ảng)\s?[:：]?\s?(?:`({_NAME})`|({_SNAKE_NAME})(?![A-Za-z0-9_]))"
@@ -324,17 +330,18 @@ def _data_names(text: str) -> Iterator[Tuple[str, str, int]]:
 
 
 def _quantities(text: str) -> Iterator[Tuple[int, str]]:
-    """Where a text says how much or how long something is, and what: `length` of a text, `load` or `other`.
+    """Where a text says how much or how long something is, and what: `length` of a text, or one of `KINDS_OF_LIMITS`.
 
-    A size, a short time and a large number are a load. The others may be a long time, a price or a small count.
+    `time` is a short one and `count` a large number. A long time, a price and a small number are `other`. "0 rows" says that there are none.
     """
     for m in QUANTITY_RE.finditer(text.translate(HALF_WIDTH)):
-        if m["length"] or m["price"]:
-            yield m.start(), "length" if m["length"] else "other"
-        elif m["load"] or m["scale"]:
-            yield m.start(), "load"
-        elif m["count"]:
-            yield m.start(), "other" if SMALL_NUMBER_RE.fullmatch(m["number"]) else "load"
+        if not m["number"].strip("0.,"):
+            continue
+        kind = next((name for name in ("length", "price", "size", "time") if m[name]), "count" if m["scale"] or m["count"] else "")
+        if kind == "price" or kind == "count" and not m["scale"] and SMALL_NUMBER_RE.fullmatch(m["number"]):
+            kind = "other"
+        if kind:
+            yield m.start(), kind
 
 
 def _is_effort(text: str) -> bool:
@@ -353,7 +360,7 @@ def _sentence_at(text: str, at: int) -> str:
     return left.lstrip() + right.rstrip()
 
 
-class _Change:
+class Change:
     """What the pull requests change, as far as a text can be compared with it."""
 
     def __init__(self, slice_data: Optional[Dict[str, Any]] = None) -> None:
@@ -370,13 +377,16 @@ class _Change:
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
                 self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
         text = "\n".join(new_code)
-        self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS if not word.isdigit()}
+        # The name of the product is in every path and on every page, so it does not say what this change is about.
+        product = _words(" ".join(f"{pr.get('owner')} {pr.get('repo')}" for pr in (slice_data or {}).get("prs") or []))
+        self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS - product if not word.isdigit()}
         self.words = self.subject | _words("\n".join([text, *old_code]))
         # `full_preview.csv` in the code is also `preview.csv`, but `mypreview.csv` is another file.
         self._files = {name[m.start():].lower() for name in DATA_FILE_RE.findall(text) for m in re.finditer(r"[A-Za-z0-9]+", name)}
         self._file_endings = tuple({ending.lower() for ending in FILE_ENDING_RE.findall(text)})
         self._identifiers = " ".join({_flat(name) for name in IDENTIFIER_RE.findall(text)})
-        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text)}
+        defined = set(DEFINED_NAME_RE.findall(text))
+        self._code_names = {_flat(name) for name in CODE_NAME_RE.findall(text) if name in defined or not TWO_WORDS_RE.fullmatch(name)} - COMMON_COLUMNS
 
     def __bool__(self) -> bool:
         return bool(self._identifiers)
@@ -389,7 +399,15 @@ class _Change:
 
     def code_names_in(self, text: str) -> Set[str]:
         """The names of columns, functions and the like that a text and the new code share."""
-        return {_flat(name) for name in CODE_NAME_RE.findall(text)} & self._code_names - COMMON_COLUMNS
+        return set(map(_flat, self.names_in(text)))
+
+    def closeness(self, text: str) -> int:
+        """How much a title, or the line around a link, has to do with the change. A name of the new code counts like three words of its title, its files and its functions."""
+        return 3 * len(self.code_names_in(text)) + len(_words(text) & self.subject)
+
+    def names_in(self, text: str) -> "Counter[str]":
+        """How often a text has each of these names, as the text writes them."""
+        return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names)
 
 
 def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
@@ -397,7 +415,7 @@ def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence
 
     There are none when the change has nothing to do with data files: no new line names one, and none of the `sources` that it reads or writes.
     """
-    change = _Change(slice_data)
+    change = Change(slice_data)
     if not change.names_data_files and not any(map(DATA_FILE_RE.search, sources)):
         return []
     subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
@@ -434,7 +452,7 @@ class _Comparison:
     its sentences with a word of the title, of a file or of a function that the change is in.
     """
 
-    def __init__(self, passages: Sequence[_Passage], change: _Change) -> None:
+    def __init__(self, passages: Sequence[_Passage], change: Change) -> None:
         self._passages, self._change = passages, change
         count = Counter(word for p in passages for word in self._telling_words(f"{p.heading} {p.text}") & change.words)
         # A rare word says much more than one that is everywhere.
@@ -450,9 +468,13 @@ class _Comparison:
         return _words(text) - rk.GENERAL_WORDS - DATA_FILE_TYPES
 
     def closeness(self, text: str) -> float:
-        """How much of a text is about the change. A long text is not closer because it has more words."""
+        """How much of a text is about the change. A long text is not closer because it has more words, but each name of the new code counts."""
         words = self._telling_words(text)
-        return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1)
+        return math.fsum(self._weight.get(word, 0.0) for word in words) / math.sqrt(len(words) or 1) + NAME_VALUE * len(self._change.code_names_in(text))
+
+    def distance(self, text: str, is_own: bool) -> Tuple[float, bool]:
+        """What to sort by, so that the closest text comes first. Of two that are as close, it is the one of the pull request itself."""
+        return -self.closeness(text) * (OWN_VALUE if is_own else 1), not is_own
 
     def is_design(self, document: str) -> bool:
         """Whether a document around the pull request has some names of the new code."""
@@ -481,8 +503,8 @@ class _Comparison:
                 sentences.setdefault(row["text"], row)
             best, *more = sentences.values()
             named = {"name": name, "kind": kind, **best, **({"more": more[:MORE_SENTENCES]} if more else {})}
-            rows.append(((kind != "file", distance - self.closeness(name)), not is_background, named))
-        return _share_places(rows)
+            rows.append(((kind != "file", (distance - self.closeness(name)) * (1 if is_background else OWN_VALUE), is_background), named))
+        return [named for _, named in sorted(rows, key=lambda row: row[0])]
 
     def _plans(self) -> Set[_Passage]:
         """The lines that add up to the time for the whole work: "Preview: 6h" and "Mail: 4h" next to "ETA: 10h"."""
@@ -497,12 +519,13 @@ class _Comparison:
         return plans
 
     def limits(self) -> List[Dict[str, Any]]:
-        """The sentences with a size, a number or a time. Sizes, short times and large numbers come first, then what is closest to the change.
+        """The sentences with a size, a time or a number, of each kind the closest to the change first.
 
+        The kinds take turns: a lens needs to know how large an input can be and also how long the work may take.
         Last are the times that people seem to work on the ticket.
         """
         plans = self._plans()
-        found: Dict[str, Tuple[bool, bool, _Passage]] = {}
+        found: Dict[str, Tuple[bool, str, _Passage]] = {}
         for p in self._passages:
             for at, kind in _quantities(p.text):
                 sentence = p.sentence_at(at)
@@ -510,19 +533,11 @@ class _Comparison:
                 if kind == "length" or not self._counts(p, sentence):
                     continue
                 is_work = p in plans or _is_effort(_sentence_at(p.text, at))
-                _, is_small, first = found.get(sentence, (is_work, True, p))
-                found[sentence] = (is_work, is_small and kind != "load", p if p.is_own and not first.is_own else first)
-        limits, work = (
-            [((is_small, -self.closeness(sentence)), p.is_own, p.row(sentence)) for sentence, (is_work, is_small, p) in found.items() if is_work == wanted]
-            for wanted in (False, True)
-        )
-        return [*_share_places(limits), *_share_places(work)][:MAX_LIMITS_IN_PROSE]
-
-
-def _share_places(rows: Iterable[Tuple[Any, bool, Dict[str, Any]]]) -> List[Dict[str, Any]]:
-    """Sort rows of `(rank, is_own, row)`. Three of four places go to the documents of the pull request itself, until they have no more."""
-    ranked = sorted(rows, key=lambda r: r[0])
-    return _in_turns([(OWN_SHARE, [row for _, is_own, row in ranked if is_own]), (1, [row for _, is_own, row in ranked if not is_own])])
+                _, other, first = found.get(sentence, (is_work, kind, p))
+                found[sentence] = (is_work, min(kind, other, key=KINDS_OF_LIMITS.index), p if p.is_own and not first.is_own else first)
+        ranked = sorted(found.items(), key=lambda row: self.distance(row[0], row[1][2].is_own))
+        limits = _in_turns([(1, [p.row(sentence) for sentence, (is_work, kind, p) in ranked if kind == wanted and not is_work]) for wanted in KINDS_OF_LIMITS])
+        return [*limits, *(p.row(sentence) for sentence, (is_work, _, p) in ranked if is_work)][:MAX_LIMITS_IN_PROSE]
 
 
 @dataclass
@@ -545,12 +560,21 @@ class _Text:
 class _Document:
     source: Dict[str, Any]  # its entry in `sources`
     limit: Optional[int]  # how many of its requirements may be kept; None for a document of the pull request itself
-    requirements: List[Dict[str, Any]] = field(default_factory=list)  # all that it states, in reading order
+    requirements: Dict[str, Dict[str, Any]] = field(default_factory=dict)  # all that it states, by id and in reading order, with their places in it
     text: _Text = field(default_factory=_Text)
 
     @property
     def is_own(self) -> bool:
         return self.limit is None
+
+    @property
+    def is_ticket(self) -> bool:
+        return rk.is_ticket(self.source)
+
+    @property
+    def distance(self) -> int:
+        """How far it is from the change: its ticket, its other documents, those around it, and last what the author of the pull request writes."""
+        return 3 if self.source["type"] == "pr_body" else 2 if not self.is_own else 0 if self.is_ticket else 1
 
 
 class SpecAccumulator:
@@ -564,7 +588,7 @@ class SpecAccumulator:
         self.max_total_reqs = max_total_reqs
         self.site = site  # the numbers of pages and tickets are only unique within one Atlassian site
         self._owners = {str(pr.get("owner") or "") for pr in (slice_data or {}).get("prs") or []}
-        self._change = _Change(slice_data)
+        self._change = Change(slice_data)
         self._passages: List[_Passage] = []
         self.jira_keys: List[str] = []
         self.sources: List[Dict[str, Any]] = []
@@ -572,7 +596,7 @@ class SpecAccumulator:
         self.linked_in: Dict[str, str] = {}  # the first text that names each of them
         self.old_copies: Dict[str, str] = {}  # why only the copy of an earlier run is there, by what the document is
         self.comments_missed: Dict[str, List[str]] = {}  # why nobody read what people wrote on some pages -> the titles of these pages
-        self.requirements: List[Dict[str, Any]] = []  # all that the documents state; `to_payload` chooses which ones to keep
+        self._stated: Dict[str, Dict[str, Any]] = {}  # each requirement by its words, in reading order
         self.field_mappings: List[Dict[str, Any]] = []
         self.ui_states: List[Dict[str, Any]] = []
         self.business_rules: List[Dict[str, Any]] = []
@@ -582,24 +606,30 @@ class SpecAccumulator:
         self.github_issues: List[Dict[str, Any]] = []
         self.google_drive_links: List[Dict[str, Any]] = []
         self.mcp_handoff_queries: List[Dict[str, Any]] = []
-        self._without_requirement: List[str] = []  # the titles of documents of the change that state none
         self._req_ids: Set[str] = set()
         self._plain_explicit_ids: Set[str] = set()
         self._rule_ids: Set[str] = set()
-        self._req_sigs: Set[str] = set()
         self._rule_sigs: Set[str] = set()
-        self._texts_read: Dict[str, str] = {}  # the text of each document, and its title
+        self._rows: Set[str] = set()  # the field mappings and the states of the interface
+        self._texts_read: Dict[str, Tuple[str, str]] = {}  # the text of each document, and its key in `_documents`
         self._documents: Dict[Tuple[str, str], _Document] = {}
-        self._assigned = 0  # so many requirements belong to a document that was read to its end
+        self._here: Dict[str, Dict[str, Any]] = {}  # what the document states that is read now
+        self.own_tickets: Sequence[str] = ()  # the keys of the tickets of the change
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
         self.folder: Optional[Path] = None  # where that document stands, when it is a file
+        self._files: Dict[Path, Tuple[str, ...]] = {}  # the folders and the name of each local file that is known here
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
         self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
         self._counters = {"REQ": 0, "BIZ": 0, "MAP": 0, "UI": 0, "NFR": 0, "RULE": 0}
+
+    @property
+    def requirements(self) -> List[Dict[str, Any]]:
+        """All that the documents state. `to_payload` chooses which ones to keep."""
+        return list(self._stated.values())
 
     def add_tickets(self, *keys: str) -> None:
         """Tickets that the change or one of its documents names."""
@@ -617,13 +647,24 @@ class SpecAccumulator:
                 target_pool.add(cand)
                 return cand
 
-    def read_before(self, text: str, title: str) -> str:
-        """The title of an earlier document with the same text. Empty when there was none; then this one is remembered."""
+    def read_before(self, text: str, src_type: str, ref: str) -> Optional[_Document]:
+        """The earlier document with the same text. When there is none, this one is remembered."""
         words = " ".join(text.split())
         if words in self._texts_read:
-            return self._texts_read[words]
-        self._texts_read[words] = title
-        return ""
+            return self._documents.get(self._texts_read[words])
+        self._texts_read[words] = (src_type, ref)
+        return None
+
+    def add_copy(self, of: _Document, src_type: str, title: str, ref: str) -> None:
+        """Record another document with the same text. The text counts as that of the one which is closer to the change."""
+        copy = self.add_source(src_type, title, ref, note=f"the same text as `{of.source['title']}`")
+        if self._limit is not None:
+            return
+        of.limit = None
+        of.source.pop("from", None)
+        self._passages = [p._replace(is_own=True) if p.document == of.source.get("url", "") else p for p in self._passages]
+        if rk.is_ticket(copy):
+            of.source.setdefault("ticket", copy.get("ticket") or title)
 
     def _name_of(self, src_type: str, ref: str) -> str:
         """What a document is: the same for all its addresses."""
@@ -693,6 +734,20 @@ class SpecAccumulator:
         self.about.update({key: in_name or self.about.get(key, False) for key, in_name in named.items()})
         return bool(named)
 
+    def add_files(self, paths: Iterable[Path]) -> None:
+        """Make known which files there are, before the first one is read and gets its name."""
+        self._files.update((path.resolve(), Path(os.path.abspath(path)).parts) for path in paths)
+
+    def name_of_file(self, path: Path, name: str) -> str:
+        """What to call a file: its name, with as many of its folders in front as it takes to mean no other file, as in `admin/spec.md`."""
+        self.add_files([path])
+        parts = self._files[path.resolve()]
+        others = [folders for file, folders in self._files.items() if file != path.resolve()]
+        size = name.count("/") + 1
+        while size < len(parts) and any("/".join(other[-size:]).casefold() == "/".join(parts[-size:]).casefold() for other in others):
+            size += 1
+        return "/".join(parts[-size:])
+
     def was_read(self, path: Path) -> bool:
         return self._name_of("file", str(path.resolve())) in self._read
 
@@ -705,16 +760,17 @@ class SpecAccumulator:
 
         Without a limit (`None`, as everywhere else) a document counts as the spec of the pull request itself.
         """
+        before = self._url, self._limit
         self._url, self._limit = url, limit
         why = self.old_copies.get(self._name_of("", url))
         self.note_missing(f"what changed since an earlier run, because it could not be read again: {why}" if why else "")
         try:
             yield
         finally:
-            self._url, self._limit = "", None
+            self._url, self._limit = before
 
-    def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> None:
-        """Record a document after reading it: what was added since the document before it belongs to this one."""
+    def add_source(self, src_type: str, title: str, ref: str, status: str = "parsed", note: str = "") -> Dict[str, Any]:
+        """Record a document after reading it: what was added since the document before it belongs to this one. The result is its entry in `sources`."""
         key = (src_type, ref)
         if key not in self._documents:
             source = {"type": src_type, "title": title, "ref": ref, "status": status, "note": note}
@@ -722,15 +778,23 @@ class SpecAccumulator:
                 source["url"] = self._url
             if self._limit is not None:
                 source["from"] = "background"
+            if src_type in ("markdown", "slice_spec") and (ticket := self._ticket_in(title)):
+                source["ticket"] = ticket
             self.sources.append(source)
             self._documents[key] = _Document(source, self._limit)
         document = self._documents[key]
-        document.requirements += self.requirements[self._assigned:]
-        self._assigned = len(self.requirements)
+        document.requirements.update(self._here)
+        self._here = {}
         document.text.add(self._text)
         self._text = _Text()
         if document.text.missing:
             document.source["missing"] = document.text.missing
+        return document.source
+
+    def _ticket_in(self, name: str) -> str:
+        """The ticket of the change that the text of a file is, as somebody exported it: the name of the file or the first line begins with its key."""
+        beginnings = (posixpath.basename(name), *(line for _, line in self._text.lines[:1]))
+        return next((key for key in self.own_tickets for text in beginnings if re.match(rf"[\W_]*(?:(?:jira|ticket|issue)[\W_]+)?{re.escape(key)}(?!\d)", text, re.IGNORECASE)), "")
 
     def add_lines(self, src: str, lines: Iterable[Tuple[str, str]], headers: Iterable[str] = ()) -> None:
         """Keep the text of the document that is read now: the place and the words of each line. `src` and a place are a `source_ref`."""
@@ -752,6 +816,11 @@ class SpecAccumulator:
                 left_out.add(place)
         by_name = f"what it links only by a name: {', '.join(rk.first_of(list(only_names), 10))}" if only_names else ""
         self.note_missing(by_name, counted(len(left_out), "more line"))
+
+    def mentions(self) -> Iterator[Mention]:
+        """What the documents say where they link others."""
+        for document in self._documents.values():
+            yield from mentions_in(document.text.lines)
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
@@ -776,7 +845,7 @@ class SpecAccumulator:
         ref = ref or self._url or str(path)
         link = read_link(ref, self._owners)
         kind = link.kind if link.host else "file"
-        if self._text.lines:
+        if self._text.lines or self._here:
             self.note_missing(f"the rest of it: {why}")
             self.add_source(kind, path.name, ref)
             self.mark_read(self._name_of(kind, ref))
@@ -785,9 +854,10 @@ class SpecAccumulator:
             self.add_unavailable(kind, ref, why)
 
     def add_gaps(self, rows: Iterable[Dict[str, Any]]) -> None:
-        """Take over the unread documents that an investigation or another contract lists."""
+        """Take over the unread documents that an investigation or another contract lists. What a contract around the change lists is around it too."""
         for row in rows:
-            self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=row.get("from") == "background")
+            around = self._limit is not None or row.get("from") == "background"
+            self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=around)
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
         """Remember a part of a document for its names and limits, also when it states no requirement."""
@@ -797,8 +867,6 @@ class SpecAccumulator:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
         empty = self.stated == before
         self.add_source(src_type, title, ref, "parsed_empty" if empty else "parsed", note + (", 0 requirements/rules extracted" if empty else ""))
-        if empty and src_type != "pr_body" and self._limit is None:  # what is only around the change need not state any
-            self._without_requirement.append(title)
 
     def add_requirement(
         self,
@@ -817,14 +885,15 @@ class SpecAccumulator:
             return ""
         self.stated += 1
         sig = f"{category}:{clean_title.lower()}:{clean_stmt.lower()}"
-        if sig in self._req_sigs:
+        if sig in self._stated:
+            known = self._stated[sig]
+            self._here.setdefault(known["id"], {**known, "source_ref": source_ref})
             return ""
         if source_ref.startswith("pr:"):  # the author must not be able to flood the spec with self-numbered items
             doc_key = re.sub(r"[#!][LR]\d+$", "", source_ref)
             if self._pr_body_counts.get(doc_key, 0) >= PR_BODY_MAX_REQS:
                 return ""
             self._pr_body_counts[doc_key] = self._pr_body_counts.get(doc_key, 0) + 1
-        self._req_sigs.add(sig)
 
         prefix_map = {
             "business_rule": "BIZ",
@@ -842,17 +911,15 @@ class SpecAccumulator:
             self._explicit_ids.add(rid)
             self._plain_explicit_ids.add(rk.plain_req_id(rid))
 
-        self.requirements.append(
-            {
-                "id": rid,
-                "category": category,
-                "title": clean_title,
-                "statement": clean_stmt,
-                "acceptance_criteria": acceptance_criteria or [],
-                "source_ref": source_ref,
-                "priority": priority,
-            }
-        )
+        self._stated[sig] = self._here[rid] = {
+            "id": rid,
+            "category": category,
+            "title": clean_title,
+            "statement": clean_stmt,
+            "acceptance_criteria": acceptance_criteria or [],
+            "source_ref": source_ref,
+            "priority": priority,
+        }
         return rid
 
     def add_field_mapping(
@@ -871,25 +938,31 @@ class SpecAccumulator:
         if not clean_item:
             return ""
         self.stated += 1
-        mid = self._next_id("MAP")
         if not db_path and db_table and db_column:
             db_path = f"{db_table}.{db_column}"
+        row = {
+            "screen_item": clean_item,
+            "io": io.strip(),
+            "required": required,
+            "db_table": db_table.strip(),
+            "db_column": db_column.strip(),
+            "db_path": db_path.strip(),
+            "note": re.sub(r"\s+", " ", note).strip(),
+            "source_ref": source_ref,
+        }
+        if not self._is_new(row):
+            return ""
         if re.fullmatch(_NAME, db_table):
             self.add_passage(f"{clean_item}: {db_path} (table `{db_table}`)", source_ref)
-        self.field_mappings.append(
-            {
-                "id": mid,
-                "screen_item": clean_item,
-                "io": io.strip(),
-                "required": required,
-                "db_table": db_table.strip(),
-                "db_column": db_column.strip(),
-                "db_path": db_path.strip(),
-                "note": re.sub(r"\s+", " ", note).strip(),
-                "source_ref": source_ref,
-            }
-        )
+        mid = self._next_id("MAP")
+        self.field_mappings.append({"id": mid, **row})
         return mid
+
+    def _is_new(self, row: Dict[str, Any]) -> bool:
+        """Whether nobody said this before at this place. A document can be there twice: as it is now, and in a contract."""
+        size = len(self._rows)
+        self._rows.add(repr(row))
+        return len(self._rows) > size
 
     def add_ui_state(
         self,
@@ -901,23 +974,25 @@ class SpecAccumulator:
         state_name: str = "default",
         expected_behavior: str = "",
         figma_node: str = "",
+        design: Optional[str] = None,
         required: Optional[bool] = None,
     ) -> str:
         self.stated += 1
+        row = {
+            "screen": screen,
+            "label": label,
+            "element_type": element_type,
+            "required": required,
+            "state_name": state_name,
+            "expected_behavior": expected_behavior,
+            "figma_node": figma_node,
+            "design": design,
+            "source_ref": source_ref,
+        }
+        if not self._is_new(row):
+            return ""
         uid = self._next_id("UI")
-        self.ui_states.append(
-            {
-                "id": uid,
-                "screen": screen,
-                "label": label,
-                "element_type": element_type,
-                "required": required,
-                "state_name": state_name,
-                "expected_behavior": expected_behavior,
-                "figma_node": figma_node,
-                "source_ref": source_ref,
-            }
-        )
+        self.ui_states.append({"id": uid, **row})
         return uid
 
     def add_business_rule(
@@ -929,7 +1004,9 @@ class SpecAccumulator:
         source_ref: str,
         inputs: Optional[List[str]] = None,
         boundary_cases: Optional[List[str]] = None,
+        same_as: str = "",
     ) -> str:
+        """`same_as` is the id of the requirement that was made from the same words."""
         rname = re.sub(r"\s+", " ", rule_name).strip()[:160]
         cond = re.sub(r"\s+", " ", condition).strip()
         exp = re.sub(r"\s+", " ", expected_outcome).strip()
@@ -950,52 +1027,74 @@ class SpecAccumulator:
                 "expected_outcome": exp,
                 "boundary_cases": boundary_cases or [],
                 "source_ref": source_ref,
+                **({"same_as": same_as} if same_as else {}),
             }
         )
         return bid
 
-    def _by_importance(self) -> List[Dict[str, Any]]:
-        """The requirements that may be kept, in the order in which they get the places.
+    def _forget_stand_ins(self) -> None:
+        """A file with the name of a ticket stands for the ticket only when that is not there itself."""
+        there = {doc.text.src for doc in self._documents.values()}
+        for source in self.sources:
+            if f"jira:{source.get('ticket')}#" in there:
+                del source["ticket"]
 
-        Three of four places go to the documents of the pull request: its ticket, the pages that the ticket links, given files.
-        They take turns. The other documents share the rest by their limits, and the description of the pull request comes last.
+    def _documents_with(self) -> Dict[str, List[Tuple[int, Dict[str, Any]]]]:
+        """Each requirement by its id: the documents that state it, as their places in `sources`, with the row of each. The first one is the closest to the change."""
+        documents = list(self._documents.values())
+        stated: Dict[str, List[Tuple[int, Dict[str, Any]]]] = defaultdict(list)
+        for n in sorted(range(len(documents)), key=lambda n: documents[n].distance):
+            for rid, row in documents[n].requirements.items():
+                stated[rid].append((n, row))
+        return stated
+
+    def _by_importance(self, compared: _Comparison, stated: Dict[str, List[Tuple[int, Dict[str, Any]]]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """The requirements of the ticket, and the others that may be kept, both in the order in which they get the places.
+
+        What has an ID comes first in a document of the pull request, and then what is closest to the change. These documents take turns, and
+        share the places evenly with the documents around them: a page that only a search found may be the one that describes the change.
+        The description of the pull request comes last.
         """
-        in_change = {r["id"]: _words(r["statement"]) & self._change.words for r in self.requirements}
-        frequency = Counter(word for words in in_change.values() for word in words)
+        def distance(r: Dict[str, Any]) -> float:
+            return -compared.closeness(r["statement"]) - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
 
-        def value(r: Dict[str, Any]) -> Tuple[bool, float]:
-            """What has an ID comes first, then rare words of the change and limits."""
-            rare = sum(math.log(1 + len(in_change) / frequency[word]) for word in in_change[r["id"]])
-            return r["id"] not in self._explicit_ids, -rare - (QUANTITY_VALUE if any(_quantities(r["statement"])) else 0)
-
+        of_ticket: List[Tuple[float, List[Dict[str, Any]]]] = []
         own: List[Tuple[float, List[Dict[str, Any]]]] = []
-        others: List[Tuple[float, List[Dict[str, Any]]]] = []
-        last = self.requirements[self._assigned:]
-        for doc in self._documents.values():
-            best = sorted(doc.requirements, key=value)
+        around: List[Dict[str, Any]] = []
+        last: List[Dict[str, Any]] = []
+        for n, doc in enumerate(self._documents.values()):
+            rows = [row for rid, row in doc.requirements.items() if stated[rid][0][0] == n]
+            if not doc.is_own:
+                around += sorted(rows, key=distance)[: doc.limit]
+                continue
+            best = sorted(rows, key=lambda r: (r["id"] not in self._explicit_ids, distance(r)))
             if doc.source["type"] == "pr_body":
                 last += best
-            elif doc.limit is None:  # its own
-                own.append((1, best))
             else:
-                with_id = sum(r["id"] in self._explicit_ids for r in best)
-                others.append((max(doc.limit, 1), best[: max(doc.limit, with_id)]))
-        return _in_turns([(OWN_SHARE, _in_turns(own)), (1, _in_turns(others))]) + last
+                (of_ticket if doc.is_ticket else own).append((1, best))
+        return _in_turns(of_ticket), _in_turns([(1, _in_turns(own)), (1, sorted(around, key=distance))]) + last
 
-    def _keep_requirements(self) -> List[Dict[str, Any]]:
+    def _keep_requirements(self, compared: _Comparison) -> List[Dict[str, Any]]:
         """The requirements that fit into the limits, in reading order.
 
-        `rank` 1 is the one to keep first, and `source` is the place of its document in `sources`.
+        `rank` 1 is the one to keep first, `source` is the place of its document in `sources`, and `also_in` are the places in other documents with the same words.
         """
-        ranked = self._by_importance()
-        rank = {r["id"]: n for n, r in enumerate(ranked, 1)}
-        always = {r["id"] for r in ranked if r["id"] in self._explicit_ids and not r["source_ref"].startswith("pr:")}
-        source = {r["id"]: n for n, doc in enumerate(self._documents.values()) for r in doc.requirements}
-        return [
-            {**r, "rank": rank[r["id"]], "source": source.get(r["id"])}
-            for r in self.requirements
-            if r["id"] in rank and (rank[r["id"]] <= self.max_total_reqs or r["id"] in always)
-        ]
+        stated, documents = self._documents_with(), list(self._documents.values())
+        of_ticket, others = self._by_importance(compared, stated)
+        rank = {r["id"]: n for n, r in enumerate([*of_ticket, *others], 1)}
+        own = {rid for rid, ((n, _), *_) in stated.items() if documents[n].distance < 2}
+        kept = own & self._explicit_ids | {r["id"] for r in (*of_ticket[:MOST_OF_A_TICKET], *others[: self.max_total_reqs])}
+        rows = []
+        for r in self.requirements:
+            if r["id"] in kept:
+                (n, row), *others_with_it = stated[r["id"]]
+                places = {row["source_ref"]: n}
+                for at, other in others_with_it:
+                    if documents[at].source["type"] != "pr_body":
+                        places.setdefault(other["source_ref"], at)
+                also_in = [{"source": at, "source_ref": place} for place, at in places.items()][1:]
+                rows.append({**row, **({"also_in": also_in} if also_in else {}), "rank": rank[r["id"]], "source": n})
+        return rows
 
     def _report_cuts(self, kept: Sequence[Dict[str, Any]]) -> List[str]:
         """Write next to each document how much of it is kept, if that is not all, and return the warnings.
@@ -1005,44 +1104,57 @@ class SpecAccumulator:
         ids = {r["id"] for r in kept}
         warnings: List[str] = []
         for doc in self._documents.values():
-            there, stated = sum(r["id"] in ids for r in doc.requirements), len(doc.requirements)
+            there, stated = sum(rid in ids for rid in doc.requirements), max(len(doc.requirements), doc.source.get("requirements_stated", 0))
             if there < stated:
                 doc.source.update(requirements_kept=there, requirements_stated=stated)
                 if doc.limit is None and doc.source["type"] != "pr_body":
-                    warnings.append(
-                        f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept (max_total_spec_requirements={self.max_total_reqs})"
-                    )
+                    limit = f"a ticket has at most {MOST_OF_A_TICKET}" if doc.is_ticket else f"max_total_spec_requirements={self.max_total_reqs}"
+                    warnings.append(f"`{doc.source['title']}`: only {there} of its {stated} requirements are kept ({limit})")
         return warnings
 
     def _whole_texts(self, compared: _Comparison) -> List[Dict[str, Any]]:
         """The text of each document, without credentials. Where all of it has no room, the `parts` with the lowest `rank` say the most about the change.
 
-        The documents of the pull request itself take turns, so that a long one does not push out a short one, and get three of four places.
+        The ticket comes first, and then one part of each other document of the pull request, because nobody can compare the words of another language
+        with the names of the code. A part of a document around it that has no word of the change has no rank.
+        `names` are the names of the new code that a document has, and how often. A search for them finds the places that are about this code.
         """
-        own: List[Tuple[float, List[Dict[str, Any]]]] = []
-        around: List[Tuple[Tuple[bool, float], Dict[str, Any]]] = []
         texts: List[Dict[str, Any]] = []
+        ranked: List[Tuple[Tuple[bool, bool, bool, float, bool], Dict[str, Any]]] = []
+        names = [self._change.names_in("\n".join(line for _, line in doc.text.lines)) for doc in self._documents.values()]
+        documents_with = Counter(name for here in names for name in set(map(_flat, here)))
         for n, doc in enumerate(self._documents.values()):
             if not doc.text.lines:
                 continue
             words = redact("\n".join(line for _, line in doc.text.lines)).split("\n")
             lines = [(place, line) for (place, _), line in zip(doc.text.lines, words)]
             parts = cut_into_parts(lines, doc.text.headers)
-            distance = [-compared.closeness("\n".join(words[p["first"]: p["first"] + p["count"]])) for p in parts]
-            ranked = sorted(zip(distance, parts), key=lambda row: row[0])
+            is_design = doc.source["type"] == "figma"
+            closeness = [compared.closeness("\n".join(words[part["first"]: part["first"] + part["count"]])) for part in parts]
+            first = closeness.index(max(closeness)) if doc.is_own and not is_design else -1
+            for at, (part, near) in enumerate(zip(parts, closeness)):
+                is_outside = all(place == OUTSIDE for place, _ in lines[part["first"]: part["first"] + part["count"]])
+                if doc.is_own:
+                    ranked.append(((not doc.is_ticket, at != first, is_outside, -near * OWN_VALUE, False), part))
+                elif near:
+                    ranked.append(((True, True, is_outside, -near, True), part))
             mark: Dict[str, Any] = {}
-            if doc.is_own:
-                own.append((1, [part for _, part in ranked]))
-            else:
-                is_design = compared.is_design(str(doc.source.get("url") or ""))
-                around += [((not is_design, far), part) for far, part in ranked]
-                mark = {"from": "background", **({"names_the_code": True} if is_design else {})}
+            if not doc.is_own:
+                mark = {"from": "background", **({"names_the_code": True} if compared.is_design(str(doc.source.get("url") or "")) else {})}
                 doc.source.update(mark)
+            rarest = sorted(names[n], key=lambda name: (documents_with[_flat(name)], names[n][name], name))[:MOST_CODE_NAMES]
+            mark.update({"names": {name: names[n][name] for name in rarest}} if rarest else {})
             texts.append({"source": n, "title": doc.source["title"], "src": doc.text.src, **mark, "text": [f"{place} {line}" for place, line in lines], "parts": parts})
-        others = [part for _, part in sorted(around, key=lambda row: row[0])]
-        for rank, part in enumerate(_in_turns([(OWN_SHARE, _in_turns(own)), (1, others)]), 1):
+        for rank, (_, part) in enumerate(sorted(ranked, key=lambda row: row[0]), 1):
             part["rank"] = rank
         return texts
+
+    @staticmethod
+    def _with_ranks(rows: List[Dict[str, Any]], said_in: Sequence[str], compared: _Comparison) -> List[Dict[str, Any]]:
+        """The same rows. Those that share a word with the change have a `rank`, and 1 is the closest."""
+        closeness = [compared.closeness(" ".join(str(row.get(name) or "") for name in said_in)) for row in rows]
+        rank = {n: place for place, n in enumerate(sorted((n for n in range(len(rows)) if closeness[n]), key=lambda n: -closeness[n]), 1)}
+        return [{**row, **({"rank": rank[n]} if n in rank else {})} for n, row in enumerate(rows)]
 
     def _how_found(self) -> List[Dict[str, Any]]:
         """How each document was found, with the address and the state that it has in the lists of read and unread ones."""
@@ -1056,12 +1168,14 @@ class SpecAccumulator:
     def to_payload(self) -> Dict[str, Any]:
         for why, titles in self.comments_missed.items():
             self.add_unavailable("search", f"comments on {', '.join(rk.first_of(titles, 20))}", f"nobody read them: {why}", background=True)
-        requirements = self._keep_requirements()
-        warnings = self._report_cuts(requirements)
-        if self._without_requirement:
-            names = ", ".join(rk.first_of([f"`{title}`" for title in self._without_requirement], 5))
-            warnings.insert(0, f"no requirement was recognised in {names} (parsed_empty): the lenses read the text, but the RTM has no row for it")
+        self._forget_stand_ins()
         compared = _Comparison(self._passages, self._change)
+        requirements = self._keep_requirements(compared)
+        warnings = self._report_cuts(requirements)
+        empty = [f"`{doc.source['title']}`" for doc in self._documents.values() if doc.distance < 2 and doc.source["status"] == "parsed_empty"]
+        if empty:  # what is only around the change need not state any
+            names = ", ".join(rk.first_of(empty, 5))
+            warnings.insert(0, f"no requirement was recognised in {names} (parsed_empty): the lenses read the text, but the RTM has no row for it")
         return {
             "schema": "review-kit.spec.v1",
             "spec_id": self.spec_id,
@@ -1082,9 +1196,9 @@ class SpecAccumulator:
                 "business_rules_count": len(self.business_rules),
             },
             "requirements": requirements,
-            "field_mappings": self.field_mappings,
-            "ui_states": self.ui_states,
-            "business_rules": self.business_rules,
+            "field_mappings": self._with_ranks(self.field_mappings, ("screen_item", "db_path", "note"), compared),
+            "ui_states": self._with_ranks(self.ui_states, ("screen", "label", "expected_behavior"), compared),
+            "business_rules": self._with_ranks(self.business_rules, ("rule_name", "condition", "expected_outcome"), compared),
             "limits_in_prose": compared.limits(),
             "names_not_in_diff": compared.names_not_in_diff(),
             "discovery_lineage": self._how_found(),
@@ -1106,9 +1220,12 @@ def _ingest_table_rows(
     rows: List[Tuple[int, List[str], Optional[str]]],
     *,
     source_prefix: str,
+    row_sign: str = "!R",
     harvest_jira_keys: bool = True,
 ) -> int:
     """Ingest a structured table into field_mappings, requirements, and business_rules.
+
+    The number of a row stands behind `row_sign` in its `source_ref`. In a page it is the number of the line, `#L`.
 
     A column without a field of its own ends up in the text as `Header: cell`: it may hold a limit or a default.
     """
@@ -1164,7 +1281,7 @@ def _ingest_table_rows(
         row_text = " | ".join(non_empty)
         if harvest_jira_keys:
             acc.add_jira_keys(row_text)
-        source_ref = f"{source_prefix}!R{row_num}"
+        source_ref = f"{source_prefix}{row_sign}{row_num}"
         # The first cell with text that is not just the row number.
         filled = [idx for idx, c in enumerate(cells) if str(c or "").strip()]
         first_idx = next((idx for idx in filled if idx != role_to_idx.get("no")), filled[0])
@@ -1185,18 +1302,19 @@ def _ingest_table_rows(
             if not cond_v or COUNT_ONLY_RE.match(cond_v):
                 continue
             rname = f"{rpc_v + ' · ' if rpc_v else ''}{param_v}: {cond_v}".strip()
+            rid = acc.add_requirement(
+                title=f"Validation [{param_v}]: {cond_v}",
+                statement=f"{rname} => {err_v}",
+                category="business_rule",
+                source_ref=source_ref,
+            )
             acc.add_business_rule(
                 rule_name=rname,
                 condition=f"{param_v} -> {cond_v}",
                 expected_outcome=err_v or "Validation error",
                 inputs=[param_v],
                 source_ref=source_ref,
-            )
-            acc.add_requirement(
-                title=f"Validation [{param_v}]: {cond_v}",
-                statement=f"{rname} => {err_v}",
-                category="business_rule",
-                source_ref=source_ref,
+                same_as=rid,
             )
             extracted += 1
         elif is_mapping_table:
@@ -1255,6 +1373,7 @@ def _ingest_table_rows(
                     condition=note or req_title,
                     expected_outcome=expected,
                     source_ref=source_ref,
+                    same_as=rid,
                 )
     return extracted
 
@@ -1737,12 +1856,12 @@ def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_sec
     own_id = _criterion_id(body)
     if _meaningful_len(body) < 12 and not own_id:
         return
-    is_rule = bool(RULE_SIGNAL_RE.search(body))
+    is_rule, rid = bool(RULE_SIGNAL_RE.search(body)), ""
     if own_id or in_spec_section:
         category = "business_rule" if (is_rule and not own_id) else "functional"
         if re.search(r"(nfr|latency|timeout|idempoten|rate\s+limit|security|authz)", heading + " " + body, re.IGNORECASE):
             category = "nfr"
-        acc.add_requirement(
+        rid = acc.add_requirement(
             title=body[:120],
             statement=(f"[{heading}] {body}" if heading else body),
             category=category,
@@ -1757,6 +1876,7 @@ def _add_list_item(acc: SpecAccumulator, body: str, heading: str, *, in_spec_sec
             condition=heading or "Spec constraint",
             expected_outcome=body,
             source_ref=source_ref,
+            same_as=rid,
         )
 
 
@@ -1774,10 +1894,10 @@ def parse_markdown_text(
     """Read a text and what it requires. `has_escapes`: it is Markdown as people or tools write it, and not a plain text or one that this kit made."""
     text = unicodedata.normalize("NFC", without_data(rk.strip_html_comments(text)))
     text = without_escapes(text) if has_escapes else text
-    same = acc.read_before(text, title)
+    same = acc.read_before(text, src_type, ref)
     if same:
         if src_type != "pr_body":
-            acc.add_source(src_type, title, ref, note=f"the same text as `{same}`")
+            acc.add_copy(same, src_type, title, ref)
         return
     if harvest_jira_keys:
         acc.add_jira_keys(text)
@@ -1840,7 +1960,7 @@ def parse_markdown_text(
                 rows.append((i + 1, _table_cells(lines[i]), None))
                 i += 1
             if kind != "skip":
-                _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, harvest_jira_keys=harvest_jira_keys)
+                _ingest_table_rows(acc, headers, rows, source_prefix=source_prefix, row_sign="#L", harvest_jira_keys=harvest_jira_keys)
             continue
         elif i in scenarios and i >= criterion_end and kind != "skip":
             name, statement = scenarios[i]
@@ -1899,12 +2019,13 @@ MOST_LAYERS = 100  # of a design are states of the interface. All of them are li
 
 def _shows_a_design(name: str, data: Any) -> bool:
     """Whether a JSON file has a design: its name says so, or it has the form of the kit, or that of an answer of Figma."""
-    if name.lower().startswith("figma-"):
+    name = posixpath.basename(name).lower()  # without the folders that tell it from another file with this name
+    if name.startswith("figma-"):
         return True
     if not isinstance(data, dict):
         return isinstance(data, str) and shows_layers(data)
     in_our_form = any(part in data for part in ("screen", "items", "states")) and ("states" in data or "figma" in str(data.get("source", "")).lower())
-    return in_our_form or ("figma" in name.lower() and isinstance(data.get("comments"), list))
+    return in_our_form or ("figma" in name and isinstance(data.get("comments"), list))
 
 
 def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequence[Path] = (), screen: str = "", missing: Sequence[str] = ()) -> None:
@@ -1914,6 +2035,7 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     if design["status"] == "unavailable":
         acc.add_unavailable("figma", design["figma_url"] or design["source"] or str(path), design["reason"])
         return
+    add_ui_state = functools.partial(acc.add_ui_state, screen=screen, design=design_key(acc._url or design["figma_url"] or design["source"], path))
 
     def say(node: Any, words: str) -> None:
         acc.add_lines(f"figma:{screen}:", ((str(node or "root"), part) for part in split_line(" ".join(words.split()))))
@@ -1934,8 +2056,8 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         label = shown(label)
         if not label:
             continue
-        acc.add_ui_state(
-            screen=screen, label=label, element_type=kind, required=required, state_name="label",
+        add_ui_state(
+            label=label, element_type=kind, required=required, state_name="label",
             expected_behavior=f"Exact label '{label}'" + (" (required)" if required else ""), figma_node=node, source_ref=source_ref,
         )
         if required:
@@ -1946,7 +2068,7 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         source_ref = f"figma:{screen}:{node or 'root'}"
         say(node, f"[state {title}] {note}")
         note = shown(note)
-        acc.add_ui_state(screen=screen, label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
+        add_ui_state(label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
         acc.add_requirement(title=f"UI state [{screen}] {title}", statement=f"Screen {screen} handles '{title}' state: {note}", category="ui_state", source_ref=source_ref)
     for comment in design["comments"] or []:
         said, author, node = str(comment["message"]).strip(), str(comment.get("author") or ""), str(comment.get("node") or "root")
@@ -1965,15 +2087,18 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     for layer in design["layers"] or []:
         say(layer.get("node"), f"[{layer.get('type') or 'layer'}] {layer['name']}")
     for node, kind, name in layers[:MOST_LAYERS]:
-        acc.add_ui_state(
-            screen=screen, label=name[:140], element_type=kind, state_name="structure",
+        add_ui_state(
+            label=name[:140], element_type=kind, state_name="structure",
             expected_behavior=f"Figma {kind} `{name}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
         )
     acc.note_missing(*(missing or design["missing"]))
-    for link in (read_link(address) for address in (design["figma_url"], design["source"], acc._url)):
-        if link.kind == "figma":
-            acc.mark_read(link.key)  # the file and the node: another node of the file is another design
-    acc.add_source("figma", f"Figma {screen}", design["figma_url"] or str(path), note=how_much(design))
+    links = [link for link in map(read_link, (design["figma_url"], design["source"], acc._url)) if link.kind == "figma"]
+    for link in links:
+        acc.mark_read(link.key)  # the file and the node: another node of the file is another design
+    linked = next(filter(None, (link.name.partition("/")[2] for link in links)), "")
+    frame = name_of_the_frame(design, linked)
+    name = frame if screen in frame else f"{screen}: {frame}" if frame else screen
+    acc.add_source("figma", f"Figma {name}" + (f" ({linked})" if linked else ""), design["figma_url"] or str(path), note=how_much(design))
 
 
 def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
@@ -1988,58 +2113,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
 
     # 1. Existing spec contract JSON
     if isinstance(data, dict) and rk._schema_matches(data.get("schema"), "spec"):
-        acc.add_tickets(*map(str, data.get("jira_keys") or []))
-        for req in data.get("requirements", []):
-            acc.add_requirement(
-                title=req.get("title", ""),
-                statement=req.get("statement", ""),
-                category=req.get("category", "functional"),
-                explicit_id=req.get("id"),
-                acceptance_criteria=req.get("acceptance_criteria"),
-                source_ref=req.get("source_ref", f"json:{name}"),
-                priority=req.get("priority", "MUST"),
-            )
-        for fm in data.get("field_mappings", []):
-            acc.add_field_mapping(
-                screen_item=fm.get("screen_item", ""),
-                io=fm.get("io", ""),
-                required=fm.get("required"),
-                db_table=fm.get("db_table", ""),
-                db_column=fm.get("db_column", ""),
-                db_path=fm.get("db_path", ""),
-                note=fm.get("note", ""),
-                source_ref=fm.get("source_ref", f"json:{name}"),
-            )
-        for us in data.get("ui_states", []):
-            acc.add_ui_state(
-                screen=us.get("screen", ""),
-                label=us.get("label", ""),
-                element_type=us.get("element_type", ""),
-                required=us.get("required"),
-                state_name=us.get("state_name", "default"),
-                expected_behavior=us.get("expected_behavior", ""),
-                figma_node=us.get("figma_node", ""),
-                source_ref=us.get("source_ref", f"json:{name}"),
-            )
-        for br in data.get("business_rules", []):
-            acc.add_business_rule(
-                rule_name=br.get("rule_name", ""),
-                condition=br.get("condition", ""),
-                expected_outcome=br.get("expected_outcome", ""),
-                inputs=br.get("inputs"),
-                boundary_cases=br.get("boundary_cases"),
-                source_ref=br.get("source_ref", f"json:{name}"),
-            )
-        acc.add_source("spec_json", name, str(path), status="parsed", note="merged contract")
-        sources = data.get("sources") or []
-        for document in data.get("documents") or []:
-            source = sources[document["source"]]
-            acc.add_lines(str(document.get("src") or ""), (tuple(line.split(" ", 1)) for line in document.get("text") or [] if " " in line))
-            acc.note_missing(*source.get("missing") or ())
-            acc.add_source("spec_json", str(document.get("title") or name), f"{path}#{document['source']}", note="from a merged contract")
-            acc.mark_read(acc._name_of(str(source.get("type")), str(source.get("url") or source.get("ref"))))
-            acc.mark_read(str(document.get("src") or "").rstrip("#"))  # of a ticket in a file, only this has the key
-        acc.add_gaps(data.get("unavailable_sources") or [])
+        _ingest_contract(acc, path, name, data)
         return
 
     # 2. investigation JSON passed directly via --doc
@@ -2059,6 +2133,121 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
 
     # Something else, such as the description of an API. It is a text too; one without line ends gets some.
     _parse_text(acc, path, text if text.count("\n") > 1 else json.dumps(data, ensure_ascii=False, indent=1), name)
+
+
+def _ingest_contract(acc: SpecAccumulator, path: Path, name: str, data: Dict[str, Any]) -> None:
+    """Read a contract that `rk spec` or a person wrote. Its documents say what they said the first time: each has its type, what it states, and its distance from the change.
+
+    What belongs to none of them, as in a contract that somebody wrote by hand, is of the file itself.
+    """
+    sources = [source if isinstance(source, dict) else {} for source in data.get("sources") or []]
+    documents: Dict[int, Dict[str, Any]] = {}
+    for document in data.get("documents") or []:
+        n = document.get("source")
+        if n not in range(len(sources)) or n in documents:  # somebody wrote it by hand
+            sources.append({**(sources[n] if n in documents else {}), "title": document.get("title")})
+            n = len(sources) - 1
+        documents[n] = document
+
+    def source_of(row: Dict[str, Any]) -> Optional[int]:
+        if row.get("source") in range(len(sources)):
+            return int(row["source"])
+        return next((n for n, document in documents.items() if document.get("src") and str(row.get("source_ref") or "").startswith(document["src"])), None)
+
+    rows: Dict[Tuple[Optional[int], str], List[Dict[str, Any]]] = defaultdict(list)
+    for kind in ("requirements", "field_mappings", "ui_states", "business_rules"):
+        for row in data.get(kind) or []:
+            for place in (row, *row.get("also_in", ())):
+                rows[source_of(place), kind].append({"source_ref": f"json:{name}", **row, **place})
+    new_ids: Dict[Any, str] = {}
+
+    def add_rows(n: Optional[int]) -> None:
+        for req in rows[n, "requirements"]:
+            rid = acc.add_requirement(
+                title=req.get("title", ""),
+                statement=req.get("statement", ""),
+                category=req.get("category", "functional"),
+                explicit_id=req.get("id"),
+                acceptance_criteria=req.get("acceptance_criteria"),
+                source_ref=req["source_ref"],
+                priority=req.get("priority", "MUST"),
+            )
+            new_ids.setdefault(req.get("id"), rid)
+        for fm in rows[n, "field_mappings"]:
+            acc.add_field_mapping(
+                screen_item=fm.get("screen_item", ""),
+                io=fm.get("io", ""),
+                required=fm.get("required"),
+                db_table=fm.get("db_table", ""),
+                db_column=fm.get("db_column", ""),
+                db_path=fm.get("db_path", ""),
+                note=fm.get("note", ""),
+                source_ref=fm["source_ref"],
+            )
+        for us in rows[n, "ui_states"]:
+            acc.add_ui_state(
+                screen=us.get("screen", ""),
+                label=us.get("label", ""),
+                element_type=us.get("element_type", ""),
+                required=us.get("required"),
+                state_name=us.get("state_name", "default"),
+                expected_behavior=us.get("expected_behavior", ""),
+                figma_node=us.get("figma_node", ""),
+                design=us.get("design"),
+                source_ref=us["source_ref"],
+            )
+        for br in rows[n, "business_rules"]:
+            acc.add_business_rule(
+                rule_name=br.get("rule_name", ""),
+                condition=br.get("condition", ""),
+                expected_outcome=br.get("expected_outcome", ""),
+                inputs=br.get("inputs"),
+                boundary_cases=br.get("boundary_cases"),
+                source_ref=br["source_ref"],
+                same_as=new_ids.get(br.get("same_as"), ""),
+            )
+
+    acc.add_tickets(*map(str, data.get("jira_keys") or []))
+    add_rows(None)
+    acc.add_source("spec_json", name, str(path), note="merged contract")
+    given_limit = acc._limit
+    for n, source in enumerate(sources):
+        kind, title, address = str(source.get("type") or "spec_json"), str(source.get("title") or name), str(source.get("url") or source.get("ref") or "")
+        document = documents.get(n, {})
+        src = str(document.get("src") or "")
+        lines = [split_place(src, line) for line in document.get("text") or [] if " " in line]
+        is_claim = kind == "pr_body"  # what the author of a pull request writes. That of this one is read last, and then both are one source.
+        ref = address if is_claim else f"{path}#{n}"
+        with acc.reading(address, len(rows[n, "requirements"]) if source.get("from") and given_limit is None else given_limit):
+            add_rows(n)
+            acc.note_missing(*source.get("missing") or ())
+            copy_of = acc.read_before("\n".join(words for _, words in lines), kind, ref) if lines else None
+            if copy_of:
+                acc.add_copy(copy_of, kind, title, ref)
+            else:
+                acc.add_lines(src, lines, headers={lines[at][0] for part in document.get("parts") or [] for at in part.get("above", ())})
+                for place, words, above in _passages_in(acc._text.lines) if kind != "figma" else ():
+                    acc.add_passage(words, src + place, above)
+                note = "; ".join(filter(None, [str(source.get("note") or ""), "from a merged contract"]))
+                added = acc.add_source(kind, title, ref, str(source.get("status") or "parsed"), note)
+                added.update({key: source[key] for key in ("ticket", "requirements_kept", "requirements_stated") if source.get(key)})
+        if documents and not is_claim:  # a contract of before has no texts, and here only a copy has none
+            acc.mark_read(acc._name_of(kind, address))
+            acc.mark_read(src.rstrip("#"))  # of a ticket in a file, only this has the key
+    acc.add_gaps(data.get("unavailable_sources") or [])
+
+
+def _passages_in(lines: Sequence[Tuple[str, str]]) -> Iterator[Tuple[str, str, str]]:
+    """The passages of a document of which only the lines are there: the place of each, the words, and the heading above it."""
+    if not all(re.fullmatch(r"L\d+", place) for place, _ in lines):
+        yield from ((place, _row_text(_table_cells(still_valid(words))), place.rpartition("!")[0]) for place, words in lines)
+        return
+    spaced: List[Tuple[str, str]] = []  # with an empty line where the document had some, because that ends a paragraph
+    for place, words in lines:
+        spaced += [(place, "")] if spaced and int(place[1:]) > int(spaced[-1][0][1:]) + 1 else []
+        spaced.append((place, words))
+    for number, above, words in _blocks(still_valid("\n".join(words for _, words in spaced))):
+        yield spaced[number - 1][0], words, above
 
 
 def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> None:
@@ -2531,7 +2720,7 @@ def parse_file(acc: SpecAccumulator, path: Path, *, name: str = "", src_type: st
     }
     if acc.was_read(path):
         return  # somebody gave it, and it lies in the folder of the profile, too
-    name = name or path.name
+    name = acc.name_of_file(path, name or path.name)
     acc.folder = path.parent
     try:
         acc.note_missing(doubt_about_letters(path.read_bytes()))
@@ -2596,7 +2785,7 @@ def ingest_specs(
     )
     acc = SpecAccumulator(
         spec_id=spec_id,
-        max_total_reqs=rk.limit(rules, "max_total_spec_requirements", 120),
+        max_total_reqs=rk.limit(rules, "max_total_spec_requirements", 60),
         slice_data=slice_data,
         site=site_host(resolved_site),
         rules=rules,
@@ -2605,9 +2794,11 @@ def ingest_specs(
     jira_keys = rk.given_ticket_keys(jira_keys, rules)
     ticket_keys = [*jira_keys, *(k for pr in prs for k in [*rk.own_ticket_keys(pr, rules), *rk.possible_ticket_keys(pr, rules)])]
     acc.add_tickets(*ticket_keys)
+    acc.own_tickets = [key for key in ticket_keys if not rk.may_be_no_ticket(key, rules)] or ticket_keys
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
     of_designs = {Path(file).resolve() for ft in (investigation_data or {}).get("figma_targets") or [] if ft.get("status") == "parsed" for file in ft.get("saved_files") or ()}
+    acc.add_files(p for p in doc_paths if p.is_file())
     for p in doc_paths:
         if not p.is_file():
             acc.add_unavailable("file", str(p), "there is no such file")
@@ -2726,12 +2917,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     slice_data = rk.load_json_object(args.slice, "slice JSON") if args.slice else None
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=(slice_data or {}).get("profile_id"),
-        pr_refs=(slice_data or {}).get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
 
     investigation = args.investigation or (None if args.investigate or args.fetch_atlassian else rk.of_the_run("investigation.json", args.slice, slice_data))
     inv_data = rk.load_json_object(investigation, "investigation JSON") if investigation else None
@@ -2744,7 +2930,6 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     given = (slice_data or {}).get("given") or {}  # what `rk prepare` was given for this review
     docs = {Path(doc).expanduser().resolve(): Path(doc) for doc in [*(given.get("docs") or []), *rk.expand_files(args.doc)]}
-    workspace = args.workspace or given.get("workspace")
     payload = ingest_specs(
         spec_id=spec_id,
         doc_paths=list(docs.values()),
@@ -2759,7 +2944,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         confluence_ids=args.confluence_id,
         jira_keys=args.jira_key,
         cache_dir=Path(args.cache_dir) if args.cache_dir else Path(args.out).parent / "specs" if args.out else None,
-        workspace_root=Path(workspace) if workspace else None,
+        workspace_root=rk.workspace_of_run(args, slice_data),
     )
     out_text = json.dumps(payload, ensure_ascii=False, indent=2)
     if args.out:

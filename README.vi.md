@@ -50,7 +50,7 @@ Các PR lớn thường làm nghẽn quy trình review code: reviewer bị ngợ
 | **Bảo mật 4 lớp** | Rule có sẵn cho OWASP/CWE, secret, supply chain và lockfile + tra CVE của dependency thay đổi trên OSV.dev + kết quả từ scanner ngoài hoặc file SARIF (`rk security`) + lens `rk-sec` cho IDOR/phân quyền, và `rk-judge` kiểm tra khả năng khai thác. |
 | **Cockpit, Markdown & SARIF CI** | Cockpit HTML gói trong một khung: danh sách finding, code ở đúng dòng của finding đang mở, và nút quyết định ngay bên cạnh (`j`/`k` để chuyển, `/` để tìm, sáng và tối `t`), cùng `rk export --format markdown\|sarif` và `--fail-on` cho CI. |
 | **Audit Định Kỳ Hàng Tháng (`rk audit`)** | Tự ghi nhật ký cục bộ an toàn theo tháng (`audit/events-YYYY-MM.jsonl`), sinh Dashboard HTML Light/Dark đo độ chính xác/nhiễu của từng rule, ghi nhận bug bị sót (`rk audit note`) và đề xuất kế hoạch cải thiện cho tháng sau. |
-| **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
+| **Đa nền tảng (Multi-Harness)** | Chạy qua CLI độc lập (`rk`), Claude Code (`~/.claude/skills/rk-*`, cùng agent gọn cho các lens `~/.claude/agents/rk-lens.md`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), và Codex / `.agents/skills/`. |
 
 ---
 
@@ -117,15 +117,15 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
-    <img src="docs/diagrams/review-pipeline-light.png" alt="Ai làm gì trong Stage 0 đến 4: rk chuẩn bị một file mà không dùng AI, tối đa 6 AI reviewer và một judge làm việc với file đó, rk kiểm tra finding qua 5 cổng, còn bạn quyết định gửi gì vào draft review." width="700">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Ai làm gì trong Stage 0 đến 4: rk chuẩn bị hai file ngắn mà không dùng AI, tối đa 6 AI reviewer và một judge làm việc với hai file đó, rk kiểm tra finding qua 5 cổng, còn bạn quyết định gửi gì vào draft review." width="700">
   </picture>
 </p>
 
 > *File nguồn Excalidraw: [review-pipeline.excalidraw](docs/diagrams/review-pipeline.excalidraw) · [SVG](docs/diagrams/review-pipeline.svg)*
 
-1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma, bắt đầu từ mọi thứ mọi người đã viết về PR (cả comment và commit), rồi gom nguyên văn tài liệu và các yêu cầu (quá nhiều thì ticket của PR, trang và design nó link tới được giữ trước, và mỗi tài liệu ghi rõ đã giữ bao nhiêu), kèm danh sách tài liệu không ai đọc được, file dữ liệu và bảng mà thiết kế nhắc nhưng diff không có; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` đóng gói toàn bộ thành `llm-pack.json` với định tuyến tự động (`quick` / `standard` / `deep`).
-2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) chỉ đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec. Hai câu phải có trả lời: PR có đọc, ghi đúng nguồn dữ liệu mà spec nêu không (`rk-biz`, khi có spec), và input lớn nhất có xong trước giới hạn thời gian không (`rk-audit`). Số liệu nào không tài liệu nào ghi thì trang review soạn sẵn câu hỏi cho author.
-3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`); finding của `custom_rules` và `custom_probes` bị nó bác thì vẫn hiện kèm lý do, nhưng không tính vào điểm và kết luận; `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards). `rk verify` cũng tra nguồn của từng bước, từng quy tắc của `rk-brief`: nguồn không có thật thì cảnh báo, không có nguồn thì ghi là suy đoán. `rk-impact` còn dẫn cả code ngoài diff: những chỗ đó `rk verify` không tra được, và trang có ghi rõ.
+1. **Stage 0 — Deterministic Preparation (`0` LLM token):** `rk slice` phân tầng `L0`–`L8` & lọc bỏ `L8` generated; `rk investigate` + `rk spec` truy vết 4-hop GitHub Issues / Jira / Confluence / Figma, bắt đầu từ mọi thứ mọi người đã viết về PR (cả comment và commit), rồi gom nguyên văn tài liệu và các yêu cầu (quá nhiều thì ticket của PR được giữ, các chỗ còn lại dành cho phần gần với thay đổi nhất, và mỗi tài liệu ghi rõ đã giữ bao nhiêu), kèm danh sách tài liệu không ai đọc được, file dữ liệu và bảng mà thiết kế nhắc nhưng diff không có; `rk probe` + `rk quality` chạy Stack Packs & luật JSON; `rk pack` gom những gì lens nào cũng cần vào `llm-pack.json`, với định tuyến tự động (`quick` / `standard` / `deep`), và nội dung tài liệu vào `spec-pack.json`.
+2. **Stage 1–2 — Adaptive Clean-Context Lenses:** Các lens chuyên biệt (`rk-brief`, `rk-biz`, `rk-audit`, `rk-quality`, `rk-sec`, `rk-impact`) đọc `llm-pack.json` và tài liệu SSOT đúng ngôn ngữ; chỉ `rk-biz` và `rk-brief` đọc thêm `spec-pack.json`. Cần thêm một chi tiết trong tài liệu thì hỏi `rk find` theo tên, nó trả về những dòng gần nhất. AI đọc gì thì mỗi bước sau đều trả tiền lại cho phần đó, nên trên Claude Code mỗi lens chạy trong agent `rk-lens`, chỉ mang theo những công cụ mà lens cần. Riêng `rk-sec` chỉ kích hoạt khi PR chạm bề mặt bảo mật (auth/API/DB/crypto/dep/LLM) và `rk-biz` chạy hoàn toàn cô lập để đảm bảo tính khách quan khi đối chiếu spec. Hai câu phải có trả lời: PR có đọc, ghi đúng nguồn dữ liệu mà spec nêu không (`rk-biz`, khi có spec), và input lớn nhất có xong trước giới hạn thời gian không (`rk-audit`). Số liệu nào không tài liệu nào ghi thì trang review soạn sẵn câu hỏi cho author.
+3. **Stage 3 — Adversarial Judge & 5-Gate Firewall:** `rk-judge` phản biện độc lập các finding mức `HIGH+` (`KEEP` / `DROP` / `DOWNGRADE`), theo danh sách ngắn mà `rk candidates` soạn; nó cũng chỉ ra hai finding nào là cùng một lỗi, để gộp thành một thẻ và chỉ tính một lần; finding của `custom_rules` và `custom_probes` bị nó bác thì vẫn hiện kèm lý do, nhưng không tính vào điểm và kết luận; `rk verify` ép qua 5 cổng xác thực (Diff Line Grounding, lọc L8/linter, bộ nhớ dismiss có bảo vệ `BLOCKER`/`SECURITY`/`BIZ`, gộp trùng lặp theo root-cause, và chấm điểm Dual Scorecards). `rk verify` cũng tra nguồn của từng bước, từng quy tắc của `rk-brief`: nguồn không có thật thì cảnh báo, không có nguồn thì ghi là suy đoán. `rk-impact` còn dẫn cả code ngoài diff: những chỗ đó `rk verify` không tra được, và trang có ghi rõ.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:** `rk render` xuất Review Cockpit thành một file HTML, không tải gì từ mạng. Trang mở ở Tổng quan (PR làm gì, bạn cần tự kiểm tra gì, hỏi author gì), rồi hiện từng finding: dòng code, lý do và nút quyết định; quyết xong thì tự sang finding kế tiếp. Luồng nghiệp vụ, quy tắc, thay đổi kỹ thuật và ảnh hưởng đều ghi rõ lấy từ đâu: bấm vào là mở đúng dòng code (kể cả dòng đã bị xoá) hoặc đúng yêu cầu, và chỉ dòng cần kiểm tra mới mang dấu. Tải lại file không mất quyết định; trong Lavish trang không lưu được gì, và panel có báo. *Gửi review* liệt kê những gì sẽ gửi, rồi chuyển cho agent (Lavish) hoặc tải về thành file JSON. `rk action` biến quyết định của reviewer thành tài liệu handoff, chỉ số sức khỏe bộ luật (`metrics.json`), và **chỉ tạo GitHub Pending Draft Review** (không bao giờ tự publish).
 
 ---
@@ -135,19 +135,22 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
-    <img src="docs/diagrams/token-economy-light.png" alt="Diff và spec thô của hai pull request, khoảng 1.32M và 416k token, dài hơn một context window 200k token. llm-pack.json chỉ cần 45.6k và 36.1k token, vì nó bỏ code tự sinh và rút gọn test, spec." width="700">
+    <img src="docs/diagrams/token-economy-light.png" alt="Diff và spec thô của hai pull request, khoảng 1.32M và 416k token, dài hơn một context window 200k token. llm-pack.json chỉ cần 45.6k và 36.1k token, vì nó bỏ code tự sinh và rút gọn test. Nội dung spec nằm ở một file riêng, cho hai trong số các reviewer." width="700">
   </picture>
 </p>
 
 > *File nguồn Excalidraw: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
 `llm-pack.json` chứa tối đa 140 dòng diff cho mỗi file production và 1,800 dòng cho cả review, bắt đầu từ những file có finding nặng.
-Với tài liệu, nó giữ nguyên văn tới 80,000 ký tự, phần gần với thay đổi nhất được giữ trước (`max_document_chars` trong profile).
-Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với spec, tối đa 80 yêu cầu, 60 luật nghiệp vụ, 60 map field, 40 trạng thái UI, 12 tên dữ liệu mà diff không có và 8 câu có giới hạn.
+Với test, nó chỉ giữ tên, tối đa 20 tên mỗi file; với tài liệu, tối đa 12 câu có giới hạn, ví dụ dung lượng hay thời gian.
 Đổi hai giới hạn đầu bằng `rk pack --max-prod-lines` và `--max-total-lines`.
 
+`spec-pack.json` chứa các yêu cầu, tối đa 25 luật nghiệp vụ, 25 map field, 20 trạng thái UI và 12 tên dữ liệu mà diff không có.
+Với văn bản của tài liệu, nó giữ nguyên văn tới 24,000 ký tự, phần gần với thay đổi nhất được giữ trước (`max_document_chars` trong profile).
+Bản đầy đủ của từng tài liệu nằm trong `spec-texts/` bên cạnh, và `rk find` tìm trong tất cả.
+
 > Các số liệu benchmark bên dưới được đo một lần trên 2 PR nội bộ và không thể tái lập từ repo này.
-> Khi đó file đóng gói chưa có nguyên văn tài liệu. Hãy xem chúng là ví dụ minh họa, không phải cam kết.
+> Khi đó `llm-pack.json` còn chứa cả các yêu cầu, và chưa có `spec-pack.json`. Hãy xem chúng là ví dụ minh họa, không phải cam kết.
 
 | Benchmark *(2 PR nội bộ, đo một lần)* | Trước tối ưu (`raw slice + specs`) | Sau tối ưu (`llm-pack.json`) | Mức cải thiện |
 |---|---:|---:|---:|

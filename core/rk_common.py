@@ -8,6 +8,7 @@ Python 3.9+ standard library only. Never invokes plain `cd` into a git repo
 
 from __future__ import annotations
 
+import argparse
 import base64
 import functools
 import glob
@@ -20,6 +21,7 @@ import subprocess
 import tempfile
 import unicodedata
 import urllib.request
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, unquote
@@ -57,6 +59,7 @@ SPEC_STATUSES = [
     "SCOPE_CREEP",
     "UNTESTED",
     "UNVERIFIABLE",
+    "OUT_OF_SCOPE",
 ]
 REVIEW_TIERS = ["quick", "standard", "deep"]
 REVIEW_PERSPECTIVES = ["peer", "self"]
@@ -143,6 +146,23 @@ def load_rules(
     if errs:
         raise ReviewKitError("invalid profile:\n- " + "\n- ".join(errs))
     return prof
+
+
+def rules_of_run(args: argparse.Namespace, slice_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """The rules for a command that goes on with a slice: of the profile that it was made with, unless `--profile` names another one.
+
+    They also say where the repositories of the change are, as `rk prepare` was told by `--repo-path`.
+    """
+    of_slice = slice_data or {}
+    rules = load_rules(Path(args.rules) if args.rules else None, profile=args.profile, recorded_id=of_slice.get("profile_id"), pr_refs=of_slice.get("prs") or ())
+    rules.setdefault("_meta", {})["checkouts"] = (of_slice.get("given") or {}).get("checkouts") or {}
+    return rules
+
+
+def workspace_of_run(args: argparse.Namespace, slice_data: Optional[Dict[str, Any]]) -> Optional[Path]:
+    """`--workspace`, or else the folder that `rk prepare` was given for this review."""
+    folder = args.workspace or ((slice_data or {}).get("given") or {}).get("workspace")
+    return Path(folder) if folder else None
 
 
 def is_debugging() -> bool:
@@ -318,9 +338,23 @@ def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = 
     return list(dict.fromkeys(filter(None, keys)))
 
 
+def key_pattern(key: str) -> str:
+    """A regular expression for `key` where it stands on its own: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
+    before = r"(?<![A-Za-z0-9])" if key[:1] != "(" else ""  # `Rules(900)`
+    return rf"{before}{re.escape(key)}(?![0-9])"
+
+
 def mentions_key(text: str, key: str) -> bool:
-    """True when `key` stands on its own in `text`: `PAY-1` is in `/browse/PAY-1`, not in `PAY-12`."""
-    return re.search(rf"(?<![A-Za-z0-9]){re.escape(key)}(?![0-9])", text or "") is not None
+    return key in (text or "") and re.search(key_pattern(key), text) is not None
+
+
+def texts_in(value: Any) -> Iterator[str]:
+    """All texts in nested rows."""
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, (dict, list, tuple)):
+        for part in value.values() if isinstance(value, dict) else value:
+            yield from texts_in(part)
 
 
 def read_json_file(path: Path) -> Optional[Any]:
@@ -382,6 +416,21 @@ def estimated_tokens(text: str) -> int:
     return round((len(text) - signs) / 3.8 + signs)
 
 
+def prune_empty(obj: Any) -> Any:
+    """Drop empty strings, None, and empty lists/dicts to minimize LLM token waste."""
+    if isinstance(obj, dict):
+        out: Dict[str, Any] = {}
+        for k, v in obj.items():
+            pv = prune_empty(v)
+            if pv is None or pv == "" or pv == [] or pv == {}:
+                continue
+            out[k] = pv
+        return out
+    if isinstance(obj, list):
+        return [prune_empty(x) for x in obj if x is not None and x != ""]
+    return obj
+
+
 def shorten(text: Any, limit: int) -> str:
     """`text`, with a sign at its end when it is cut."""
     said = str(text or "")
@@ -393,9 +442,22 @@ def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
 
 
-def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
-    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none."""
-    return "; ".join(first_of([f"{u.get('ref')} ({u.get('reason')})" for u in unread_specs(spec_data)], limit))
+OVER_A_LIMIT = "over the limit "  # so begins the reason when the kit had no place left for a document
+
+
+def by_reason(unread: Iterable[Tuple[str, Any]]) -> List[Tuple[str, List[str]]]:
+    """The names of documents that nobody read, by the reason. Those over a limit are many, and the kit read the closest ones: they come last."""
+    names: Dict[str, List[str]] = {}
+    for name, reason in unread:
+        names.setdefault(" ".join(str(reason or "").split()), []).append(name)
+    return sorted(names.items(), key=lambda told: told[0].startswith(OVER_A_LIMIT))
+
+
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]]) -> str:
+    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none."""
+    told = by_reason((str(u.get("ref")), u.get("reason")) for u in unread_specs(spec_data))
+    more = sum(len(refs) for _, refs in told[5:])
+    return "; ".join([*(f"{', '.join(first_of(refs, 3))} ({reason})" for reason, refs in told[:5]), *([f"+{more}"] if more else [])])
 
 
 def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:
@@ -847,18 +909,19 @@ def twg_run_json(
     *,
     timeout: int = 90,
 ) -> Tuple[Optional[Any], Optional[str]]:
-    """Run Atlassian Teamwork Graph CLI (`twg`) in agent JSON mode and return (data, error).
+    """Run Atlassian Teamwork Graph CLI (`twg`) and return (data, error).
 
     Both are set when `twg` answers with partial results, e.g. for a batch of tickets of which one does not exist.
+    The mode for agents is off, also when the shell has it: there a long answer is only a summary.
     """
     twg_bin = resolve_binary("twg")
     if not twg_bin:
         return None, "twg CLI not installed"
-    env = dict(os.environ)
-    env["TWG_AGENT_DEFAULTS"] = "1"
+    env = {name: value for name, value in os.environ.items() if name != "TWG_AGENT_DEFAULTS"}
     try:
         proc = subprocess.run(
             [twg_bin, *args],
+            stdin=subprocess.DEVNULL,
             encoding="utf-8",
             errors="replace",
             capture_output=True,
@@ -878,8 +941,8 @@ def read_twg_answer(exit_code: int, out: str, err: str = "") -> Tuple[Optional[A
         return None, f"twg exited {exit_code}: {(err or ' '.join(out.split()))[:300]}"
     if not out:
         return None, "twg returned empty output"
-    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer
-        named = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
+    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer. Before 1.4.3 `twg` prints it for every agent
+        named = re.search(r"""^\s*stdout\s*[:=]\s*["']?(\S.*?)["']?\s*$""", out, re.MULTILINE)
         if not named or not Path(named[1]).is_file():
             return None, f"could not locate JSON payload in twg output: {out[:160]}"
         out = Path(named[1]).read_text(encoding="utf-8", errors="replace")
@@ -1280,6 +1343,12 @@ def infer_finding_category(finding: Dict[str, Any]) -> str:
     return "CORRECTNESS"
 
 
+def needs_judge(finding: Dict[str, Any], tier: str) -> bool:
+    """Whether a finding is severe enough that `rk-judge` checks it: from HIGH, and from MEDIUM on the deep tier or about security."""
+    least = "MEDIUM" if tier == "deep" or infer_finding_category(finding) == "SECURITY" else "HIGH"
+    return SEVERITY_RANK.get(str(finding.get("severity")), len(SEVERITY_RANK)) <= SEVERITY_RANK[least]
+
+
 def coerce_line(value: Any, default: int = 1) -> int:
     """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
     if isinstance(value, (list, tuple)):
@@ -1301,6 +1370,15 @@ def percent(value: Any) -> Optional[int]:
     if number != number:  # NaN
         return None
     return int(max(0.0, min(100.0, number * 100 if 0 < number <= 1 else number)) + 1e-9)  # 0.57 * 100 is 56.99…
+
+
+_NOTHING = {"n/a", "na", "no", "none", "null", "nothing", "unknown", "tbd", "không", "không có", "không rõ", "chưa rõ", "なし"}
+
+
+def says_nothing(text: Any) -> bool:
+    """Whether a field is empty in the words of an AI, such as `N/A`, `none` or `-`."""
+    plain = str(text or "").strip().lower()
+    return plain in _NOTHING or not re.search(r"\w", plain)
 
 
 def as_str_list(value: Any) -> List[str]:
@@ -1398,10 +1476,67 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
 
 
+NEAR = 5  # lines: findings in one file that are not further apart can be about one line of code
+_OF_THE_CARD = ("merged_from", "corroborated_by", "also_in")  # what a card has, and none of the findings on it
+
+
 def merged_part(finding: Dict[str, Any]) -> Dict[str, Any]:
-    """What a card keeps of a finding that was merged into it. The next round can need it as a finding again."""
-    texts = ("id", "rule_id", "scanner", "origin", "source", "pass_name", "severity", "category", "evidence_tier", "title", "why", "action")
-    return {**{k: str(finding.get(k) or "") for k in texts}, **{k: finding[k] for k in ("line", "confidence")}}
+    """What a card keeps of a finding that was merged into it: all of it, because the next round can need it as a finding again."""
+    return {k: v for k, v in finding.items() if k not in _OF_THE_CARD}
+
+
+def findings_by_place(card: Dict[str, Any]) -> List[List[Dict[str, Any]]]:
+    """A finding and everything that was merged into it, each as a finding of its own, by the line where it is.
+
+    The first place is that of the card, with its own finding first, then come the others in its file. What is at another line can be fixed by itself.
+    """
+    own = merged_part(card)
+    here = place_of(own)
+    places: Dict[Tuple[str, str, int], List[Dict[str, Any]]] = {here: [own]}
+    # Boards before 3.7.0 only merged what was in one file, and did not write in which.
+    for part in (part if "file" in part else {**own, **part} for part in card.get("merged_from") or () if isinstance(part, dict)):
+        places.setdefault(place_of(part), []).append(part)
+    for place in places.values():
+        place.sort(key=lambda f: (f is not own, SEVERITY_RANK.get(str(f.get("severity")), 9)))
+    return [places[at] for at in sorted(places, key=lambda at: (at != here, at[:2] != here[:2], at))]
+
+
+def place_of(finding: Dict[str, Any]) -> Tuple[str, str, int]:
+    return str(finding.get("repo") or ""), str(finding.get("file") or ""), coerce_line(finding.get("line"))
+
+
+def are_near(finding: Dict[str, Any], other: Dict[str, Any]) -> bool:
+    (*file, line), (*other_file, other_line) = place_of(finding), place_of(other)
+    return file == other_file and abs(line - other_line) <= NEAR
+
+
+def place_name(finding: Dict[str, Any], card: Dict[str, Any]) -> str:
+    """`src/limits.py:43`, and with its repository when that is not the one of the card."""
+    repo, file, line = place_of(finding)
+    return f"{'' if repo == place_of(card)[0] else f'{repo}/'}{file}:{line}"
+
+
+def also_in(card: Dict[str, Any]) -> List[str]:
+    """The other places of a defect."""
+    return [place_name(f, card) for f, *_ in findings_by_place(card)[1:] if str(f.get("file") or "")[:1] not in ("", "(")]
+
+
+def comment_text(finding: Dict[str, Any]) -> str:
+    """What the author reads about a finding: its draft, and the other places of the defect that the draft does not name."""
+    text, places = str(finding.get("draft_comment") or finding.get("action") or ""), as_str_list(finding.get("also_in"))
+    short = Counter(place.rsplit("/", 1)[-1] for place in (place_name(finding, finding), *places))
+
+    def is_named(place: str) -> bool:
+        name = place.rsplit("/", 1)[-1]
+        # Two places can have the same name in different folders. Then only the whole path tells which one is meant.
+        return re.search(rf"(?<![\w.-]){re.escape(name)}(?!\w)" if short[name] == 1 else rf"(?<![\w./-]){re.escape(place)}(?!\w)", text) is not None
+
+    others = [place for place in places if not is_named(place)]
+    if not text or not others:
+        return text
+    named = ", ".join(f"`{place}`" for place in others)
+    is_japanese = re.search("[\u3040-\u30ff]", text)
+    return f"{text}\n\n{named} も同じです。" if is_japanese else f"{text}\n\nAlso in {named}."
 
 
 _EXACT_RE = re.compile(rf"{_CODE_NAME_RE.pattern}|\d+(?:[.,]\d+)*")
@@ -1454,13 +1589,24 @@ def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
 
 
 def plain_req_id(value: Any) -> str:
-    """`REQ-01` and `req-1` are the same requirement, unless a spec has both."""
-    return re.sub(r"(?<!\d)0+(?=\d)", "", str(value or "").lower())
+    """`REQ-01`, `req 1` and `REQ1` are the same requirement, unless a spec has two of them. The page has the same rule, in `plainId`."""
+    text = unicodedata.normalize("NFKC", str(value or "")).strip().lower()
+    return re.sub(r"(?<!\d)0+(?=\d)", "", re.sub(r"(?<=[^\W\d_])[-_ #]+(?=\d)", "", text))
 
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
 PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
+
+
+def is_ticket(source: Dict[str, Any]) -> bool:
+    """Whether a source asks for a change, and does not only describe a product. A file that has the ticket names it in `ticket`."""
+    return source.get("type") in ("jira", "github_issue") or bool(source.get("ticket"))
+
+
+def is_of_the_change(document: Dict[str, Any]) -> bool:
+    """Whether a review has to compare the change with a document: with its own ones, and with one in the background that names its new code."""
+    return bool(document.get("names_the_code") or not document.get("from"))
 
 
 def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
@@ -1472,7 +1618,7 @@ def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
     return (
         any(not str(row.get("source_ref") or "").startswith("pr:") for name in SPEC_LISTS for row in spec.get(name) or [])
         or any(s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or [])
-        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if d.get("names_the_code") or not d.get("from"))
+        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if is_of_the_change(d))
     )
 
 # What a lens can report besides findings, and what the lists contain.
@@ -1482,6 +1628,7 @@ LENS_LISTS = {
     "field_mapping_checks": dict,
     "data_sources": dict,
     "input_limits": dict,
+    "not_about_this_change": dict,
     "variant_matrix": dict,
     "reading_tour_patches": dict,
     "human_must_check": str,

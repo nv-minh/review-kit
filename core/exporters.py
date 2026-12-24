@@ -101,6 +101,61 @@ def _more(rows: Sequence[Any], shown: int) -> List[str]:
     return [f"- _+{len(rows) - shown} more in the Cockpit_"] if len(rows) > shown else []
 
 
+def _questions(board: Dict[str, Any]) -> List[str]:
+    """What the reviewer can ask the author, in the language of the page."""
+    is_en = str((board.get("project_brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
+    first, second = ("draft_en", "question_vi") if is_en else ("question_vi", "draft_en")
+    rows = []
+    for q in (board.get("ticket_brief") or {}).get("reviewer_questions") or []:
+        text = " ".join(str(q.get(first) or q.get(second) or "").split()) if isinstance(q, dict) else ""
+        if text:
+            rows.append(f"- **{q.get('priority') or 'MEDIUM'}** {text}" + (f" ({q['source_ref']})" if q.get("source_ref") else ""))
+    return rows
+
+
+def _description(board: Dict[str, Any]) -> List[str]:
+    """Whether the author says what the diff does, as `rk-brief` found."""
+    said = ((board.get("ticket_brief") or {}).get("tech_summary") or {}).get("author_intent_vs_diff") or {}
+    if not said.get("status"):
+        return []
+    both = [f"{name}: {' '.join(str(said[key]).split())}" for name, key in (("Description", "pr_claimed"), ("Diff", "diff_actual")) if said.get(key)]
+    return [f"- **Description vs. diff:** `{said['status']}`" + (f". {' '.join(both)}" if both and said["status"] == "DRIFT_DETECTED" else "")]
+
+
+# What the headline counts as open, the worst first. Of the cases and the fields, only those are open where the code differs.
+_OPEN_STATUSES = ("MISSING", "GAP", "DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE")
+
+
+def _open_points(board: Dict[str, Any]) -> List[str]:
+    """Where the change is not as its documents say, or where nobody could compare the two. The headline has only their number."""
+
+    def rows(table: str, *statuses: str) -> List[Dict[str, Any]]:
+        return [row for row in board.get(table) or [] if isinstance(row, dict) and row.get("status") in statuses]
+
+    points = [
+        *((row, row.get("req_id"), row.get("requirement") or row.get("title"), "") for row in rows("spec_coverage", *_OPEN_STATUSES)),
+        *((row, row.get("rule_id"), f"{row.get('input_condition') or ''}: {row.get('spec_expected') or ''}", row.get("code_actual")) for row in rows("business_truth_table", "MISSING", "DRIFT")),
+        *((row, row.get("screen_item"), row.get("required_spec"), row.get("code_mapping")) for row in rows("field_mapping_checks", "MISSING", "DRIFT")),
+    ]
+    lines = []
+    for row, name, said, in_code in sorted(points, key=lambda point: _OPEN_STATUSES.index(point[0]["status"])):
+        what = rk.shorten(" ".join(f"{name or ''}: {said or ''}".split()).strip(": "), 160)
+        code = f". In the code: {rk.shorten(' '.join(str(in_code).split()), 100)}" if in_code else ""
+        place = f" ({row['source_ref']})" if row.get("source_ref") else ""
+        findings = ", ".join(rk.as_str_list(row.get("finding_ids")))
+        lines.append(f"- **{row['status']}** {what}{code}{place}" + (f" See {findings}." if findings else ""))
+    return ["", f"### Open Points of the Spec ({len(lines)})", *lines[:8], *_more(lines, 8)] if lines else []
+
+
+def _unread(board: Dict[str, Any]) -> List[str]:
+    """The documents of the change that nobody could read, by reason. The Cockpit also has those that only a document around it links."""
+    unread = [doc for doc in board.get("spec_sources") or [] if doc.get("status") == "unavailable" and doc.get("from") != "background"]
+    names = [(str(doc.get("title") or ""), str(doc.get("ref") or "")) for doc in unread]
+    told = rk.by_reason((f"[{title}]({ref})" if title not in ("", ref) else ref, doc.get("note")) for doc, (title, ref) in zip(unread, names))
+    rows = [f"- {reason}: {', '.join(rk.first_of(docs, 5))}" for reason, docs in told]
+    return ["", f"### Documents That Nobody Read ({len(unread)})", *rows[:15], *_more(rows, 15)] if rows else []
+
+
 def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     """Render a concise GitHub-Flavored Markdown review summary."""
     brand = (board.get("project_brand") or {}).get("name") or "Review Kit"
@@ -113,10 +168,13 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     findings = [f for f in (board.get("findings") or []) if isinstance(f, dict)]
     resolved = [r for r in (board.get("resolved_findings") or []) if isinstance(r, dict)]
     prs = [p for p in (board.get("prs") or []) if isinstance(p, dict)]
+    brief = board.get("ticket_brief") or {}
 
     lines: List[str] = [
         f"## {brand} — {board.get('title') or board.get('review_id') or 'PR Review'}",
         "",
+        *([f"- **Change:** {' '.join(str(brief['one_liner']).split())}"] if brief.get("one_liner") else []),
+        *_description(board),
         f"- **Verdict:** `{verdict.get('status', 'UNKNOWN')}` — {verdict.get('headline', '')}",
         f"- **Scope:** {summary.get('prod_loc', summary.get('real_loc', 0)):,} prod LOC · "
         f"{summary.get('logic_files', 0)} logic file(s) · "
@@ -137,7 +195,9 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             if biz and biz.get("score") is not None
             else f"`{(biz or {}).get('status', 'NO_SPEC')}`"
         )
-        lines.append(f"- **Dual Scorecard:** Code Quality {cq_str} · Business Accuracy {biz_str}")
+        aside = (biz or {}).get("out_of_scope_reqs")
+        note = f", without {aside} requirement(s) that `rk-biz` calls not about this change" if aside else ""
+        lines.append(f"- **Dual Scorecard:** Code Quality {cq_str} · Business Accuracy {biz_str}{note}")
 
     secp = board.get("security_posture") or {}
     if secp and (secp.get("total_security_findings") or secp.get("triggers")):
@@ -167,26 +227,33 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
         lines.extend(["", "### Human Must-Check"])
         lines += [*(f"- [ ] {item}" for item in hmc[:5]), *_more(hmc, 5)]
 
+    questions = _questions(board)
+    if questions:
+        lines.extend(["", "### Questions for the Author", *questions[:5], *_more(questions, 5)])
+    lines.extend(_open_points(board))
+    lines.extend(_unread(board))
+
     lines.extend(["", f"### Verified Findings ({len(findings)})"])
     if not findings:
         lines.append("_No blocking or quality findings reported._")
     else:
-        lines.append("| Sev | Cat | Location | Finding | Action |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| ID | Sev | Cat | Location | Finding | Action |")
+        lines.append("|---|---|---|---|---|---|")
         for f in findings[:max_findings]:
             sev = str(f.get("severity") or "MEDIUM")
             icon = _SEV_ICON.get(sev, "•")
-            dtag = f" `{f['delta_status']}`" if f.get("delta_status") else ""
+            dtag = (f" (judge: {f['judge_severity']})" if f.get("judge_severity") else "") + (f" `{f['delta_status']}`" if f.get("delta_status") else "")
             cat = str(f.get("category") or "QUALITY")
-            loc = rk.table_cell(f"`{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}`")
-            title = rk.table_cell(f.get("title"))
+            loc = rk.table_cell(", ".join(f"`{place}`" for place in (f"{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}", *rk.as_str_list(f.get("also_in")))))
+            why = rk.shorten(" ".join(str(f.get("why") or "").split()), 200) if rk.SEVERITY_RANK.get(sev, 9) <= rk.SEVERITY_RANK["HIGH"] else ""
+            title = rk.table_cell(f"{f.get('title')}: {why}" if why else f.get("title"))
             sec_meta = " ".join(
                 f"`{tok}`" for tok in (f.get("cwe"), f.get("owasp"), f.get("scanner")) if tok and str(tok) != "builtin"
             )
             if sec_meta:
                 title = f"{title} ({sec_meta})"
             action = rk.table_cell(f"Disproved: {f.get('challenge_note')}" if f.get("disproved") else f.get("draft_comment") or f.get("action"), 180)
-            lines.append(f"| {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
+            lines.append(f"| `{f.get('id', '')}` | {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
         if len(findings) > max_findings:
             lines.append(f"\n_... +{len(findings) - max_findings} additional finding(s) omitted._")
 
@@ -232,6 +299,10 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
     results: List[Dict[str, Any]] = []
     hash_seen: Dict[str, int] = {}
 
+    def physical(repo: str, file: str, line: int) -> Dict[str, Any]:
+        path = f"{repo}/{file}" if should_prefix and repo and file and not file.startswith("(") else file or "(slice)"
+        return {"artifactLocation": {"uri": quote(path, safe="/")}, "region": {"startLine": line}}
+
     for f in findings:
         rid = str(f.get("rule_id") or f.get("id") or "RK-FINDING").strip()
         sev = str(f.get("severity") or "MEDIUM").upper()
@@ -265,17 +336,14 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
                 "properties": rprops,
             }
 
-        repo = str(f.get("repo") or "").strip()
-        fname = str(f.get("file") or "").strip()
-        if should_prefix and repo and fname and not fname.startswith("("):
-            uri = f"{repo}/{fname}"
-        else:
-            uri = fname or "(slice)"
-        uri = quote(uri, safe="/")
         line_no = _parse_line(f.get("line"))
+        here = physical(str(f.get("repo") or "").strip(), str(f.get("file") or "").strip(), line_no)
+        others = [rk.place_of(place[0]) for place in rk.findings_by_place(f)[1:]]
         msg_parts = [str(f.get("title") or "")]
         if f.get("why"):
             msg_parts.append(str(f["why"]))
+        if others:
+            msg_parts.append(f"Also in: {', '.join(rk.also_in(f))}")
         if f.get("action"):
             msg_parts.append(f"Action: {f['action']}")
 
@@ -283,16 +351,10 @@ def export_sarif(board: Dict[str, Any], *, prefix_repo: Optional[bool] = None) -
             "ruleId": rid,
             "level": level,
             "message": {"text": " — ".join(p for p in msg_parts if p)},
-            "locations": [
-                {
-                    "physicalLocation": {
-                        "artifactLocation": {"uri": uri},
-                        "region": {"startLine": line_no},
-                    }
-                }
-            ],
+            "locations": [{"physicalLocation": here}],
+            **({"relatedLocations": [{"id": n, "physicalLocation": physical(repo, file, max(1, line))} for n, (repo, file, line) in enumerate(others, 1)]} if others else {}),
             "partialFingerprints": {
-                "primaryLocationLineHash": _line_hash(f, uri, line_no, hash_seen),
+                "primaryLocationLineHash": _line_hash(f, here["artifactLocation"]["uri"], line_no, hash_seen),
                 "reviewKitFingerprint/v1": rk.compute_finding_fingerprint(f),
             },
             "properties": {

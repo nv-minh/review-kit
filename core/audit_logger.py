@@ -185,6 +185,7 @@ def record_prepare_event(
         "noise_stripped_pct": float(stats.get("noise_stripped_pct", 0.0) or 0.0),
         "est_review_minutes": float(stats.get("est_review_minutes", 0.0) or 0.0),
         "llm_pack_est_tokens": int(receipt.get("llm_pack_est_tokens") or 0),
+        "spec_pack_est_tokens": int(receipt.get("spec_pack_est_tokens") or 0),
         "static_findings_count": int(receipt.get("static_findings_count") or 0),
         "conventions_injected": int(receipt.get("project_conventions_count") or 0),
         "pending_mcp_figma": int(mcp.get("figma_mcp_calls") or 0),

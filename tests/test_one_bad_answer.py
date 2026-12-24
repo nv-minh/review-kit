@@ -146,8 +146,8 @@ class OneBadAnswerTests(TicketTestCase):
                 self.review_with()
                 texts = self.texts()
                 self.assertEqual([title for title in sorted(texts) if title.startswith(("Jira", "Orders", "Rules"))], self.all)
-                self.assertEqual([title for title in texts if title.startswith("Figma")], ["Figma Shop"] if says else [])
-                self.assertTrue(all(part in str(texts.get("Figma Shop")) for part in says.split(" | ")), texts)
+                self.assertEqual([title for title in texts if title.startswith("Figma")], ["Figma Shop: Orders (1:2)"] if says else [])
+                self.assertTrue(all(part in str(texts.get("Figma Shop: Orders (1:2)")) for part in says.split(" | ")), texts)
                 self.assertEqual("AttributeError" in self.all_unread().get(address, ""), not says)
 
     def test_the_review_goes_on_when_nobody_can_look_for_documents_at_all(self) -> None:
@@ -168,7 +168,7 @@ class LimitsOfTheProfileTests(TicketTestCase):
         self.twg.add_page("900", "Orders", "The order.")
         self.review(title="PAY-7 Limit payments", twg=True)
         self.assertEqual(sorted(self.texts()), ["Jira PAY-7: Limit payments", "Orders (900)"])
-        self.assertIn("The order.", str(self.artifact("llm-pack.json")["spec_digest"]["documents"]))
+        self.assertIn("The order.", str(self.artifact("spec-pack.json")["documents"]))
 
     def test_another_word_is_an_error_that_names_the_limit(self) -> None:
         self.assertEqual([rk.limit({"discovery_limits": {"max_jira_issues": given}}, "max_jira_issues", 10) for given in ("5", 0, 7.0)], [5, 0, 7])

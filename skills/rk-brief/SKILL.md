@@ -10,13 +10,16 @@ Give a reviewer who has **never seen this ticket before** complete business & te
 
 ## Input (Token-Budgeted)
 
-Read **ONLY** `$RUN/llm-pack.json` (never raw `slice.json` or raw Confluence dumps).
+Read **ONLY** these two files (never raw `slice.json` or raw Confluence dumps):
+
+1. `$RUN/llm-pack.json`: the pull requests and their diffs.
+2. `$RUN/spec-pack.json`, when it is there: what the documents say. What is closest to the change comes first, and `from: "background"` marks a document that is not one of the pull request itself. For more about one name, use `rk find "$RUN" <name>`.
 
 ## Sources
 
 Each step and each rule has a `source_ref`. `rk verify` looks it up, and the page links to it. It is one of these, or several with a comma between them:
 
-- the `id` of a row in `spec_digest`: `AC2`
+- the `id` of a row in `spec-pack.json`: `AC2`
 - a line that `prod_diffs` shows: `src/cart/cart.service.ts:42`. After `@@ -20,6 +31,9 @@`, the first line below is line 31 of the new file. A removed line has its number in the old file, here from 20, with the minus of that header: `src/cart/cart.service.ts:-21`. When the pack has more than one pull request, the `pr` of the file comes first: `shop-api#31:src/cart/cart.service.ts:42`.
 - the `id` of a pull request, for what only its description says: `shop-api#31`
 
@@ -38,7 +41,7 @@ Write valid JSON with:
     - `source_ref`
   - `key_business_rules`: max 6 `{"rule":"...", "source_ref":"..."}`. A rule says what a person may do, until when or up to which amount, and what happens otherwise. It is one sentence, "When …, …", with its numbers. Name the spec and the line that applies it. A limit, a role or a state that only the code has is a rule too: name the line. How the code does its work, such as the retries of a job, belongs in `data_flow`.
   - `in_scope` / `out_of_scope`: what the ticket itself puts in and out of scope. `[]` when it says nothing about that.
-  - `ui_figma_highlights`: for each Figma node in `spec_digest.figma_targets`, summarize labels/states verified vs. diff *(preserve exact `node` and `url` so verified local `screenshot_path` merges cleanly)*.
+  - `ui_figma_highlights`: only the designs in `spec-pack.figma_targets` that show what this change does: `[{"screen":"...", "node":"...", "url":"...", "note":"..."}]`. `node` and `url` are exactly as there. `note` is one sentence: what the design shows, and whether the diff does it. The page lists the other designs by itself.
 - `tech_summary`:
   - `what_changed`: 2–4 sentences: how it worked, how it works now, and why.
   - `data_flow`: 3–6 steps from the entry to the last write. `step` is the function, table or queue by its name in the code, `detail` is what goes in or out. `change`, `before` and `source_ref` are as in `user_flow`.
@@ -70,4 +73,4 @@ Write valid JSON with:
 ## Hard Rules
 
 - Write narrative summaries in the profile's `ui_lang` (default Vietnamese, preserving exact UI labels and code identifiers); write `draft_en` questions in polite, constructive English.
-- Never invent requirements, Figma details, or code behavior absent from `$RUN/llm-pack.json`.
+- Never invent requirements, Figma details, or code behavior absent from these two files.

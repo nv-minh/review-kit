@@ -44,13 +44,13 @@ Large PRs break normal code reviews: reviewers drown in thousands of diff lines,
 | **4-Hop Spec & Figma Onboarding** | Automatically resolves GitHub Issues, Jira tickets/epics, Confluence pages, and Figma screens (via budgeted MCP, REST, or local cache) into a zero-context **Ticket Onboarding Brief** + **Guided Reading Tour**. |
 | **No Document Lost in Silence** | The AI reads the text of the tickets, pages, designs and files, and not only an extract. What nobody could read, or what had no room, is named with the reason: for the AI and on the review page. |
 | **Dual Independent Scorecards** | Grades **Code Quality (`A`–`F`)** and **Business Accuracy (`A`–`F`, `NO_SPEC`, or `PENDING_AUDIT`)** independently using Bidirectional RTM and Truth Tables. |
-| **Up to 91%–96.5% Token Reduction** *(one-off measurement)* | One-shot `rk prepare` strips `L8` noise, runs `investigate`+`probe`+`quality` in parallel, indexes `L7` tests, and compiles one `llm-pack.json`. Round 2+ `--auto-since` Delta Re-Review cuts follow-up tokens another **60–85%**. The percentages come from two internal PRs and are not reproducible from this repository; your savings depend on diff size, generated-file share and spec volume. |
+| **Up to 91%–96.5% Token Reduction** *(one-off measurement)* | One-shot `rk prepare` strips `L8` noise, runs `investigate`+`probe`+`quality` in parallel, indexes `L7` tests, and compiles two short files: `llm-pack.json` for every lens, and `spec-pack.json` for the two that compare the change with the documents. Round 2+ `--auto-since` Delta Re-Review cuts follow-up tokens another **60–85%**. The percentages come from two internal PRs and are not reproducible from this repository; your savings depend on diff size, generated-file share and spec volume. |
 | **Golden Patterns & 4 Rule Modes** | Mines linter configs & real repo `exemplars[]` into `coding_conventions[]` (~150 tok filtered by lang/layer) plus 4 ReDoS-guarded JSON rule modes (`forbid`, `require_in_file`, `import_boundary`, `naming`). |
 | **Adversarial Verification Firewall** | Fresh-context `rk-judge` + 5 deterministic gates + Tricorder `metrics.json` rule-health loop (`rk profile metrics`) eliminate hallucinations, out-of-diff lines, linter nitpicks, and chronically noisy rules. |
 | **4-Layer Hybrid Security** | Built-in OWASP/CWE/Secrets/Supply-Chain & L8 Lockfile diff probes + zero-install OSV.dev diff-scoped SCA + optional external SAST/Secrets scanners & universal SARIF 2.1.0 ingestion (`rk security`) + adaptive `rk-sec` IDOR/Authz lens + `rk-judge` Exploitability Proof. |
 | **Interactive Cockpit, MD & SARIF** | Single-file HTML Cockpit in one frame: the list of findings, the code at the line of the open finding, and the decision next to it (`j`/`k` to move, `/` to search, light and dark). Plus GitHub-ready SARIF 2.1.0 (`security-severity` + `external/cwe/cwe-*`) and `--fail-on` CI gates. |
 | **Monthly Audit & Continuous Improvement** | Local-only append-only monthly ledger (`audit/events-YYYY-MM.jsonl`), `rk audit summary --format html --open` dashboard, `rk audit note` (missed-bug tracking), and prioritized monthly action plans. |
-| **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills (`~/.claude/skills/rk-*`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
+| **Multi-Harness Native** | Ships as a standalone CLI (`rk`), Claude Code skills and a lean agent for the lenses (`~/.claude/skills/rk-*`, `~/.claude/agents/rk-lens.md`), Antigravity Plugin (`~/.gemini/config/plugins/review-kit/`), and Codex / repo `.agents/skills/`. |
 
 ---
 
@@ -131,7 +131,7 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/review-pipeline-dark.png">
-    <img src="docs/diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares one file without AI, up to 6 AI reviewers and a judge work with it, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
+    <img src="docs/diagrams/review-pipeline-light.png" alt="Who does what in the stages 0 to 4: rk prepares two short files without AI, up to 6 AI reviewers and a judge work with them, rk checks the findings with 5 gates, and you decide what goes into the draft review." width="700">
   </picture>
 </p>
 
@@ -139,16 +139,17 @@ rk profile validate --profile acme
 
 1. **Stage 0 — Zero-Token Deterministic Engine (`0` LLM tokens):**
    - `rk slice` strips `L8` generated noise, classifies every file into semantic risk layers (`L0`–`L8`), builds a prioritized Guided Reading Tour, and extracts PR/issue/Figma signals.
-   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma. They start from everything that people wrote about the PR, also comments and commits, and compile the texts of the documents and their requirements into `review-kit.spec.v1`. When there is too much, the ticket of the PR, and the pages and designs it links, go first, and each document says how much of it was kept.
+   - `rk investigate` + `rk spec` perform bounded 4-hop discovery across GitHub Issues, Jira, Confluence, and Figma. They start from everything that people wrote about the PR, also comments and commits, and compile the texts of the documents and their requirements into `review-kit.spec.v1`. When there is too much, the ticket of the PR stays, and the other places go to what is closest to the change. Each document says how much of it was kept.
    - `rk spec` also lists the documents that nobody could read, and the data files and tables that the design names and the diff does not.
    - `rk probe` + `rk quality` run auto-activated Stack Packs, declarative JSON rules, and cross-repo caller checks (`git -C ... grep`).
-   - `rk pack` compiles everything into one single-source, token-budgeted `llm-pack.json` with adaptive routing tier (`quick` / `standard` / `deep`).
+   - `rk pack` compiles what every lens needs into one token-budgeted `llm-pack.json` with adaptive routing tier (`quick` / `standard` / `deep`). What the documents say goes into `spec-pack.json`.
 2. **Stage 1–2 — Adaptive Clean-Context Specialist Lenses:**
-   - Every lens reads **only** `llm-pack.json` + language-matched SSOT docs.
+   - Every lens reads `llm-pack.json` + language-matched SSOT docs. Only `rk-biz` and `rk-brief` also read `spec-pack.json`. Whoever needs one more detail of a document asks `rk find` for a name, and gets the closest lines.
+   - What an AI reads is paid for again with every step it takes. In Claude Code each lens therefore runs in `rk-lens`, an agent that starts with only the tools a lens needs.
    - `rk-biz` runs in a strictly isolated clean context (never sees author-intent bias or code-quality noise) to produce a Bidirectional RTM & Business Truth Table.
    - Two questions need an answer: does the change read and write the data that the spec names (`rk-biz`, when there is a spec), and does the largest input finish before the time limit (`rk-audit`)? When a number is stated nowhere, the review page has the question for the author.
 3. **Stage 3 — Adversarial Judge & 5-Gate Verification Firewall:**
-   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`). A finding of your own `custom_rules` or `custom_probes` that it disproves stays on the page with the reason, and no longer counts in the scores and the verdict.
+   - `rk-judge` stress-tests qualifying `HIGH+` (or `MEDIUM+` in `deep` tier) findings in a fresh context (`KEEP` / `DROP` / `DOWNGRADE`). It gets a short list of them from `rk candidates`. It also says when two findings are one defect: they become one card, and count once. A finding of your own `custom_rules` or `custom_probes` that it disproves stays on the page with the reason, and no longer counts in the scores and the verdict.
    - `rk verify` enforces 5 deterministic gates: Diff/Line Grounding, L8/Linter Exclusion, Historical Dismissal Suppression *(protecting `BLOCKER`/`SECURITY`/`BIZ`)*, Root-Cause Deduplication, and Dual Scorecards.
    - It also looks up the source of every step and rule of `rk-brief`. A source that does not exist is a warning; a row without one is marked as a guess. `rk-impact` also names places outside the diff: `rk verify` cannot look those up, and the page says so.
 4. **Stage 4 — Interactive Cockpit & Safe Draft Actions:**
@@ -165,19 +166,22 @@ rk profile validate --profile acme
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/diagrams/token-economy-dark.png">
-    <img src="docs/diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests and specs." width="700">
+    <img src="docs/diagrams/token-economy-light.png" alt="The raw diff and specs of two pull requests, about 1.32M and 416k tokens, are longer than a context window of 200k tokens. llm-pack.json takes 45.6k and 36.1k tokens, because it leaves out generated code and shortens tests. What the specs say has a file of its own, for two of the reviewers." width="700">
   </picture>
 </p>
 
 > *Diagram source: [token-economy.excalidraw](docs/diagrams/token-economy.excalidraw) · [SVG](docs/diagrams/token-economy.svg)*
 
 `llm-pack.json` holds up to 140 diff lines of a production file and 1,800 in total, starting with the files that have a serious finding.
-Of the documents it holds up to 80,000 characters of text, the parts closest to the change first (`max_document_chars` in the profile).
-Of tests it holds only the names, up to 20 per file; of the spec up to 80 requirements, 60 business rules, 60 field mappings, 40 UI states, 12 names of data that the diff does not have, and 8 sentences with a limit.
+Of tests it holds only the names, up to 20 per file, and of the documents up to 12 sentences with a limit, such as a size or a time.
 `rk pack --max-prod-lines` and `--max-total-lines` change the first two limits.
 
+`spec-pack.json` holds the requirements, up to 25 business rules, 25 field mappings, 20 UI states and 12 names of data that the diff does not have.
+Of the texts of the documents it holds up to 24,000 characters, the parts closest to the change first (`max_document_chars` in the profile).
+Each document as a whole is in `spec-texts/` next to it, and `rk find` searches all of them.
+
 > The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
-> At that time the pack did not hold the texts of the documents yet. Treat them as an illustration, not a guarantee.
+> At that time `llm-pack.json` also held the requirements, and there was no `spec-pack.json`. Treat them as an illustration, not a guarantee.
 
 | Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json`) | Improvement |
 |---|---:|---:|---:|

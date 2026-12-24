@@ -11,7 +11,9 @@ token-budgeted JSON pack designed for clean-context specialist LLM lenses:
   - Language & lens routing hints (so irrelevant language standards are never loaded,
     and Judge / Biz / Impact passes are skipped automatically when not triggered)
   - Filtered `project_conventions[]` (golden house patterns matching touched langs/layers)
-  - Compact spec digest & deterministic probe summary with null/empty keys pruned
+  - Where the code of each repository is, for a lens that reads around the change
+  - Deterministic probe summary with null/empty keys pruned
+  - The limits that the documents state. The documents themselves are in `spec-pack.json` (`core.spec_pack`)
 
 Python 3.9+ standard library only. Strictly read-only on project repos.
 """
@@ -23,14 +25,12 @@ import datetime as dt
 import json
 import re
 import sys
-from collections import Counter
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from core import profile_loader as pl, rk_common as rk
-from core.doc_links import read_link
+from core import profile_loader as pl, rk_common as rk, spec_pack
 from core.document_text import LONGEST_LINE, split_line
 
 
@@ -55,9 +55,6 @@ MAX_MINOR_FINDINGS_PER_RULE = 5
 # Characters of a description, in which authors also paste a spec. One or two pull requests get the first number, and each of many the last.
 MAX_DESCRIPTION_CHARS, MAX_DESCRIPTIONS_CHARS, MIN_DESCRIPTION_CHARS = 20_000, 40_000, 4000
 MAX_COMMENTS_CHARS = 20_000  # of the comments of all pull requests
-SPEC_DIGEST_LIMITS = {"requirements": 80, "business_rules": 60, "field_mappings": 60, "ui_states": 40, "names_not_in_diff": 12, "limits_in_prose": 8}
-MAX_DOCUMENT_CHARS = 80_000  # of the texts of all documents, unless `discovery_limits.max_document_chars` says otherwise
-MAX_UNREAD = 60
 MAX_SIGNALS = 40  # of each kind
 # The names of tests in all files, and in each of many files. A test that is not listed looks like one that is missing.
 MAX_TESTS, MIN_TESTS_PER_FILE = 600, 20
@@ -157,21 +154,6 @@ def compute_security_surface(
     }
 
 
-def _prune_empty(obj: Any) -> Any:
-    """Drop empty strings, None, and empty lists/dicts to minimize LLM token waste."""
-    if isinstance(obj, dict):
-        out: Dict[str, Any] = {}
-        for k, v in obj.items():
-            pv = _prune_empty(v)
-            if pv is None or pv == "" or pv == [] or pv == {}:
-                continue
-            out[k] = pv
-        return out
-    if isinstance(obj, list):
-        return [_prune_empty(x) for x in obj if x is not None and x != ""]
-    return obj
-
-
 def _first(name: str, rows: Sequence[Any], most: int) -> Dict[str, Any]:
     """The first `most` of `rows`, and how many are left out. Whoever reads a list must see that it goes on."""
     return {name: list(rows[:most]), **({f"{name}_omitted": len(rows) - most} if len(rows) > most else {})} if rows else {}
@@ -251,6 +233,32 @@ def detect_languages_and_ssot(
             docs += [str(clone / name) for name in auto_names if (clone / name).is_file()]
 
     return {"languages": sorted(langs), "recommended_ssot_docs": docs, "ssot_docs_not_found": not_found, "ssot_docs_not_searched": not_searched}
+
+
+def _has_commit(clone: Path, commit: str) -> bool:
+    try:
+        return rk.git_run(clone, "cat-file", "-e", f"{commit}^{{commit}}", check=False, timeout=10).returncode == 0
+    except rk.ReviewKitError:  # there is no git here, or it does not answer
+        return False
+
+
+def _list_clones(prs: Sequence[Dict[str, Any]], rules: Dict[str, Any], workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
+    """Where the code around the change is on this machine: the repositories of the change, then the others of the profile.
+
+    The files in a clone can be those of another branch. So `commit` is the change, and `commit_not_here` says that the clone does not have it.
+    """
+    changed = [p for p in prs if p.get("repo")]
+    others = [r for r in rules.get("repos") or [] if isinstance(r, dict) and r.get("name") and r["name"] not in {p["repo"] for p in changed}]
+    rows: List[Dict[str, Any]] = []
+    for pr in [*changed, *({"repo": r["name"]} for r in others)]:
+        path = rk.resolve_repo_local_path(rules, str(pr["repo"]), workspace_root=workspace_root)
+        if path is None:
+            continue
+        row = {"repo": pr["repo"], "path": str(path.resolve()), "pr": pr.get("id")}
+        if pr.get("sha") and not pr.get("uncommitted"):
+            row["commit" if _has_commit(path, pr["sha"]) else "commit_not_here"] = pr["sha"]
+        rows.append(rk.prune_empty(row))
+    return rows
 
 
 def _recommend_routing(
@@ -353,15 +361,7 @@ def _recommend_routing(
 
     # 6. Judge (run when candidate findings meet threshold OR any MEDIUM+ SECURITY candidate exists)
     judge_threshold = "MEDIUM+" if tier == "deep" else "HIGH+ (or MEDIUM+ SECURITY)"
-    static_qualifying = sum(
-        1
-        for f in all_static
-        if (
-            f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH", "MEDIUM")
-            if (tier == "deep" or rk.infer_finding_category(f) == "SECURITY")
-            else f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH")
-        )
-    )
+    static_qualifying = sum(rk.needs_judge(f, tier) for f in all_static)
     return {
         "tier": tier,
         "perspective": perspective,
@@ -406,7 +406,7 @@ def filter_project_conventions(
         if c_layers and layer_set and not (c_layers & layer_set):
             continue
         matched.append(
-            _prune_empty(
+            rk.prune_empty(
                 {
                     "id": str(conv.get("id") or ""),
                     "title": rk.shorten(conv.get("title"), 200),
@@ -418,14 +418,6 @@ def filter_project_conventions(
             )
         )
     return matched
-
-
-def _choose_requirements(requirements: Any, most: int) -> List[Dict[str, Any]]:
-    """The requirements that `rk spec` ranks highest, in reading order. Without a rank, what the PR description says comes last."""
-    reqs = [r for r in (requirements or []) if isinstance(r, dict)]
-    reqs.sort(key=lambda r: str(r.get("source_ref") or "").startswith("pr:"))
-    best = sorted(range(len(reqs)), key=lambda n: reqs[n]["rank"] if isinstance(reqs[n].get("rank"), int) else 0)[:most]
-    return [reqs[n] for n in sorted(best)]
 
 
 def _patch_positions(lines: Sequence[str]) -> List[Tuple[int, int]]:
@@ -625,7 +617,7 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
             if minor[rule] > MAX_MINOR_FINDINGS_PER_RULE:
                 continue
         listed.append(
-            _prune_empty(
+            rk.prune_empty(
                 {
                     "id": f.get("id"),
                     "rule_id": f.get("rule_id"),
@@ -645,20 +637,6 @@ def _list_findings(findings: Iterable[Dict[str, Any]]) -> Tuple[List[Dict[str, A
             )
         )
     return listed, {rule: count - MAX_MINOR_FINDINGS_PER_RULE for rule, count in minor.items() if count > MAX_MINOR_FINDINGS_PER_RULE}
-
-
-def _list_sources(spec_data: Dict[str, Any], chosen: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The documents of the spec. When the pack has not all requirements of one, it says how many."""
-    here = Counter(r.get("source") for r in chosen)
-    in_contract = Counter(r.get("source") for r in spec_data.get("requirements") or [] if isinstance(r, dict))
-    listed = []
-    for n, source in enumerate(spec_data.get("sources") or []):
-        row = {k: source.get(k) for k in ("type", "title", "status", "requirements_kept", "requirements_stated")}
-        stated = source.get("requirements_stated") or in_contract[n]
-        if n in in_contract and here[n] < stated:
-            row.update(requirements_kept=here[n], requirements_stated=stated)
-        listed.append(row)
-    return listed
 
 
 def _description(body: str, limit: int) -> str:
@@ -687,135 +665,6 @@ def _newest_comments(pr: Dict[str, Any], room: int) -> Dict[str, Any]:
     return {"comments": shown, "comments_left_out": left_out or None}
 
 
-def _show_documents(spec_data: Dict[str, Any], room: int) -> List[Dict[str, Any]]:
-    """The text of each document. When they have no room, the parts with the best rank, in reading order; `... (+N lines)` stands for the others."""
-    documents, sources = spec_data.get("documents") or [], spec_data.get("sources") or []
-    chosen: List[Set[int]] = [set() for _ in documents]
-    for _, n, part in sorted(((part["rank"], n, part) for n, d in enumerate(documents) for part in d["parts"]), key=lambda row: row[0]):
-        lines = {*part.get("above", []), *range(part["first"], part["first"] + part["count"])} - chosen[n]
-        size = sum(len(documents[n]["text"][at]) for at in lines)
-        if size <= room:  # a small part may still have a place where a large one has none
-            chosen[n] |= lines
-            room -= size
-    rows = []
-    for d, here in zip(documents, chosen):
-        text: List[str] = []
-        end = len(d["text"])
-        for before, at in zip([-1, *sorted(here)], [*sorted(here), end]):
-            gap = at - before - 1
-            text += [f"... (+{gap} line{'s' if gap > 1 else ''})"] if gap else []
-            text += [d["text"][at]] if at < end else []
-        source = sources[d["source"]]
-        rows.append({
-            "title": d["title"], "type": source.get("type"), "src": d["src"], "from": d.get("from"), "names_the_code": d.get("names_the_code"),
-            "text": text if here else [], "lines_left_out": end - len(here) or None, "missing": source.get("missing"),
-        })
-    return rows
-
-
-def _list_unread(unread: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """The documents that were found and not read, by reason. `from` stands where only a document around the change links them."""
-    by_reason: Dict[Tuple[Any, str], List[str]] = {}
-    for u in unread:
-        ref = str(u.get("ref") or "")
-        link = read_link(ref)
-        name = rk.shorten(ref if link.kind in ("", "document", "github") else link.key, 200)
-        by_reason.setdefault((u.get("from"), str(u.get("reason") or "")), []).append(f"{name} {u['title']}" if u.get("title") else name)
-    return [{"reason": reason, "from": origin, "documents": names} for (origin, reason), names in by_reason.items()]
-
-
-def _sentence(row: Dict[str, Any]) -> Dict[str, Any]:
-    """A sentence of a document, where it stands, and whether the pull request does not link that document."""
-    return {"text": row.get("text"), "src": row.get("source_ref"), "from": row.get("from")}
-
-
-def _digest_spec(spec_data: Dict[str, Any], document_chars: int = MAX_DOCUMENT_CHARS) -> Dict[str, Any]:
-    """The spec without empty fields; `omitted` counts what is over the limit of each list, and the documents that are not whole."""
-    stated = {name: list(spec_data.get(name) or []) for name in SPEC_DIGEST_LIMITS}
-    rows = {name: stated[name][:limit] for name, limit in SPEC_DIGEST_LIMITS.items()}
-    rows["requirements"] = _choose_requirements(spec_data.get("requirements"), SPEC_DIGEST_LIMITS["requirements"])
-    # A sentence that is one of these requirements is not told twice.
-    said = "\n".join(str(r.get("statement") or "") for r in rows["requirements"])
-    stated["limits_in_prose"] = [n for n in stated["limits_in_prose"] if re.sub(r"^\[.*?\] ", "", str(n.get("text") or "")) not in said]
-    rows["limits_in_prose"] = stated["limits_in_prose"][: SPEC_DIGEST_LIMITS["limits_in_prose"]]
-    unread = sorted(spec_data.get("unavailable_sources") or [], key=lambda u: u.get("from") == "background")
-    documents = _show_documents(spec_data, document_chars)
-    omitted = {name: len(stated[name]) - len(kept) for name, kept in rows.items()}
-    omitted.update(documents=sum(bool(d["lines_left_out"]) for d in documents), unavailable_sources=len(unread[MAX_UNREAD:]))
-    return _prune_empty(
-        {
-            "spec_id": spec_data.get("spec_id"),
-            "jira_keys": spec_data.get("jira_keys", []),
-            "jira_context": spec_data.get("jira_context"),
-            "sources": _list_sources(spec_data, rows["requirements"]),
-            "figma_targets": [
-                {
-                    "screen": fg.get("screen_hint") or fg.get("file_name"),
-                    "node": fg.get("normalized_node_id") or fg.get("node_id"),
-                    "status": fg.get("status"),
-                    "url": fg.get("url"),
-                    "screenshot_path": fg.get("screenshot_path"),
-                    "reason": fg.get("reason"),
-                }
-                for fg in spec_data.get("figma_targets", [])
-            ],
-            "requirements": [
-                {
-                    "id": r.get("id"),
-                    "cat": r.get("category"),
-                    "pri": r.get("priority"),
-                    "title": r.get("title"),
-                    "stmt": r.get("statement") if r.get("statement") != r.get("title") else "",
-                    "src": r.get("source_ref"),
-                }
-                for r in rows["requirements"]
-            ],
-            "business_rules": [
-                {
-                    "id": b.get("id"),
-                    "name": b.get("rule_name"),
-                    "cond": b.get("condition"),
-                    "expect": b.get("expected_outcome"),
-                    "src": b.get("source_ref"),
-                }
-                for b in rows["business_rules"]
-            ],
-            "field_mappings": [
-                {
-                    "id": m.get("id"),
-                    "item": m.get("screen_item"),
-                    "io": m.get("io"),
-                    "req": m.get("required"),
-                    "db": m.get("db_path") or f"{m.get('db_table', '')}.{m.get('db_column', '')}".strip("."),
-                    "note": m.get("note"),
-                    "src": m.get("source_ref"),
-                }
-                for m in rows["field_mappings"]
-            ],
-            "ui_states": [
-                {
-                    "id": u.get("id"),
-                    "screen": u.get("screen"),
-                    "label": u.get("label"),
-                    "state": u.get("state_name"),
-                    "expect": u.get("expected_behavior"),
-                    "node": u.get("figma_node"),
-                }
-                for u in rows["ui_states"]
-            ],
-            "limits_in_prose": [_sentence(n) for n in rows["limits_in_prose"]],
-            "names_not_in_diff": [
-                {"name": n.get("name"), "kind": n.get("kind"), **_sentence(n), "more": [_sentence(m) for m in n.get("more") or []]}
-                for n in rows["names_not_in_diff"]
-            ],
-            "documents": documents,
-            "omitted": {name: count for name, count in omitted.items() if count},
-            "unavailable_count": len(unread),
-            "unavailable_sources": _list_unread(unread[:MAX_UNREAD]),
-        }
-    )
-
-
 def build_llm_pack(
     *,
     slice_data: Dict[str, Any],
@@ -836,7 +685,7 @@ def build_llm_pack(
 
     prs = slice_data.get("prs") or []
     compact_prs = [
-        _prune_empty(
+        rk.prune_empty(
             {
                 "id": p.get("id"),
                 "repo": p.get("repo"),
@@ -873,11 +722,9 @@ def build_llm_pack(
         for st in slice_data.get("reading_tour", [])
     ]
 
-    document_chars = rk.limit(rules, "max_document_chars", MAX_DOCUMENT_CHARS)
-    spec_digest = _digest_spec(spec_data, document_chars) if spec_data else None
-
     workspace = (slice_data.get("given") or {}).get("workspace")  # what `rk prepare` was given for this review
-    lang_info = detect_languages_and_ssot(slice_data, rules=rules, workspace_root=Path(workspace) if workspace else None)
+    workspace_root = Path(workspace) if workspace else None
+    lang_info = detect_languages_and_ssot(slice_data, rules=rules, workspace_root=workspace_root)
     security_surface = compute_security_surface(slice_data, probe_data, security_data)
     routing = _recommend_routing(
         slice_data,
@@ -938,9 +785,11 @@ def build_llm_pack(
         "stats": slice_data.get("stats", {}),
         "signals": {key: value for name, names in (slice_data.get("signals") or {}).items() for key, value in _first(name, names, MAX_SIGNALS).items()},
         "prs": compact_prs,
+        **_first("clones", _list_clones(prs, rules, workspace_root), 40),
+        **({"spec": spec_pack.limits(spec_data)} if spec_data else {}),
         "reading_tour_outline": tour_outline,
         "static_findings": static_findings,
-        "impact_signals": _prune_empty(
+        "impact_signals": rk.prune_empty(
             {
                 "requires_variant_matrix": bool((probe_data or {}).get("requires_variant_matrix")),
                 "variant_triggers": (probe_data or {}).get("variant_triggers", []),
@@ -950,7 +799,6 @@ def build_llm_pack(
                 "consumers_not_searched": (probe_data or {}).get("consumers_not_searched", []),
             }
         ),
-        "spec_digest": spec_digest,
         "prod_diffs": diffs.files,
         "test_index": diffs.test_index,
         "pack_budget": diffs.usage(),
@@ -961,7 +809,7 @@ def build_llm_pack(
     pack.update(_first("project_conventions", project_conventions, 20))
     pack.update(_first("workspace_topology", rel_topo_edges, 30))
     if delta_ctx:
-        pack["delta_context"] = _prune_empty(
+        pack["delta_context"] = rk.prune_empty(
             {
                 "prev_review_id": delta_ctx.get("prev_review_id"),
                 "new_commit_count": delta_ctx.get("new_commit_count"),
@@ -969,7 +817,7 @@ def build_llm_pack(
                 **_first("prior_open_findings", delta_ctx.get("prior_open_findings") or [], 50),
             }
         )
-    if investigation_data and not spec_digest:
+    if investigation_data and not spec_data:
         pack["investigation_summary"] = investigation_data.get("summary", {})
     return pack
 
@@ -1003,6 +851,27 @@ def pack_text(pack: Dict[str, Any]) -> str:
     return rk.TAG_CHARS_RE.sub("", _json_lines(_as_lines(pack)))
 
 
+class Written(NamedTuple):
+    """The packs as the lenses read them."""
+
+    pack: Dict[str, Any]
+    text: str
+    spec_text: str  # empty when there is no spec
+
+
+def write_packs(path: Path, *, rules: Dict[str, Any], spec_data: Optional[Dict[str, Any]] = None, **inputs: Any) -> Written:
+    """Write `llm-pack.json`, and next to it `spec-pack.json` and `spec-texts/` for the lenses that compare the change with the documents."""
+    pack = build_llm_pack(rules=rules, spec_data=spec_data, **inputs)
+    spec = spec_pack.build(spec_data, rk.limit(rules, "max_document_chars", spec_pack.MAX_DOCUMENT_CHARS)) if spec_data else None
+    if spec:
+        pack["spec"] = {"pack": spec_pack.FILE, "texts": spec_pack.TEXTS, **pack["spec"]}
+    written = Written(pack, pack_text(pack), pack_text(spec.pack) if spec else "")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(written.text + "\n", encoding="utf-8")
+    spec_pack.write(path.parent, spec, written.spec_text)
+    return written
+
+
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap = argparse.ArgumentParser(
         description="Compile a compact, token-budgeted review-kit.llm-pack.v1 JSON for LLM review lenses."
@@ -1017,7 +886,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     ap.add_argument("--max-total-lines", type=int, default=1800, help="Total prod diff line budget (default: 1800)")
     ap.add_argument("--profile", help="Profile name or path to profile.json")
     ap.add_argument("--rules", help="Legacy alias for --profile")
-    ap.add_argument("--out", help="Destination JSON file (default: stdout)")
+    ap.add_argument("--out", help="Destination JSON file. `spec-pack.json` and `spec-texts/` are written next to it (default: all in one to stdout)")
     return ap.parse_args(argv)
 
 
@@ -1028,38 +897,37 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         return rk.load_json_object(path, f"{label} JSON") if path else None
 
     slice_data = rk.load_json_object(args.slice, "slice JSON")
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=slice_data.get("profile_id"),
-        pr_refs=slice_data.get("prs") or (),
-    )
-    pack = build_llm_pack(
-        slice_data=slice_data,
-        rules=rules,
-        probe_data=_load_opt(args.probe, "probe"),
-        quality_data=_load_opt(args.quality, "quality"),
-        security_data=_load_opt(args.security, "security"),
-        spec_data=_load_opt(args.spec or rk.of_the_run("spec-contract.json", args.slice, slice_data), "spec"),
-        investigation_data=_load_opt(args.investigation, "investigation"),
-        max_prod_lines_per_file=args.max_prod_lines,
-        max_total_diff_lines=args.max_total_lines,
-    )
-    out_text = pack_text(pack)
-    est_tok = rk.estimated_tokens(out_text)
+    rules = rk.rules_of_run(args, slice_data)
+    spec_data = _load_opt(args.spec or rk.of_the_run("spec-contract.json", args.slice, slice_data), "spec")
+    inputs: Dict[str, Any] = {
+        "slice_data": slice_data,
+        "rules": rules,
+        "probe_data": _load_opt(args.probe, "probe"),
+        "quality_data": _load_opt(args.quality, "quality"),
+        "security_data": _load_opt(args.security, "security"),
+        "spec_data": spec_data,
+        "investigation_data": _load_opt(args.investigation, "investigation"),
+        "max_prod_lines_per_file": args.max_prod_lines,
+        "max_total_diff_lines": args.max_total_lines,
+    }
     if args.out:
         out_path = Path(args.out)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text(out_text + "\n", encoding="utf-8")
-        rt = pack["routing"]
-        pb = pack["pack_budget"]
+        written = write_packs(out_path, **inputs)
+        rt = written.pack["routing"]
+        pb = written.pack["pack_budget"]
         print(
-            f"llm-pack written: {out_path} ({len(out_text):,} B, ~{est_tok:,} tok | "
-            f"tier={rt['tier']}, langs={pack['languages']}, lenses={rt['active_lenses']}, "
+            f"llm-pack written: {out_path} ({len(written.text):,} B, ~{rk.estimated_tokens(written.text):,} tok | "
+            f"tier={rt['tier']}, langs={written.pack['languages']}, lenses={rt['active_lenses']}, "
             f"prod_files={pb['prod_files']}, test_indexed={pb['test_files_indexed']})"
         )
-    else:
-        print(out_text)
+        if written.spec_text:
+            print(f"spec-pack written: {out_path.parent / spec_pack.FILE} (~{rk.estimated_tokens(written.spec_text):,} tok, whole texts in {spec_pack.TEXTS}/)")
+        return 0
+    pack = build_llm_pack(**inputs)
+    if spec_data:  # there is no folder for the texts, so nothing may point to one
+        spec = spec_pack.build(spec_data, rk.limit(rules, "max_document_chars", spec_pack.MAX_DOCUMENT_CHARS)).pack
+        pack["spec"].update(spec, documents=[{key: value for key, value in d.items() if key != "file"} for d in spec.get("documents", [])])
+    print(pack_text(pack))
     return 0
 
 

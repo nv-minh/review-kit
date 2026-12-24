@@ -17,7 +17,9 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk probe <slice.json>` | Run zero-token universal + security + active stack packs + declarative + project impact probes (parallel cross-repo grep; names the repos that have no clone here, because nobody searched them) | `--profile`, `--workspace`, `--no-local-grep`, `--emit-review <board.json>`, `--out` |
 | `rk quality <slice.json>` | Run zero-token code quality, 4-mode declarative rules & cross-language AI-slop probes | `--profile`, `--workspace`, `--out` |
 | `rk security` | Run diff-scoped OSV.dev SCA, optional external scanners (`semgrep`/`gitleaks`/`trivy`/`osv-scanner`/`gosec`/`bandit`/`zizmor`), and universal SARIF 2.1.0 ingestion | `--slice`, `--sarif <file>`, `--scanners`, `--sca`, `--offline`, `--include-unchanged-sarif`, `--timeout`, `--profile`, `--out` |
-| `rk pack` | Compile compact, token-budgeted `review-kit.llm-pack.v1` JSON (Delta-prioritized + texts of the documents + `security_surface` + filtered `project_conventions[]`) | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--investigation`, `--max-prod-lines`, `--max-total-lines`, `--profile`, `--out` |
+| `rk pack` | Compile compact, token-budgeted `review-kit.llm-pack.v1` JSON (Delta-prioritized + `security_surface` + filtered `project_conventions[]`), and next to it `spec-pack.json` and `spec-texts/` with what the documents say | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--investigation`, `--max-prod-lines`, `--max-total-lines`, `--profile`, `--out` |
+| `rk find <run> <name>...` | Show the lines in all documents of a run that have a name of the code, however it is written (`order_id`, `orderId`, `Order ID`), the closest to the change first and each with its place to cite. For a place such as `confluence:900#L24`, or a range such as `confluence:900#L24-L30`, it shows what stands around it. The lenses use it instead of reading long documents | `--in <document>` only documents with this text in their title or address, `--most <N>` lines for each name (8), `--around <N>` lines before and after a place (6) |
+| `rk candidates <run>` | Write `judge-candidates.json`: the findings of the lenses and scanners that are severe enough for `rk-judge` on this tier, each with the name that a verdict uses, and all others as one line each. It says when nobody has to start the judge | |
 | `rk verify` | Execute the 5-gate Verification Firewall, cross-scanner CWE dedup, Tricorder rule-health tagging, Round 2+ Delta reconciliation & Dual-Scorecard assembly | `--slice`, `--probe`, `--quality`, `--security`, `--spec`, `--brief`, `--brief-md`, `--since-run`, `--metrics`, `--fail-on`, `--lens`, `--judge`, `--tier`, `--out` |
 | `rk render <board.json>` | Validate board JSON and render interactive HTML Cockpit/Triage, Markdown, or SARIF 2.1.0 | `--format html\|markdown\|sarif`, `--out <path>`, `--open`, `--reopen`, `--fail-on`, `--profile` |
 | `rk export <board.json>` | Export a verified review board to GitHub-Flavored Markdown or SARIF 2.1.0 with optional CI exit-code gate | `--format markdown\|sarif`, `--prefix-repo`, `--out <path>`, `--fail-on none\|blocker\|critical\|high\|medium\|low` |
@@ -25,7 +27,7 @@ All commands are invoked through the unified `rk` entry point (`~/.local/bin/rk`
 | `rk audit summary\|export\|note\|status` | Audit monthly review volume, token efficiency, rule precision/noise, firewall health, missed-bug notes & action plan | `--month YYYY-MM`, `--last <N>[d]`, `--all`, `--profile`, `--format text\|markdown\|json\|html`, `--out`, `--open`, `--redact-titles`, `--kind`, `--text` |
 | `rk eval` | Run golden regression eval suite with Precision / Recall / F1 / F2 / false-discovery-rate scoring; `--strict` fails on any failing case | `--profile`, `--cases <dir>`, `--strict`, `--min-precision`, `--min-recall`, `--out` |
 | `rk clean` | Prune old run directories under `$REVIEW_KIT_STATE_DIR/runs` (dry-run by default) | `--runs-dir`, `--keep N`, `--protect <name>`, `--apply` |
-| `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
+| `rk install status\|link\|unlink` | Manage CLI, Claude Code, Antigravity Plugin, and project `.agents/skills/` links. Claude Code also gets the agent `rk-lens`, which runs one lens with only the tools it needs | `--target cli\|claude\|antigravity\|project\|all`, `--project-dir`, `--apply` |
 
 ## Exit Codes
 
@@ -59,7 +61,9 @@ Every command refuses an argument that it does not know, and names an input file
 
 ### What the lenses get
 
-- **The text of every document that was read,** with the place of each line. When all documents together have more than 80,000 characters, the parts that are closest to the change stay, and a line such as `... (+12 lines)` stands for the others. The limits are in [`discovery_limits`](profiles.md#9-how-much-of-the-tickets-and-documents-is-read-discovery_limits).
+- **The text of every document that was read,** with the place of each line, as a file in `spec-texts/`. A lens searches there for the names of the code that it checks.
+- **What is closest to the change,** in `spec-pack.json`: the requirements, rules and field mappings, and up to 24,000 characters of the documents. A line such as `... (+12 lines)` stands for what is only in the file. Only `rk-biz` and `rk-brief` read this pack. The limits are in [`discovery_limits`](profiles.md#9-how-much-of-the-tickets-and-documents-is-read-discovery_limits).
+- **The sentences with a limit,** such as "up to 2 GB" or "within 25 seconds". These are in the pack that every lens reads.
 - **Every document that was found and not read,** with the reason (`unavailable_sources`). The page lists it too. When the pull request or its ticket links it, `rk prepare` prints a warning, and the review is not ready to approve.
 - **What a document lacks,** such as a picture, an attachment or a comment that could not be loaded (`missing`). The page says "read in part" next to it.
 - Words that people struck out have `~~` around them. They are no requirement.
@@ -68,7 +72,7 @@ Every command refuses an argument that it does not know, and names an input file
 
 - A line counts as a requirement when it starts with an ID such as `AC-1:` or `AC1:`. A list item counts when it has such an ID, or when it is below a heading such as Acceptance Criteria, Requirements, Validation or Business Rules, in English, Vietnamese or Japanese. A bold line and `Acceptance criteria:` above a list count as headings too, and sub-headings belong to the section above them. Given/When/Then scenarios and tables are read anywhere; scenarios also in a `gherkin` code block. Other code blocks are skipped.
 - What the author writes in the PR description is compared with the ticket, but it is never the only spec: it does not activate the business lens.
-- When the documents state more requirements than fit, the ticket of the pull request, and the pages and designs that it links, get three of four places. The epic, linked tickets and other pages share the rest. Within a document, what has an ID stays first, then lines with rare words of the diff or with a limit such as "2 GB". A criterion with an ID is never left out of `spec-contract.json`.
+- When the documents state more requirements than fit, the ticket keeps up to 80. The other documents of the pull request and those around it take turns, each with what is closest to the change first: lines with rare words of the diff, with names of the new code, or with a limit such as "2 GB". A criterion with an ID in a document of the pull request is never left out of `spec-contract.json`.
 - `rk prepare` prints a warning when it had to leave out requirements of a document of the pull request itself. The page says "15 of 45 requirements kept" next to each such document.
 - `rk prepare` also names the documents in which it recognised no requirement. The lenses read their text, but the list of requirements has no row for them.
 - The whole text of every document that was read is searched for two more things: data files and tables that the diff does not name (`names_not_in_diff`), and sentences with a limit (`limits_in_prose`). Such a name starts the business lens, also when no document states a requirement. A limit alone does not.
@@ -79,7 +83,7 @@ Every command refuses an argument that it does not know, and names an input file
 Without `twg`, the command line tool of Atlassian, and for a Figma design without `FIGMA_ACCESS_TOKEN`, an agent reads the documents through an MCP. `investigation.json` lists what it has to ask (`mcp_handoff_queries`).
 
 1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When the server has no such tool, `older_server` has the call for a server of before 2026.
-2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folder of `--workspace`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
+2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folders of `--workspace` and `--repo-path`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
 3. What was read now may link more, so `rk investigate` may ask again. Three rounds are enough for tickets, their pages and designs. A request with `"asked_before": true` has an answer already, and that answer does not help; the list of unread documents says why.
 
 `rk investigate` reads the copies in `--cache-dir` first. `--no-cache` ignores them.
@@ -89,7 +93,7 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 `--auto-since` compares with the newest earlier review of the same PR or branch at another commit, `--since-run <review.json>` with the one you name.
 
 - You can keep one `--out-dir` per PR. When it holds a review of another commit or diff, `rk prepare` and `rk slice` first move its `review.json`, `lens-*.json`, `judge-verdicts.json`, `ticket-brief.json`, `decisions.json` and `posted-drafts.json` into `previous-round/`, because finding ids repeat in every round. The next round still uses the files of `--doc` and the folder of `--workspace`, until you name others.
-- An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. A file that was only renamed, or that is the same after a force-push, has not changed. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
+- An AI finding that is not reported again is `RESOLVED` only when its file changed and a lens ran, when the file left the PR, or when a lens lists its id in `resolved_prior_findings`. A defect at several lines is `RESOLVED` at each of them by itself. A file that was only renamed, or that is the same after a force-push, has not changed. Otherwise it stays in the list as `STILL_OPEN` with `NEEDS_HUMAN_CHECK`, and counts for `--fail-on`. A finding of an external scanner stays open until that scanner runs again.
 - A finding you dismissed is not carried over.
 
 ## What a Verdict Says
@@ -98,7 +102,7 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 |---|---|
 | `DO_NOT_MERGE` | A BLOCKER finding |
 | `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
-| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
+| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
 A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).

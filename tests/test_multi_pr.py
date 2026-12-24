@@ -47,7 +47,7 @@ def review(entries: list, findings: list, tool_findings: Optional[list] = (), pr
         path = Path(td) / "review.json"
         if previous:
             path.write_text(json.dumps(previous), encoding="utf-8")
-            sliced["delta_context"] = delta_tracker.build_delta_context(path, sliced["prs"])
+            sliced["delta_context"] = delta_tracker.build_delta_context(path, sliced)
         return fv.verify_and_assemble(
             slice_data=sliced, probe_data=probes, rules=RULES, lens_outputs=[lens], previous_review_path=path if previous else None
         )

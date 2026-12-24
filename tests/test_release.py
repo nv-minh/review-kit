@@ -14,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 import core  # noqa: E402
-from core import probe_runner  # noqa: E402
+from core import installer, probe_runner  # noqa: E402
 
 
 def text(name: str) -> str:
@@ -51,6 +51,15 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(sorted(json.loads(text("plugin.json.template"))["skills"]), [f"skills/{name}" for name in skills])
         for name in skills:
             self.assertIn(f'"skills/{name}/SKILL.md"', text("pyproject.toml"))
+
+    def test_every_agent_is_shipped_and_can_do_its_work(self) -> None:
+        agents = [path.stem for path in sorted((ROOT / "agents").glob("*.md"))]
+        self.assertEqual(agents, installer.AGENTS)
+        for name in agents:
+            fields = dict(line.split(": ", 1) for line in text(f"agents/{name}.md").split("---\n")[1].splitlines())
+            self.assertEqual((fields["name"], fields["omitClaudeMd"]), (name, "true"))
+            self.assertLessEqual({"Read", "Grep", "Bash", "Write"}, set(fields["tools"].split(", ")))
+            self.assertIn(f'"agents/{name}.md"', text("pyproject.toml"))
 
 
 if __name__ == "__main__":

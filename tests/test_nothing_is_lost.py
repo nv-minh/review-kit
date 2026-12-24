@@ -21,7 +21,7 @@ from unittest import mock
 
 from pipeline_support import FakeGitHub, FakeMcp, FakeTwg, PipelineTestCase, comment, write_workbook
 
-from core import context_investigator, context_pack, findings_verifier, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_investigator, context_pack, findings_verifier, rk_common as rk, spec_ingest, spec_pack  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
 SITE = "acme.atlassian.net"
 FIGMA = "AbCdEf1234567890AbCdEf"
@@ -49,7 +49,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.words: Dict[str, str] = {}  # each word -> the document that has it, by the end of its address
         # Nobody knows of a document when the one that names it was not read. That one is named then, or the search that nobody made.
         self.named_by = {
-            **dict.fromkeys(("906", "908"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
+            **dict.fromkeys(("906", "908", "916"), ("pages about",)), "911": ("900", "pages below"), "912": ("901", "pages below"), "913": ("PAY-1",),
             **dict.fromkeys(("PAY-1", "PAY-8", "PAY-9", "PAY-20", "WEB-3", "901", "902", "903"), ("PAY-7",)),
             **dict.fromkeys(("910", "914", "whiteboard/931", "x/AbCdEf", "Orders-932", "orders-933.docx"), ("900",)), "files.acme.io/orders": ("orders.xlsx",),
         }
@@ -131,7 +131,7 @@ class NothingIsLostTests(PipelineTestCase):
         self.twg.add_page("905", "Storage", "")
         self.twg.pages["905"] = {"id": "905", "title": "Storage", "body": {"storage": {"value": storage("905")}}}
         self.twg.add_page("906", "Orders of PAY-7", markdown("906"))
-        for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913"):
+        for page in ("901", "902", "903", "907", "908", "910", "911", "912", "913", "916"):
             self.twg.add_page(page, f"SCR-012 {self.word(page)}", f"{self.say(page)}\n\n## Acceptance Criteria\n\n- {self.rule(page)}\n- {self.rule(page)}")
         self.twg.add_page("914", "Orders in HTML", "", html=self.html_of_the_tools("914"))
         before = set(self.words)
@@ -142,7 +142,7 @@ class NothingIsLostTests(PipelineTestCase):
             ]
         self.not_in_an_mcp = set(self.words) - before  # no tool gives what people wrote on the pages
         self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(906), "title": "Orders of PAY-7", "snippet": "PAY-7"}]
-        self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}]
+        self.twg.found["SCR-012"] = [{"content": {"id": "908", "title": "SCR-012 orders"}, "excerpt": ""}, {"content": {"id": "916", "title": "Layout"}, "excerpt": "of the SCR-012"}]
         self.twg.children = {"900": [{"id": "911", "title": "Orders, part 2", "type": "page"}], "901": [{"id": "912", "title": "Orders, part 3", "type": "page"}]}
 
     def html_of_the_tools(self, page: str) -> str:
@@ -240,9 +240,8 @@ class NothingIsLostTests(PipelineTestCase):
 
     def check(self, run: str = "run") -> Dict[str, int]:
         """Whatever is not there has to be named or counted. Return how much that is."""
-        contract, pack = self.artifact("spec-contract.json", run), self.artifact("llm-pack.json", run)
-        digest = pack["spec_digest"]
-        omitted = digest.get("omitted") or {}
+        contract, pack, spec = (self.artifact(name, run) for name in ("spec-contract.json", "llm-pack.json", "spec-pack.json"))
+        omitted = spec.get("omitted") or {}
         read, unread = contract["sources"], contract["unavailable_sources"]
         (pr,) = pack["prs"]
         text = {self.pr: str(pr["body"]), **{read[d["source"]]["ref"]: "\n".join(d["text"]) for d in contract["documents"]}}
@@ -262,19 +261,22 @@ class NothingIsLostTests(PipelineTestCase):
             for row in self.about(document, read):
                 self.assertTrue(word in text[row["ref"]] or "more line" in str(row.get("missing")), f"{word} of {document} is not in the contract")
 
-        shown = digest["documents"]
-        self.assertEqual([d["title"] for d in shown], [d["title"] for d in contract["documents"]])
-        for whole, part in zip(contract["documents"], shown):
+        self.assertEqual(sorted(d["title"] for d in spec["documents"]), sorted(source["title"] for source in read if source["type"] != "pr_body"))
+        shown = [d for d in spec["documents"] if "file" in d]
+        in_files = [(self.tmp / run / "spec-texts" / d["file"]).read_text(encoding="utf-8").splitlines()[2:] for d in shown]
+        self.assertEqual(sorted(in_files), sorted(d["text"] for d in contract["documents"]), "there is a file with all of each document")
+        for part, whole in zip(shown, in_files):
             lines = [line for line in part.get("text") or [] if not line.startswith("... (+")]
-            self.assertEqual((len(lines) + part.get("lines_left_out", 0), set(lines) - set(whole["text"])), (len(whole["text"]), set()), part["title"])
-        self.assertEqual(omitted.get("documents", 0), sum("lines_left_out" in part for part in shown))
+            self.assertEqual((part["lines"], len(lines) + part.get("lines_left_out", 0), set(lines) - set(whole)), (len(whole), len(whole), set()), part["title"])
 
-        said = " ".join(str(r.get("stmt") or r["title"]) for r in digest.get("requirements") or [])
-        for name in context_pack.SPEC_DIGEST_LIMITS:
-            stated = [row for row in contract.get(name) or [] if name != "limits_in_prose" or re.sub(r"^\[.*?\] ", "", row["text"]) not in said]
-            self.assertEqual(len(digest.get(name) or []) + omitted.get(name, 0), len(stated), name)
-        named = sum(len(group["documents"]) for group in digest["unavailable_sources"]) + omitted.get("unavailable_sources", 0)
-        self.assertEqual((named, digest["unavailable_count"]), (len(unread), len(unread)))
+        self.assertEqual(sorted(r["id"] for r in spec.get("requirements") or []), sorted(r["id"] for r in contract["requirements"]))
+        told = {r["source_ref"] for r in contract["requirements"]}
+        for name in spec_pack.MOST_ROWS:
+            stated = [row for row in contract.get(name) or [] if name != "business_rules" or row["source_ref"] not in told]
+            self.assertEqual(len(spec.get(name) or []) + omitted.get(name, 0), len(stated), name)
+        self.assertEqual(len(pack["spec"].get("limits_in_prose") or []) + pack["spec"].get("limits_in_prose_omitted", 0), len(contract["limits_in_prose"]))
+        named = sum(len(group["documents"]) for group in spec["unavailable_sources"]) + omitted.get("unavailable_sources", 0)
+        self.assertEqual((named, spec["unavailable_count"]), (len(unread), len(unread)))
         self.assertEqual(len(pr["comments"]) + pr.get("comments_left_out", 0), 3)
 
         kept = [sum(r.get("source") == n for r in contract["requirements"]) for n in range(len(read))]
@@ -291,8 +293,8 @@ class NothingIsLostTests(PipelineTestCase):
     def test_every_part_of_every_document_reaches_the_lenses(self) -> None:
         self.review()
         self.check()
-        pack = (self.tmp / "run/llm-pack.json").read_text(encoding="utf-8")
-        self.assertEqual({word: document for word, document in self.words.items() if word not in pack}, {})
+        texts = self.all_that_a_lens_can_read()
+        self.assertEqual({word: document for word, document in self.words.items() if word not in texts}, {})
         unread = [row for row in self.artifact("spec-contract.json")["unavailable_sources"] if not any(self.about(document, [row]) for document in self.unreadable)]
         self.assertEqual([(row["type"], row["ref"][: len("pages below")]) for row in unread], [("search", "pages below")], "nothing else is unread")
 
@@ -310,8 +312,8 @@ class NothingIsLostTests(PipelineTestCase):
                     self.compile(run)
                     self.check(run)
                 self.assertEqual(rounds, 3)
-                pack = (self.tmp / run / "llm-pack.json").read_text(encoding="utf-8")
-                self.assertEqual({document for word, document in self.words.items() if word not in pack}, {"911", "912"}, "only `twg` can look for the pages below a page")
+                texts = self.all_that_a_lens_can_read(run)
+                self.assertEqual({document for word, document in self.words.items() if word not in texts}, {"911", "912"}, "only `twg` can look for the pages below a page")
                 searches = [row["ref"] for row in self.artifact("spec-contract.json", run)["unavailable_sources"] if row["type"] == "search"]
                 self.assertEqual([" ".join(ref.split()[:2]) for ref in searches], ["pages below", "comments on"])
                 self.assertEqual([request["save_as"] for request in self.artifact("investigation.json", run)["mcp_handoff_queries"] if agent.can_answer(request) and not request.get("asked_before")], [])
@@ -326,12 +328,13 @@ class NothingIsLostTests(PipelineTestCase):
                 self.assertNotEqual(self.check(name), everything, "nothing in these documents is over this limit")
 
     def test_what_is_over_a_limit_of_the_kit_is_counted(self) -> None:
-        lists = mock.patch.dict(context_pack.SPEC_DIGEST_LIMITS, dict.fromkeys(context_pack.SPEC_DIGEST_LIMITS, 1))
-        with lists, mock.patch.object(context_pack, "MAX_UNREAD", 1), mock.patch.object(context_pack, "MAX_COMMENTS_CHARS", 1):
+        lists = mock.patch.dict(spec_pack.MOST_ROWS, dict.fromkeys(spec_pack.MOST_ROWS, 1))
+        with lists, mock.patch.multiple(spec_pack, MAX_UNREAD=1, MOST_LIMITS=1), mock.patch.object(context_pack, "MAX_COMMENTS_CHARS", 1):
             self.review()
             left_out = self.check()
-        omitted = self.artifact("llm-pack.json")["spec_digest"]["omitted"]
-        self.assertEqual((set(context_pack.SPEC_DIGEST_LIMITS) - set(omitted), left_out["comments"]), (set(), 2), "nothing in these documents is over this limit")
+        omitted = self.artifact("spec-pack.json")["omitted"]
+        self.assertEqual((set(spec_pack.MOST_ROWS) - set(omitted), left_out["comments"]), (set(), 2), "nothing in these documents is over this limit")
+        self.assertIn("limits_in_prose_omitted", self.artifact("llm-pack.json")["spec"])
         with mock.patch.object(spec_ingest, "MOST_DOCUMENT_CHARS", 300):
             self.review("short")
             self.assertGreater(self.check("short")["missing"], left_out["missing"])

@@ -6,11 +6,13 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import sys
 import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -260,6 +262,204 @@ class JudgeVerdictTests(unittest.TestCase):
             self.assertEqual((got["severity"], got["verification_status"], got["confidence"]), ("BLOCKER", status, confidence), verdict)
 
 
+    def test_a_lower_severity_that_the_judge_may_not_set_is_shown(self):
+        got = by_id(self.judged({"decision": "DOWNGRADE", "new_severity": "MEDIUM"}, category="BIZ", rule_id="BIZ-LIMIT"), "A-01")
+        self.assertEqual((got["severity"], got.get("judge_severity")), ("HIGH", "MEDIUM"))
+        for verdict, fields in (({"new_severity": "MEDIUM"}, {}), ({"new_severity": "CRITICAL"}, {"category": "BIZ"}), ({"new_severity": "HIGH"}, {"category": "BIZ"}), ({}, {"judge_severity": "LOW"})):
+            self.assertNotIn("judge_severity", by_id(self.judged(verdict, **fields), "A-01"), (verdict, fields))
+
+
+class OneDefectTests(unittest.TestCase):
+    """Several lenses report one defect in words of their own. Only the judge can tell that it is the same one."""
+
+    TWO_FILES = DIFF + DIFF.replace("src/billing/export.py", "src/billing/limits.py")
+
+    def setUp(self):
+        self.s, self.p = make_slice(self.TWO_FILES)
+        self.biz = finding(id="B-01", title="The limit of the spec is 500", category="BIZ", rule_id="BIZ-LIMIT", req_ids=["REQ-1"], confidence=80)
+        self.audit = finding(id="A-01", title="`LIMIT` is never read from the settings", confidence=95)
+        self.impact = finding(id="I-01", title="The mail job uses another limit", file="src/billing/limits.py", line=43, category="IMPACT")
+
+    def board(self, *verdicts, biz=(), audit=(), **more):
+        rows = [{"req_id": "REQ-1", "requirement": "At most 500", "status": "DRIFT", "finding_ids": ["B-01"]}]
+        outputs = [lens({**self.biz, **dict(biz)}, name="rk-biz", spec_coverage=rows), lens({**self.audit, **dict(audit)}), lens(self.impact, name="rk-impact")]
+        return verify(self.s, self.p, lens_outputs=outputs, judge_data=judge(*verdicts), **more)
+
+    def same(self, fid, main, **verdict):
+        return {"finding_id": fid, "lens": {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "security.json"}[fid[0]], "decision": "KEEP", "duplicate_of": main, **verdict}
+
+    def test_it_is_one_card_and_counts_once(self):
+        apart = self.board()
+        self.assertEqual((len(apart["findings"]), apart["verdict"]["status"]), (3, "NEEDS_CHANGES"))
+        board = self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01"))
+        (card,) = board["findings"]
+        self.assertEqual((card["id"], card["category"], card["severity"], card["confidence"]), ("B-01", "BIZ", "HIGH", 95))
+        self.assertEqual([(part["id"], part["title"]) for part in card["merged_from"]], [("A-01", self.audit["title"]), ("I-01", self.impact["title"])])
+        self.assertEqual((card["also_in"], card["why"]), (["src/billing/limits.py:43"], self.biz["why"]), "where else it is")
+        self.assertEqual((board["summary"]["severity_counts"]["HIGH"], board["verdict"]["status"]), (1, "APPROVE_WITH_NOTES"))
+        self.assertEqual((board["scorecards"]["code_quality"]["score"], board["scorecards"]["business_accuracy"]["drift_reqs"]), (100 - 11, 1), "it is in the code too, and lowers that score once")
+        self.assertEqual(board["spec_coverage"][0]["finding_ids"], ["B-01"])
+        self.assertEqual(self.board(self.same("A-01", "rk-biz:B-01", decision="DROP"), self.same("I-01", "rk-biz:B-01", decision="DROP"))["findings"][0]["merged_from"], card["merged_from"], "a duplicate is not disproved")
+
+    def test_every_line_of_the_defect_is_named(self):
+        """The judge joins what stands at different statements, however near they are."""
+        places = ((41, "export"), (46, "limits"), (42, "limits"), (45, "limits"), (46, "limits"))
+        found = [finding(id=f"Q-{n}", title=f"Report {n}", line=line, file=f"src/billing/{name}.py") for n, (line, name) in enumerate(places)]
+        verdicts = [{"finding_id": f"rk-quality:Q-{n}", "decision": "KEEP", "duplicate_of": "rk-impact:I-01"} for n in range(len(places))]
+        (card,) = verify(self.s, self.p, lens_outputs=[lens(self.impact, name="rk-impact"), lens(*found, name="rk-quality")], judge_data=judge(*verdicts))["findings"]
+        self.assertEqual((card["line"], card["also_in"]), (43, [f"src/billing/{place}" for place in ("limits.py:42", "limits.py:45", "limits.py:46", "export.py:41")]), "those of its own file first")
+        parts = [finding(id=name, line=line, severity=severity, **more) for name, line, severity, more in (
+            ("Q-1", 43, "LOW", {}), ("Q-2", 43, "HIGH", {"disproved": True}), ("Q-3", 60, "LOW", {}), ("Q-4", 60, "HIGH", {}))]
+        by_place = rk.findings_by_place(finding(id="A-01", line=43, severity="MEDIUM", merged_from=parts))
+        self.assertEqual([[f["id"] for f in place] for place in by_place], [["A-01", "Q-2", "Q-1"], ["Q-4", "Q-3"]], "that of the card itself, then the worst")
+
+    def test_each_file_of_the_defect_knows_it(self):
+        def stops(board):
+            return {stop["files"][0]["filename"].split("/")[-1]: (stop["finding_ids"], stop["highest_severity"], stop["focus_checks"][-1]) for stop in board["reading_tour"]}
+
+        tour = [{**self.s["reading_tour"][0], "id": f"S{n}", "files": [file]} for n, file in enumerate(self.s["reading_tour"][0]["files"], 1)]
+        self.assertEqual([file["filename"] for stop in tour for file in stop["files"]], ["src/billing/export.py", "src/billing/limits.py"])
+        self.s["reading_tour"] = tour
+        found = stops(self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01")))
+        self.assertEqual(found, {name: (["B-01"], "HIGH", f"[HIGH · BIZ] {self.biz['title']} ({name}:{line})") for name, line in (("export.py", 42), ("limits.py", 43))})
+
+    def test_the_protected_finding_is_the_card_with_the_worst_severity(self):
+        """What the judge may not drop or lower must not disappear in another card."""
+        for verdicts in ([self.same("B-01", "rk-audit:A-01")], [self.same("A-01", "rk-biz:B-01")], [self.same("A-01", "rk-biz:B-01"), self.same("B-01", "rk-audit:A-01")]):
+            card = by_id(self.board(*verdicts, audit={"severity": "CRITICAL", "evidence_tier": "T4"}), "B-01")
+            self.assertEqual((card["category"], card["severity"], card["title"]), ("BIZ", "CRITICAL", self.biz["title"]), verdicts)
+
+    def test_without_a_protected_one_the_judge_says_which_is_the_card(self):
+        for main, fid, title in (("rk-impact:I-01", "A-01", self.impact["title"]), ("rk-audit:A-01", "I-01", self.audit["title"])):
+            found = {f["title"]: [part["title"] for part in f.get("merged_from") or []] for f in self.board(self.same(fid, main))["findings"]}
+            self.assertEqual(found, {self.biz["title"]: [], title: [{self.impact["title"]: self.audit["title"], self.audit["title"]: self.impact["title"]}[title]]})
+
+    def test_a_warning_names_the_two_that_are_protected(self):
+        scanned = {"findings": [finding(id="S-1", rule_id="SEC-LIMIT", category="SECURITY", evidence_tier="T4", title="No limit", file="src/billing/limits.py")]}
+        board = self.board(self.same("S-1", "rk-audit:A-01"), self.same("A-01", "rk-biz:B-01"), security_data=scanned)
+        self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"S-1": [], "B-01": ["A-01"], "I-01": []})
+        self.assertIn("Both `security.json:S-1` and `rk-biz:B-01` stay", " ".join(board["warnings"]))
+
+    def test_two_protected_findings_are_one_card_only_in_one_file(self):
+        def left(**place):
+            scanned = {"findings": [finding(id="S-1", rule_id="SEC-LIMIT", category="SECURITY", evidence_tier="T4", title="No limit", **place)]}
+            board = self.board(self.same("S-1", "rk-biz:B-01"), security_data=scanned)
+            return sorted(f["id"] for f in board["findings"]), " ".join(board.get("warnings") or [])
+
+        self.assertEqual(left(), (["A-01", "I-01", "S-1"], ""), "the one about security stays")
+        ids, warning = left(file="src/billing/limits.py")
+        self.assertEqual(ids, ["A-01", "B-01", "I-01", "S-1"])
+        self.assertIn("security.json:S-1", warning)
+
+    def test_what_the_judge_calls_a_duplicate_of_nothing_stays(self):
+        for main in ("rk-biz:B-09", "rk-audit:A-01", "B-01 or so"):
+            board = self.board(self.same("A-01", main))
+            self.assertEqual(len(board["findings"]), 3, main)
+            self.assertEqual(main != "rk-audit:A-01", any(f"`{main}`" in w for w in board.get("warnings") or []), main)
+        dropped = {"finding_id": "I-01", "lens": "rk-impact", "decision": "DROP", "challenge_note": "The job is gone."}
+        for decision, left in (("KEEP", ["A-01", "B-01"]), ("DROP", ["B-01"])):
+            board = self.board(dropped, self.same("A-01", "rk-impact:I-01", decision=decision))
+            self.assertEqual(sorted(f["id"] for f in board["findings"]), left, "the main one is disproved")
+
+    def test_a_row_of_duplicates_shares_the_fate_of_the_last_one(self):
+        """A duplicate is a defect that is there. Only a verdict that names no other finding disproves one, in whatever order they stand."""
+        def cards(*verdicts):
+            boards = [self.board(*order, audit={"severity": "CRITICAL"}) for order in (verdicts, verdicts[::-1])]
+            found = [sorted((f["id"], f["severity"], sorted(part["id"] for part in f.get("merged_from") or [])) for f in board["findings"]) for board in boards]
+            self.assertEqual(found[0], found[1], "the order of the verdicts")
+            return found[0], " ".join(boards[0].get("warnings") or [])
+
+        def drop(fid, main):
+            return self.same(fid, main, decision="DROP")
+
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", "rk-biz:B-01")), ([("B-01", "CRITICAL", ["A-01", "I-01"])], ""))
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", None)), ([("B-01", "HIGH", [])], ""), "the last one is disproved")
+        self.assertEqual(cards(drop("A-01", "rk-impact:I-01"), drop("I-01", "rk-audit:A-01")), ([("B-01", "HIGH", []), ("I-01", "CRITICAL", ["A-01"])], ""), "each only names the other")
+        found, warning = cards(drop("A-01", "rk-biz:B-09"))
+        self.assertEqual(([name for name, *_ in found], "`rk-biz:B-09`" in warning), (["A-01", "B-01", "I-01"], True), "nobody knows which defect it is")
+        for nothing in ("none", "N/A", "-"):
+            found, warning = cards(drop("A-01", nothing))
+            self.assertEqual(([name for name, *_ in found], warning), (["B-01", "I-01"], ""), nothing)
+
+    def test_a_duplicate_has_the_fate_of_the_finding_that_it_repeats(self):
+        """Its verdict only says that the defect is reported twice, however sure the judge is of that."""
+        disproved, unsure = {"finding_id": "rk-biz:B-01", "decision": "DROP"}, {"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 20}
+        one_card, both_gone, apart = {"B-01": ["A-01"], "I-01": []}, {"B-01": []}, {"A-01": [], "B-01": []}
+        for main, others, said, expected in (
+            ("rk-biz:B-01", [disproved], {"decision": "DROP"}, one_card),  # it is about the business, so it stays
+            ("rk-biz:B-01", [], {"confidence": 20}, one_card),
+            ("rk-biz:B-01", [], {"decision": "DROP", "confidence": 0}, one_card),
+            ("rk-impact:I-01", [unsure], {"confidence": 20}, both_gone),
+            ("rk-impact:I-01", [unsure], {"decision": "DROP"}, both_gone),
+            ("rk-impact:I-01", [unsure], {}, apart),
+        ):
+            with self.subTest(main=main, others=others, said=said):
+                board = self.board(*others, self.same("A-01", main, **said))
+                self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, expected)
+        self.impact["file"] = "src/billing/unknown.py"
+        for said in ({"decision": "DROP"}, {"confidence": 20}):
+            board = self.board({"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 50}, self.same("A-01", "rk-impact:I-01", **said))
+            self.assertEqual(sorted(f["id"] for f in board["findings"]), ["A-01", "B-01"], "nobody speaks against the defect, only the place of the other report is wrong")
+
+    def test_a_report_at_a_wrong_place_does_not_break_the_row(self):
+        """The judge names a finding that cannot be shown. The others of the row still are one defect."""
+        nowhere, a_to_i = "src/billing/unknown.py", ("A-01", "rk-impact:I-01")
+        for decision in ("KEEP", "DROP"):
+            for wrong, following, expected in (
+                (self.impact, "rk-biz:B-01", {"B-01": ["A-01"]}),
+                (self.impact, "rk-audit:A-01", {"A-01": [], "B-01": []}),
+                (self.audit, "rk-audit:A-01", {"I-01": [], "B-01": []}),
+            ):
+                with self.subTest(decision=decision, wrong=wrong["id"], following=following), mock.patch.dict(wrong, file=nowhere):
+                    board = self.board(*(self.same(fid, main, decision=decision) for fid, main in (a_to_i, ("I-01", following))))
+                    self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, expected)
+
+    def test_the_verdict_on_a_duplicate_that_becomes_the_card(self):
+        for said, status in (({"verification_status": "NEEDS_HUMAN_CHECK"}, "NEEDS_HUMAN_CHECK"), ({"decision": "DROP", "verification_status": "DROPPED"}, "LIKELY")):
+            card = by_id(self.board(self.same("B-01", "rk-audit:A-01", **said)), "B-01")
+            self.assertEqual((card["verification_status"], "DROP" in (card.get("challenge_note") or "")), (status, False), said)
+
+    def test_the_judge_can_name_the_other_one_in_a_list(self):
+        for names in (["rk-biz:B-01"], ["rk-biz:B-01", "rk-impact:I-01"]):
+            board = self.board(self.same("A-01", names))
+            self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"B-01": ["A-01"], "I-01": []}, names)
+            self.assertFalse(board.get("warnings"), names)
+
+    def test_an_id_needs_no_number(self):
+        for decision in ("KEEP", "DROP"):
+            board = self.board({"finding_id": "rk-audit:SETTINGS", "decision": decision, "duplicate_of": "rk-biz:LIMIT"}, biz={"id": "LIMIT"}, audit={"id": "SETTINGS"})
+            self.assertEqual({f["id"]: [part["id"] for part in f.get("merged_from") or []] for f in board["findings"]}, {"LIMIT": ["SETTINGS"], "I-01": []}, decision)
+        for name, category in (("B-01", "BIZ"), ("LIMIT", "BIZ"), ("limit", "CORRECTNESS")):
+            for named, defects in ((name, 1), ("none", 2), ("see above", 2), ("B-07", 2)):
+                rows = [{"req_id": "REQ-9", "requirement": "r", "status": "MATCH"}], [{"screen_item": f"Field {n}", "status": "DRIFT", "finding_ids": [named]} for n in range(2)]
+                board = verify(self.s, self.p, lens_outputs=[lens({**self.audit, "id": name, "category": category}, name="rk-biz", spec_coverage=rows[0], field_mapping_checks=rows[1])])
+                of_the_finding = 5 if category == "BIZ" and named != name else 0  # half of a HIGH one, and less than the row
+                self.assertEqual(board["scorecards"]["business_accuracy"]["score"], 100 - 10 * defects - of_the_finding, (name, named))
+
+    def test_a_row_belongs_to_the_finding_about_the_business(self):
+        """Two findings name its requirement. The one of `rk-audit` counts in the other score."""
+        rows = {"spec_coverage": [{"req_id": "REQ-9", "requirement": "r", "status": "MATCH"}], "field_mapping_checks": [{"req_id": "REQ-1", "screen_item": "Limit", "status": "DRIFT"}]}
+        board = verify(self.s, self.p, lens_outputs=[lens(self.biz, name="rk-biz", **rows), lens({**self.audit, "req_ids": ["REQ-1"], "file": "src/billing/limits.py"})])
+        self.assertEqual((len(board["findings"]), board["scorecards"]["business_accuracy"]["score"]), (2, 90))
+
+    def test_two_pull_requests_have_a_card_each(self):
+        meta = {"owner": "acme", "sha": "abc", "title": "feat: export limit", "body": "", "author": "mallory"}
+        s = ds.slice_diff_texts([({**meta, "repo": repo, "number": n, "id": f"{repo}#{n}"}, DIFF) for repo, n in (("svc", 7), ("web", 8))], RULES)
+        p = pr_mod.run_probes(s, RULES, enable_local_repo_grep=False)
+        outputs = [lens(self.audit), lens({**self.impact, "repo": "web", "file": "src/billing/export.py"}, name="rk-impact")]
+        self.assertEqual(len(verify(s, p, lens_outputs=outputs, judge_data=judge(self.same("I-01", "rk-audit:A-01")))["findings"]), 2, "each author gets a comment")
+
+    def test_the_next_round_still_knows_the_reports_of_a_card(self):
+        first = self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            path.write_text(json.dumps(first), encoding="utf-8")
+            self.s["delta_context"] = {"prev_sha": "aaa", "curr_sha": "abc", "changed_files": [], "prev_review_path": str(path)}
+            again = verify(self.s, self.p, lens_outputs=[lens(self.impact, name="rk-impact")])
+        states = {f["title"]: f.get("delta_status") for f in again["findings"]}
+        self.assertEqual(states.get(self.impact["title"]), "STILL_OPEN", states)
+
+
 class DisprovedProfileRuleTests(unittest.TestCase):
     """The judge can disprove a finding of a rule in `custom_rules`: it stays on the board, but no longer counts."""
 
@@ -294,6 +494,17 @@ class DisprovedProfileRuleTests(unittest.TestCase):
         self.assertEqual((board["verdict"]["status"], board["verdict"]["highest_severity"]), ("LOOKS_GOOD", "CLEAN"))
         self.assertIn("1 finding bị bác", board["verdict"]["headline"])
         self.assertEqual((board["summary"]["severity_counts"]["CRITICAL"], board["summary"]["disproved_count"]), (0, 1))
+
+    def test_what_a_lens_repeats_of_it_has_the_same_fate(self):
+        def cards(**verdict):
+            judged = judge({"finding_id": "quality.json:Q-1", "decision": "DROP", "challenge_note": self.REASON}, {"finding_id": "rk-audit:A-01", "duplicate_of": "quality.json:Q-1", **verdict})
+            s, p = make_slice()
+            quality = {"findings": [finding(id="Q-1", rule_id="ACME-ERR", custom_rule=True, title="Raise a billing error", line=44)]}
+            board = verify(s, p, quality_data=quality, lens_outputs=[lens(finding(id="A-01", rule_id="AUD-1", title="Nobody handles the error", line=42))], judge_data=judged)
+            return [(f["id"], bool(f.get("disproved")), [part["id"] for part in f.get("merged_from") or []]) for f in board["findings"]]
+
+        self.assertEqual(cards(decision="DROP"), [("Q-1", True, [])])
+        self.assertEqual(cards(decision="KEEP"), [("Q-1", False, ["A-01"])], "the judge does not speak against the other report")
 
     def test_nobody_is_asked_to_look_at_it(self):
         board = self.board(decision="DROP", challenge_note=self.REASON)
@@ -380,6 +591,11 @@ class JudgeLensNameTests(unittest.TestCase):
             with self.subTest(written=written, emitted=emitted):
                 self.assertEqual(self.drop({"finding_id": "A-01", "lens": written}, lens(finding(), name=emitted)), ([], ""))
                 self.assertEqual(self.drop({"finding_id": f"{written}:A-01"}, lens(finding(), name=emitted)), ([], ""))
+
+    def test_a_verdict_can_name_the_lens_twice(self):
+        for written in ("rk-audit", "lens-audit.json", "rk-judge"):
+            with self.subTest(written):
+                self.assertEqual(self.drop({"finding_id": "rk-audit:A-01", "lens": written}, lens(finding(), name="audit")), ([], ""), "the name in the list of the judge counts")
 
     def test_a_verdict_that_matches_no_finding_is_reported(self):
         for verdict in ({"finding_id": "A-99"}, {"finding_id": "A-01", "lens": "rk-biz"}):
@@ -617,9 +833,9 @@ class DedupTraceTests(unittest.TestCase):
 
     def test_a_card_names_the_other_lines_of_its_problem(self):
         only, = self.merged(finding(id="A-01"), finding(id="A-02", line=44), finding(id="A-03", line=43), finding(id="A-04"))
-        self.assertEqual((only["line"], only["why"]), (42, "amount*qty can overflow (cũng ở dòng 43, 44)"))
+        self.assertEqual((only["line"], only["why"], only["also_in"]), (42, "amount*qty can overflow", ["src/billing/export.py:43", "src/billing/export.py:44"]))
         only, = self.merged(finding(id="A-01"), finding(id="A-02"))
-        self.assertEqual(only["why"], "amount*qty can overflow")
+        self.assertNotIn("also_in", only)
 
     def test_a_lens_that_repeats_a_scanner_hit_is_merged_with_it_once(self):
         probe = {"findings": [finding(id="P-1", rule_id="REV-SQL-INJECTION", category="SECURITY", title="SQL từ chuỗi", line=42, evidence_tier="T4")]}
@@ -715,7 +931,7 @@ class OneProblemOfTwoLensesTests(unittest.TestCase):
             part, = only["merged_from"]
             self.assertEqual([part[k] for k in ("id", "category", "severity", "why", "action")], ["I-01", "IMPACT", "LOW", "The pipeline writes it.", "Rename it."])
         only, = self.board(audit, {**impact, "line": 44})["findings"]
-        self.assertTrue(only["why"].endswith("(cũng ở dòng 44)"), "lenses do not always choose the same line")
+        self.assertEqual(only["also_in"], ["src/billing/export.py:44"], "lenses do not always choose the same line")
 
     def test_titles_that_only_look_alike_are_two_problems(self):
         """The second card would be hidden, so one other word is enough to keep it."""
@@ -860,13 +1076,38 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         self.assertIn("export only", md)
         self.assertIn("Why no test?", md)
 
-    def test_the_labels_of_a_design_are_its_own(self):
-        """A person can save a design without saying where it is."""
-        states = [{"screen": screen, "state_name": "label", "figma_node": node} for screen, node in (("Pay", "1:3"), ("Pay", ""), ("Refund", "1:9"))]
-        rest = {"file_name": "x", "status": "parsed", "reason": "", "screenshot_path": ""}
-        designs = [{**rest, "screen_hint": "Pay", "url": ""}, {**rest, "screen_hint": "All", "url": "https://www.figma.com/design/abc"}, {**rest, "screen_hint": "x", "url": "", "normalized_node_id": "1:9"}]
-        board = verify(self.s, self.p, spec_data={"figma_targets": designs, "ui_states": states})
-        self.assertEqual([row["labels_checked"] for row in board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]], [2, 3, 1])
+    def test_a_design_that_the_lens_says_nothing_about_stays_on_the_board(self):
+        """The lens writes a sentence only for the designs that this change is about. In one review it called that sentence `summary`, and the page did not show it."""
+        designs = [{"screen_hint": screen, "url": "", "normalized_node_id": node, "status": "parsed", "reason": "", "screenshot_path": ""} for screen, node in (("Pay", "1:3"), ("Refund", "1:9"), ("Mail", "2:4"))]
+        said = [{"screen": "Mail", "node": "2-4", "url": "", "summary": "It has no button to send again."}, {"screen": "Refund", "node": "1:9", "note": "The amount is red.", "summary": "Refund"}]
+        board = verify(self.s, self.p, spec_data={"figma_targets": designs}, brief_data={"biz_summary": {"ui_figma_highlights": said}})
+        rows = board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]
+        self.assertEqual([(row["screen"], row["note"]) for row in rows], [("Mail", "It has no button to send again."), ("Refund", "The amount is red."), ("Pay", "")])
+
+    def test_designs_of_two_files_are_two_designs(self):
+        """The first page of each file in Figma has the node 0:1, and a link to a whole file has none."""
+        def design(picture, screen, key="", node=""):
+            url = f"https://www.figma.com/design/{key * 22}/Shop" + (f"?node-id={node}" if node else "") if key else ""
+            return {"screen_hint": screen, "url": url, "normalized_node_id": node.replace("-", ":"), "status": "parsed", "reason": "", "screenshot_path": picture}
+
+        def shown(designs, **said):
+            """The picture of each design on the page, first of the one that the brief names."""
+            board = verify(self.s, self.p, spec_data={"figma_targets": designs}, brief_data={"biz_summary": {"ui_figma_highlights": [{"note": "It has no total.", "screenshot_path": "", **said}]}})
+            rows = board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]
+            self.assertEqual([row["note"] for row in rows], ["It has no total.", *[""] * (len(rows) - 1)])
+            return [row.get("screenshot_path", "") for row in rows]
+
+        for node in ("0-1", ""):
+            with self.subTest(node):
+                buyer, admin = design("buyer.png", "Checkout", "A", node), design("admin.png", "Checkout", "B", node)
+                self.assertEqual(shown([buyer, admin], screen="Admin", node=node, url=admin["url"].replace("Shop", "Renamed")), ["admin.png", "buyer.png"])
+        page = design("page.png", "Checkout", "A", "0-1")
+        self.assertEqual(shown([page, design("other.png", "Mail", "B", "0-1")], screen="Mail", node="0:1"), ["other.png", "page.png"], "the name of the screen has to tell")
+        self.assertEqual(shown([page, design("other.png", "Mail", "B", "7-1")], screen="Mail", node="0-1"), ["page.png", "other.png"], "only one has this node")
+        self.assertEqual(shown([page, design("other.png", "Checkout", "B", "0-1")], screen="Checkout", node="0:1"), ["", "page.png", "other.png"], "nobody knows which one it means")
+        by_hand = [design("one.png", "Checkout"), design("two.png", "Mail")]
+        self.assertEqual(shown(by_hand, screen="Mail"), ["two.png", "one.png"])
+        self.assertEqual(shown(by_hand[1:], screen="Letter"), ["", "two.png"])
 
     def test_a_brief_part_of_another_type_is_left_out(self):
         for brief in (
@@ -1035,12 +1276,12 @@ class AnotherFileQuestionTests(unittest.TestCase):
     NAME = {"name": "export.csv", "kind": "file", "text": "| `export.csv` | export tab |", "source_ref": "confluence:9#L4", "from": "background"}
     ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "MATCH", "spec_expected": "The export reads the converted file.", "note": "Another page names `export.csv` for the export."}
 
-    def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, **output):
+    def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, spec=None, **output):
         """The questions about a pull request with the title "feat: export limit"."""
         s, p = make_slice(diff)
         rows = [{**self.ROW, **(row or {})}]
         board = verify(
-            s, p, spec_data={"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": [{**self.NAME, **n} for n in names or ({},)]},
+            s, p, spec_data={"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": [{**self.NAME, **n} for n in names or ({},)], **(spec or {})},
             lens_outputs=[lens(*found, name=lens_name, **{"data_sources": rows, **output})], brief_data=brief,
         )
         return board["ticket_brief"]["reviewer_questions"]
@@ -1076,6 +1317,28 @@ class AnotherFileQuestionTests(unittest.TestCase):
         for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。", "It has to read export.csv."):
             with self.subTest(why):
                 self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[{**about_it, "why": why}])])
+
+    def test_a_page_about_something_else_asks_nothing(self):
+        """A search finds pages that share only a word with the change, and their files are of another feature."""
+        def document(n, src, **more):
+            return {"source": n, "title": f"Page {n}", "src": f"confluence:{src}#", "text": ["L4 `export.csv`"], "parts": [], **more}
+
+        found = {"from": "background"}
+        spec = {"sources": [{"type": "confluence", "title": f"Page {n}", "ref": str(n), "status": "parsed"} for n in range(3)],
+                "documents": [document(0, 7), document(1, 8, **found, names_the_code=True), document(2, 90, **found)]}
+        names = [{"name": f"{name}_export.csv", "source_ref": f"confluence:{src}#L4"} for name, src in (("own", 7), ("near", 8), ("far", 90))]
+        self.assertEqual([q["topic"] for q in self.asked(*names, spec=spec)], ["own_export.csv, near_export.csv"])
+        self.assertEqual(self.asked(names[2], spec=spec), [])
+
+    def test_a_requirement_that_nobody_checked_is_no_answer(self):
+        spec = {"requirements": [{"id": f"REQ-{n}", "title": "Source", "statement": text, "source_ref": f"confluence:9#L{n}"} for n, text in ((1, "The export reads `export.csv`."), (2, "The export has a header."))]}
+        checked = [{"req_id": "REQ-2", "status": "MATCH"}]
+        self.assertEqual([q["topic"] for q in self.asked(spec=spec, spec_coverage=checked)], ["export.csv"])
+        self.assertEqual(self.asked(spec=spec, spec_coverage=[*checked, {"req_id": "REQ-1", "status": "PARTIAL"}]), [], "the lens has a row about it")
+        aside = {"spec_coverage": checked, "not_about_this_change": [{"why": "Another export.", "requirements": ["REQ-1"]}]}
+        self.assertEqual(self.asked(spec=spec, **aside), [])
+        ticket = {"sources": [{"type": "jira", "title": "PAY-7", "ref": "PAY-7", "status": "parsed"}], "documents": [{"source": 0, "title": "PAY-7", "src": "confluence:9#", "text": ["L1 x"], "parts": []}]}
+        self.assertEqual([q["topic"] for q in self.asked(spec={**spec, **ticket}, **aside)], ["export.csv"], "what the ticket asks stays open")
 
     def test_a_row_that_calls_the_change_right_is_no_answer(self):
         for status in ("MATCH", "match", "MATCH (see note)", "COVERED", "PASS"):
@@ -1131,7 +1394,7 @@ class LensResultTests(unittest.TestCase):
         ids = {f["title"]: f["id"] for f in board["findings"]}
         self.assertEqual(board["business_truth_table"], [
             {"rule_name": "Refund limit", "input_condition": "60 + 60 of 100", "spec_expected": "refused", "code_actual": "accepted", "evidence": "export.py:42", "status": "DRIFT", "finding_ids": [ids["Refunds twice"]]},
-            {"scenario": "none", "case_label": "No refund", "finding_ids": []},
+            {"scenario": "none", "case_label": "No refund", "status": "UNVERIFIABLE", "finding_ids": []},
         ])
         self.assertEqual(board["field_mapping_checks"], [{"screen_item": "Amount", "required_spec": "required", "code_mapping": "optional", "evidence": "export.py:43", "status": "MATCH", "finding_ids": []}])
 
@@ -1155,7 +1418,7 @@ class LensResultTests(unittest.TestCase):
         rows = [{"req_id": "REQ-1", "status": "MATCH"}, {"req_id": "req-2", "status": "MATCH"}]
         board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
         self.assertEqual([(r["req_id"], r["requirement"], r["status"]) for r in board["spec_coverage"]], [
-            ("REQ-1", "100 rows", "MATCH"), ("req-2", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
+            ("REQ-1", "100 rows", "MATCH"), ("REQ-02", "A receipt", "MATCH"), ("REQ-01", "30 days", "UNVERIFIABLE"),
         ])
 
     def test_facts_about_the_impact_are_kept_in_both_places_where_a_lens_writes_them(self):
@@ -1193,22 +1456,192 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual([(m["db_target"], m["required_spec"], m["status"]) for m in board["field_mapping_checks"]],
                          [("orders.total", spec_word, "UNVERIFIABLE") for spec_word in ("MUST", "OPTIONAL", "—")])
 
-    def coverage(self, *req_ids):
+    def coverage(self, *req_ids, **output):
         """The rows of a board with four requirements when `rk-biz` reports only `req_ids`, all as met."""
         requirements = [{"id": f"REQ-{n:02d}", "title": f"t{n}", "statement": f"s{n}", "category": "functional", "source_ref": "x"} for n in (1, 2, 3, 10)]
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": requirements}
         rows = [{"req_id": req_id, "requirement": "r", "status": "MATCH"} for req_id in req_ids]
-        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", **{"spec_coverage": rows, **output})])
         return [(r["req_id"], r["status"]) for r in board["spec_coverage"]], board
+
+    def test_a_requirement_does_not_say_the_same_twice(self):
+        """The title is the beginning of the statement, which also has the heading above it."""
+        said = [("At most 100 rows", "[Rules] At most 100 rows. Then a link."), ("Total", "Total — orders.total — required"), ("Paging", "At most 100 rows.")]
+        spec = {"sources": [], "requirements": [{"id": f"REQ-{n}", "title": title, "statement": statement, "source_ref": "x"} for n, (title, statement) in enumerate(said, 1)]}
+        board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz")])
+        self.assertEqual([row["requirement"] for row in board["spec_coverage"]], [said[0][1], said[1][1], "Paging — At most 100 rows."])
+
+    def test_the_summary_names_every_point_that_the_headline_counts(self):
+        case = {"rule_id": "R-1", "input_condition": "no rows", "spec_expected": "an empty list", "code_actual": "an error", "source_ref": "spec.md"}
+        for statuses, status in ((("DRIFT", "MATCH"), "DRIFT"), (("PARTIAL", "SCOPE_CREEP", "UNTESTED"), "MISSING"), (("UNVERIFIABLE", "MATCH"), "UNVERIFIABLE")):
+            with self.subTest(statuses):
+                rows = [{"req_id": f"REQ-{n:02d}", "requirement": "r", "status": said} for n, said in enumerate(statuses, 1)]
+                _, board = self.coverage(spec_coverage=rows, business_truth_table=[{**case, "status": status}])
+                (counted,) = re.findall(r"\d+", board["verdict"]["headline"])
+                self.assertIn(f"### Open Points of the Spec ({counted})\n", exporters.export_markdown(board), board["verdict"]["headline"])
 
     def test_a_requirement_that_the_business_lens_skipped_is_shown_as_not_verified(self):
         rows, board = self.coverage("req-1", "REQ-02, REQ-03")
-        self.assertEqual(rows, [("req-1", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
-        self.assertNotIn("rk-biz to verify", board["spec_coverage"][-1]["code_evidence"], "the lens did run")
+        self.assertEqual(rows, [("REQ-01", "MATCH"), ("REQ-02, REQ-03", "MATCH"), ("REQ-10", "UNVERIFIABLE")])
+        self.assertEqual(board["spec_coverage"][-1]["code_evidence"], "Không có trong kết quả của rk-biz", "the lens did run")
         self.assertEqual(self.coverage("REQ-1", "REQ-2/REQ-3", "REQ-10 (AC 4)")[0][3:], [], "nothing was skipped")
 
-    def test_requirements_that_the_lens_numbers_its_own_way_are_not_listed_twice(self):
-        self.assertEqual(self.coverage("AC1", "AC2")[0], [("AC1", "MATCH"), ("AC2", "MATCH")])
+    def test_what_is_about_something_else_is_no_open_point(self):
+        """A workbook describes each screen of a product, and a change is about one of them."""
+        aside = [{"why": "They are about the order list.", "requirements": ["REQ-1", "REQ-02"]}, {"why": "It is about the mail.", "requirements": ["REQ-03"]}]
+        rows, board = self.coverage("REQ-01", not_about_this_change=aside)
+        self.assertEqual(rows, [("REQ-01", "MATCH"), ("REQ-02", "OUT_OF_SCOPE"), ("REQ-03", "OUT_OF_SCOPE"), ("REQ-10", "UNVERIFIABLE")], "a row counts more than the list")
+        self.assertEqual([(r["requirement"], r["note"]) for r in board["spec_coverage"][1:3]], [("t2 — s2", "They are about the order list."), ("t3 — s3", "It is about the mail.")])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((card["matched_reqs"], card["total_reqs"], card["unverified_reqs"], card["out_of_scope_reqs"]), (1, 2, 1, 2))
+        self.assertIn("1/2 REQ", card["summary"])
+
+    def test_only_what_another_document_states_can_be_set_aside(self):
+        kinds = (("jira:PAY-7#", "jira", {}), ("gh:acme/shop#70#", "github_issue", {}), ("jira:PAY-70#", "jira", {"from": "background"}), ("confluence:900#", "confluence", {}))
+        spec = {
+            "sources": [{"type": kind, "title": src, "ref": src, "status": "parsed", **more} for src, kind, more in kinds],
+            "documents": [{"source": n, "title": src, "src": src, "text": ["L1 x"], "parts": [], **more} for n, (src, _, more) in enumerate(kinds)],
+            "requirements": [{"id": f"REQ-{n}", "title": "t", "statement": "s", "source_ref": f"{src}L1"} for n, (src, _, _) in enumerate(kinds)],
+        }
+        by_document = ["UNVERIFIABLE", "UNVERIFIABLE", "OUT_OF_SCOPE", "OUT_OF_SCOPE"]
+        by_list = lens(name="rk-biz", not_about_this_change=[{"why": "Another screen.", "requirements": [f"REQ-{n}" for n in range(4)]}])
+        by_row = lens(name="rk-biz", spec_coverage=[{"req_id": f"REQ-{n}", "status": "out_of_scope"} for n in range(4)])
+        unknown = lens(name="rk-biz", spec_coverage=[{"req_id": f"MINE-{n}", "requirement": "r", "status": "OUT_OF_SCOPE", "source_ref": f"{src}L9"} for n, (src, _, _) in enumerate(kinds)])
+        for output in (by_list, by_row, unknown):
+            self.assertEqual([r["status"] for r in verify(self.s, self.p, spec_data=spec, lens_outputs=[output])["spec_coverage"][:4]], by_document)
+        nowhere = lens(name="rk-biz", spec_coverage=[{"req_id": "MINE", "requirement": "r", "status": "OUT_OF_SCOPE"}])
+        self.assertEqual(verify(self.s, self.p, spec_data=spec, lens_outputs=[nowhere])["spec_coverage"][0]["status"], "UNVERIFIABLE", "nobody can tell who asks for it")
+
+    def test_a_spec_of_the_change_stays_open_until_something_is_compared_with_it(self):
+        """`rk-biz` can be wrong when it calls all of it not about this change. What only stands around the change may well be about something else."""
+        stated = {
+            "prose": {}, "a field": {"field_mappings": [{"id": "MAP-01", "screen_item": "Total", "db_path": "orders.total", "source_ref": "confluence:900#L1"}]},
+            "a requirement": {"requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source": 0, "source_ref": "confluence:900#L1"}]},
+        }
+        aside = {"not_about_this_change": [{"why": "Another screen.", "documents": ["Refund (900)"], "requirements": ["REQ-01"]}]}
+        met = {"business_truth_table": [{"case": "Many rows", "status": "MATCH", "source_ref": "confluence:900#L1"}]}
+        is_open, is_clean, is_no_spec = ("APPROVE_WITH_NOTES", "PENDING_AUDIT", None), ("LOOKS_GOOD", "PASS", 100), ("LOOKS_GOOD", "NO_SPEC", None)
+        nowhere, not_known = ({"business_truth_table": [{**met["business_truth_table"][0], **more}]} for more in ({"source_ref": "The spec"}, {"status": "UNVERIFIABLE"}))
+        for mark, said, by_kind in (
+            ({}, {}, [is_open] * 3), ({}, aside, [is_open] * 3), ({}, met, [is_clean, is_clean, is_open]), ({}, {**met, **aside}, [is_clean] * 3), ({}, nowhere, [is_open] * 3), ({}, not_known, [is_open] * 3),
+            ({"from": "background"}, {}, [is_open] * 3), ({"from": "background"}, aside, [is_no_spec] * 3), ({"from": "background"}, {**met, **aside}, [is_clean] * 3),
+            ({"from": "background"}, {"not_about_this_change": [{"why": "Another screen.", "requirements": ["REQ-01"]}]}, [is_open, is_open, is_no_spec]),
+        ):
+            for (kind, rows), expected in zip(stated.items(), by_kind):
+                document = {"source": 0, "title": "Refund (900)", "src": "confluence:900#", "text": ["L1 " + "It shows the refunds. " * 20], "parts": [], **mark, **({"names_the_code": True} if mark else {})}
+                source = {"type": "confluence", "title": "Refund (900)", "ref": "x", "status": "parsed" if rows else "parsed_empty", **mark}
+                spec = {"sources": [source], "documents": [document], **rows}
+                with self.subTest(kind, mark=mark, said=list(said)):
+                    board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", **said)])
+                    verdict, card = board["verdict"], board["scorecards"]["business_accuracy"]
+                    self.assertEqual((verdict["status"], card["status"], card["score"]), expected, (verdict["headline"], card["summary"]))
+                    self.assertEqual(("chưa được đối chiếu với tài liệu" in verdict["headline"], "rk-biz" in card["summary"], "1 mục khớp" in card["summary"]), (expected is is_open, expected is is_open, expected is is_clean))
+                    self.assertTrue(expected is not is_no_spec or "không phần nào" in card["summary"], card["summary"])
+                    is_a_row = any(row["status"] == "UNVERIFIABLE" for row in board["spec_coverage"])
+                    self.assertEqual(card["summary"] in verdict["human_must_check"], expected is not is_clean and not is_a_row, "an open row says it already")
+
+    def test_documents_around_the_change_are_no_spec_when_the_lens_sets_all_aside(self):
+        """Each by its title, or by all that it states. One that no result names was maybe not compared."""
+        sources = [{"type": "confluence", "title": f"Page {n}", "ref": "x", "status": "parsed", "from": "background"} for n in range(2)]
+        documents = [{"source": n, "title": f"Page {n}", "src": f"confluence:90{n}#", "text": ["L1 " + "It shows the refunds. " * 20], "parts": [], "from": "background", "names_the_code": True} for n in range(2)]
+        spec = {"sources": sources, "documents": documents, "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source": 0, "source_ref": "confluence:900#L1"}]}
+        for requirements, titles, expected in ((["REQ-01"], ["Page 1"], "NO_SPEC"), ([], ["Page 0", "Page 1"], "PENDING_AUDIT"), (["REQ-01"], [], "PENDING_AUDIT"), ([], ["Page 1"], "PENDING_AUDIT")):
+            with self.subTest(requirements=requirements, titles=titles):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", not_about_this_change=[{"why": "Another screen.", "requirements": requirements, "documents": titles}])])
+                card = board["scorecards"]["business_accuracy"]
+                self.assertEqual((card["status"], "không phần nào" in card["summary"]), (expected, expected == "NO_SPEC"), card["summary"])
+
+    def test_what_the_author_asks_for_waits_only_for_a_lens_that_ran(self):
+        """The description is no spec, so `rk-biz` does not run for it."""
+        spec = {"sources": [{"type": "pr_body", "title": "PR svc#7", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "pr:svc#7#L1"}]}
+        for name, expected in (("rk-audit", ("LOOKS_GOOD", "NO_SPEC")), ("rk-biz", ("APPROVE_WITH_NOTES", "PENDING_AUDIT"))):
+            with self.subTest(name):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name=name)])
+                self.assertEqual((board["verdict"]["status"], board["scorecards"]["business_accuracy"]["status"]), expected)
+
+    def test_documents_that_are_all_about_something_else_are_named(self):
+        _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01", "REQ-02", "REQ-03", "REQ-10"]}])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((card["status"], card["score"], card["total_reqs"], card["out_of_scope_reqs"]), ("PENDING_AUDIT", None, 0, 4))
+        self.assertIn("không phần nào", card["summary"])
+        _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01"]}])
+        self.assertIn("(3 REQ), nhưng `rk-biz` chưa đối chiếu được yêu cầu nào", board["scorecards"]["business_accuracy"]["summary"])
+
+    def test_fields_wait_for_the_business_lens_only_when_it_did_not_run(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [], "field_mappings": [{"screen_item": "Total", "db_path": "orders.total"}]}
+        checks = [verify(self.s, self.p, spec_data=spec, lens_outputs=outputs)["field_mapping_checks"] for outputs in ([], [lens()], [lens(name="rk-biz")])]
+        self.assertEqual([[(row["screen_item"], row["code_mapping"]) for row in rows] for rows in checks[:2]], [[("Total", "Pending rk-biz")]] * 2)
+        self.assertEqual([(row["note"], row["code_mapping"]) for row in checks[2]], [("Total", "")], "one row counts those that the lens left out")
+
+    def test_a_requirement_stays_open_when_the_rows_have_other_ids(self):
+        """Such rows once hid all requirements, and a review that compared nothing looked clean."""
+        aside = [{"why": "Another screen.", "requirements": ["REQ-2", "MAIL-4"]}]
+        rows, board = self.coverage("AC1", "`PAY-7`", not_about_this_change=aside)
+        self.assertEqual(rows, [("AC1", "MATCH"), ("`PAY-7`", "MATCH"), ("REQ-01", "UNVERIFIABLE"), ("REQ-02", "OUT_OF_SCOPE"), ("REQ-03", "UNVERIFIABLE"), ("REQ-10", "UNVERIFIABLE")])
+        self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
+        said = [w for w in board["warnings"] if "no requirement" in w]
+        self.assertEqual(said, ["Lens rk-biz: the spec has no requirement `MAIL-4`, `AC1`, `PAY-7`, and nothing is said about `REQ-01`, `REQ-03`, `REQ-10`. Write the `id` from `requirements` into `req_id`."])
+
+    def test_ids_of_its_own_need_no_correction_when_each_requirement_has_an_answer(self):
+        self.assertNotIn("nothing is said about", str(self.coverage("REQ-01–REQ-10", "A boundary of its own")[1].get("warnings")))
+        self.assertNotIn("nothing is said about", str(self.coverage("REQ-01")[1].get("warnings")), "one that was left out is open, and no id is wrong")
+
+    def test_a_row_says_which_requirement_it_is_about(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": f"REQ-0{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": f"md:spec.md#L{n}"} for n in range(1, 7)]}
+        rows = [{"id": "REQ-1", "status": "MATCH"}, {"requirement_id": "PAY-7 REQ-02 (rows)", "status": "MATCH"}, {"req_id": "REQ-03–REQ-06", "status": "MATCH"}, {"status": "MATCH"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("req_id"), r.get("requirement"), r.get("source_ref")) for r in board["spec_coverage"]], [
+            ("REQ-01", "t1 — s1", "md:spec.md#L1"), ("REQ-02", "t2 — s2", "md:spec.md#L2"),
+            ("REQ-03–REQ-06", "t3 — s3; t4 — s4; t5 — s5; +1", "md:spec.md#L3, md:spec.md#L4, md:spec.md#L5, md:spec.md#L6"), (None, None, None),
+        ])
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows[1:])], spec_data=spec)
+        self.assertIn("Lens rk-biz: a row has no `req_id`, and nothing is said about `REQ-01`. Write", str(board["warnings"]))
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=[*rows[1:], {"req_id": "AC1", "status": "MATCH"}])], spec_data=spec)
+        self.assertIn("Lens rk-biz: the spec has no requirement `AC1`, and a row has no `req_id`, and nothing is said about `REQ-01`.", str(board["warnings"]))
+
+    def test_only_what_is_surely_in_another_document_is_out_of_scope(self):
+        ticket, page = ({"source": n, "title": title, "src": src, "text": ["L1 Some words."]} for n, (title, src) in enumerate((("Jira PAY-7: Refunds", "jira:PAY-7#"), ("Mails (900)", "confluence:900#"))))
+        sources = [{"type": kind, "title": d["title"], "ref": d["src"], "status": "parsed"} for kind, d in (("jira", ticket), ("confluence", page))]
+        reqs = [{"id": name, "title": "t", "statement": "s", "source_ref": f"{d['src']}L1"} for name, d in (("AC1", ticket), ("REQ-02", page))]
+        spec = {"sources": sources, "documents": [ticket, page], "requirements": reqs}
+        for (req_id, source_ref), status in {
+            ("REQ-02", ""): "OUT_OF_SCOPE", ("REQ-02", "the design"): "OUT_OF_SCOPE", ("Another one", "Mails (900)"): "OUT_OF_SCOPE",
+            ("AC1", ""): "UNVERIFIABLE", ("AC1, REQ-02", ""): "UNVERIFIABLE", ("REQ-02", "PAY-7"): "UNVERIFIABLE", ("Another one", ""): "UNVERIFIABLE", ("Another one", "Jira PAY-7: Refunds"): "UNVERIFIABLE", ("Another one", "the design"): "UNVERIFIABLE",
+        }.items():
+            with self.subTest((req_id, source_ref)):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=[{"req_id": req_id, "source_ref": source_ref, "status": "OUT_OF_SCOPE"}])])
+                self.assertEqual(board["spec_coverage"][0]["status"], status)
+
+    def test_behavior_that_no_document_asks_for_answers_no_requirement(self):
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        rows = [{"req_id": "REQ-01", "status": "SCOPE_CREEP"}, {"requirement": "A mail that nobody asked for", "status": "SCOPE_CREEP"}]
+        board = verify(self.s, self.p, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)], spec_data=spec)
+        self.assertEqual([(r.get("req_id"), r["status"]) for r in board["spec_coverage"]], [("REQ-01", "SCOPE_CREEP"), (None, "SCOPE_CREEP"), ("REQ-01", "UNVERIFIABLE")])
+        self.assertNotIn("nothing is said about", str(board.get("warnings")))
+
+    def test_a_status_that_nobody_knows_is_an_open_point(self):
+        """`N/A` stopped the whole command, and a row without a status looked like a clean one with the grade F."""
+        known = {"MATCH": "MATCH", "match (see note)": "MATCH", "Out of scope": "OUT_OF_SCOPE", "scope-creep": "SCOPE_CREEP", "PASS": "PASS", "gap": "GAP", "UNTESTED: no test": "UNTESTED"}
+        unknown = ("N/A", "NOT_APPLICABLE", "no match", "MATCH or DRIFT", "DRIFTED", "", None, 3, ["MATCH", "DRIFT"])
+        for status, meant in {**known, **{str(status): "UNVERIFIABLE" for status in unknown}}.items():
+            with self.subTest(status):
+                self.assertEqual(fv._read_status(status) or "UNVERIFIABLE", meant)
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        for status in unknown:
+            output = lens(name="rk-biz", spec_coverage=[{"req_id": "REQ-01", "status": status}], data_sources=[{"source": "orders", "status": status}])
+            board = verify(self.s, self.p, spec_data=spec, lens_outputs=[output])
+            self.assertEqual([row["status"] for row in (*board["spec_coverage"], *board["data_sources"])], ["UNVERIFIABLE"] * 2)
+            self.assertEqual((board["verdict"]["status"], rk.validate_review_payload(board)), ("APPROVE_WITH_NOTES", []))
+            named = "none in `spec_coverage`, none in `data_sources`" if not status else f"`{status}` in `spec_coverage`, `{status}` in `data_sources`"
+            self.assertIn(f"Lens rk-biz: a row has a status that `rk` does not know: {named}. It can be `MATCH`, `DRIFT`,", str(board["warnings"]))
+
+    def test_behaviour_that_no_document_asks_for_says_nothing_about_the_requirements(self):
+        """Its row has a name of its own, but that does not mean that the lens numbers the requirements its own way."""
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "x"}]}
+        for rows in ([], [{"req_id": "NEW-1", "requirement": "r", "status": "scope_creep"}]):
+            row = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", spec_coverage=rows)])["spec_coverage"][-1]
+            self.assertEqual((row["req_id"], row["status"], row["code_evidence"]), ("REQ-01", "UNVERIFIABLE", "Không có trong kết quả của rk-biz"))
+        self.assertIn("Chạy rk-biz", verify(self.s, self.p, spec_data=spec)["spec_coverage"][-1]["code_evidence"], "the lens did not run")
 
     def test_only_a_brief_says_that_the_description_matches_the_diff(self):
         def intent(body="Implements an export limit for the billing page.", **kw):
@@ -1273,6 +1706,22 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual(got["status"], "APPROVE_WITH_NOTES")
             self.assertIn(text, got["headline"])
 
+    def test_each_reason_that_a_document_was_not_read_is_named_once(self):
+        """Many designs over the limit came first, and hid the page of the ticket that nobody may open."""
+        s, p = make_slice()
+        over = "over the limit max_figma_nodes=6"
+        designs = [{"type": "figma", "ref": f"https://www.figma.com/design/AbCdEf/Shop?node-id=1-{n}", "reason": over} for n in range(20)]
+        page = {"type": "confluence", "ref": "https://acme.atlassian.net/wiki/spaces/SHOP/pages/900", "reason": "HTTP 403"}
+        found = {"type": "confluence", "ref": "page 901", "reason": "found by a search", "from": "background"}
+        for lang, ways in (("en", ("Fix the access", "raise the limit", "`--doc`")), ("vi", ("Sửa quyền truy cập", "nâng giới hạn", "`--doc`"))):
+            rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+            spec = {"sources": [], "requirements": [], "unavailable_sources": [*designs, page, found]}
+            said = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0]
+            self.assertIn(f"pages/900 (HTTP 403); {designs[0]['ref']}, {designs[1]['ref']}, {designs[2]['ref']}, +17 ({over}). ", said)
+            self.assertEqual([way in said for way in ways] + ["901" in said], [True, True, True, False], said)
+        many = [{**page, "ref": f"page {n}", "reason": f"error {n}"} for n in range(9)]
+        self.assertTrue(rk.describe_unread_specs({"unavailable_sources": [*designs, *many]}).endswith("page 4 (error 4); +24"), "all that is not named is counted")
+
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()
         s["stats"]["prod_loc"] = 500
@@ -1286,17 +1735,18 @@ class VerdictTests(unittest.TestCase):
 
     def test_a_clean_result_says_what_was_checked(self):
         s, p = make_slice()
-        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-1", "title": "t", "statement": "s"}]}
         met = lens(name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}])
-        for outputs, words in (
-            ([met], ("code quality & business checks — ready to approve", "chất lượng & nghiệp vụ — sẵn sàng duyệt")),
-            ([lens()], ("code quality — ready to approve; the business side was not checked", "chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ")),
-            ([], ("static checks found nothing; no AI lens has looked at the code", "Sạch probe tĩnh; chưa có AI lens nào đọc code")),
+        for outputs, given, status, words in (
+            ([met], spec, "LOOKS_GOOD", ("code quality & business checks — ready to approve", "chất lượng & nghiệp vụ — sẵn sàng duyệt")),
+            ([lens()], None, "LOOKS_GOOD", ("code quality — ready to approve; the business side was not checked", "chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ")),
+            ([lens()], spec, "APPROVE_WITH_NOTES", ("not everything was checked — the change was not compared with its documents", "chưa kiểm tra hết — thay đổi chưa được đối chiếu với tài liệu")),
+            ([], spec, "LOOKS_GOOD", ("static checks found nothing; no AI lens has looked at the code", "Sạch probe tĩnh; chưa có AI lens nào đọc code")),
         ):
             for lang, text in zip(("en", "vi"), words):
                 rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
-                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=outputs)["verdict"]
-                self.assertEqual(got["status"], "LOOKS_GOOD")
+                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=given, lens_outputs=outputs)["verdict"]
+                self.assertEqual(got["status"], status)
                 self.assertIn(text, got["headline"])
 
     def test_an_open_point_of_the_spec_check_is_not_a_clean_result(self):
@@ -1365,6 +1815,32 @@ class ScorecardTests(unittest.TestCase):
         self.assertIn("2", card["summary"].split("·")[-1])
         half = self.business("MATCH", "PARTIAL", "UNVERIFIABLE")
         self.assertEqual((half["score"], half["partial_reqs"]), (75, 1))
+
+    def test_one_defect_costs_once(self):
+        """A lens writes the same defect into each table that it fits, and has a finding for it."""
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}]}
+        met = [{"req_id": f"REQ-{n}", "status": "MATCH"} for n in range(2, 30)]
+        drift, missing, other = ({"status": "DRIFT", "finding_ids": ["B-01"]}, {"status": "MISSING", "finding_ids": ["B-01"]}, {"status": "DRIFT", "finding_ids": ["B-02"]})
+        found = finding(id="B-01", severity="HIGH", category="BIZ", rule_id="BIZ-LIMIT", req_ids=["REQ-01"])
+
+        def score(coverage, *checks, findings=(found,)):
+            return fv.compute_scorecards(list(findings), spec, [*met, *coverage], list(checks), [])["business_accuracy"]["score"]
+
+        self.assertEqual(score([]), 95, "half of what the same finding costs in the code")
+        self.assertEqual(score([], drift, drift, drift), 90, "the highest cost of its rows")
+        self.assertEqual(score([{"req_id": "REQ-1", **drift}], drift, missing), 82)
+        self.assertEqual(score([{"req_id": "REQ-1", "status": "DRIFT"}], drift), 82, "the finding names the requirement")
+        self.assertEqual(score([], drift, other, {"status": "DRIFT"}, {"status": "DRIFT"}), 60, "a row without a finding is a defect of its own")
+        for nothing in ("none", "N/A", "-"):
+            rows = [{"status": "DRIFT", "finding_ids": [nothing]} for _ in range(3)]
+            self.assertEqual(score([], *rows, findings=()), 70, nothing)
+
+    def test_a_defect_of_the_business_costs_also_on_a_card_about_security(self):
+        part = {"id": "B-01", "category": "BIZ", "title": "Everybody can open the list"}
+        for severity, expected in (("HIGH", (95, "A", "WARN")), ("CRITICAL", (89, "C", "WARN"))):
+            card = finding(id="S-1", severity=severity, category="SECURITY", merged_from=[part])
+            business = self.business("MATCH", findings=[card, finding(id="S-2", severity=severity, category="SECURITY")])
+            self.assertEqual((business["score"], business["grade"], business["status"]), expected)
 
     def test_behaviour_outside_the_spec_alone_costs_only_its_own_penalty(self):
         card = self.business("SCOPE_CREEP")

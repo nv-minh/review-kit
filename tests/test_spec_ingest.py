@@ -17,8 +17,8 @@ KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import context_pack as cp  # noqa: E402
 from core import spec_ingest as si  # noqa: E402
+from core import spec_pack  # noqa: E402
 from core.document_text import adf_to_markdown  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
@@ -261,12 +261,6 @@ class PrBodyCapTests(unittest.TestCase):
         pr_reqs = [r for r in p["requirements"] if r["source_ref"].startswith("pr:")]
         self.assertLessEqual(len(pr_reqs), 20)
         self.assertTrue(any(r["source_ref"].startswith("inline:") for r in p["requirements"]))
-
-    def test_pack_prefers_independent_requirements_over_pr_body(self):
-        reqs = [{"id": f"AC-{i}", "source_ref": "pr:svc#7#L1"} for i in range(90)]
-        reqs += [{"id": "REQ-01", "source_ref": "jira:PROJ-1#L3"}]
-        chosen = [r["id"] for r in cp._choose_requirements(reqs, 80)]
-        self.assertEqual((chosen[0], len(chosen)), ("REQ-01", 80))
 
 
 def statements(payload):
@@ -520,7 +514,7 @@ class WhichRequirementsAreKeptTests(unittest.TestCase):
 
     def test_a_word_that_most_lines_have_says_little(self):
         common = [f"Preview {n} keeps the order of the list" for n in range(30)]
-        self.assertIn("Every file is a csv file", self.kept(*common, "Every file is a csv file"))
+        self.assertIn("The full list is open to everyone", self.kept(*common, "The full list is open to everyone"))
 
     def test_lines_with_a_limit_stay(self):
         for limit in (
@@ -643,7 +637,7 @@ class NamesNotInDiffTests(unittest.TestCase):
         """Which one tells most about a file is a guess, above all in another language than the code."""
         parts = [f"Part {n} has `preview.csv`." for n in range(1, 6)]
         design = "\n\n".join([*parts, parts[0], "To load a preview, the service opens `preview.csv`. The job writes `preview.csv`."])
-        [preview] = cp._digest_spec(ingest(design, slice_data={"prs": [], "logic_files": [{"filename": "svc/order_preview.go", "patch": self.PATCH}]}))["names_not_in_diff"]
+        [preview] = spec_pack.build(ingest(design, slice_data={"prs": [], "logic_files": [{"filename": "svc/order_preview.go", "patch": self.PATCH}]})).pack["names_not_in_diff"]
         self.assertEqual([preview["text"], *(m["text"] for m in preview["more"])], ["To load a preview, the service opens `preview.csv`.", *parts[:2]])
         self.assertEqual([m["src"] for m in preview["more"]], ["inline:1#L1", "inline:1#L3"])
 
@@ -689,7 +683,16 @@ class NamesNotInDiffTests(unittest.TestCase):
         began = time.process_time()
         text = "```\n" + "\n".join(f'{{"file": "part-{n}.csv", "text": "a.b.c-{n}_{n}"}}' for n in range(20000)) + "\n```\n" + "a-" * 200000 + "\n" + "a." * 200000
         self.assertEqual(len(self.listed(text)), 20000)
-        self.assertLess(time.process_time() - began, 5)
+        self.assertLess(time.process_time() - began, 8)  # 2.5 on a laptop, and twice that on a slow machine of the CI
+
+    def test_a_long_document_is_compared_quickly_with_a_large_change(self):
+        """Each name of the document is looked up, and not compared with all names of the change."""
+        lines = "\n".join(f"+    order_field_{n} = load_value_{n}(row)" for n in range(5000))
+        change = si.Change({"prs": [{"title": "Export orders"}], "logic_files": [{"filename": "src/export.py", "patch": f"@@ -0,0 +1,5001 @@\n+created_at = now()\n{lines}"}]})
+        text = "\n".join(f"The column other_field_{n} has the name of buyer_{n}_name." for n in range(5000))
+        began = time.process_time()
+        self.assertEqual(change.names_in(f"{text}\norder_field_7 and order_field_7, created_at"), {"order_field_7": 2})
+        self.assertLess(time.process_time() - began, 1)
 
 
 class LimitsInProseTests(unittest.TestCase):
@@ -746,17 +749,16 @@ class LimitsInProseTests(unittest.TestCase):
         self.assertEqual(self.limits("ETA: 10h. Links work for 7 days."), ["Links work for 7 days.", "ETA: 10h."])
         self.assertEqual(self.limits("- Access token: 1h\n- Refresh token: 24h"), ["Access token: 1h", "Refresh token: 24h"], "nobody says what they add up to")
 
-    def test_a_size_a_time_and_a_large_number_come_first(self):
+    def test_a_size_a_time_a_large_number_and_the_others_take_turns(self):
+        """How much there is and how long it may take are two questions. Many answers to one of them must not push out those to the other."""
         change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}
         small = [f"The preview of phase {n} files comes later." for n in range(2, 6)] + ["In 2026 files get a preview."]
-        sure = ["An upload has up to 2 GB in 3 files.", "It stops after 25 seconds.", "A sheet has 100,000 rows.", "A survey has 2 million answers."]
-        self.assertEqual(self.limits("\n\n".join([*small, "An order over 1,000,000 VND is checked.", *sure]), slice_data=change), [*sure, *small, "An order over 1,000,000 VND is checked."])
+        size, time, *large = "An upload has up to 2 GB in 3 files.", "It stops after 25 seconds.", "A sheet has 100,000 rows.", "A survey has 2 million answers."
+        limits = self.limits("\n\n".join([*small, "An order over 1,000,000 VND is checked.", *large, time, size]), slice_data=change)
+        self.assertEqual(limits, [size, time, large[0], small[0], large[1], *small[1:], "An order over 1,000,000 VND is checked."])
 
-    def test_a_limit_of_a_requirement_is_not_told_twice(self):
-        contract = ingest("## Specification\n- The file may be as large as 2 GB\n\n## Notes\nIt stops after 25 seconds.\n")
-        digest = cp._digest_spec(contract)
-        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Notes] It stops after 25 seconds."])
-        self.assertNotIn("omitted", digest)
+    def test_none_at_all_is_no_limit(self):
+        self.assertEqual(self.limits("When there are 0 rows, the list is empty.\n\n0件の場合は空の一覧を表示する。\n\nIt takes 0.5 seconds."), ["It takes 0.5 seconds."])
 
     def test_the_contract_does_not_grow_with_every_number(self):
         self.assertEqual(len(self.limits("\n\n".join(f"Part {n} has {n} files." for n in range(1, 400)))), 120)
@@ -870,20 +872,23 @@ class PagesAroundThePullRequestTests(unittest.TestCase):
             p = self.read(page)
         self.assertEqual((p["limits_in_prose"], p["names_not_in_diff"]), ([], []))
 
-    def test_the_documents_of_the_pull_request_get_three_of_four_places(self):
-        def files(topic):
-            return "\n\n".join(f"The preview of part {n} reads `{topic}-{n}.csv` of up to {n} GB." for n in range(1, 21))
+    def test_names_and_limits_come_in_the_order_of_what_they_have_to_do_with_the_change(self):
+        """A given workbook has all screens of a product. One found page can say more about this change."""
+        def files(topic, about):
+            return "\n\n".join(f"{about} {n} reads `{topic}-{n}.csv` of up to {n} GB." for n in range(1, 21))
 
-        digest = cp._digest_spec(self.read(files("other"), own=[files("own")]))
-        self.assertEqual([n.get("from", "own") for n in digest["names_not_in_diff"]], [*["own"] * 3, "background"] * 3)
-        self.assertEqual([n.get("from", "own") for n in digest["limits_in_prose"]], [*["own"] * 3, "background"] * 2)
-        self.assertEqual(digest["omitted"], {"names_not_in_diff": 28, "limits_in_prose": 32})
+        for own, found, first in (("The preview of part", "The preview of part", "own"), ("The mail of part", "The preview of part", "background")):
+            with self.subTest(own):
+                contract = self.read(files("other", found), own=[files("own", own)])
+                pack, limits = spec_pack.build(contract).pack, spec_pack.limits(contract)
+                self.assertEqual({n.get("from", "own") for n in (*pack["names_not_in_diff"], *limits["limits_in_prose"])}, {first})
+                self.assertEqual((pack["omitted"], limits["limits_in_prose_omitted"]), ({"names_not_in_diff": 28}, 28))
 
     def test_a_found_page_does_not_push_the_small_limits_of_the_ticket_out(self):
         ticket = "A link works for 7 days.\n\nThe preview has 100 rows.\n\nThe mail names 3 files.\n"
         page = "\n\n".join(f"The preview server {n} keeps {n} GB of rows." for n in range(1, 11))
-        digest = cp._digest_spec(self.read(page, own=[ticket]))
-        self.assertEqual([n.get("from", "own") for n in digest["limits_in_prose"]], [*["own"] * 3, *["background"] * 5])
+        rows = spec_pack.limits(self.read(page, own=[ticket]))["limits_in_prose"]
+        self.assertEqual([n.get("from", "own") for n in rows], [*["background", "own"] * 3, *["background"] * 6])
 
     def test_what_a_document_of_the_pull_request_names_too_is_no_background(self):
         p = self.read("The preview rows of the export are in `preview.csv`.", own=["Nobody deletes `preview.csv`."])
@@ -984,6 +989,12 @@ class SpreadsheetTests(unittest.TestCase):
     def test_a_merged_cell_states_its_limit_once(self):
         rows = [["Files up to 2 GB", "Name", "Note"], ["", "preview", "small"], ["", "original", "as sent"]]
         self.assertEqual([n["source_ref"] for n in ingest(doc_paths=[self.workbook(rows, merge="A1:A3")])["limits_in_prose"]], ["xlsx:spec.xlsx:Items!R1"])
+
+    def test_the_name_of_a_design_counts_and_not_that_of_its_folder(self):
+        for name, is_design in (("figma-items.json", True), ("checkout/Figma-items.json", True), ("figma-export/orders.json", False), ("figma/comments.json", False), ("a/figma_comments.json", True)):
+            data = {"comments": []} if "comments" in name else {"items": [{"label": "Pay now"}]}
+            with self.subTest(name):
+                self.assertEqual(si._shows_a_design(name, data), is_design)
 
     def test_a_file_without_requirements_is_reported(self):
         csv_file, broken, unknown = self.tmp / "list.csv", self.tmp / "broken.xlsx", self.tmp / "unknown.json"

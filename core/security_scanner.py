@@ -958,12 +958,7 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
     slice_data = rk.load_json_object(args.slice, "slice JSON")
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=slice_data.get("profile_id"),
-        pr_refs=slice_data.get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
     res = run_security_scan(
         slice_data,
         rules,
@@ -972,7 +967,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sca=args.sca,
         offline=args.offline,
         include_unchanged_sarif=args.include_unchanged_sarif,
-        workspace_root=Path(args.workspace) if args.workspace else None,
+        workspace_root=rk.workspace_of_run(args, slice_data),
         timeout=args.timeout,
     )
     out_text = json.dumps(res, ensure_ascii=False, indent=2) + "\n"

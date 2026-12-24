@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
-from core import render_board
+from core import exporters, render_board
 from test_brief_sources import RIGHT, WRONG, board_of
 from test_multi_pr import change, finding, pr, review
 
@@ -189,6 +189,32 @@ class CodeTests(CockpitTestCase):
         self.assertNotIn("The caller checks it.", details)
         self.assertIn("| **CRITICAL** | `CORRECTNESS` | `app/svc/a.py:11` | First | Disproved: The caller checks it. |", copied["copied"])
 
+    def test_a_locked_finding_shows_the_severity_that_the_judge_suggests(self) -> None:
+        first, *others = self.board["findings"]
+        board = {**self.board, "findings": [{**first, "severity": "CRITICAL", "judge_severity": "MEDIUM"}, *others]}
+        opened, copied = self.play([("key", "j")], [("key", "s"), ("click", "Copy Markdown")], board=board)
+        self.assertTrue(opened["note"].startswith("CriticalJudge đề xuất Medium"), opened["note"])
+        self.assertNotIn("Judge đề xuất", self.play([("key", "j")])[0]["note"])
+        for table in (copied["copied"], exporters.export_markdown(board)):
+            self.assertIn("**CRITICAL** (judge: MEDIUM) |", table)
+
+
+    def test_a_defect_in_two_files_opens_both(self) -> None:
+        first, second, _ = self.board["findings"]
+        board = {**self.board, "findings": [first, {**second, "also_in": ["svc/b.py:11"]}]}
+        j = ("key", "j")
+        opened, sent, there, copied, searched = self.play(
+            [j, j], [j, j, ("key", "c")], [j, j, ("click", "b.py:11")], [("key", "s"), ("click", "Copy Markdown")], [("search", "b.py")], board=board)
+        self.assertIn("Cũng ở b.py:11", opened["note"])
+        self.assertEqual(sent["items"][0]["note"], "please check\n\nAlso in `svc/b.py:11`.", "what is sent stands in the field")
+        self.assertIn("svc/b.py", there["code"])
+        self.assertEqual(there["hit"], "k = 1")
+        self.assertIn("1 finding trong file nàySecond", there["note"], "the second file does not say that it is clean")
+        for table in (copied["copied"], exporters.export_markdown(board)):
+            self.assertIn("`app/svc/a.py:201`, `svc/b.py:11`", table)
+        self.assertEqual(searched["rows"], ["Second"])
+        self.assertNotIn("Cũng ở", self.play([("key", "j")])[0]["note"])
+
 
 class ListTests(CockpitTestCase):
     def test_requirements_that_need_attention_come_first(self) -> None:
@@ -201,6 +227,16 @@ class ListTests(CockpitTestCase):
         self.assertIn("Second", result["note"])  # the finding of this requirement, and its line
         self.assertEqual(result["hit"], "k = 1")
         self.assertIn("Requirement 3", back["note"])
+
+    def test_requirements_about_something_else_stand_apart(self) -> None:
+        rows = [{"req_id": f"REQ-{n}", "requirement": f"Requirement {n}", "status": status, "note": "It is about the order list."} for n, status in enumerate(("OUT_OF_SCOPE", "MATCH", "DRIFT", "OUT_OF_SCOPE"), 1)]
+        start, result = self.play([], [("key", "2"), ("click", "Requirement 4")], board={**self.board, "spec_coverage": rows})
+        self.assertIn("1/2 khớp", start["home"])
+        self.assertEqual(result["rows"], ["Requirement 3", "Requirement 2", "Requirement 1", "Requirement 4"])
+        self.assertIn("Yêu cầu1/2 khớp", result["list"])
+        self.assertIn("Không thuộc thay đổi này2", result["list"])
+        self.assertIn("It is about the order list.", result["note"])
+        self.assertNotIn("Nên hỏi author", result["note"])
 
     def test_the_code_next_to_a_requirement_is_its_evidence(self) -> None:
         cases = [{"case_label": "Two refunds", "status": "DRIFT", "evidence": "see b.py:11, not checked"}, {"case_label": "No refund", "status": "MATCH", "evidence": "web.py:3"}]
@@ -381,18 +417,19 @@ class OverviewTests(CockpitTestCase):
             {"type": "confluence", "title": "Design", "ref": "https://acme.example/wiki/9", "status": "unavailable", "note": "HTTP 403"},
         ]
         own += [{**around("Preview", "parsed"), "names_the_code": True, "not_named": True}]  # only a search found it, and it is the design
+        own += [{**around("Mail", "parsed"), "names_the_code": True, "not_about": "It is about the mail."}]
         others = [around(f"Epic{n}", "parsed") for n in range(3)] + [around(f"Wiki{n}", "unavailable") for n in range(20)]
         lineage = [{"title": "Design", "ref": "https://acme.example/wiki/9", "status": "parsed"}]  # the list of documents knows better
         for language, read, unread in (
-            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
-            ("en", "Ticket (in part), Preview (no result names it), 3 around the change", "Design, 20 around the change"),
+            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), Mail (AI cho là của phần khác), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
+            ("en", "Ticket (in part), Preview (no result names it), Mail (set aside by the AI), 3 around the change", "Design, 20 around the change"),
         ):
             with self.subTest(language):
                 board = {**self.board, "project_brand": {"ui_lang": language}, "spec_sources": own + others, "ticket_brief": {"context_lineage": lineage}}
                 page = self.play([], board=board)[0]
                 self.assertIn(read, page["home"])
                 self.assertIn(unread, page["home"])
-                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/9"])
+                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/Mail", "https://acme.example/wiki/9"])
 
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}

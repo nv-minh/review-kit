@@ -9,7 +9,7 @@ import time
 import unittest
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pipeline_support import PipelineTestCase, new_file
+from pipeline_support import FakeGitHub, PipelineTestCase, new_file
 
 from core import context_pack, diff_slicer, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
@@ -54,57 +54,39 @@ def shown(patch: str) -> List[Tuple[int, str]]:
     return out
 
 
-class DocumentTests(unittest.TestCase):
-    """The lenses read the documents, and not only what a pattern recognised in them."""
+class ClonesTests(PipelineTestCase):
+    """A lens also reads the code around the change. Without a place it searches the disk for it, and a clone can show another branch."""
 
-    FILLER = "".join(f"The bank sends report {n} in the night.\n\n" for n in range(200))
+    def clones(self, sha: str = "", repos: Sequence[str] = ()) -> Any:
+        rules = {**RULES, "repos": [{"name": name} for name in repos]}
+        return build([new_file("src/a.py", "x = 1")], rules=rules, meta={"sha": sha}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
 
-    def digest(self, *texts: str, room: int = 0, **found: Any) -> Dict[str, Any]:
-        rules = {**RULES, "discovery_limits": {**RULES["discovery_limits"], "max_document_chars": room}} if room else RULES
-        change = {"prs": [{"id": "shop#5", "title": "Preview rows"}], "logic_files": [{"filename": "preview/query.go", "patch": "@@ -1 +1,2 @@ func QueryPreviewRows()\n package preview\n+const x = 1"}]}
-        spec = spec_ingest.ingest_specs(spec_id="t", doc_paths=[], inline_texts=texts, slice_data=change, rules=rules, discover_external=False, investigation_data=found or None)
-        digest: Dict[str, Any] = build([new_file("svc/a.py", "x = 1")], spec=spec, rules=rules)["spec_digest"]
-        return digest
+    def test_the_pack_says_where_the_code_is_and_which_commit_is_the_change(self) -> None:
+        shop = self.make_repo("work/shop", {"src/a.py": "x = 0\n"})
+        self.commit(shop, {"src/a.py": "x = 1\n"})
+        row = {"repo": "shop", "path": str(shop.resolve()), "pr": "shop#5"}
+        for commit in self.git(shop, "rev-list", "HEAD").split():
+            self.assertEqual(self.clones(commit), [{**row, "commit": commit}], "also when it is checked out: somebody can work in the folder")
+        self.assertEqual(self.clones("a" * 40), [{**row, "commit_not_here": "a" * 40}])
 
-    def test_the_whole_text_is_there_with_the_place_of_each_line(self) -> None:
-        digest = self.digest("A bank sends the file.\n\n- AC-1: one mail\n\n![flow.png]()")
-        self.assertEqual(digest["documents"], [
-            {"title": "Inline Spec #1", "type": "inline_text", "src": "inline:1#", "text": ["L1 A bank sends the file.", "L3 - AC-1: one mail", "L5 ![flow.png]()"], "missing": ["1 picture"]},
-        ])
-        self.assertNotIn("omitted", digest)
+    def test_the_other_repositories_of_the_profile_come_after_it(self) -> None:
+        shop, web = (self.make_repo(f"work/{name}", {"a.txt": "a\n"}) for name in ("shop", "shop-web"))
+        self.assertEqual(
+            self.clones(repos=["shop-web", "shop", "shop-mail"]),
+            [{"repo": "shop", "path": str(shop.resolve()), "pr": "shop#5"}, {"repo": "shop-web", "path": str(web.resolve())}],
+        )
 
-    def test_what_is_closest_to_the_change_stays_and_the_gaps_are_counted(self) -> None:
-        text = f"# Reports\n\n{self.FILLER}## Preview\n\nThe preview rows come from `converted.csv`.\n\n{self.FILLER}"
-        digest = self.digest(text, room=4000)
-        (document,) = digest["documents"]
-        lines = document["text"]
-        self.assertLessEqual(sum(map(len, lines)), 4000)
-        at = lines.index("L405 The preview rows come from `converted.csv`.")
-        self.assertEqual(lines[at - 1], "L403 ## Preview")
-        gaps = [int(n) for line in lines for n in re.findall(r"^\.\.\. \(\+(\d+) lines?\)$", line)]
-        everything = len([line for line in text.split("\n") if line])
-        self.assertEqual((document["lines_left_out"], len(lines) - len(gaps) + sum(gaps)), (sum(gaps), everything))
-        self.assertEqual(digest["omitted"], {"documents": 1})
-        numbers = [int(re.findall(r"^L(\d+) ", line)[0]) for line in lines if line.startswith("L")]
-        self.assertEqual(numbers, sorted(numbers), "in reading order")
+    def test_a_clone_that_does_not_have_the_change_is_a_warning(self) -> None:
+        shop, gh = self.make_repo("work/shop", {"src/a.py": "x = 0\n"}), FakeGitHub()
+        url = gh.add_pr("acme/shop", 5, [{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-x = 0\n+x = 1"}])
+        for commit, fetch in (("a" * 40, [f"git -C {shop.resolve()} fetch origin pull/5/head"]), (self.git(shop, "rev-parse", "HEAD").strip(), [])):
+            gh.prs[("acme/shop", 5)]["meta"]["sha"] = commit
+            with self.subTest(commit), gh.installed():
+                receipt, _ = self.prepare(prs=[url], workspace_root=self.tmp / "work", no_investigate=True, sca="off")
+                self.assertEqual([part for w in receipt.get("warnings", []) for part in w.split("`") if part.startswith("git ")], fetch)
 
-    def test_a_document_without_a_place_is_still_named(self) -> None:
-        digest = self.digest("The preview rows are sent.", self.FILLER, "A mail follows.", room=60)
-        self.assertEqual([(d["title"], len(d.get("text", [])), d.get("lines_left_out")) for d in digest["documents"]], [("Inline Spec #1", 1, None), ("Inline Spec #2", 0, 200), ("Inline Spec #3", 1, None)])
-        self.assertEqual(digest["omitted"], {"documents": 1})
-
-    def test_every_document_that_nobody_read_is_named_with_the_reason(self) -> None:
-        pages = [{"page_id": str(n), "url": f"https://acme.atlassian.net/wiki/spaces/PAY/pages/{n}/x", "title": f"Page {n}", "relevance_score": score} for n, score in ((901, 100), (902, 55), (903, 25))]
-        digest = self.digest("See https://www.notion.so/acme/Orders-1f", confluence_pages=pages, unavailable_sources=[{"type": "confluence", "ref": "https://acme.atlassian.net/wiki/pages/901", "reason": "HTTP 403"}])
-        rows = [(row["documents"], row.get("from")) for row in digest["unavailable_sources"]]
-        self.assertEqual(rows, [(["https://www.notion.so/acme/Orders-1f"], None), (["confluence:901 Page 901"], None), (["confluence:902 Page 902", "confluence:903 Page 903"], "background")])
-        self.assertEqual((digest["unavailable_count"], digest["unavailable_sources"][1]["reason"]), (4, "HTTP 403"))
-
-    def test_a_long_list_of_unread_documents_ends_with_a_count(self) -> None:
-        digest = self.digest(" ".join(f"https://acme.atlassian.net/browse/PAY-{n}" for n in range(1, 101)))
-        shown = [name for row in digest["unavailable_sources"] for name in row["documents"]]
-        self.assertEqual((len(shown) + digest["omitted"]["unavailable_sources"], digest["unavailable_count"]), (100, 100))
-        self.assertGreaterEqual(len(shown), 40)
+    def test_a_repository_without_a_clone_is_not_there(self) -> None:
+        self.assertIsNone(self.clones("a" * 40, repos=["shop", "shop-mail"]))
 
 
 class TeamRulesTests(PipelineTestCase):
@@ -274,15 +256,6 @@ class ListBudgetTests(unittest.TestCase):
         rules = [f["rule_id"] for f in pack["static_findings"]]
         self.assertEqual({rule: rules.count(rule) for rule in rules}, {"NOISE": 5, "REAL": 12, "OTHER": 1})
         self.assertEqual(pack["static_findings_omitted"], {"NOISE": 7})
-
-    def test_the_digest_says_how_much_of_the_spec_it_leaves_out(self) -> None:
-        def spec(count: int) -> Dict[str, Any]:
-            rows = [{"id": f"REQ-{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": "x"} for n in range(count)]
-            return {"spec_id": "s", "sources": [], "requirements": rows, "business_rules": rows, "field_mappings": rows, "ui_states": rows}
-
-        digest = build([new_file("svc/a.py", "x = 1")], spec=spec(100))["spec_digest"]
-        self.assertEqual(digest["omitted"], {"requirements": 20, "business_rules": 40, "field_mappings": 40, "ui_states": 60})
-        self.assertNotIn("omitted", build([new_file("svc/a.py", "x = 1")], spec=spec(40))["spec_digest"])
         self.assertNotIn("static_findings_omitted", build([new_file("svc/a.py", "x = 1")]))
 
     def test_the_newest_comments_are_whole_and_the_others_are_counted(self) -> None:
@@ -361,12 +334,6 @@ class ListBudgetTests(unittest.TestCase):
             index = build([new_file(f"tests/test_{n}.py", tests) for n in range(files)])["test_index"]
             with self.subTest(files):
                 self.assertEqual({(len(t["tests"]), t.get("tests_omitted"), len(t["ac_tags"]), t.get("ac_tags_omitted")) for t in index}, {(shown_tests, omitted, shown_tests, omitted)})
-
-    def test_the_digest_keeps_the_requirements_with_the_best_rank_in_reading_order(self) -> None:
-        rows = [{"id": f"REQ-{n}", "title": f"t{n}", "statement": f"s{n}", "source_ref": "x", "rank": 101 - n} for n in range(1, 101)]
-        spec = {"spec_id": "s", "sources": [], "requirements": rows}
-        digest = build([new_file("svc/a.py", "x = 1")], spec=spec)["spec_digest"]
-        self.assertEqual([r["id"] for r in digest["requirements"]], [f"REQ-{n}" for n in range(21, 101)])
 
 
 if __name__ == "__main__":

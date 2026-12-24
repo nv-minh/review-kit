@@ -11,7 +11,8 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pipeline_support import PipelineTestCase
 from test_tool_answers import in_blocks
 
-from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_investigator, findings_verifier as fv, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core.spec_answers import SpecAnswers  # noqa: E402
 
 KEY = "AbCdEf1234567890AbCdEf"
 
@@ -149,12 +150,65 @@ class FormTests(SavedDesignTestCase):
                 contract = self.read(link("1:2"))
                 self.assertEqual((list(texts(contract)), unread(contract)), ([link("1:2")], {}))
                 said = "\n".join(texts(contract)[link("1:2")])
-                self.assertIn(contract["sources"][0]["title"], ("Figma Shop", "Figma Checkout"), "the name in the link or in the answer")
+                says_the_screen = isinstance(answer, dict) and "screen" in answer or form == "blocks"
+                title = "Figma Checkout" if says_the_screen else "Figma Shop: Checkout" if form.startswith(("code", "an outline")) else "Figma Shop"
+                self.assertEqual(contract["sources"][0]["title"], f"{title} (1:2)", "the name of its frame, and of the screen or the file")
                 self.assertEqual([word for word in WORDS if word not in said], [], said)
                 self.assertEqual([word for word in ("className", "p-[8px]", "asset", "./svg", "MUST be converted", "MUST call", 'width="') if word in said], [], said)
                 self.assertEqual(contract["sources"][0].get("missing", []), missing)
                 self.assertEqual("get_design_context" in self.asked_for(), NO_LAYER in missing, "an answer without layers is only a part of it")
                 self.assertEqual({**self.read(link("1:2")), "generated_at": contract["generated_at"]}, contract, "another run says the same")
+
+    def test_two_states_of_a_screen_have_titles_of_their_own(self) -> None:
+        """A designer copies a frame for each state, and it keeps its name. A result has to say which one it means."""
+        for number, word in ((2, "Pay now"), (9, "Paid")):
+            self.save(f"figma-items-{KEY}_1_{number}.json", f'<frame id="1:{number}" name="Checkout"><text id="5:{number}" name="{word}" /></frame>')
+        contract = self.read(link("1:2"), link("1:9"))
+        titles = [source["title"] for source in contract["sources"]]
+        self.assertEqual(titles, ["Figma Shop: Checkout (1:2)", "Figma Shop: Checkout (1:9)"])
+        for name in (titles[1], "Figma Shop: Checkout, 1:9", link("1:9"), "figma:Shop:5:9"):
+            with self.subTest(name):
+                self.assertEqual(SpecAnswers(contract, [{"not_about_this_change": [{"why": "It is paid.", "documents": [name]}]}]).not_named(), {0})
+        by_name = [{"data_sources": [{"source_ref": "Figma Shop: Checkout"}]}]
+        self.assertEqual(SpecAnswers(contract, by_name).not_named(), {0, 1}, "both have this name")
+        self.save(f"figma-items-{KEY}_1_9.json", '<frame id="1:9" name="Receipt"><text id="5:9" name="Paid" /></frame>')
+        self.assertEqual(SpecAnswers(self.read(link("1:2"), link("1:9")), by_name).not_named(), {1})
+
+    def test_the_board_counts_the_labels_of_each_design_once(self) -> None:
+        """Designs of one ticket often have the same screen, the first page of each file the same node, and `1:2` also stands in `11:23`."""
+        other = link("1:2").replace(KEY, "B" * 22)
+        rows = {f"{KEY}_1_2": ("1:2", 1), f"{KEY}_11_23": ("11:23", 2), f"{'B' * 22}_1_2": ("1:2", 3), f"{KEY}_root": ("", 4)}
+        for name, (node, count) in rows.items():
+            source = {"source": f"figma://{name.partition('_')[0]}/{node}".rstrip("/")} if count % 2 else {}  # an answer of the MCP does not say where it is from
+            self.save(f"figma-items-{name}.json", {"screen": "Checkout", **source, "items": [{"label": f"Label {n}", "node": f"{node or '0:1'}{n}", "type": "text"} for n in range(count)]})
+        by_hand = self.save("figma-items-receipt.json", {"screen": "Checkout", "items": [{"label": f"Row {n}"} for n in range(5)], "states": [{"name": "paid", "note": "green"}]})
+        mine = self.write("mine/figma-mail.json", json.dumps({"screen": "Mail", "source": f"figma://{KEY}/3:4", "items": [{"label": f"Line {n}"} for n in range(6)]}))
+        contract = self.read(link("1:2"), link("11:23"), other, link(), link("3:4"), docs=[mine])
+        self.assertEqual(self.counted(contract), {link("1:2"): (1, []), link("11:23"): (2, []), other: (3, []), link(): (4, []), link("3:4"): (6, []), "": (5, ["paid"])}, by_hand.name)
+
+    def counted(self, contract):
+        shown = fv.build_baseline_ticket_brief(slice_data={}, probe_data={}, spec_data=contract, findings=[], perspective="peer")["biz_summary"]["ui_figma_highlights"]
+        return {row["url"]: (row["labels_checked"], row["states_checked"]) for row in shown}
+
+    def test_the_labels_of_a_run_folder_of_an_older_kit_are_counted(self) -> None:
+        """The rows of its contract do not say of which design they are. Their node or their screen does, so far as it can."""
+        for number, state in ((2, "empty"), (5, "paid")):
+            items = [{"label": f"Label {n} of {number}", "node": f"{number}:1{n}", "type": "text"} for n in range(number)]
+            self.save(f"figma-items-{KEY}_{number}_1.json", {"screen": f"Screen {number}", "items": items, "states": [{"name": state, "note": "green"}]})
+        links = link("2:1"), link("5:1")
+        contract = self.read(*links)
+        self.assertEqual(self.counted(contract), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])})
+        for row in contract["ui_states"]:
+            del row["design"]
+        self.assertEqual(self.counted(contract), {links[0]: (2, []), links[1]: (5, [])}, "a state has no node there")
+        for target in contract["figma_targets"]:
+            target["screen_hint"] = f"Screen {target['node_id'][0]}"
+        self.assertEqual(self.counted(contract), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])})
+        whole, by_hand = {"url": link()}, {"url": "", "screen_hint": "Screen 5"}
+        self.assertEqual(self.counted({**contract, "figma_targets": [whole, by_hand]}), {link(): (7, ["empty", "paid"]), "": (5, ["paid"])})
+        given = self.write("mine/spec-contract.json", json.dumps(contract))
+        again = self.read(docs=[given])
+        self.assertEqual(self.counted({**again, "figma_targets": contract["figma_targets"]}), {links[0]: (2, ["empty"]), links[1]: (5, ["paid"])}, "also when it is given as a document")
 
     def test_what_is_no_design_is_not_read_as_one(self) -> None:
         for form, (answer, why) in REFUSALS.items():
@@ -184,10 +238,53 @@ class FormTests(SavedDesignTestCase):
     def test_code_shows_its_words_and_names_and_not_how_it_looks(self) -> None:
         self.save(self.FILE, CODE)
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "root export default function Checkout() {", "1:2 [div] Checkout", "1:3 [annotation] Only for guests", "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
+            "outside export default function Checkout() {", "1:2 [div] Checkout", "1:3 [annotation] Only for guests", "1:3 [text] Pay now", '1:4 <input placeholder="Card number" />',
         ])
         labels = [(row["element_type"], row["label"], row["figma_node"]) for row in self.read(link("1:2"))["ui_states"]]
         self.assertEqual(labels, [("text", "Pay now", "1:3")], "a label can be compared with the code of the change")
+
+    def test_the_code_between_two_components_is_no_text_of_the_first_one(self) -> None:
+        """The answer has a function for each small component, and then the page that uses them."""
+        self.save(self.FILE, '''const assetPathPrefix = "https://www.figma.com/api/mcp/asset/1-2-3";
+import PencilIcon from "@acme/icons"
+
+const imgGroup = `${assetPathPrefix}/46a0.svg`;
+
+type LogoProps = {
+  className?: string;
+};
+
+function Logo({ className }: LogoProps) {
+  return (
+    <div className={className || "relative"} data-node-id="1:8">
+      <img alt="" src={imgGroup} />
+    </div>
+  );
+}
+
+export default function Component() {
+  return (
+    <div data-node-id="1:2" data-name="Checkout">
+      <p data-node-id="1:3">Pay now</p>
+    </div>
+  );
+}''')
+        contract = self.read(link("1:2"))
+        self.assertEqual(texts(contract)[link("1:2")], [
+            'outside import PencilIcon from "@acme/icons"', "outside type LogoProps = {", "outside className?: string;", "outside function Logo({ className }: LogoProps) {",
+            "outside export default function Component() {", "1:2 [div] Checkout", "1:3 [text] Pay now",
+        ])
+        self.assertEqual([row["label"] for row in contract["ui_states"]], ["Pay now"])
+
+    def test_what_the_tool_tells_the_agent_to_do_is_no_part_of_the_design(self) -> None:
+        """A lens would follow it, or read for nothing where the agent has its files."""
+        after = (
+            "The generated code contains image and SVG URL constants, e.g. const image = `${assetPathPrefix}/<asset file name>`. Download each asset into the project with curl -L.",
+            "IMPORTANT: This design contains prototype interactions. IMMEDIATELY call the `get_interaction_context` tool with the same node ID and file key.",
+            "[Image: source: /tmp/shop/tool-results/blob-1.png]", "Only for buyers in Japan.",
+        )
+        self.save(self.FILE, "\n".join([CODE, *after]))
+        self.assertEqual([line for line in texts(self.read(link("1:2")))[link("1:2")] if line.startswith("outside")], ["outside export default function Checkout() {", "outside Only for buyers in Japan."])
 
     def test_code_and_an_outline_that_somebody_gives_are_a_design(self) -> None:
         for name, answer in (("checkout.tsx", CODE), ("checkout.jsx", CODE), ("checkout.xml", OUTLINE)):
@@ -209,7 +306,7 @@ class FormTests(SavedDesignTestCase):
 }}
 Keep a width > 320 px.''')
         self.assertEqual(texts(self.read(link("1:2")))[link("1:2")], [
-            "root export default function Checkout() {", "root <main>", f'1:3 <button {handler} data-node-id="1:3">Open', '1:4 <input placeholder="Fax" />', "1:4 [text] Close", "root Keep a width > 320 px.",
+            "outside export default function Checkout() {", "root <main>", f'1:3 <button {handler} data-node-id="1:3">Open', '1:4 <input placeholder="Fax" />', "1:4 [text] Close", "outside Keep a width > 320 px.",
         ])
 
     def test_what_is_struck_out_in_a_design_no_longer_holds(self) -> None:

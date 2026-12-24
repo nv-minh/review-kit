@@ -92,15 +92,15 @@ class LinksAreFollowedTests(PipelineTestCase):
 
     def missing(self, run: str) -> Dict[str, List[str]]:
         """The places with a link to a document that the lenses do not get."""
-        pack = (self.tmp / run / "llm-pack.json").read_text(encoding="utf-8")
+        texts = self.all_that_a_lens_can_read(run)
         missing: Dict[str, List[str]] = {}
         for word, (place, kind) in self.words.items():
-            if word not in pack:
+            if word not in texts:
                 missing.setdefault(place, []).append(kind)
         return missing
 
     def write_the_profile(self, **limits: int) -> None:
-        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, ssot={"local_spec_dirs": ["team"]}, discovery_limits={**NO_LIMITS, "max_document_chars": 10**7, **limits})
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE}}, ssot={"local_spec_dirs": ["team"]}, discovery_limits={**NO_LIMITS, **limits})
 
     def test_a_link_is_followed_wherever_it_stands(self) -> None:
         self.write_the_profile()

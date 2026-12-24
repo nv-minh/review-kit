@@ -12,6 +12,8 @@ import unicodedata
 from collections import defaultdict
 from typing import Any, Dict, Iterable, List, Mapping, NamedTuple, Optional, Sequence, Set, Tuple
 
+from core import rk_common as rk
+from core.document_places import DETAIL, Documents, Place
 from core.file_changes import FileChange
 
 # After the name of a file: `:39`, `#L39-L41`, `:39,45`. `:-39` is line 39 of the old file.
@@ -24,17 +26,14 @@ _SEPARATOR_RE = re.compile(r"[,;\n](?![^()]*\))(?!\s*L?-?\d+(?:\s*[-–]\s*L?\d+
 _ID_RE = re.compile(
     r"(?<![\w.])(?:REQ|AC|BIZ|FR|NFR|MAP|UI|RULE)(?:-[a-z]+)*[-_ #]{0,2}\d+(?:\.\d+)*[a-z]?(?!\w)|(?P<pr>(?:[\w.-]+/)*[\w.-]*#\d+(?!\w))", re.IGNORECASE
 )
-# After the title of a document: where in it. The page "Refund" says nothing about a "Refund service".
-_DETAIL_RE = re.compile(r"\s*[(\[:§#>|–—]|\s+(?:-|(?:mục|phần|trang|dòng|bảng|section|page|line|table)(?![^\W\d_]))")
+_DETAIL_RE = re.compile(DETAIL)
 CHANGES = ("new", "changed", "removed", "same")
-_NOTHING = {"n/a", "na", "none", "null", "unknown", "tbd", "không có", "không rõ", "chưa rõ"}
 _AROUND = " \t\n.,:*_\"'“”‘’()[]{}<>"
 
 
 def _plain(name: Any) -> str:
     """`REQ-01`, `req 1` and `REQ1` are the same requirement, and `#L7-L9` begins at `#L7`."""
-    text = re.sub(r"(#l\d+)\s*[-–]\s*l?\d+", r"\1", unicodedata.normalize("NFKC", str(name or "")).strip().lower())
-    return re.sub(r"(?<!\d)0+(?=\d)", "", re.sub(r"(?<=[^\W\d_])[-_ #]+(?=\d)", "", text))
+    return rk.plain_req_id(re.sub(r"(#l\d+)\s*[-–]\s*l?\d+", r"\1", unicodedata.normalize("NFKC", str(name or "")), flags=re.IGNORECASE))
 
 
 class _File(NamedTuple):
@@ -84,6 +83,11 @@ def _places(text: str, files: Iterable[_File]) -> List[Tuple[int, int, str]]:
     return places
 
 
+def _kind_of(source_ref: Any) -> str:
+    """The author wrote the description of the pull request, so what it says is a claim and no spec."""
+    return "pr" if str(source_ref or "").startswith("pr:") else "spec"
+
+
 class Sources:
     """What can be a source: the records of the spec, the lines of the diff and the pull requests."""
 
@@ -92,6 +96,7 @@ class Sources:
         self.not_in_spec = "not in the spec" if spec_data is not None else "`rk verify` got no spec; pass it with `--spec`"
         self.names: Dict[str, str] = {}  # what a text can call them, and what they are: `spec` or `pr`
         self._name_the_spec(spec_data or {})
+        self._documents = Documents((spec_data or {}).get("documents") or [], (spec_data or {}).get("sources") or [])
         for pr in slice_data.get("prs") or []:
             number = f"#{pr.get('number')}"
             self._add("pr", pr.get("id"), pr.get("url"), number, f"PR {number}", f"{pr.get('owner')}/{pr.get('repo')}{number}", "PR body", "PR description")
@@ -113,15 +118,11 @@ class Sources:
     def _name_the_spec(self, spec: Mapping[str, Any]) -> None:
         for table in ("requirements", "business_rules", "field_mappings", "ui_states"):
             for record in spec.get(table) or []:
-                # The author wrote the description of the pull request, so what it says is a claim.
-                kind = "pr" if str(record.get("source_ref") or "").startswith("pr:") else "spec"
                 ids_in_text = re.findall(r"\b[A-Z]{2,10}-\d+(?:\.\d+)*\b", f"{record.get('title')} {record.get('statement')}")
-                self._add(kind, record.get("id"), record.get("source_ref"), record.get("figma_node"), *ids_in_text)
+                self._add(_kind_of(record.get("source_ref")), record.get("id"), record.get("source_ref"), record.get("figma_node"), *ids_in_text)
         for document in spec.get("documents") or []:
-            src = str(document.get("src") or "")  # `confluence:900#`, and each line of the text begins with its place there: `L12`
-            place = r".*?!R\d+" if src.startswith("xlsx:") else r"\S+"  # a sheet can have the name `Rules (1)`
-            places = (re.match(place, line) for line in document.get("text") or [])
-            self._add("pr" if src.startswith("pr:") else "spec", src[:-1], *(src + m[0] for m in places if m))
+            src = str(document.get("src") or "")
+            self._add(_kind_of(src), src[:-1])  # without the sign for a place in it: `confluence:900#`
         for source in [*(spec.get("sources") or []), *(spec.get("discovery_lineage") or [])]:
             if str(source.get("status") or "").startswith("parsed"):
                 title = str(source.get("title") or "")
@@ -144,11 +145,16 @@ class Sources:
             files = [f for f in self.files if f.path.rpartition("/")[2] in text]
             for ref in [text] if _plain(text) in self.names else _SEPARATOR_RE.split(text):
                 for name, kind, why in self._read(ref, files):
-                    if why and not (kind == "repo" and may_be_outside):
+                    places = self._places_in(text) - self._places_in(text.replace(name, " ")) if why else ()
+                    if why and not places and not (kind == "repo" and may_be_outside):
                         missing[name] = why
                     else:
-                        kinds.add(kind)
+                        kinds.update({_kind_of(self._documents.documents[place.document]["src"]) for place in places} or {kind})
         return kinds, missing
+
+    def _places_in(self, text: str) -> Set[Place]:
+        """The places in documents that a text names, as `rk find` reads it."""
+        return {place for mention in self._documents.mentions(text, by_title=True) for place in mention.places or [Place(mention.document)]}
 
     def _read(self, ref: str, files: Sequence[_File]) -> List[Tuple[str, str, str]]:
         """Each place and each id that a reference names, or else the whole of it: the text, its kind, and why it was not found.
@@ -176,7 +182,7 @@ class Sources:
             kind = self.names.get(_plain(m[0]), "")
             found.append((m[0], kind or ("repo" if m["pr"] else ""), "" if kind else self.not_in_spec))
         plain = _plain(text)
-        if found or not re.search(r"\w", plain) or plain in _NOTHING:
+        if found or rk.says_nothing(plain):
             return found
         for name, kind in self.names.items():
             if plain.startswith(name) and (re.match(r"[/?#&]", plain[len(name) :]) if "://" in name else _DETAIL_RE.match(plain, len(name))):

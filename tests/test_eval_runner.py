@@ -60,6 +60,17 @@ class StrictGateTests(unittest.TestCase):
         code, _ = _run(["--cases", str(self.cases), "--profile", "default"])
         self.assertEqual(code, 0)
 
+    def test_another_verdict_comes_with_its_reason(self):
+        """A new version can ask more of a review. Without the reason, nobody knows whether the kit or the case is wrong."""
+        name = "case-03-clean-polyglot-fp-gauntlet.json"
+        case = json.loads((KIT_ROOT / "evals" / "core-cases" / name).read_text(encoding="utf-8"))
+        case["prs"][0]["meta"]["title"] = "feat: SHOP-1 refund list"
+        case["spec_markdown"] = "# Refund list\n\n- Meeting notes\n"
+        (self.cases / name).write_text(json.dumps(case), encoding="utf-8")
+        result = eval_runner.evaluate_case(self.cases / name, eval_runner.rk.load_rules(profile="default"))
+        self.assertEqual(len(result["extra_errors"]), 1)
+        self.assertRegex(result["extra_errors"][0], r"^verdict mismatch: got APPROVE_WITH_NOTES \(.*1 tài liệu được liên kết chưa đọc được\), expected LOOKS_GOOD$")
+
     def test_metrics_name_false_discovery_rate_honestly(self):
         rules = eval_runner.rk.load_rules(profile="default")
         report = eval_runner.run_eval_suite(self.cases, rules)

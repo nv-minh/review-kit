@@ -31,7 +31,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -40,8 +40,10 @@ from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
 from core import secret_patterns
 from core import spec_ingest
+from core.doc_links import design_key, read_link
 from core.file_changes import FileChange, change_at, index_changes
 from core.source_refs import Sources
+from core.spec_answers import SpecAnswers, db_target
 
 
 PATH_WITH_LINE_RE = re.compile(r"(.+?)(?::|#L)(\d{1,9})(?:[-:,]L?\d+)*")  # `svc/user.go:39`, `svc/user.go#L39-L41`
@@ -242,23 +244,26 @@ def _lens_names(name: str) -> Set[str]:
     return {"security" if part == "sec" else part for part in parts if part}
 
 
-def _match_judge_verdicts(
-    candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]
-) -> Tuple[Dict[int, Dict[str, Any]], List[str]]:
-    """Pair verdicts with candidates by position. Returns `(verdict_by_index, warnings)`.
+class _Judged(NamedTuple):
+    """What the judge says, by the place of each candidate in the list."""
 
-    A verdict applies only when it names exactly one finding: two lenses can both emit `F-01`.
-    """
+    verdicts: Dict[int, Dict[str, Any]]
+    same_as: Dict[int, int]  # each duplicate, and the last finding in its row of duplicates: itself when nobody knows the one that it names
+    warnings: List[str]
+
+
+def _match_judge_verdicts(candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]) -> _Judged:
+    """Pair verdicts with candidates. One applies only when it names exactly one finding: two lenses can both emit `F-01`."""
     by_index: Dict[int, Dict[str, Any]] = {}
     warnings: List[str] = []
-    for verdict in (judge_data or {}).get("verdicts") or []:
-        if not isinstance(verdict, dict):
-            continue
-        fid = str(verdict.get("finding_id") or "").strip()
-        scope = str(verdict.get("lens") or verdict.get("source") or "").strip()
-        if not scope and ":" in fid:
+    ids = [str(cand.get("id") or "").strip().lower() for cand in candidates]
+
+    def find(what: str, scope: str, fid: str) -> Optional[int]:
+        """The finding with this name. Without one, or with several, there is a warning."""
+        scope, fid = scope.strip(), fid.strip()
+        if ":" in fid and fid.lower() not in ids:
             scope, fid = (part.strip() for part in fid.split(":", 1))
-        hits = [i for i, cand in enumerate(candidates) if str(cand.get("id") or "").strip().lower() == fid.lower()]
+        hits = [i for i, name in enumerate(ids) if name == fid.lower()]
         if scope:
             # `rk-quality` and `lens-quality.json` are the lens, `quality.json` is the scanner, `quality` is either
             origins = {"llm"} if scope.lower().startswith(("rk-", "lens-")) else {"tool"} if scope.endswith(".json") else {"llm", "tool"}
@@ -267,15 +272,32 @@ def _match_judge_verdicts(
                 if candidates[i]["origin"] in origins and _lens_names(scope) & _lens_names(str(candidates[i]["source"]))
             ]
         if len(hits) == 1:
-            by_index[hits[0]] = verdict
-            continue
-        label = f"{scope}:{fid}" if scope else fid
-        if not hits:
-            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: no finding has that id and lens.")
-        else:
-            options = ", ".join(_finding_name(candidates[i]["origin"], str(candidates[i]["source"]), fid) for i in hits)
-            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: it could mean {options}.")
-    return by_index, warnings
+            return hits[0]
+        options = ", ".join(_finding_name(candidates[i]["origin"], str(candidates[i]["source"]), fid) for i in hits)
+        why = f"it could mean {options}" if hits else "no finding has that id and lens"
+        warnings.append(f"Judge verdict {what} `{f'{scope}:{fid}' if scope else fid}` was not applied: {why}.")
+        return None
+
+    for verdict in (judge_data or {}).get("verdicts") or []:
+        if isinstance(verdict, dict):
+            at = find(f"{verdict.get('decision')} for", str(verdict.get("lens") or verdict.get("source") or ""), str(verdict.get("finding_id") or ""))
+            if at is not None:
+                by_index[at] = verdict
+    named = {at: find("duplicate of", "", name) for at, verdict in sorted(by_index.items()) for name in rk.as_str_list(verdict.get("duplicate_of"))[:1] if not rk.says_nothing(name)}
+    repeats = {at: main for at, main in named.items() if main is not None}
+
+    def last_of(at: int) -> int:
+        passed = {at}
+        while repeats.get(at, at) not in passed:
+            at = repeats[at]
+            passed.add(at)
+        return at
+
+    return _Judged(by_index, {at: last_of(at) for at in named}, warnings)
+
+
+def _is_drop(verdict: Dict[str, Any]) -> bool:
+    return str(verdict.get("decision", "KEEP")).upper() == "DROP" or verdict.get("verification_status") == "DROPPED"
 
 
 def _tour_patch_key(patch: Any) -> str:
@@ -329,6 +351,44 @@ def _hydrate_finding_snippet(finding: Dict[str, Any], hunks: Sequence[Dict[str, 
 
 SEVERITY_PENALTY = {"BLOCKER": 35, "CRITICAL": 22, "HIGH": 11, "MEDIUM": 5, "LOW": 2}
 MATCHED = ("MATCH", "PASS", "COVERED")  # the status of a row in which the code does what the spec says
+OUT_OF_SCOPE = "OUT_OF_SCOPE"  # the spec states it, and about something else than this change
+STATUSES = (*rk.SPEC_STATUSES, *MATCHED[1:], "GAP")
+MOST_FIELD_NAMES = 25  # of the fields that no result names
+COST_OF_A_ROW = {"MISSING": 22, "GAP": 22, "DRIFT": 18, "SCOPE_CREEP": 8}
+COST_OF_A_CHECK = {"MISSING": 10, "DRIFT": 10}
+
+
+def _status(row: Dict[str, Any]) -> str:
+    return str(row.get("status") or "").strip().upper()
+
+
+def _read_status(said: Any) -> str:
+    """The status that a lens means with `out of scope` or `MATCH (see note)`. Empty when it can be none of them, or two."""
+    words = re.sub(r"[\s_-]+", "_", str(said or "").strip().upper())
+    named = set(re.findall(rf"(?<![A-Z])(?:{'|'.join(STATUSES)})(?![A-Z])", words))
+    return named.pop() if len(named) == 1 and words.startswith(tuple(named)) else ""
+
+
+def _categories(card: Dict[str, Any]) -> List[str]:
+    """The category of a card, and those of the findings that are merged into it: one defect can be about security and about the business."""
+    return [rk.infer_finding_category(part) for part in (card, *(card.get("merged_from") or ()))]
+
+
+def _cost_of_the_defects(
+    findings: Sequence[Dict[str, Any]], biz_findings: Sequence[Dict[str, Any]], coverage: Sequence[Dict[str, Any]], checks: Sequence[Dict[str, Any]]
+) -> int:
+    """What the differences from the spec cost. A finding and the rows that name it are one defect, which costs as much as the worst of them."""
+    known = {str(f.get("id")) for f in findings}
+    finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in biz_findings for req_id in rk.as_str_list(f.get("req_ids"))}
+    costs: Dict[str, int] = defaultdict(int)
+    for f in biz_findings:
+        costs[str(f.get("id"))] = SEVERITY_PENALTY.get(f["severity"], 0) // 2
+    for table, cost_of in ((coverage, COST_OF_A_ROW), (checks, COST_OF_A_CHECK)):
+        for row in table:
+            named = [*filter(known.__contains__, rk.as_str_list(row.get("finding_ids"))), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
+            defect = next(filter(None, named), None) or f"row {id(row)}"
+            costs[defect] = max(costs[defect], cost_of.get(_status(row), 0))
+    return sum(costs.values())
 
 
 def _business_card(
@@ -337,16 +397,21 @@ def _business_card(
     spec_coverage: Sequence[Dict[str, Any]],
     business_truth_table: Sequence[Dict[str, Any]],
     field_mapping_checks: Sequence[Dict[str, Any]],
+    answers: SpecAnswers,
 ) -> Dict[str, Any]:
-    """How much of an independent spec the change meets. Requirements that nobody could verify do not lower the score."""
-    biz_findings = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
+    """How much of an independent spec the change meets. What nobody could verify does not lower the score, and what is about something else does not count."""
+    biz_findings = [f for f in findings if "BIZ" in _categories(f)]
     documents = [s for s in (spec_data or {}).get("sources", []) if str(s.get("status")).startswith("parsed") and s.get("type") != "pr_body"]
-    count = Counter(str(row.get("status", "")).upper() for row in spec_coverage)
+    rows = [row for row in spec_coverage if _status(row) != OUT_OF_SCOPE]
+    outside = len(spec_coverage) - len(rows)
+    count = Counter(map(_status, rows))
     matched = sum(count[status] for status in MATCHED)
     missing = count["MISSING"] + count["GAP"]
     drift, partial, scope_creep, unverified = (count[s] for s in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"))
-    checks_failed = sum(str(r.get("status", "")).upper() in ("DRIFT", "MISSING") for r in (*business_truth_table, *field_mapping_checks))
-    total = len(spec_coverage) or len((spec_data or {}).get("requirements", []))
+    checks = [*business_truth_table, *field_mapping_checks]
+    checks_failed = sum(_status(row) in COST_OF_A_CHECK for row in checks)
+    checks_met = 0 if rows else sum(_status(row) in MATCHED and answers.names_a_document(row.get("source_ref")) for row in checks)  # of a spec in prose
+    total = len(rows) if spec_coverage else len((spec_data or {}).get("requirements", []))
 
     def card(status: str, summary: str, grade: str = "N/A", score: Optional[int] = None) -> Dict[str, Any]:
         return {
@@ -361,24 +426,31 @@ def _business_card(
             "missing_reqs": missing,
             "partial_reqs": partial,
             "unverified_reqs": unverified,
+            "out_of_scope_reqs": outside,
             "scope_creep_count": scope_creep,
             "failed_checks": checks_failed,
         }
 
-    if unverified == len(spec_coverage) and not biz_findings and not checks_failed:
-        if spec_coverage or rk.has_spec(spec_data):
+    if unverified == len(rows) and not (biz_findings or checks_failed or checks_met):
+        is_aside = not rows and bool(outside or answers.aside) and not answers.not_named()
+        if rows and answers.lens_ran or answers.has_own_spec() or rk.has_spec(spec_data) and not is_aside:
             stated = f" ({total} REQ)" if total else ""
-            return card("PENDING_AUDIT", f"Đã đọc {len(documents)} tài liệu{stated}, chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`.")
+            if is_aside:
+                said = "nhưng `rk-biz` cho rằng không phần nào trong đó nói về thay đổi này."
+            elif answers.lens_ran:
+                said = "nhưng `rk-biz` chưa đối chiếu được yêu cầu nào với code."
+            else:
+                said = "chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`."
+            return card("PENDING_AUDIT", f"Đã đọc {len(documents)} tài liệu{stated}, {said}")
         # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
         total = 0
-        return card("NO_SPEC", "Chưa có tài liệu nào nói thay đổi này phải làm gì.")
+        nothing = f"Đã đọc {len(documents)} tài liệu, không phần nào trong đó nói về thay đổi này." if is_aside else "Chưa có tài liệu nào nói thay đổi này phải làm gì."
+        return card("NO_SPEC", nothing)
 
-    compared = len(spec_coverage) - scope_creep - unverified
+    compared = len(rows) - scope_creep - unverified
     # When nothing was compared, only the findings below can lower the score.
     base = round((matched + 0.5 * partial + 0.7 * count["UNTESTED"]) / compared * 100) if compared else 100
-    penalty = drift * 18 + missing * 22 + scope_creep * 8 + checks_failed * 10
-    penalty += sum(SEVERITY_PENALTY.get(f["severity"], 0) // 2 for f in biz_findings)
-    score = max(0, min(base, 100 - penalty))
+    score = max(0, min(base, 100 - _cost_of_the_defects(findings, biz_findings, rows, checks)))
     severities = {f["severity"] for f in biz_findings}
     best = "D" if missing or "BLOCKER" in severities else "C" if drift or "CRITICAL" in severities else "A"
     grade = _letter_grade(score, max_grade=best)
@@ -387,11 +459,13 @@ def _business_card(
         "FAIL" if grade in ("D", "F") else "WARN" if left_open else "PASS",
         f"Grade {grade} ({score}/100)"
         + (f" · {matched}/{total} REQ khớp" if total else "")
+        + (f" · {checks_met} mục khớp với spec" if checks_met else "")
         + (f" · {drift} DRIFT" if drift else "")
         + (f" · {missing} MISSING" if missing else "")
         + (f" · {scope_creep} scope creep" if scope_creep else "")
         + (f" · {checks_failed} mục khác với spec" if checks_failed else "")
-        + (f" · {unverified} REQ chưa đối chiếu được" if unverified else ""),
+        + (f" · {unverified} REQ chưa đối chiếu được" if unverified else "")
+        + (f" · {outside} REQ của phần khác" if outside else ""),
         grade,
         score,
     )
@@ -403,6 +477,7 @@ def compute_scorecards(
     spec_coverage: List[Dict[str, Any]],
     business_truth_table: List[Dict[str, Any]],
     field_mapping_checks: List[Dict[str, Any]],
+    answers: Optional[SpecAnswers] = None,
 ) -> Dict[str, Any]:
     """Compute Dual Scorecards: Code Quality (0..100, A..F), Business Accuracy (0..100, A..F or N/A),
     and separate Merge/Release Hygiene so branch/proto hygiene never unfairly drags Code Quality down."""
@@ -426,11 +501,11 @@ def compute_scorecards(
     )
 
     # --- 1. Code Quality Scorecard (non-BIZ, non-hygiene findings across 4 dimensions; capped per rule family) ---
-    cq_findings = [
-        f
-        for f in findings
-        if rk.infer_finding_category(f) != "BIZ" and f.get("id") not in hygiene_ids
-    ]
+    def category_in_the_code(f: Dict[str, Any]) -> str:
+        """The category that counts for the code. A defect that also another lens than `rk-biz` reports is one of the code too."""
+        return next((category for category in _categories(f) if category != "BIZ"), "")
+
+    cq_findings = [f for f in findings if category_in_the_code(f) and f.get("id") not in hygiene_ids]
     dim_buckets: Dict[str, List[Dict[str, Any]]] = {
         "Correctness & Data": [],
         "Security & Authz": [],
@@ -438,7 +513,7 @@ def compute_scorecards(
         "Test Adequacy": [],
     }
     for f in cq_findings:
-        cat = rk.infer_finding_category(f)
+        cat = category_in_the_code(f)
         if cat == "SECURITY":
             dim_buckets["Security & Authz"].append(f)
         elif cat == "TEST":
@@ -500,7 +575,7 @@ def compute_scorecards(
             "summary": cq_summary,
             "dimensions": dimensions,
         },
-        "business_accuracy": _business_card(findings, spec_data, spec_coverage, business_truth_table, field_mapping_checks),
+        "business_accuracy": _business_card(findings, spec_data, spec_coverage, business_truth_table, field_mapping_checks, answers or SpecAnswers(spec_data, [])),
         "merge_hygiene": {
             "status": h_status,
             "count": len(hygiene_findings),
@@ -512,9 +587,9 @@ def compute_scorecards(
 def _say_unread(spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
     unread = rk.describe_unread_specs(spec_data)
     return (
-        f"A linked spec could not be read: {unread}. Fix the access or pass the spec with `--doc`, then run `rk prepare` again."
+        f"Linked documents that nobody read: {unread}. Fix the access, raise the limit in the profile, or pass them with `--doc`, then run `rk prepare` again."
         if is_en
-        else f"Có spec được liên kết nhưng không đọc được: {unread}. Sửa quyền truy cập hoặc truyền spec bằng `--doc`, rồi chạy lại `rk prepare`."
+        else f"Tài liệu được liên kết mà chưa ai đọc: {unread}. Sửa quyền truy cập, nâng giới hạn trong profile, hoặc truyền chúng bằng `--doc`, rồi chạy lại `rk prepare`."
     )
 
 
@@ -633,12 +708,17 @@ def build_baseline_ticket_brief(
     # Figma highlights seeded from figma_targets + ui_states
     ui_states = (spec_data or {}).get("ui_states") or []
     figma_highlights: List[Dict[str, Any]] = []
+
+    def is_of(row: Dict[str, Any], target: Dict[str, Any], node: str) -> bool:
+        """Whether a design has a row. In a contract of an older kit no row says its design: the node or the screen does, and a whole file has all rows."""
+        if row.get("design") is not None:
+            return bool(row["design"] == design_key(str(target.get("url") or ""), target.get("items_json_path")))
+        by_place = node in str(row.get("figma_node") or "") if node else bool(target.get("url"))
+        return by_place or str(row.get("screen") or "") == str(target.get("screen_hint") or "")
+
     for ft in (spec_data or {}).get("figma_targets") or []:
         nid = str(ft.get("normalized_node_id") or ft.get("node_id") or "")
-        matched_ui = [
-            u for u in ui_states
-            if (not nid and ft.get("url")) or (nid and nid in str(u.get("figma_node") or "")) or str(ft.get("screen_hint") or "") == str(u.get("screen") or "")
-        ]
+        matched_ui = [u for u in ui_states if is_of(u, ft, nid)]
         labels_cnt = sum(1 for u in matched_ui if u.get("state_name") in ("label", "default", "structure"))
         states_found = list(dict.fromkeys(
             str(u.get("state_name") or "") for u in matched_ui
@@ -664,8 +744,7 @@ def build_baseline_ticket_brief(
 
     pr_body = str(p0.get("body") or "").strip()
     pr_claimed = rk.shorten(re.sub(r"\s+", " ", pr_body), 220) if pr_body else "(Mô tả PR trống hoặc rất ngắn — cần đối chiếu trực tiếp diff với Jira/Confluence)"
-    biz_drifts = [f for f in findings if rk.infer_finding_category(f) == "BIZ"]
-    if biz_drifts:
+    if any("BIZ" in _categories(f) for f in findings):
         intent_status = "DRIFT_DETECTED"
     elif len(pr_body) < 40:
         intent_status = "SPARSE_PR_DESC"
@@ -678,7 +757,7 @@ def build_baseline_ticket_brief(
 
     reviewer_questions: List[Dict[str, Any]] = []
     for f in findings:
-        if rk.infer_finding_category(f) == "BIZ" or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
+        if "BIZ" in _categories(f) or f.get("verification_status") == "NEEDS_HUMAN_CHECK":
             reviewer_questions.append(
                 {
                     "priority": f["severity"],
@@ -838,7 +917,7 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(bz.get(k), list):
                 bz[k] = [_brief_text(x) for x in bz[k] if _brief_text(x)]
         if "ui_figma_highlights" in bz:
-            bz["ui_figma_highlights"] = [x for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
+            bz["ui_figma_highlights"] = [{**x, "note": x.get("note") or x.get("summary") or ""} for x in bz["ui_figma_highlights"] if isinstance(x, dict)]
         nb["biz_summary"] = bz
     if isinstance(nb.get("tech_summary"), dict):
         ts = dict(nb["tech_summary"])
@@ -866,6 +945,23 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
     return nb
 
 
+def _file_and_node(design: Dict[str, Any]) -> Tuple[str, str]:
+    """What makes a design one of its own: the first page of every file in Figma has the same node, and a link to a whole file has none."""
+    link = read_link(str(design.get("url") or ""))
+    file, _, node = link.name.partition("/") if link.kind == "figma" else ("", "", "")
+    said = rk.normalize_figma_node_id(str(design.get("node") or ""))
+    return file, node if said in ("", "root") else said
+
+
+def _same_design(said: Dict[str, Any], designs: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The design that a row of the brief is about. Without its file or its node, the name of the screen has to tell."""
+    file, node = _file_and_node(said)
+    same = [design for design in designs if (file or _file_and_node(design)[0], node) == _file_and_node(design)] if file or node else list(designs)
+    if len(same) > 1 or not (file or node):
+        same = [design for design in same if design.get("screen") == said.get("screen")]
+    return same[0] if len(same) == 1 else None
+
+
 def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Overlay LLM-authored `review-kit.brief.v1` onto deterministic baseline while preserving verified lineage."""
     if not isinstance(llm_brief, dict):
@@ -886,34 +982,13 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
         for k, v in llm_brief["biz_summary"].items():
             if v or k in ("in_scope", "out_of_scope"):  # an empty list is an answer: `rk-brief` found nothing about the scope
                 bz[k] = v
-        # Merge Figma highlights per (node, url) so LLM enrichment NEVER drops verified local screenshot_path
-        llm_fgs = llm_brief["biz_summary"].get("ui_figma_highlights")
-        if llm_fgs and base_fgs:
-            base_by_node = {
-                (str(x.get("node") or "").replace("-", ":"), str(x.get("url") or "")): x
-                for x in base_fgs if isinstance(x, dict)
-            }
-            base_by_node_only = {
-                str(x.get("node") or "").replace("-", ":"): x
-                for x in base_fgs if isinstance(x, dict) and x.get("node")
-            }
-            merged_fgs: List[Dict[str, Any]] = []
-            for fg in llm_fgs:
-                if not isinstance(fg, dict):
-                    continue
-                n_norm = str(fg.get("node") or "").replace("-", ":")
-                b_match = base_by_node.get((n_norm, str(fg.get("url") or ""))) or base_by_node_only.get(n_norm)
-                if b_match:
-                    item = dict(b_match)
-                    for fk, fv in fg.items():
-                        if fv not in (None, "", []):
-                            item[fk] = fv
-                    merged_fgs.append(item)
-                else:
-                    merged_fgs.append(fg)
-            bz["ui_figma_highlights"] = merged_fgs
-        elif not llm_fgs and base_fgs:
-            bz["ui_figma_highlights"] = base_fgs
+        # The brief has a sentence for some designs. What the kit knows of these stays, such as the picture, and the others are listed after them.
+        said_of = [(fg, _same_design(fg, base_fgs)) for fg in llm_brief["biz_summary"].get("ui_figma_highlights") or []]
+        named = [design for _, design in said_of]
+        bz["ui_figma_highlights"] = [
+            *({**(design or {}), **{key: value for key, value in fg.items() if value not in (None, "", [])}} for fg, design in said_of),
+            *(design for design in base_fgs if not any(design is other for other in named)),
+        ]
         merged["biz_summary"] = bz
 
     if isinstance(llm_brief.get("tech_summary"), dict):
@@ -1094,6 +1169,7 @@ class _Firewall:
         self.rejected: List[Dict[str, Any]] = []  # the same findings with all their fields
         self.disproved: Dict[Tuple[str, str], str] = {}  # why the judge dropped a finding, by its lens and its id there
         self.warnings: List[str] = []  # findings of a lens that do not fit the diff: the lens may have named the wrong place
+        self._card_of: Dict[int, Dict[str, Any]] = {}  # the card that a finding is on, by its `id()`
 
     def change_of(self, f: Dict[str, Any]) -> Optional[FileChange]:
         return next((c for c in self.changes.get((f["repo"], f["file"]), ()) if c.pr_id == f["pr_id"]), None)
@@ -1103,7 +1179,7 @@ class _Firewall:
         # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
         # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
-        for key in ("disproved", "merged_from"):
+        for key in ("disproved", "judge_severity", "merged_from", "also_in"):
             f.pop(key, None)  # only the firewall says that, see `_judge` and `merge_same_cause`
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
@@ -1124,6 +1200,27 @@ class _Firewall:
         confidence = rk.percent(f.pop("confidence", None))
         if confidence is not None:
             f["confidence"] = confidence
+
+    def admit_all(self, candidates: Sequence[Dict[str, Any]], judged: _Judged) -> List[Dict[str, Any]]:
+        """The findings for the board. Duplicates come after the others, because each has the fate of the finding that it repeats.
+
+        Its own verdict says that the defect is reported twice, not that it is not there. So a `DROP` or a low confidence only
+        counts when the other finding is gone because of what the judge says about it.
+        """
+        admitted: Dict[int, bool] = {}
+
+        def is_disproved(at: int) -> bool:
+            verdict = judged.verdicts.get(at) or {}
+            confidence = rk.percent(verdict.get("confidence"))
+            stays = at in judged.same_as or admitted[at] and not candidates[at].get("disproved")
+            return not stays and (_is_drop(verdict) or confidence is not None and confidence < self.min_confidence)
+
+        for at in sorted(range(len(candidates)), key=judged.same_as.__contains__):
+            verdict = judged.verdicts.get(at) or {}
+            if at in judged.same_as and not is_disproved(judged.same_as[at]):
+                verdict = {**verdict, "confidence": None, **({"decision": "KEEP", "verification_status": None} if _is_drop(verdict) else {})}
+            admitted[at] = self.admit(candidates[at], verdict)
+        return [f for at, f in enumerate(candidates) if admitted[at]]
 
     def admit(self, f: Dict[str, Any], verdict: Optional[Dict[str, Any]]) -> bool:
         """Run a finding through the gates, which correct it where needed. False when it must not reach the board."""
@@ -1269,16 +1366,19 @@ class _Firewall:
                 f["challenge_note"] = f"{f.get('challenge_note') or ''} {note}".strip()
         return None
 
+    def _is_locked(self, f: Dict[str, Any]) -> bool:
+        return f["origin"] == "tool" or _is_protected_finding(f, self.rules)
+
     def _judge(self, f: Dict[str, Any], verdict: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
         """Apply the judge's verdict, and drop findings that nobody is confident about.
 
         Findings of scanners and protected findings are locked: the judge can comment on them and ask for a human
-        check, but can never drop them, change their severity or evidence, or raise their confidence.
+        check, but can never drop them, change their severity or evidence, or raise their confidence. The board shows
+        a lower severity that it suggests.
         A rule of the profile is only as good as its pattern: when the judge disproves such a finding, it stays on
         the board and in the gate of the CI, and no longer counts in the score and the verdict.
         """
-        protected = _is_protected_finding(f, self.rules)
-        locked = f["origin"] == "tool" or protected
+        protected, locked = _is_protected_finding(f, self.rules), self._is_locked(f)
         verdict = verdict or {}
         confidence = rk.percent(verdict.get("confidence"))
         if confidence is not None:
@@ -1287,14 +1387,14 @@ class _Firewall:
         if reason:
             f["challenge_note"] = reason
         severity = verdict.get("new_severity") or verdict.get("adjusted_severity")
-        if not locked and severity in rk.SEVERITY_ORDER and rk.SEVERITY_RANK[severity] >= rk.SEVERITY_RANK[f["severity"]]:
-            f["severity"] = severity
+        if severity in rk.SEVERITY_ORDER and rk.SEVERITY_RANK[severity] > rk.SEVERITY_RANK[f["severity"]]:
+            f["judge_severity" if locked else "severity"] = severity
         tier = verdict.get("new_evidence_tier") or verdict.get("adjusted_evidence_tier")
         if not locked and tier in rk.EVIDENCE_TIERS and rk.EVIDENCE_RANK[tier] <= rk.EVIDENCE_RANK[f["evidence_tier"]]:
             f["evidence_tier"] = tier
 
         decision, status = str(verdict.get("decision", "KEEP")).upper(), verdict.get("verification_status")
-        if decision == "DROP" or status == "DROPPED":
+        if _is_drop(verdict):
             if not locked:
                 note = reason or "Disproved by adversarial judge."
                 self.disproved[(str(f["source"]), str(f.get("id")))] = note
@@ -1323,7 +1423,7 @@ class _Firewall:
         cards: List[Dict[str, Any]] = []
         for groups in by_file.values():
             # Reports about one line first: then a scanner's next line cannot take the place of its own report.
-            for reach in (0, 5):
+            for reach in (0, rk.NEAR):
                 merged: List[List[Dict[str, Any]]] = []
                 for group in groups:
                     home = next((known for known in merged if self._same_problem(known, group, reach)), None)
@@ -1338,16 +1438,36 @@ class _Firewall:
     def _same_problem(self, known: Sequence[Dict[str, Any]], group: Sequence[Dict[str, Any]], reach: int) -> bool:
         pairs = [(a, b) for a in known for b in group]
         return any(self._same_cause(a, b, reach) for a, b in pairs) and all(
-            self._same_cause(a, b, 5) for a, b in pairs if _reporter(a) == _reporter(b)
+            self._same_cause(a, b, rk.NEAR) for a, b in pairs if _reporter(a) == _reporter(b)
         )
 
     def _one_card(self, group: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         card = functools.reduce(_merge_pair, group)
-        elsewhere = ", ".join(str(line) for line in sorted({f["line"] for f in group} - {card["line"]}))
-        if elsewhere:
-            is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
-            card["why"] = f"{card.get('why') or ''} ({'also on line' if is_en else 'cũng ở dòng'} {elsewhere})".strip()
+        self._card_of.update({id(f): card for f in group})
         return card
+
+    def merge_duplicates(self, cards: Sequence[Dict[str, Any]], same_as: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """One card for a defect that several lenses report in words of their own, as the judge says. Each pair is a finding and the main one.
+
+        What the judge may not drop must not disappear in another card either. So a protected finding is the card itself,
+        and two of them share one only when they are in the same file.
+        """
+        gone: Set[int] = set()
+        for f, main in same_as:
+            other, card = self._card_of.get(id(f)), self._card_of.get(id(main))
+            if other is None or card is None or other is card or other["pr_id"] != card["pr_id"]:
+                continue
+            if self._is_locked(other) and self._is_locked(card) and (other["repo"], other["file"]) != (card["repo"], card["file"]):
+                names = [_finding_name(x["origin"], str(x["source"]), str(x["id"])) for x in (f, main)]
+                self.warnings.append(f"Both {names[0]} and {names[1]} stay: the judge calls them one defect, but they are protected and in two files.")
+                continue
+            card, other = sorted((card, other), key=lambda x: (x["category"] != "SECURITY", not self._is_locked(x)))
+            _merge_into(card, other)
+            card["severity"] = rk.severity_max([card["severity"], other["severity"]])
+            card["confidence"] = max(card["confidence"], other["confidence"])
+            self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
+            gone.add(id(other))
+        return [card for card in cards if id(card) not in gone]
 
     def _new_code_at(self, f: Dict[str, Any]) -> str:
         change = self.change_of(f)
@@ -1403,14 +1523,14 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
         return rk.SEVERITY_RANK[x["severity"]], -rk.EVIDENCE_RANK[x["evidence_tier"]], -int(x["confidence"])
 
     winner, loser = (f, known) if rank(f) < rank(known) else (known, f)
-    if not (known.get("disproved") and f.get("disproved")):
+    return _merge_into(winner, loser)
+
+
+def _merge_into(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]:
+    if not (winner.get("disproved") and loser.get("disproved")):
         winner.pop("disproved", None)
-    winner["req_ids"] = list(dict.fromkeys([*known["req_ids"], *f["req_ids"]]))
-    winner["merged_from"] = [
-        *(winner.get("merged_from") or []),
-        *(loser.get("merged_from") or []),
-        rk.merged_part(loser),
-    ]
+    winner["req_ids"] = list(dict.fromkeys([*winner["req_ids"], *loser["req_ids"]]))
+    winner["merged_from"] = [*(winner.get("merged_from") or []), *(loser.get("merged_from") or []), rk.merged_part(loser)]
     if winner["category"] == "SECURITY":
         seen_by = [
             *(winner.get("corroborated_by") or []),
@@ -1514,7 +1634,7 @@ def _number_in_english(text: str) -> str:
         return text
     place = re.search(r"\([^()]*\)$", text)
     stated = text[: place.start()] if place else text
-    quantity = next((m for m in spec_ingest.QUANTITY_RE.finditer(stated) if m["load"] or m["count"] or m["scale"]), None)
+    quantity = next((m for m in spec_ingest.QUANTITY_RE.finditer(stated) if m["size"] or m["time"] or m["count"] or m["scale"]), None)
     # Only the words between two numbers say which one is the limit: "3 file, mỗi file tối đa 2 GB".
     if not quantity or len(re.findall(r"\d+(?:[.,]\d+)*", stated)) > 1:
         return ""
@@ -1557,30 +1677,22 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     return questions
 
 
-def _texts(value: Any) -> Iterator[str]:
-    """All texts in nested rows."""
-    if isinstance(value, str):
-        yield value
-    elif isinstance(value, (dict, list, tuple)):
-        for part in value.values() if isinstance(value, dict) else value:
-            yield from _texts(part)
-
-
 def _questions_about_files(
-    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", said: Sequence[Dict[str, Any]]
+    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, said: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """What to ask the author when a document names a file for this change, and the review does not say that the new code has another one.
 
     `rk-biz` can see both and still write `MATCH`, because a second document agrees with the code. Only the author knows which document is right.
+    A page around the change that names nothing of the new code is about something else, and so are its files.
     """
     named = (spec_data or {}).get("names_not_in_diff") or []
     if not named or not results.of_business_lens:
         return []
     sources = [str(row.get("source") or "") for row in results.data_sources]
-    names = spec_ingest.files_for_the_change(slice_data, named, sources)
+    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if answers.is_about_the_change(n.get("source_ref"))]
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
-    differences = [row for table in tables for row in table if not str(row.get("status") or "").strip().upper().startswith(MATCHED)]
-    words = {word.strip(".-").lower() for text in _texts([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+    differences = [row for table in tables for row in table if _status(row) not in MATCHED and id(row) not in results.not_checked]
+    words = {word.strip(".-").lower() for text in rk.texts_in([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
     open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
         return []
@@ -1594,29 +1706,9 @@ def _questions_about_files(
     }]
 
 
-def _not_named(spec_data: Dict[str, Any], outputs: Sequence[Dict[str, Any]]) -> Set[int]:
-    """The documents of the change, by their place in `sources`, that no result names: not by title or address, and not by the id of a requirement.
-
-    The lens got their text. When nothing of what it found refers to one, nobody knows whether it compared the change with it.
-    """
-    said = rk.plain_req_id("\n".join(_texts(outputs)))
-    stated = [row for table in rk.SPEC_LISTS for row in spec_data.get(table) or []]
-    silent = set()
-    for document in spec_data.get("documents") or []:
-        address = str(document["src"])[:-1]  # `confluence:900`, `gh:acme/shop#70`, `xlsx:Rules.xlsx`
-        name = address.partition(":")[2]
-        if document.get("from") and not document.get("names_the_code"):
-            continue
-        source = spec_data["sources"][document["source"]]
-        names = [address, f"/pages/{name}" if name.isdigit() else name, *re.findall(r"#\d+$", name), re.sub(r" \(\d+\)$", "", source["title"]), source["ref"], source.get("url")]
-        names += [row.get("id") for row in stated if rk.mentions_key(row.get("source_ref"), address)]
-        if not any(rk.mentions_key(said, rk.plain_req_id(name)) for name in names if name):
-            silent.add(document["source"])
-    return silent
-
-
-# What lenses call the fields of a row, and what the board calls them. `rk-biz` prescribes no names for these two tables.
+# What lenses call the fields of a row, and what the board calls them.
 ROW_FIELDS = {
+    "spec_coverage": {"requirement_id": "req_id", "id": "req_id"},
     "business_truth_table": {
         "rule": "rule_name", "case": "case_label", "scenario": "case_label", "boundary": "case_label", "condition": "input_condition",
         "expected": "spec_expected", "actual": "code_actual", "code_evidence": "evidence",
@@ -1653,6 +1745,7 @@ class _LensResults:
         self.field_mapping_checks: List[Dict[str, Any]] = []
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
+        self.not_checked: Set[int] = set()  # the `id()` of the rows that no lens wrote
         self.warnings: List[str] = []
         self.of_business_lens = [output for n, output in enumerate(lens_outputs, 1) if "biz" in _lens_names(_lens_name(output, n))]
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
@@ -1671,16 +1764,22 @@ class _LensResults:
         for n, output in enumerate(lens_outputs, 1):
             name = _lens_name(output, n)
             dropped = {str(f.get("id")) for f in output.get("findings") or [] if (name, str(f.get("id"))) not in cards}
+            unknown: Dict[str, None] = {}
             for table in ("spec_coverage", "business_truth_table", "field_mapping_checks", "data_sources", "input_limits"):
                 for row in output.get(table) or []:
                     named = rk.as_str_list(row.get("finding_ids"))
                     ids = [cards.get((name, fid), fid) for fid in named if fid not in dropped]
                     shown = {**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))}
+                    shown["status"] = _read_status(row.get("status")) or "UNVERIFIABLE"
+                    if not _read_status(row.get("status")):
+                        unknown[f"`{row['status']}` in `{table}`" if row.get("status") else f"none in `{table}`"] = None
                     # The judge cannot drop what `rk-biz` finds, so the rows of that lens stay as they are.
                     reasons = [disproved.get((name, fid), "") for fid in named] if table == "input_limits" else []
                     if reasons and all(reasons) and str(row.get("status")).upper() not in ("MATCH", "UNVERIFIABLE"):
                         shown.update(status="DISPROVED", reason=" ".join(dict.fromkeys(reasons)))
                     getattr(self, table).append(shown)
+            if unknown:
+                self.warnings.append(f"Lens {name}: a row has a status that `rk` does not know: {', '.join(rk.first_of(list(unknown), 5))}. It can be {', '.join(f'`{s}`' for s in rk.SPEC_STATUSES)}.")
             for lens, (field, gap) in REQUIRED_ANSWERS.items():
                 if lens in _lens_names(name) and output.get(field) is None:
                     self.warnings.append(f"Lens {name}: `{field}` is missing, so {gap}. Write `[]` when there are none.")
@@ -1710,55 +1809,80 @@ class _LensResults:
             if item and item not in self.must_check:
                 self.must_check.append(item)
 
-    def add_spec(self, spec_data: Dict[str, Any], is_en: bool) -> None:
-        """Show the requirements in the words of the spec, and what `rk-biz` did not report on, marked as not verified."""
+    def add_spec(self, spec_data: Dict[str, Any], answers: SpecAnswers, is_en: bool) -> None:
+        """Show the requirements in the words of the spec, and what `rk-biz` did not report on, marked as not verified.
+
+        What the lens calls not about this change is shown with its reason. For what the ticket asks that is no answer, so it stays open.
+        """
+        refused = "rk-biz says that this is not about the change" if is_en else "rk-biz cho rằng điều này không thuộc thay đổi"
         requirements = spec_data.get("requirements", [])
-        same_id: Dict[str, List[Dict[str, Any]]] = defaultdict(list)  # mostly one: a ticket can have `REQ-1` and a page `REQ-01`
-        for req in requirements:
-            same_id[rk.plain_req_id(req["id"])].append(req)
 
-        def words_of(req: Dict[str, Any]) -> Dict[str, str]:
-            text = f"{req['title']} — {req['statement']}" if req["title"] != req["statement"] else req["statement"]
-            return {"requirement": text, "source_ref": req.get("source_ref", "")}
+        def words_of(*reqs: Dict[str, Any]) -> Dict[str, str]:
+            texts = [req["statement"] if req["title"] in req["statement"] else f"{req['title']} — {req['statement']}" for req in reqs]
+            return {"requirement": "; ".join(rk.first_of(texts, 3)), "source_ref": ", ".join(dict.fromkeys(req.get("source_ref", "") for req in reqs))}
 
+        unknown = dict.fromkeys(answers.unknown_ids)
+        reported: Set[int] = set()  # by `id()`, as in `answers.requirements_aside`
         for row in self.spec_coverage:
-            req_id = str(row.get("req_id") or "").lower()
-            alike = same_id.get(rk.plain_req_id(req_id), [])
-            meant = alike if len(alike) == 1 else [r for r in alike if r["id"].lower() == req_id]
-            row.update({name: text for req in meant for name, text in words_of(req).items() if not row.get(name)})
-        reported = " ".join(str(row.get("req_id") or "").lower() for row in self.spec_coverage)
+            meant = answers.requirements_in(row.get("req_id"))
+            places = [row.get("source_ref"), *(req.get("source_ref") for req in meant)]
+            if meant:
+                row.update({name: text for name, text in words_of(*meant).items() if not row.get(name)}, **({"req_id": meant[0]["id"]} if len(meant) == 1 else {}))
+            if row["status"] == "SCOPE_CREEP":  # no document asks for that
+                continue
+            reported |= {id(req) for req in meant}
+            unknown.update({} if meant else {str(row.get("req_id") or "").replace("`", ""): None})
+            if row["status"] == OUT_OF_SCOPE and (answers.is_asked_by_the_ticket(*places) or not meant and not answers.names_a_document(row.get("source_ref"))):
+                row.update(status="UNVERIFIABLE", code_evidence=row.get("code_evidence") or refused)
 
-        def is_reported(req: Dict[str, Any]) -> bool:
-            is_only_one = len(same_id[rk.plain_req_id(req["id"])]) == 1
-            req_id, text = (rk.plain_req_id(req["id"]), rk.plain_req_id(reported)) if is_only_one else (req["id"].lower(), reported)
-            return bool(re.search(rf"(?<![\w-]){re.escape(req_id)}(?![\w-]|\.\d)", text))
-
-        open_ones = [r for r in requirements if not is_reported(r)]
-        if self.spec_coverage:
+        open_ones = [req for req in requirements if id(req) not in reported]
+        without = [f"`{req['id']}`" for req in open_ones if id(req) not in answers.requirements_aside]
+        if unknown and without and self.of_business_lens:
+            wrong = [f"the spec has no requirement {', '.join(rk.first_of([f'`{name}`' for name in unknown if name], 5))}"] if any(unknown) else []
+            wrong += ["a row has no `req_id`"] if "" in unknown else []
+            self.warnings.append(
+                f"Lens {_lens_name(self.of_business_lens[0], 1)}: {', and '.join(wrong)}, and nothing is said about {', '.join(rk.first_of(without, 10))}. "
+                "Write the `id` from `requirements` into `req_id`."
+            )
+        if self.spec_coverage or self.of_business_lens:
             hint = "Not in the results of rk-biz" if is_en else "Không có trong kết quả của rk-biz"
         else:
             hint = "Run rk-biz to verify automatically" if is_en else "Chạy rk-biz để đối chiếu tự động"
-        # A lens that names none of the requirements numbers them its own way: nobody can say which ones it left out.
-        if not self.spec_coverage or len(open_ones) < len(requirements):
-            for req in open_ones:
-                self.spec_coverage.append(
-                    {
-                        "req_id": req["id"],
-                        "category": req.get("category", "functional"),
-                        **words_of(req),
-                        "status": "UNVERIFIABLE",
-                        "code_evidence": hint,
-                        "test_evidence": "—",
-                        "finding_ids": [],
-                        "note": f"Priority: {req.get('priority', 'MUST')}",
-                    }
-                )
-        if not self.field_mapping_checks:
+        for req in open_ones:
+            why = answers.requirements_aside.get(id(req), "")
+            is_open = not why or answers.is_asked_by_the_ticket(req.get("source_ref"))
+            self.spec_coverage.append(
+                {
+                    "req_id": req["id"],
+                    "category": req.get("category", "functional"),
+                    **words_of(req),
+                    "status": "UNVERIFIABLE" if is_open else OUT_OF_SCOPE,
+                    "code_evidence": "" if not is_open else refused if why else hint,
+                    "test_evidence": "—",
+                    "finding_ids": [],
+                    "note": why or f"Priority: {req.get('priority', 'MUST')}",
+                }
+            )
+            self.not_checked |= {id(self.spec_coverage[-1])} if is_open else set()
+        left_out = answers.fields_left_out() if self.of_business_lens else []
+        if left_out:
+            said = "{} field(s) of the spec are not in the results of rk-biz" if is_en else "{} trường của spec không có trong kết quả của rk-biz"
+            self.field_mapping_checks.append(
+                {
+                    "screen_item": said.format(len(left_out)),
+                    "db_target": "",
+                    "required_spec": "",
+                    "code_mapping": "",
+                    "status": "UNVERIFIABLE",
+                    "note": ", ".join(rk.first_of(list(dict.fromkeys(left_out)), MOST_FIELD_NAMES)),
+                }
+            )
+        if not self.field_mapping_checks and not self.of_business_lens:
             for fm in spec_data.get("field_mappings", []):
                 self.field_mapping_checks.append(
                     {
                         "screen_item": fm.get("screen_item", ""),
-                        "db_target": fm.get("db_path") or f"{fm.get('db_table', '')}.{fm.get('db_column', '')}".strip("."),
+                        "db_target": db_target(fm),
                         "required_spec": "MUST" if fm.get("required") is True else ("OPTIONAL" if fm.get("required") is False else "—"),
                         "code_mapping": "Pending rk-biz",
                         "status": "UNVERIFIABLE",
@@ -1821,7 +1945,7 @@ def _decide_verdict(
             f"Không thấy lỗi, nhưng chưa kiểm tra hết — {'; '.join(rk.first_of(unchecked, 2))}",
         )
     open_points = sum(biz_card.get(name, 0) for name in ("drift_reqs", "partial_reqs", "unverified_reqs", "scope_creep_count", "failed_checks"))
-    if biz_card.get("score") is not None and open_points:
+    if open_points and biz_card.get("score") is not None:
         return say(
             "APPROVE_WITH_NOTES",
             f"Nothing found, but {open_points} point(s) of the spec check are open",
@@ -1850,30 +1974,31 @@ def _link_reading_tour(
     stops: Sequence[Dict[str, Any]], patches: Dict[str, Dict[str, Any]], findings: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
     """The stops of the reading tour with the texts of the lenses and the findings in their files."""
-    by_file: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    by_file: Dict[Tuple[str, str], List[Tuple[Dict[str, Any], int]]] = defaultdict(list)  # a card, and its line in this file
     for f in findings:
-        by_file[(f["repo"], f["file"])].append(f)
+        for report, *_ in rk.findings_by_place(f):
+            repo, file, line = rk.place_of(report)
+            by_file[(repo, file)].append((f, line))
     tour: List[Dict[str, Any]] = []
     for stop in stops:
         patch = patches.get(stop.get("id", ""), {})
-        here = [
-            f
-            for changed in stop.get("files", [])
-            for f in by_file.get((changed["repo"], changed["filename"]), [])
-            if f["pr_id"] in ("", changed.get("pr_id"))
-        ]
-        counted = [f for f in here if not f.get("disproved")]
+        here: Dict[str, Tuple[Dict[str, Any], str]] = {}  # each card once, with the first place that it has in these files
+        for changed in stop.get("files", []):
+            for f, line in by_file.get((changed["repo"], changed["filename"]), []):
+                if f["pr_id"] in ("", changed.get("pr_id")):
+                    here.setdefault(f["id"], (f, f"{changed['filename'].split('/')[-1]}:{line}"))
+        counted = [(f, place) for f, place in here.values() if not f.get("disproved")]
         checks = rk.as_str_list(patch.get("focus_checks")) or list(stop.get("focus_checks", []))
-        for f in counted[:3]:
-            note = f"[{f['severity']} · {f['category']}] {f['title']} ({f['file'].split('/')[-1]}:{f['line']})"
+        for f, place in counted[:3]:
+            note = f"[{f['severity']} · {f['category']}] {f['title']} ({place})"
             if note not in checks:
                 checks.append(note)
         tour.append(
             {
                 **stop,
                 "title": patch.get("title") or stop.get("title"),
-                "finding_ids": [f["id"] for f in here],
-                "highest_severity": rk.severity_max([f["severity"] for f in counted]) if counted else "CLEAN",
+                "finding_ids": list(here),
+                "highest_severity": rk.severity_max([f["severity"] for f, _ in counted]) if counted else "CLEAN",
                 "focus_checks": checks or [stop.get("why_read", "Review logic correctness and edge cases.")],
             }
         )
@@ -1907,6 +2032,23 @@ def _security_posture(
     }
 
 
+def all_candidates(
+    probe_data: Optional[Dict[str, Any]],
+    quality_data: Optional[Dict[str, Any]],
+    security_data: Optional[Dict[str, Any]],
+    lens_outputs: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """What the scanners and the lenses report. `origin` and `source` are assigned here and can never be supplied by the JSON of a lens."""
+    sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
+    sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
+    return [
+        {**item, "origin": origin, "source": source}
+        for data, origin, source in sources
+        for item in (data or {}).get("findings") or []
+        if isinstance(item, dict)
+    ]
+
+
 def verify_and_assemble(
     *,
     slice_data: Dict[str, Any],
@@ -1928,15 +2070,7 @@ def verify_and_assemble(
     """Execute the 5-gate verification firewall and assemble `review-kit.board.v1`."""
     from core import delta_tracker as dt_mod
 
-    # `origin` and `source` are assigned here and can never be supplied by the JSON of a lens.
-    sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
-    sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
-    candidates = [
-        {**item, "origin": origin, "source": source}
-        for data, origin, source in sources
-        for item in (data or {}).get("findings") or []
-        if isinstance(item, dict)
-    ]
+    candidates = all_candidates(probe_data, quality_data, security_data, lens_outputs)
     dismissed, _ = _load_dismissed_counts(dismissed_path)
     firewall = _Firewall(
         slice_data,
@@ -1947,11 +2081,10 @@ def verify_and_assemble(
     )
     for candidate in candidates:
         firewall.normalize(candidate)
-    verdicts, warnings = _match_judge_verdicts(candidates, judge_data)
-    findings = firewall.merge_same_cause([f for i, f in enumerate(candidates) if firewall.admit(f, verdicts.get(i))])
-    for f in findings:
-        change = firewall.change_of(f)
-        _hydrate_finding_snippet(f, change.hunks if change else ())
+    judged = _match_judge_verdicts(candidates, judge_data)
+    warnings = judged.warnings
+    findings = firewall.merge_same_cause(firewall.admit_all(candidates, judged))
+    findings = firewall.merge_duplicates(findings, [(candidates[at], candidates[main]) for at, main in judged.same_as.items()])
     findings.sort(key=_importance)
     cards = _give_unique_ids(findings)
 
@@ -1977,6 +2110,11 @@ def verify_and_assemble(
             is_rejected=lambda prior: any(dt_mod._findings_match(prior, f) for f in firewall.rejected if is_locked(f) or not is_locked(prior)),
         )
         findings.sort(key=_importance)
+    for f in findings:
+        change = firewall.change_of(f)
+        _hydrate_finding_snippet(f, change.hunks if change else ())
+        f.pop("also_in", None)  # what an earlier round said
+        f.update({name: places for name, places in {"also_in": rk.also_in(f)}.items() if places})
 
     low_cap = int(rules.get("low_cap", 5))
     omitted = [f for f in findings if f["severity"] == "LOW"][low_cap:]
@@ -1988,16 +2126,20 @@ def verify_and_assemble(
     is_en = str(brand.get("ui_lang") or "vi").strip().lower().startswith("en")
     known_sources = Sources(slice_data, spec_data, firewall.changes)
     results = _LensResults(probe_data, lens_outputs, brief_data, cards, firewall.disproved, known_sources)
+    answers = SpecAnswers(spec_data, results.of_business_lens, is_en)
     if spec_data:
-        results.add_spec(spec_data, is_en)
+        results.add_spec(spec_data, answers, is_en)
     scorecards = compute_scorecards(
-        counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources]
+        counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources], answers
     )
     biz_card = scorecards["business_accuracy"]
-    if biz_card["status"] == "NO_SPEC":
+    if biz_card["status"] == "NO_SPEC" and not (biz_card["out_of_scope_reqs"] or answers.aside):
         biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
     gaps = len(rk.unread_specs(spec_data))
-    unread_note = [f"{gaps} linked document(s) could not be read" if is_en else f"{gaps} tài liệu được liên kết chưa đọc được"] if gaps else []
+    unchecked = [f"{gaps} linked document(s) could not be read" if is_en else f"{gaps} tài liệu được liên kết chưa đọc được"] if gaps else []
+    unchecked += [f"rk-biz calls `{title}` not about this change" if is_en else f"rk-biz cho rằng `{title}` không thuộc thay đổi này" for title in answers.tickets_aside()]
+    if lens_outputs and biz_card["status"] == "PENDING_AUDIT" and not answers.tickets_aside():
+        unchecked.append("the change was not compared with its documents" if is_en else "thay đổi chưa được đối chiếu với tài liệu")
 
     stats = slice_data.get("stats", {})
     counts = {s: sum(1 for f in counted if f["severity"] == s) for s in rk.SEVERITY_ORDER}
@@ -2008,7 +2150,7 @@ def verify_and_assemble(
         or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in counted),
         prod_loc=int(stats.get("prod_loc", stats.get("real_loc", 0))),
         lenses_ran=bool(lens_outputs),
-        unchecked=unread_note + [str(x) for x in (security_data or {}).get("unchecked") or []],
+        unchecked=unchecked + [str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
     disproved = len(findings) - len(counted)
@@ -2021,7 +2163,7 @@ def verify_and_assemble(
         item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
         if item not in must_check:
             must_check.append(item)
-    if not results.spec_coverage and biz_card["score"] is None and biz_card["summary"] not in must_check:
+    if biz_card["score"] is None and not biz_card["unverified_reqs"] and biz_card["summary"] not in must_check:
         must_check.insert(4, biz_card["summary"])  # the page and the summary begin with five of them
     if not must_check:
         must_check.append(
@@ -2039,7 +2181,7 @@ def verify_and_assemble(
     )
     brief = merge_ticket_brief(brief, brief_data)
     asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
-    asked = [*_questions_about_files(slice_data, spec_data, results, [*shown, *asked]), *asked]
+    asked = [*_questions_about_files(slice_data, spec_data, results, answers, [*shown, *asked]), *asked]
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}
@@ -2048,11 +2190,13 @@ def verify_and_assemble(
         for u in (spec_data or {}).get("unavailable_sources") or []
     ]
     read = list((spec_data or {}).get("sources") or [])
-    not_named = _not_named(spec_data, results.of_business_lens) if spec_data and results.of_business_lens else set()
+    not_named = answers.not_named() if results.of_business_lens else set()
+    answer_about: Dict[int, Dict[str, Any]] = {n: {"not_named": True} for n in not_named}
+    answer_about.update({n: {"not_about": why} for n, why in answers.aside.items()})
     if not_named:
         titles = ", ".join(f"`{read[n]['title']}`" for n in sorted(not_named))
         results.warnings.append(
-            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with the text in `spec_digest.documents`."
+            f"Lens {_lens_name(results.of_business_lens[0], 1)}: no result names {titles}. Compare the change with their texts in `spec-texts`, or name them in `not_about_this_change`."
         )
     surface = cp.compute_security_surface(slice_data, probe_data, security_data)
     if not lens_outputs:
@@ -2100,7 +2244,7 @@ def verify_and_assemble(
         "low_omitted": [{k: f[k] for k in ("title", "repo", "file", "line")} for f in omitted[:MAX_OMITTED_FINDINGS]],
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
-        "spec_sources": [*({**source, "not_named": True} if n in not_named else source for n, source in enumerate(read)), *unread],
+        "spec_sources": [*({**source, **answer_about.get(n, {})} for n, source in enumerate(read)), *unread],
         "spec_coverage": results.spec_coverage,
         "business_truth_table": results.business_truth_table,
         "field_mapping_checks": results.field_mapping_checks,
@@ -2169,12 +2313,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     spec_data = load_json_opt(spec_path, "spec")
     judge_data = load_json_opt(args.judge, "judge")
     brief_data = load_json_opt(args.brief, "brief")
-    rules = rk.load_rules(
-        Path(args.rules) if args.rules else None,
-        profile=args.profile,
-        recorded_id=(slice_data or {}).get("profile_id"),
-        pr_refs=(slice_data or {}).get("prs") or (),
-    )
+    rules = rk.rules_of_run(args, slice_data)
     lens_files = rk.expand_files(args.lens)
     lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
     # These files can come from a model.
@@ -2205,7 +2344,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
                 f"the board of the previous round is gone: {recorded}. Name its new place with --since-run, or run `rk prepare` again."
             )
     bot_rel = str((rules.get("ssot") or {}).get("bot_patterns") or "").strip()
-    ws = Path(args.workspace) if args.workspace else None
+    ws = rk.workspace_of_run(args, slice_data)
     bot_path = (
         Path(args.bot_patterns)
         if args.bot_patterns

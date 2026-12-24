@@ -257,7 +257,7 @@ _NAMED_RE = re.compile(r"""<([\w.-]+)\s+(?:data-)?name=(["'])(.*?)\2\s*/?>""", r
 _BARE_RE = re.compile(r"<(?:a|b|br|button|del|div|em|h\d|i|img|input|label|li|ol|p|path|s|section|span|strike|strong|svg|table|tbody|td|th|thead|tr|u|ul|g|defs)\s*/?>")
 # How a layer looks and where it is. Its node stands before its words.
 _LOOKS_RE = re.compile(rf"\s(?:className|class|style|src|x|y|width|height|data-node-id|id|d|viewBox|xmlns|points|transform|preserveAspectRatio|(?:fill|stroke)[\w-]*)={_VALUE}|\salt=\"\"")
-_PICTURE_RE = re.compile(r"""\bimport [^;"'<>]* from (["'])\.[^"']*\1;?|\bconst (?:img|image|svg)\w* = (["'])(?:https?:|\.?/)[^"']*\2;?""")
+_PICTURE_RE = re.compile(r"""\bimport [^;"'<>]* from (["'])\.[^"']*\1;?|\bconst (?:img|image|svg|assetPathPrefix)\w* = (["'`])(?:https?:|\.?/|\$\{assetPathPrefix\}/)[^"'`]*\2;?""")
 _QUOTED_RE = re.compile(r"""\{(["'`])((?:(?!\1)[^{}])*)\1\}""")  # a text in the code: {`Pay now`}
 _WORDS = r"\2"  # of such a text
 _CLOSED_RE = re.compile(r"</[\w.-]*>|<>|^\s*return \($", re.MULTILINE)
@@ -266,8 +266,9 @@ _STRUCK_TAGS = ("s", "del", "strike")
 _BRACKETS = " \t{}()[]<>;,=/"
 _END_OF_CODE_RE = re.compile(r"^\}[ \t]*$", re.MULTILINE)
 _TOOL_SAYS_RE = re.compile(  # what the agent is to do next, with the steps of it, and how the answer is made
-    r"^[ \t]*Node ids have been added to the code[^\n]*"
-    r"|^[ \t]*(?:SUPER CRITICAL|IMPORTANT): (?=[^\n]*(?:\bcode MUST be converted\b|\bget_(?:design_context|metadata|screenshot|figjam|code|image)\b))[^\n]*(?:\n[ \t]*(?:\d+\. |DO NOT )[^\n]*)*",
+    r"^[ \t]*(?:Node ids have been added to the code|The generated code contains image\b)[^\n]*"
+    r"|^[ \t]*\[Image: source: [^\]\n]*\]"
+    r"|^[ \t]*(?:SUPER CRITICAL|IMPORTANT): (?=[^\n]*(?:\bcode MUST be converted\b|\bget_(?:design_context|interaction_context|metadata|screenshot|figjam|code|image)\b))[^\n]*(?:\n[ \t]*(?:\d+\. |DO NOT )[^\n]*)*",
     re.MULTILINE,
 )
 
@@ -304,7 +305,7 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
     layers = _LAYER_RE.split(_with_struck_out(text[:end])) if re.search(r"</|/>", text) else []
     if len(layers) < 2:
         return numbered_lines(_TOOL_SAYS_RE.sub("", text))
-    rows, node = [("root", line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
+    rows, node = [(OUTSIDE, line) for line in _CLOSED_RE.sub("", _TOOL_SAYS_RE.sub("", layers[0])).splitlines()], ""
     for part in layers[1:]:
         tag = _TAG_RE.match(part)
         head, words = (tag[0], part[tag.end():]) if tag else ("", part)
@@ -312,9 +313,12 @@ def _layers_in(text: str) -> List[Tuple[str, str]]:
         node = layer[1] if layer else node
         rows.append((node, _BARE_RE.sub("", _NAMED_RE.sub(r"[\1] \3", _LOOKS_RE.sub("", _ANNOTATION_RE.sub("", head))))))
         rows += [(node, f"[annotation] {_QUOTED_RE.sub(_WORDS, note) if note[0] == '{' else note[1:-1]}") for note in _ANNOTATION_RE.findall(head)]
+        end_of_code = _END_OF_CODE_RE.search(words) if ends else None  # behind it is the code of the next component
+        words, code = (words[: end_of_code.start()], words[end_of_code.end():]) if end_of_code else (words, "")
         lines = _CLOSED_RE.sub("", _QUOTED_RE.sub(_WORDS, words)).splitlines()
         rows += [(node, f"[text] {line}" if node and tag else line) for line in lines if line.strip(_BRACKETS)]
-    rows += [("root", line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
+        rows += [(OUTSIDE, line) for line in _CLOSED_RE.sub("", code).splitlines()]
+    rows += [(OUTSIDE, line) for line in _TOOL_SAYS_RE.sub("", text[end:]).splitlines()]
     return [(place or "root", " ".join(unescape(words).split())) for place, words in rows if words.strip(_BRACKETS)]
 
 
@@ -326,6 +330,7 @@ def _is_outline(text: str) -> Optional[bool]:
 
 
 RESOLVED = "resolved comment"
+OUTSIDE = "outside"  # the place of what stands before and behind the layers of a design: imports, and what the tool says about its answer
 
 
 def _is_resolved(row: Any) -> bool:
@@ -428,6 +433,13 @@ def words_of(design: Dict[str, Any]) -> str:
     """All that a design says, in one text."""
     rows = [row for name in _LISTS for row in design[name] or ()]
     return "\n".join([*words_in(rows), *(words for _, words in design["lines"])])
+
+
+def name_of_the_frame(design: Dict[str, Any], node: str) -> str:
+    """What the designer calls the layer that a link leads to. Many links of a project lead to one file, so the name of the file does not say which design it is."""
+    rows = [re.match(r"\[(?!text\]|annotation\])[\w-]+\] (.+)", words) for place, words in design["lines"] if place == node]
+    named = [row[1] for row in rows if row] + [str(layer.get("name") or "") for layer in design["layers"] or () if layer.get("node") == node]
+    return named[0][:MOST_WORDS] if node and named else ""
 
 
 def how_much(design: Dict[str, Any]) -> str:

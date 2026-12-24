@@ -16,7 +16,9 @@ for full backward compatibility.
 | `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow, uses in other repositories (`cross_repo_consumers`) and the repositories that nobody searched for them (`consumers_not_searched`) |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
-| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest` with the texts of the documents, `recommended_ssot_docs`) |
+| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack that every lens reads (`prod_diffs`, `test_index`, `routing`, `security_surface`, `clones`, `spec` with the limits that the documents state, `recommended_ssot_docs`) |
+| `review-kit.spec-pack.v1` | *(new in v3.7)* | `rk pack` | What the documents say, for the lenses that compare the change with them: requirements, the passages closest to the change, and a list of all documents |
+| `review-kit.candidates.v1` | *(new in v3.7)* | `rk candidates` | What `rk-judge` checks: `candidates[]`, each with the `finding_id` that its verdict uses, and `others[]`, one line for each less severe finding |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
 | `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings; a disproved finding of a `custom_rules[]` rule stays, but does not count) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
@@ -83,7 +85,7 @@ The other fields of a finding are optional.
 
 - `rk verify` prints a warning when the lens ran and its list is missing. An empty list is an answer: there is nothing to compare.
 - `status` is `MATCH`, `DRIFT` or `UNVERIFIABLE`. In `data_sources`, `DRIFT` says that the spec names another source for this step. In `input_limits`, it says that the largest input does not finish in time.
-- Each `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
+- A `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
 - When the judge drops all findings of a `DRIFT` row in `input_limits`, `rk verify` changes its status to `DISPROVED` and writes the note of the judge as `reason`.
 - `largest_input` and `time_limit` are empty when no document and no line of code states the number. `rk verify` then adds a question for the author to `ticket_brief.reviewer_questions[]`. Entry points that lack the same number share one question.
 
@@ -96,7 +98,35 @@ The board has its own names for the fields of these two tables. `rk verify` also
 | `business_truth_table[]` | `case_label`, `rule_name`, `input_condition`, `spec_expected`, `code_actual`, `evidence` | `case`, `scenario` or `boundary`; `rule`, `condition`, `expected`, `actual`, `code_evidence` |
 | `field_mapping_checks[]` | `screen_item`, `db_target`, `required_spec`, `code_mapping`, `evidence` | `field`, `expected`, `actual`, `code_evidence` |
 
-A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+A row of `spec_coverage[]` needs only a `req_id`, the `id` of the requirement in the spec: `rk verify` adds its words (`requirement`) and its place (`source_ref`).
+
+- `REQ-2`, `req 02` and `PAY-7 REQ-02 (rows)` mean `REQ-02`. When the spec has both `REQ-2` and `REQ-02`, only the exact one counts. One row can have several (`REQ-02, REQ-03`) or a range (`REQ-02–REQ-05`).
+- A row with another id answers no requirement. When some have no answer, `rk verify` prints a warning with both.
+- The `status` in all five tables is one of `MATCH`, `DRIFT`, `MISSING`, `PARTIAL`, `SCOPE_CREEP`, `UNTESTED`, `UNVERIFIABLE` and `OUT_OF_SCOPE`. Any other one, or none, becomes `UNVERIFIABLE`, with a warning.
+
+A document often describes more than one screen or operation. `rk-biz` writes a row for each requirement that is about the change, and names the others in one list:
+
+```json
+{
+  "not_about_this_change": [
+    {"why": "They describe the order list. This change is the refund dialog.", "requirements": ["REQ-04", "REQ-05"], "documents": ["Order list (900)"]}
+  ]
+}
+```
+
+- `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements, with the reason as its `note`. They are not part of the business score, and no open point.
+- What a ticket of the change asks cannot be set aside. Such a requirement stays `UNVERIFIABLE`, with the reason, also when the lens writes the row itself. When the lens sets the whole ticket aside, the verdict is `APPROVE_WITH_NOTES` at most.
+- The same holds when nothing at all was compared with the documents, because `rk-biz` did not run, answered nothing about them, or set all of them aside. Only documents in the background may all be about something else: then the review has no spec (`NO_SPEC`).
+- Only the whole name of a document sets it aside. `Refund (900), section Mails` is a part of one: its fields are still counted.
+- A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
+- Fields are only counted. When no result compares some fields of the documents, the last row of `field_mapping_checks[]` says how many, and names 25 of them, the closest to the change first. A row compares the fields that it names by id, by column (`refunds.total`), by their lines (`confluence:900#L7-L9`), or by a name that only one column has.
+- A document with `compare: true` in `spec-pack.json` needs an answer too. `rk verify` prints a warning when no row names it and this list does not either. Its address (`confluence:900`), its link, `(900)` and the id of a requirement in it name a document anywhere, and `figma:Shop:1:2` names each design that has this layer. Its title does so only in `documents` and at the beginning of a `source_ref`. A name that two documents have names none of them.
+
+## How the business score is made
+
+- It starts with the requirements about the change: `MATCH` counts 1, `UNTESTED` 0.7, `PARTIAL` 0.5, the others 0. `UNVERIFIABLE` and `SCOPE_CREEP` are left out.
+- Each defect lowers it once. A finding and the rows that name it in `finding_ids` are one defect, which costs as much as the worst of them: 22 for a requirement that is `MISSING`, 18 for `DRIFT`, 8 for `SCOPE_CREEP`, 10 for a row of another table, and for the finding half of what its severity costs in the code. A row without a finding is a defect of its own.
+- A spec without a requirement, such as a ticket in prose, gets a score from the rows of the other tables that name a place in it. Otherwise it waits for the comparison (`PENDING_AUDIT`).
 
 ## What the spec contract says about its documents
 
@@ -105,29 +135,49 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | Field of `review-kit.spec.v1` | Meaning |
 |---|---|
 | `documents[]` | The text of a document that was read, without credentials: `source` (its place in `sources[]`), `title`, `src`, `from`, `text`, `parts` |
-| `documents[].text[]` | One line of the document after its place: `L12` is line 12, and `R5` is row 5 of a table. `src` and the place together are a source that a finding can name. The first 400,000 characters of a document are here. |
-| `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. |
+| `documents[].text[]` | One line of the document after its place: `L12` is line 12, `R5` is row 5 of a CSV file, `Order list!R5` is that of a sheet, and `1:2` is a layer of a design. `src` and the place together are a source that a finding can name, and each `source_ref` of the contract is made of them. Two files with one name have their folders in `src` (`md:admin/spec.md#`). The designs in one file of Figma share it, and have different layers. The first 400,000 characters of a document are here. |
+| `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. A part of a document in the background without a word of the change has no `rank`. |
+| `documents[].names` | The names of the new code that the document has, and how often each one is in it. The rarest come first. |
 | `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |
 | `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`), another pull request (`type: "github_pr"`), and a file that a document links by its place (`type: "file"`). |
-| `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. |
-| `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
+| `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. `business_rules[]`, `field_mappings[]` and `ui_states[]` have a `rank` too when they share a word with the change. |
+| `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. When several documents state it in the same words, this is the closest to the change: the ticket, then the other documents of the pull request, then those around it. |
+| `requirements[].also_in[]` | The others of these documents, each with its `source` and `source_ref` |
+| `sources[].ticket` | The key of the ticket that this file has, when nobody read the ticket itself. The name of the file or its first line begins with the key. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
 | `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
-| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
+| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times, large numbers and all others take turns, of each kind the closest to the change first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
 | `from` in all these lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. A document with `names_the_code` in the background counts nevertheless. |
 
-A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all" or `service`, is not enough. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
+A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all", `service` or the name of the product, is not enough. A document of the pull request counts double when `rk` compares how close two texts are to the change.
 
-`llm-pack.json` holds in `spec_digest`:
+## Where a lens finds the code around the change
 
-- the texts of the documents, up to 80,000 characters together (`max_document_chars` in the profile). Three of four places go to the documents of the pull request itself, and in each document the parts that are closest to the change stay. `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them.
-- the first 80 requirements, the first 12 names and the first 8 sentences. A sentence that one of these requirements states is not repeated. `sources[]` says how many requirements of each document are in the pack.
-- the first 60 documents that nobody read, by reason. `unavailable_count` counts all of them.
+`clones[]` in `llm-pack.json` has a row for each repository of the review and of the profile that is on this machine: `repo` and `path`, and `pr` for the repositories of the change. The files in a clone can be those of another branch, so a row of the change also has one of these:
 
-`spec_digest.omitted` counts what is left out of each list. Under `documents`, it counts the documents that are not whole.
+- `commit` is the head of the pull request, or the end of the `--git-range`. `git show <commit>:<file>` reads it.
+- `commit_not_here` is that commit when the clone does not have it. `rk` does not fetch it, because it only reads in your repositories. `rk prepare` prints the command.
 
-On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
+There is neither for `--staged` and for a range without an end, because that change is no commit. A lens then reads the files in the folder.
+
+## What the lenses get of the documents
+
+`rk pack` writes three things into the folder of the run:
+
+- `llm-pack.json`, for every lens. It has no text of the documents. `spec.limits_in_prose` has the first 12 sentences with a limit, `spec.pack` and `spec.texts` are the names of the other two.
+- `spec-pack.json`, for the lenses that compare the change with the documents (`rk-biz` and `rk-brief`):
+  - `requirements[]`: all requirements of the contract, each with its `criteria` when the contract has some.
+  - `business_rules[]`, `field_mappings[]`, `ui_states[]`, `names_not_in_diff[]`: at most 25, 25, 20 and 12 rows. Of a longer list, only those with a `rank` are here. `omitted` counts the others. A rule that is also a requirement (`same_as` in the contract) is only in `requirements`.
+  - `documents[]`: every document that was read, the one that says the most about the change first, with its `file`, its number of `lines`, `compare: true` when it is of the change itself or names its new code, and the `names` of the new code that it has. `text` has the parts that are closest to the change, up to 24,000 characters of all documents together (`max_document_chars` in the profile). `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them. `sections` lists the headings or the sheets of a document of the pull request that is not here as a whole.
+  - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.
+- `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place.
+
+`rk find <run> <name>` searches all documents for a name of the code, and shows the lines that are closest to the change, each with its place. Every lens can use it. For a place it shows what stands there. `core/document_places.py` reads how a text points at a document: by its address, its link, its title, `(900)` or the name of a file, each with lines, sheets, cells or layers behind it, and several with a comma. What can mean two documents means none.
+
+Without `--out`, `rk pack` prints all in one, with the spec pack under `spec`.
+
+On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it, and the reason in `not_about` when the lens sets it aside. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
 
 ## What `rk investigate` asks an agent
 
@@ -150,7 +200,7 @@ Each entry of `mcp_handoff_queries[]` in `investigation.json` is one call of an 
 | `comments_left_out` | How many comments are by people without access to the repository. Nobody uses these. |
 | `not_read` | Which of these texts GitHub did not return, and why |
 
-`given` in the slice has the files of `--doc` and the folder of `--workspace`, so that a later `rk spec` or `rk pack` still knows them.
+`given` in the slice has the files of `--doc`, the folder of `--workspace` and that of `--repo-path`, so that each later command still knows them.
 
 ## A finding that the judge disproved
 
@@ -160,9 +210,21 @@ This is not possible for a `BLOCKER`, a finding about security or business, or a
 
 ## One card for several findings
 
-Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds what the others said: `id`, `rule_id`, `scanner`, `origin`, `source`, `pass_name`, `severity`, `category`, `evidence_tier`, `title`, `why`, `action`, `line` and `confidence`. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds the others, each with all its fields. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+
+`also_in[]` names the other lines of the problem, such as `src/limits.py:43`, first those in the file of the card. `rk verify` makes it from `merged_from[]`. The page, the exports, the comment for the author and `fix-handoff.md` name each of them, and the reading tour each file. In the next round each line is fixed by itself: `prior_open_findings[]` has an entry for each of them, with an id such as `A-01@src/limits.py:43` for the others. `resolved_findings[]` does not list a line that is at most five lines away from one of the same card that is as severe and still open.
 
 Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
+
+Only the judge can tell that two findings with other words, or in two files, are one defect. Its verdict on the one has `duplicate_of`, the name of the other as `<lens>:<id>`:
+
+- They become one card with the worst severity of them. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
+- A `DROP` or a low `confidence` with `duplicate_of` disproves nothing: the finding shares the fate of the one that it names, and of the last one in a row of duplicates. The order of the verdicts does not matter.
+- When no finding has the name in `duplicate_of`, the finding stays and `rk verify` prints a warning. `none`, `N/A` or `-` name nothing.
+- A protected finding stays the card itself. Two protected ones, or two of a scanner, share a card only when they are in one file, and `rk verify` prints a warning when it does not follow the judge.
+- Findings of two pull requests keep a card each, because each author gets a comment.
+
+The judge cannot lower the severity of a protected finding or one of a scanner. The severity that it suggests is in `judge_severity`, and the page shows it next to the other one.
 
 `low_omitted_count` counts the `LOW` findings over the limit, and `low_omitted[]` names up to 20 of them: `title`, `repo`, `file`, `line`.
 

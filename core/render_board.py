@@ -169,6 +169,10 @@ def render_html(
         if rk._schema_matches(schema, "board")
         else payload
     )
+    if rk._schema_matches(schema, "board"):
+        # The text that the reviewer sees, changes and sends: it names every place of the defect, as `rk action` does.
+        findings = [{**f, "draft_comment": rk.comment_text(f)} if f.get("also_in") else f for f in embed_payload.get("findings") or []]
+        embed_payload = {**embed_payload, "findings": findings}
     # Inject default brand if missing from legacy payload
     if isinstance(embed_payload, dict) and not embed_payload.get("project_brand"):
         embed_payload = dict(embed_payload)

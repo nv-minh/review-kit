@@ -151,7 +151,7 @@ def build_action_plan(
                     },
                     "_body_notes": [],
                 }
-            comment_body = note or (finding or {}).get("draft_comment") or (finding or {}).get("action") or item.get("label", "")
+            comment_body = note or rk.comment_text(finding or {}) or item.get("label", "")
             if disp == "question" and comment_body and not comment_body.lower().startswith(("question:", "quick question", "質問:")):
                 comment_body = f"Question: {comment_body}"
             path = item.get("file") or (finding or {}).get("file", "")
@@ -217,6 +217,7 @@ def build_action_plan(
                     "repo": item.get("repo") or (finding or {}).get("repo", ""),
                     "file": item.get("file") or (finding or {}).get("file", ""),
                     "line": rk.coerce_line(item.get("line") or (finding or {}).get("line")),
+                    "also_in": rk.as_str_list((finding or {}).get("also_in")),
                     "title": item.get("label") or (finding or {}).get("title", ""),
                     "instruction": note or (finding or {}).get("action", ""),
                 }
@@ -237,6 +238,7 @@ def build_action_plan(
                     "severity": item.get("severity") or (finding or {}).get("severity", "MEDIUM"),
                     "repo": item.get("repo") or (finding or {}).get("repo", ""),
                     "file": item.get("file") or (finding or {}).get("file", ""),
+                    "also_in": rk.as_str_list((finding or {}).get("also_in")),
                     "title": item.get("label") or (finding or {}).get("title", ""),
                     "note": note or (finding or {}).get("action", ""),
                 }
@@ -293,6 +295,10 @@ def build_action_plan(
     }
 
 
+def _other_places(item: Dict[str, Any]) -> str:
+    return "".join(f", `{place}`" for place in item.get("also_in") or ())
+
+
 def render_fix_handoff_md(plan: Dict[str, Any]) -> str:
     lines = [
         f"# Revision Fix Handoff — {plan['review_id']}",
@@ -302,7 +308,7 @@ def render_fix_handoff_md(plan: Dict[str, Any]) -> str:
     ]
     for it in plan["fix_items"]:
         lines.append(
-            f"- **[{it['severity']}] {it['id']}** — `{it['repo']}` `{it['file']}:{it['line']}`"
+            f"- **[{it['severity']}] {it['id']}** — `{it['repo']}` `{it['file']}:{it['line']}`{_other_places(it)}"
         )
         lines.append(f"  - Issue: {it['title']}")
         lines.append(f"  - Action: {it['instruction']}")
@@ -317,7 +323,7 @@ def render_followups_md(plan: Dict[str, Any]) -> str:
     ]
     for it in plan["followup_items"]:
         lines.append(
-            f"- **[{it['severity']}] {it['id']}** (`{it['repo']}` · `{it['file']}`): {it['title']}"
+            f"- **[{it['severity']}] {it['id']}** (`{it['repo']}` · `{it['file']}`{_other_places(it)}): {it['title']}"
         )
         if it["note"]:
             lines.append(f"  - Note: {it['note']}")

@@ -453,6 +453,11 @@ class PipelineTestCase(unittest.TestCase):
     def artifact(self, name: str, out: str = "run") -> Dict[str, Any]:
         return json.loads((self.tmp / out / name).read_text(encoding="utf-8"))
 
+    def all_that_a_lens_can_read(self, out: str = "run") -> str:
+        """The texts of the packs and of the documents as `rk pack` writes them."""
+        run = self.tmp / out
+        return "\n".join(path.read_text(encoding="utf-8") for path in (run / "llm-pack.json", run / "spec-pack.json", *sorted((run / "spec-texts").glob("*.txt"))) if path.exists())
+
     def write(self, name: str, text: str) -> Path:
         path = self.tmp / name
         path.parent.mkdir(parents=True, exist_ok=True)

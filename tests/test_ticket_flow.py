@@ -204,12 +204,25 @@ class JiraTicketTests(TicketTestCase):
         for answer, said in (({"data": [1]}, ""), ({"data": [1], "skipped": ["google-drive"]}, ": google-drive")):
             self.assertEqual(rk.read_twg_answer(3, json.dumps(answer), "PAY-8 timed out"), (answer, f"twg returned partial results{said}: PAY-8 timed out"))
 
+    def test_twg_is_asked_for_the_whole_answer_also_in_the_shell_of_an_agent(self) -> None:
+        saved = self.write("answer.json", json.dumps({"data": ["from the file"]}))
+        script = self.write("bin/twg", f"""#!/bin/sh
+if [ -n "$TWG_AGENT_DEFAULTS" ]; then echo 'stdout: "{saved}"'; elif read -r line; then echo 'it asked'; else echo '{{"data": ["whole"]}}'; fi
+""")
+        script.chmod(0o755)
+        for shell in ({}, {"TWG_AGENT_DEFAULTS": "1"}):
+            with self.subTest(shell), mock.patch.dict(os.environ, shell), only_binaries({"twg": str(script)}):
+                self.assertEqual(rk.twg_run_json(["jira"]), ({"data": ["whole"]}, None), "a summary is for a reader with little room, and nobody is there to answer a question")
+
     def test_a_long_answer_is_read_from_the_file_that_twg_names(self) -> None:
-        saved = self.write("answer.json", json.dumps({"data": [1]}))
-        summary = f'The output is too long.\nfiles:\n  stdout: "{saved}"\n'
-        self.assertEqual(rk.read_twg_answer(0, summary), ({"data": [1]}, None))
+        """Versions before 1.4.3 print a summary whenever an agent runs them."""
+        saved = self.write("an answer.json", json.dumps({"data": [1]}))
+        summaries = [f"The output is too long.\nfiles:\n  {said}\n" for said in (f'stdout: "{saved}"', f"stdout: '{saved}'", f"stdout: {saved}", f"stdout={saved}")]
+        for summary in summaries:
+            with self.subTest(summary):
+                self.assertEqual(rk.read_twg_answer(0, summary), ({"data": [1]}, None))
         saved.unlink()
-        for said in (summary, "It is too long."):
+        for said in (*summaries, "It is too long."):
             data, why = rk.read_twg_answer(0, said)
             self.assertEqual((data, str(why)[:29]), (None, "could not locate JSON payload"))
         self.assertEqual(rk.read_twg_answer(1, "Not logged\n in"), (None, "twg exited 1: Not logged in"))
@@ -341,31 +354,31 @@ class TooMuchToReadTests(TicketTestCase):
 
     def places(self) -> Dict[str, Dict[str, int]]:
         """How many requirements of each document are in the contract, and how many the lenses get."""
-        lists = {"contract": self.contract()["requirements"], "pack": self.artifact("llm-pack.json")["spec_digest"]["requirements"]}
+        lists = {"contract": self.contract()["requirements"], "pack": self.artifact("spec-pack.json")["requirements"]}
         return {name: dict(Counter((r.get("source_ref") or r.get("src")).split("#")[0] for r in rows)) for name, rows in lists.items()}
 
-    def test_the_ticket_and_its_page_get_three_of_four_places(self) -> None:
+    def test_the_ticket_and_its_page_are_whole_and_the_documents_around_share_the_other_places(self) -> None:
         self.review(title="PAY-7 Preview", twg=True)
         places = self.places()
-        self.assertEqual({name: sum(count.values()) for name, count in places.items()}, {"contract": 120, "pack": 80})
-        self.assertEqual({name: (count["jira:PAY-7"], count["confluence:900"]) for name, count in places.items()}, {"contract": (60, 23), "pack": (37, 23)})
-        pack = {s["title"]: (s.get("requirements_kept"), s.get("requirements_stated")) for s in self.artifact("llm-pack.json")["spec_digest"]["sources"]}
-        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((37, 60), (None, None)), "a lens sees what is missing from its own list")
-        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40))
+        self.assertEqual(places["pack"], places["contract"], "a lens gets all requirements that are kept")
+        self.assertEqual((places["pack"].pop("jira:PAY-7"), places["pack"].pop("confluence:900"), sum(places["pack"].values())), (60, 23, 60 - 23))
+        pack = {d["title"]: (d.get("requirements_kept"), d.get("requirements_stated")) for d in self.artifact("spec-pack.json")["documents"]}
+        self.assertEqual((pack["Jira PAY-7: Preview"], pack["Preview design (900)"]), ((None, None), (None, None)))
+        self.assertEqual(pack["Jira PAY-8: Billing"], (places["pack"]["jira:PAY-8"], 40), "and it sees what is missing")
         links = {s["title"]: s.get("url") for s in self.contract()["sources"]}
         self.assertEqual((links["Jira PAY-7: Preview"], links["Preview design (900)"]), (ticket_url("PAY-7"), page_url(900)))
         for line in self.DESIGN:
-            self.assertIn(line.replace("`", ""), json.dumps(self.artifact("llm-pack.json")).replace("`", ""))
+            self.assertIn(line.replace("`", ""), json.dumps(self.artifact("spec-pack.json")).replace("`", ""))
         self.assertEqual(self.warnings(), [], "that other tickets and old pages are cut is nothing to act on")
         cut = {s["title"]: (s["requirements_kept"], s["requirements_stated"]) for s in self.contract()["sources"] if "requirements_kept" in s}
         old_pages = {f"{topic} of last year ({page})": 80 for topic, page in (("Billing", 100), ("Mail", 200), ("Epic", 300))}
         self.assertEqual({title: stated for title, (_, stated) in cut.items()}, {"Jira PAY-1: Epic": 40, "Jira PAY-8: Billing": 40, "Jira PAY-9: Mail": 40, **old_pages})
-        self.assertEqual(sum(kept for kept, _ in cut.values()), 120 - 60 - 23)
+        self.assertEqual(sum(kept for kept, _ in cut.values()), 60 - 23)
 
     def test_the_lenses_get_the_files_that_only_the_design_names(self) -> None:
         self.twg.add_page("300", "Epic of last year", "The report reads `report.csv`")
         self.review(title="PAY-7 Preview", twg=True)
-        names = self.artifact("llm-pack.json")["spec_digest"]["names_not_in_diff"]
+        names = self.artifact("spec-pack.json")["names_not_in_diff"]
         self.assertEqual([(n["name"], n["kind"], n["src"].split("#")[0]) for n in names], [(name, "file", "confluence:900") for name in ("preview.csv", "full.csv")])
         self.assertIn("The preview shows the first 100 rows of `preview.csv`", names[0]["text"])
 
@@ -376,11 +389,10 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_page("456", "Export design", "## Files\n\nThe preview tab reads `preview.csv`.\n\nThe preview file has at most 1,000 rows.\n")
         self.review(title="PAY-7 Preview", twg=True)
         self.assertEqual([(p["page_id"], p["relevance_score"]) for p in self.artifact("investigation.json")["confluence_pages"]], [("456", 55)])
-        digest = self.artifact("llm-pack.json")["spec_digest"]
-        self.assertEqual(digest["names_not_in_diff"], [
+        self.assertEqual(self.artifact("spec-pack.json")["names_not_in_diff"], [
             {"name": "preview.csv", "kind": "file", "text": "[Files] The preview tab reads `preview.csv`.", "src": "confluence:456#L5", "from": "background"},
         ])
-        self.assertEqual(digest["limits_in_prose"], [{"text": "[Files] The preview file has at most 1,000 rows.", "src": "confluence:456#L7", "from": "background"}])
+        self.assertIn({"text": "[Files] The preview file has at most 1,000 rows.", "src": "confluence:456#L7", "from": "background"}, self.artifact("llm-pack.json")["spec"]["limits_in_prose"])
 
     def test_a_design_in_prose_is_a_spec_too(self) -> None:
         """It states no requirement, but the business lens has to compare the files that the change reads with it."""
@@ -399,9 +411,8 @@ class TooMuchToReadTests(TicketTestCase):
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
         self.twg.add_page("900", "Preview design", f"## Specification\n\n{criteria}- The gateway stops a request after 25 seconds\n- An upload may have up to 2 GB\n")
         self.review(title="PAY-7 Preview", twg=True)
-        digest = self.artifact("llm-pack.json")["spec_digest"]
-        self.assertEqual({r["id"][:3] for r in digest["requirements"]}, {"AC-"}, "criteria with an ID take all 80 places")
-        self.assertEqual([n["text"] for n in digest["limits_in_prose"]], ["[Specification] The gateway stops a request after 25 seconds", "[Specification] An upload may have up to 2 GB"])
+        self.assertEqual({r["id"][:3] for r in self.artifact("spec-pack.json")["requirements"]}, {"AC-"}, "criteria with an ID take all places")
+        self.assertEqual([n["text"] for n in self.artifact("llm-pack.json")["spec"]["limits_in_prose"]], ["[Specification] An upload may have up to 2 GB", "[Specification] The gateway stops a request after 25 seconds"])
 
     def test_a_long_page_of_the_ticket_is_only_cut_when_the_places_run_out(self) -> None:
         self.twg.add_issue("PAY-7", "Preview", f"Design: {page_url(900)}")
@@ -426,7 +437,7 @@ class GitHubIssueTests(TicketTestCase):
         board = self.artifact("review.json")
         self.assertIn("acme/shop#70", board["scorecards"]["business_accuracy"]["summary"])
         self.assertIn("acme/shop#70", " ".join(board["verdict"]["human_must_check"]))
-        self.assertIn("acme/shop#70", json.dumps(self.artifact("llm-pack.json")["spec_digest"]))
+        self.assertIn("acme/shop#70", json.dumps(self.artifact("spec-pack.json")["unavailable_sources"]))
 
     def test_an_unread_issue_counts_once_in_the_ledger(self) -> None:
         self.gh.errors["/repos/acme/shop/issues/70"] = "Bad credentials (HTTP 401)"
@@ -467,7 +478,8 @@ class GitHubIssueTests(TicketTestCase):
             self.review(body=body, twg=True)
             return dict(Counter(r["source_ref"].split("#L")[0] for r in self.contract()["requirements"]))
 
-        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 85, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(kept("Fixes #70. Same style as in #12."), {"gh:acme/shop#70": 80, "gh:acme/shop#12": 15, "confluence:900": 5, "confluence:100": 15})
+        self.assertEqual(self.warnings(), ["`GitHub Issue acme/shop#70: Preview`: only 80 of its 100 requirements are kept (a ticket has at most 80)"])
         self.assertEqual(self.contract()["names_not_in_diff"], [])
         both = kept("See #70 and #12.")
         self.assertEqual((both["gh:acme/shop#12"] > 15, [n["name"] for n in self.contract()["names_not_in_diff"]]), (True, ["billing.csv"]), "without a closing word nobody can say which one is the spec")
@@ -628,7 +640,7 @@ class BoardTests(TicketTestCase):
     """What the page can tell a person about the documents: which ones the review is made of, and what nobody read."""
 
     PROSE = "When the buyer goes back to the list, the screen shows the last order again and keeps its filter. " * 4
-    MET = {"req_id": "REQ-01", "requirement": "The limit", "status": "MATCH", "source_ref": "jira:PAY-7#L3"}
+    MET = {"req_id": "BIZ-01", "requirement": "The limit", "status": "MATCH", "source_ref": "jira:PAY-7#L3"}
 
     def board(self, *rows: Dict[str, Any], **output: Any) -> Dict[str, Any]:
         """The board after `rk-biz` reported these rows; without any, the lens did not run."""
@@ -691,7 +703,98 @@ class BoardTests(TicketTestCase):
         (stated,) = self.contract()["requirements"]
         self.assertEqual((stated["id"], self.marked({"req_id": "BIZ-1", "status": "MATCH"})), ("BIZ-01", ["Order export (901)"]))
         self.assertEqual(self.marked(data_sources=[]), ["Jira PAY-7: Payment limit", "Order export (901)"])
+        asked = [d["title"] for d in self.artifact("spec-pack.json")["documents"] if d.get("compare")]
+        self.assertEqual(sorted(asked), ["Jira PAY-7: Payment limit", "Order export (901)"], "the lens can see before it writes what `rk verify` will ask for")
+        aside = [{"why": "It is about the export.", "documents": ["Order export (901)"]}]
+        self.assertEqual(self.marked(self.MET, not_about_this_change=aside), [], "that it is about something else is an answer")
         self.assertEqual(self.marked(), [], "the lens did not run")
+
+    def test_a_title_names_a_document_only_where_documents_are_named(self) -> None:
+        """A page called `Refund` is not meant by each text with that word, and two pages can have one title."""
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + "".join(f"\nSee {page_url(n)}" for n in (901, 902, 903)))
+        for number, title in ((901, "Refund"), (902, "Rules"), (903, "Rules")):
+            self.twg.add_page(str(number), title, f"{self.PROSE} Part {number}.")
+        self.review(title="PAY-7 Refund list", twg=True)
+        pages = ["Refund (901)", "Rules (902)", "Rules (903)"]
+        self.assertEqual(self.marked(self.MET, data_sources=[{"source": "refund", "status": "MATCH", "note": "The rules of a refund."}]), pages)
+        places = {
+            "Refund, L3": pages[:1], "rules (902) L3": pages[1:2], "Rules(902)": pages[1:2], "the page (903)": pages[2:], "confluence:902#L3; Refund": pages[:2],
+            "Rules L3": [], "Refunds": [], "Refund list!R5": [], "Order export, section Refund": [],
+        }
+        for place, named in places.items():
+            with self.subTest(place):
+                self.assertEqual(self.marked(self.MET, data_sources=[{"source": "orders", "status": "MATCH", "source_ref": place}]), [page for page in pages if page not in named])
+        for documents, named in ((["refund", "Rules (902)"], pages[:2]), (["Rules"], []), (["All about a refund"], []), (["confluence:903"], pages[2:])):
+            with self.subTest(documents):
+                self.assertEqual(self.marked(self.MET, not_about_this_change=[{"why": "The mail.", "documents": documents}]), [page for page in pages if page not in named])
+
+    def test_the_page_can_say_why_a_document_is_set_aside(self) -> None:
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + f"\nSee {page_url(901)} and {page_url(902)}")
+        for number, title in ((901, "Refund mail"), (902, "Refund rules")):
+            self.twg.add_page(str(number), title, self.PROSE)
+        self.review(title="PAY-7 Refund list", twg=True)
+        board = self.board(self.MET, not_about_this_change=[{"why": "It is about the mail.", "documents": ["Refund mail (901)"]}, {"documents": ["Refund rules (902)"]}])
+        self.assertEqual({s["title"]: s["not_about"] for s in board["spec_sources"] if "not_about" in s}, {"Refund mail (901)": "It is about the mail.", "Refund rules (902)": "rk-biz không nêu lý do"})
+
+    def test_what_the_ticket_asks_cannot_be_set_aside(self) -> None:
+        """A page describes many screens, so `rk-biz` says which of them are about something else. A ticket describes this change."""
+        criteria = "## Acceptance Criteria\n\n- AC1: The refund list shows at most 100 rows.\n- AC2: A buyer must not see the refunds of others.\n"
+        self.twg.add_issue("PAY-7", "Refund list", f"{criteria}\nDesign: {page_url(901)}")
+        self.twg.add_page("901", "Refunds", "## Requirements\n\n- REQ-5: The refund dialog must ask for a reason.\n")
+        self.review(title="PAY-7 Refund list", twg=True)
+
+        def rows(*written: Dict[str, Any], **output: Any) -> Tuple[Dict[str, Tuple[str, str]], str]:
+            board = self.board({"req_id": "AC1", "status": "MATCH"}, *written, **output)
+            return {r["req_id"]: (r["status"], r["note"]) for r in board["spec_coverage"][1:]}, board["verdict"]["status"]
+
+        why = "It is about another screen."
+        expected = {"AC2": ("UNVERIFIABLE", why), "REQ-5": ("OUT_OF_SCOPE", why)}, "APPROVE_WITH_NOTES"
+        self.assertEqual(rows(not_about_this_change=[{"why": why, "requirements": ["AC2", "REQ-5"]}]), expected)
+        self.assertEqual(rows(*({"req_id": req_id, "status": "OUT_OF_SCOPE", "note": why} for req_id in ("AC2", "REQ-5"))), expected, "also when the lens writes the row itself")
+        board = self.board(not_about_this_change=[{"why": why, "requirements": ["AC1", "AC2", "REQ-5"]}])
+        card = board["scorecards"]["business_accuracy"]
+        self.assertEqual((board["verdict"]["status"], card["status"], card["score"], card["unverified_reqs"]), ("APPROVE_WITH_NOTES", "PENDING_AUDIT", None, 2))
+        self.assertNotIn("chạy", card["summary"], "it did run")
+
+    def test_a_ticket_that_is_set_aside_as_a_whole_is_an_open_point(self) -> None:
+        self.twg.add_issue("PAY-7", "Refund list", self.PROSE)
+        self.twg.add_page("901", "Refund mail", self.PROSE)
+        self.review(title="PAY-7 Refund list", body=page_url(901), twg=True)
+
+        def verdict(document: str) -> Dict[str, Any]:
+            return self.board({"req_id": "BIZ-1", "status": "MATCH"}, not_about_this_change=[{"why": "It is about the mail.", "documents": [document]}])["verdict"]
+
+        for name in ("Jira PAY-7: Refund list", "PAY-7"):
+            with self.subTest(name):
+                self.assertEqual((verdict(name)["status"], "`Jira PAY-7: Refund list`" in verdict(name)["headline"]), ("APPROVE_WITH_NOTES", True))
+        self.assertEqual(verdict("Refund mail (901)")["status"], "LOOKS_GOOD")
+        nothing_else = self.board(not_about_this_change=[{"why": "It is about the mail.", "documents": ["PAY-7"]}])["verdict"]["headline"]
+        self.assertEqual(("`Jira PAY-7: Refund list`" in nothing_else, "chưa được đối chiếu" in nothing_else), (True, False), "said once")
+
+    def test_the_fields_that_no_result_names_are_counted(self) -> None:
+        """A workbook has hundreds of fields, so they do not get a row each. But who reads the page has to know that nobody compared them."""
+        fields = "| Screen item | Table | Column | Required |\n|---|---|---|---|\n| Order | orders | order_id | yes |\n| Refund amount | refunds | amount_cents | yes |\n| Reason | refunds | reason | no |\n"
+        self.twg.add_issue("PAY-7", "Refund list", limit_spec(500) + f"\nDesign: {page_url(901)}")
+        self.twg.add_page("901", "Refund columns", f"## Mapping\n\n{fields}")
+        self.twg.add_page("902", "Lunch", f"The menu of PAY-7.\n\n{fields.replace('Order', 'Soup')}")
+        self.twg.found["PAY-7"] = [{"source": "confluence", "url": page_url(902), "title": "Lunch", "snippet": "PAY-7"}]
+        self.review(title="PAY-7 Refund list", twg=True)
+        first = self.contract()["field_mappings"][0]
+        self.assertEqual((first["id"], first["screen_item"], first["source_ref"]), ("MAP-01", "Order", "confluence:901#L7"))
+
+        def left(*checks: Dict[str, Any], **output: Any) -> List[Tuple[str, str, str]]:
+            board = self.board(self.MET, field_mapping_checks=list(checks), **output)
+            self.assertEqual(board["verdict"]["status"], "LOOKS_GOOD", "it is a note, and no open point")
+            return [(r["screen_item"], r["status"], r["note"]) for r in board["field_mapping_checks"][len(checks):]]
+
+        said = "{} trường của spec không có trong kết quả của rk-biz".format
+        self.assertEqual(left(), [(said(3), "UNVERIFIABLE", "Refund amount, Order, Reason")], "the closest to the change first")
+        for check in ({"field": "`order`"}, *({"field": "The number", "source_ref": f"confluence:901{line}"} for line in ("#L7", "#R7", "!R7")), {"field": "The number", "db_target": "orders.order_id"}, {"field": "order_id"}, {"field": "The number", "map_id": "MAP-1"}):
+            with self.subTest(check):
+                self.assertEqual(left({"status": "MATCH", **check}), [(said(2), "UNVERIFIABLE", "Refund amount, Reason")])
+        self.assertEqual(left({"status": "MATCH", "field": "The number", "source_ref": "confluence:901#L70"})[0][0], said(3))
+        self.assertEqual(left(not_about_this_change=[{"why": "The mail.", "documents": ["Refund columns (901)"]}]), [])
+        self.assertEqual(len(self.board()["field_mapping_checks"]), 6, "without the lens each of them waits")
 
     def test_a_design_that_only_a_search_found_is_marked_too(self) -> None:
         self.twg.add_page("902", "Lunch", "The menu of PAY-7.")
@@ -792,7 +895,7 @@ class StepAgainTests(TicketTestCase):
         documents = ["given.md", "PAY-7.md", "Jira PAY-7: Limit"]
         self.assertEqual([d["title"] for d in self.again(spec_ingest, "spec-contract.json")["documents"]], documents)
         pack = self.again(context_pack, "llm-pack.json")
-        self.assertEqual(([d["title"] for d in pack["spec_digest"]["documents"]], "rk-biz" in pack["routing"]["active_lenses"]), (documents, True))
+        self.assertEqual((sorted(d["title"] for d in self.artifact("spec-pack.json")["documents"]), "rk-biz" in pack["routing"]["active_lenses"]), (sorted(documents), True))
         board = self.again(findings_verifier, "review.json", "--probe", str(self.tmp / "run/probe.json"), "--no-audit-log")
         self.assertEqual(board["scorecards"]["business_accuracy"]["status"], "PENDING_AUDIT")
 
@@ -803,7 +906,8 @@ class StepAgainTests(TicketTestCase):
         self.assertEqual([page["page_id"] for page in found], ["3"])
         empty = {**self.contract(), "requirements": [], "documents": [], "sources": []}
         named = str(self.write("named.json", json.dumps(empty)))
-        self.assertNotIn("documents", self.again(context_pack, "llm-pack.json", "--spec", named).get("spec_digest") or {})
+        self.again(context_pack, "llm-pack.json", "--spec", named)
+        self.assertNotIn("documents", self.artifact("spec-pack.json"))
         old = {**self.artifact("investigation.json"), "unavailable_sources": [{"type": "confluence", "ref": page_url(1), "reason": "old"}]}
         self.write("run/investigation.json", json.dumps(old))
         for how, is_old in (([], True), (["--investigate"], False), (["--fetch-atlassian"], False)):
@@ -811,10 +915,37 @@ class StepAgainTests(TicketTestCase):
                 rows = self.again(spec_ingest, "spec-contract.json", *how)["unavailable_sources"]
                 self.assertEqual(page_url(1) in [row["ref"] for row in rows], is_old)
 
+    def test_every_step_knows_the_folders_that_the_first_one_was_given(self) -> None:
+        """A lens reads the code there. Without the folder of the clone, it would check the change against nothing but the diff."""
+        schema = "type Query {\n  shop: Shop\n}\n"
+        repo = self.make_repo("my-clone", {"api/schema.graphqls": schema})
+        self.git(repo, "remote", "add", "origin", "https://github.com/acme/shop.git")
+        self.git(repo, "checkout", "-q", "-b", "orders")
+        self.commit(repo, {"api/schema.graphqls": schema.replace("}", "  listOrders(first: Int): [Order!]!\n}")}, "PAY-7 Orders")
+        self.make_repo("work/web", {"src/orders.ts": "listOrders()\n"})
+        self.write_profile("acme", repos=[{"name": "shop"}, {"name": "web"}], consumer_map={"graphql": ["web"]})
+        self.prepare("local", git_range="main..HEAD", repo_path=repo, workspace_root=self.tmp / "work", profile="acme", sca="off")
+        run = self.tmp / "local"
+
+        def said() -> Dict[str, Any]:
+            probe, pack = (json.loads((run / name).read_text(encoding="utf-8")) for name in ("probe.json", "llm-pack.json"))
+            return {"clones": pack["clones"], **{key: probe[key] for key in ("cross_repo_consumers", "consumers_not_searched")}}
+
+        first = said()
+        self.assertEqual(([Path(clone["path"]).name for clone in first["clones"]], first["cross_repo_consumers"][0]["symbol"]), (["my-clone", "web"], "listOrders"))
+        for command in (["probe", str(run / "slice.json")], ["pack", "--slice", str(run / "slice.json"), "--probe", str(run / "probe.json")]):
+            with contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(cli.main([*command, "--profile", "acme", "--out", str(run / {"probe": "probe.json", "pack": "llm-pack.json"}[command[0]])]), 0)
+        self.assertEqual(said(), first)
+        shutil.rmtree(repo)
+        with contextlib.redirect_stdout(io.StringIO()):
+            cli.main([*command, "--profile", "acme", "--out", str(run / "llm-pack.json")])
+        self.assertEqual([clone["repo"] for clone in said()["clones"]], ["web"], "nobody can read what is no longer there")
+
     def test_only_the_files_of_one_run_belong_together(self) -> None:
         by_hand = {key: value for key, value in self.artifact("slice.json").items() if key != "given"}
         self.write("run/slice.json", json.dumps(by_hand))
-        self.assertIsNone(self.again(context_pack, "llm-pack.json").get("spec_digest"))
+        self.assertNotIn("spec", self.again(context_pack, "llm-pack.json"))
 
 
 class FigmaTests(PipelineTestCase):
@@ -885,6 +1016,37 @@ class LocalReviewTests(TicketTestCase):
         (pr,) = self.artifact("llm-pack.json")["prs"]
         body = pr["body"] if isinstance(pr["body"], list) else pr["body"].split("\n")
         self.assertEqual((body[0], body[-1], len(body), pr["commit_count"]), ("- Step 12", "- and 2 more", 11, 12))
+
+    def test_the_review_of_a_branch_is_not_about_the_one_that_is_checked_out(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-7-limit")
+        self.commit(repo, {"a.py": "A = 1\n"}, "Limit payments")
+        head = self.git(repo, "rev-parse", "HEAD").strip()
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-9-refunds", "main")
+        clone = {"repo": "shop", "path": str(repo.resolve()), "pr": "shop#local"}
+        self.prepare(git_range="main..feature/PAY-7-limit", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(self.artifact("slice.json")["prs"][0]["jira_keys"], ["PAY-7"])
+        self.assertEqual(self.artifact("llm-pack.json")["clones"], [{**clone, "commit": head}])
+        (repo / "a.py").write_text("A = 2\n", encoding="utf-8")
+        self.prepare(git_range="main", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(self.artifact("llm-pack.json")["clones"], [clone], "no commit has this change, so a lens reads the files")
+
+    def test_nobody_guesses_which_branch_a_commit_is_about(self) -> None:
+        repo = self.make_repo("shop", {"a.py": "A = 0\n"})
+        self.git(repo, "checkout", "-q", "-b", "feature/PAY-7-limit")
+        self.commit(repo, {"a.py": "A = 1\n"}, "Limit payments")
+        self.git(repo, "checkout", "-q", "--detach")
+        for n in range(1, 6):
+            self.receipt, _ = self.prepare(git_range="main..HEAD", repo_path=repo, profile="acme", sca="off")
+            said = [w for w in self.warnings() if "branches" in w]
+            if n == 1:
+                self.assertEqual((said, list(self.unread())), ([], [ticket_url("PAY-7")]))
+            else:
+                names = {2: "`backup/PAY-1`, `feature/PAY-7-limit`", 5: "`backup/PAY-1`, `backup/PAY-2`, `backup/PAY-3`, `backup/PAY-4`, +1"}
+                self.assertEqual((len(said), list(self.unread())), (1, []))
+                self.assertIn(names.get(n, ""), said[0])
+                self.assertIn("--git-range", said[0])
+            self.git(repo, "branch", f"backup/PAY-{n}")
 
     def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})
@@ -1110,7 +1272,7 @@ class WhichSiteTests(TicketTestCase):
                 board = self.artifact("review.json")
                 self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
                 self.assertIn("PAY-7", board["verdict"]["human_must_check"][0])
-                self.assertEqual(self.artifact("llm-pack.json")["spec_digest"]["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
+                self.assertEqual(self.artifact("spec-pack.json")["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
                 self.assertEqual(self.warnings()[0], f"linked spec not read: PAY-7 ({why})")
 
     def test_a_name_that_may_be_no_ticket_is_no_gap_when_nobody_can_ask(self) -> None:

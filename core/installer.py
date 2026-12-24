@@ -3,7 +3,7 @@
 
 Manages clean, reversible links across AI coding harnesses & shell PATH:
   - `--target cli`:         ~/.local/bin/rk -> <KIT_ROOT>/bin/rk
-  - `--target claude`:      ~/.claude/skills/rk-* -> <KIT_ROOT>/skills/rk-*
+  - `--target claude`:      ~/.claude/skills/rk-* -> <KIT_ROOT>/skills/rk-*, ~/.claude/agents/rk-lens.md -> <KIT_ROOT>/agents/rk-lens.md
   - `--target antigravity`: ~/.gemini/config/plugins/review-kit/ (plugin.json + symlinked skills/rk-*)
   - `--target project`:     <project-dir>/.agents/skills/rk-* -> <KIT_ROOT>/skills/rk-*
   - `--target all`:         cli + claude + antigravity
@@ -41,6 +41,7 @@ SKILLS = [
     "rk-judge",
     "rk-cockpit",
 ]
+AGENTS = ["rk-lens"]  # what Claude Code starts for one lens. A general agent begins with all tools and all instructions of its user
 
 
 def _default_cli_dir() -> Path:
@@ -115,7 +116,7 @@ def _inspect_link(name: str, src: Path, dst: Path, owned_root: Path) -> Dict[str
         state = "conflict-existing-entry"
     else:
         state = "unlinked"
-    return {"item": name, "state": state, "src": str(src), "dst": str(dst)}
+    return {"item": name, "state": state, "src": str(src), "dst": str(dst), "root": str(owned_root)}
 
 
 def inspect_target(
@@ -134,9 +135,8 @@ def inspect_target(
     if target == "cli":
         rows.append(_inspect_link("cli:rk", bin_rk, cli_dir / "rk", kit_root))
     elif target == "claude":
-        dest = claude_dir / "skills"
-        for s in SKILLS:
-            rows.append(_inspect_link(f"claude:{s}", skills_root / s, dest / s, skills_root))
+        for folder, names in (("skills", SKILLS), ("agents", [f"{name}.md" for name in AGENTS])):
+            rows += [_inspect_link(f"claude:{name}", kit_root / folder / name, claude_dir / folder / name, kit_root / folder) for name in names]
     elif target == "antigravity":
         pdir = ag_plugins_dir / "review-kit"
         manifest = pdir / "plugin.json"
@@ -261,7 +261,6 @@ def unlink_targets(
     project_dir: Optional[Path] = None,
     kit_root: Path = KIT_ROOT,
 ) -> Tuple[int, List[str]]:
-    skills_root = kit_root / "skills"
     actions: List[str] = []
     for t in targets:
         rows = inspect_target(
@@ -282,8 +281,7 @@ def unlink_targets(
                     else:
                         actions.append(f"[dry-run] would remove: {dst}")
                 continue
-            owned_root = kit_root if r["item"] == "cli:rk" else skills_root
-            if _is_owned_symlink(dst, owned_root) or r["state"] == "stale-link":
+            if _is_owned_symlink(dst, Path(r["root"])) or r["state"] == "stale-link":
                 if apply:
                     dst.unlink()
                     actions.append(f"unlinked: {dst}")

@@ -114,7 +114,7 @@ def evaluate_case(case_path: Path, default_rules: Dict[str, Any]) -> Dict[str, A
     if case.get("expect_verdict") and board["verdict"]["status"] != case["expect_verdict"]:
         extra_checks_ok = False
         extra_errors.append(
-            f"verdict mismatch: got {board['verdict']['status']}, expected {case['expect_verdict']}"
+            f"verdict mismatch: got {board['verdict']['status']} ({board['verdict']['headline']}), expected {case['expect_verdict']}"
         )
     if case.get("expect_biz_status") and board["scorecards"]["business_accuracy"]["status"] != case["expect_biz_status"]:
         extra_checks_ok = False

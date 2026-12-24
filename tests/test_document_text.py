@@ -875,6 +875,14 @@ class LineTests(unittest.TestCase):
         self.assertEqual(dt.without_escapes("file\\_name \\| a\n```\nre\\_name\n```\n"), "file_name | a\n```\nre\\_name\n```\n")
         self.assertEqual(dt.without_escapes("~~~\n```\na\\_b\n~~~\nc\\_d\n````\n```\ne\\_f\n````\ng\\_h"), "~~~\n```\na\\_b\n~~~\nc_d\n````\n```\ne\\_f\n````\ng_h")
 
+    def test_a_name_that_somebody_pasted_with_a_backslash_is_a_name(self) -> None:
+        """Many people write Markdown somewhere else and paste it into a page. A search for the name has to find it there."""
+        page = "<p>ORDER\\_EXPORT reads <code>a\\_b</code>, [0-9]+\\.[0-9] and \\\\nas\\_share.</p><pre>c\\_d</pre><table><tr><td>order\\_id|受領数\\_全体</td><td>1|2</td></tr></table>"
+        text, code, table = dt.html_to_markdown(page).split("\n\n")
+        self.assertEqual(text, "ORDER_EXPORT reads `a\\_b`, [0-9]+\\.[0-9] and \\\\nas\\_share.", "no other backslash is one of Markdown for sure")
+        self.assertIn("c\\_d", code)
+        self.assertEqual(table, "| order_id\\|受領数_全体 | 1\\|2 |\n|---|---|")
+
     def parts(self, *lines: str, headers: Any = (), sheet: str = "") -> List[Any]:
         places = [(f"{sheet}{n}", line) for n, line in enumerate(lines, 1)]
         return [(part["first"], part["count"], part.get("above", [])) for part in dt.cut_into_parts(places, headers)]

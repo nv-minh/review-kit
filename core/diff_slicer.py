@@ -1068,6 +1068,31 @@ def read_local_diff_entry(
     return pr_meta, split_unified_diff(diff_text)
 
 
+_REF_RE = re.compile(r"^refs/(?:heads|tags|remotes/[^/]+)/")
+
+
+def _branches_at(git_root: Path, end: str, sha: str) -> List[str]:
+    """The branches that a range can be about, without the name of a remote. The ticket and the earlier rounds of a review are found by it.
+
+    A commit id, `HEAD~1` and a checkout in a CI name none. Then it is the one that is checked out, when it ends there or when it
+    has the commit and no other ends there. Else it is each one that ends there.
+    """
+
+    def git(*args: str) -> str:
+        proc = rk.run_cmd(["git", "-C", str(git_root), *args], check=False, timeout=10)
+        return proc.stdout.strip() if proc.returncode == 0 else ""
+
+    there = [git("rev-parse", "--symbolic-full-name", end)]
+    if not there[0].startswith("refs/"):
+        here = git("symbolic-ref", "-q", "HEAD")
+        there = [ref for ref in git("for-each-ref", "--format=%(refname)", f"--points-at={sha}", "refs/heads", "refs/remotes").split() if not ref.endswith("/HEAD")]
+        if here and not there:
+            there = git("for-each-ref", "--format=%(refname)", f"--contains={sha}", here).split()
+        if here in there:
+            there = [here]
+    return sorted({_REF_RE.sub("", ref) for ref in there})
+
+
 def fetch_local_git_diff_entry(
     repo_path: Path,
     *,
@@ -1091,10 +1116,13 @@ def fetch_local_git_diff_entry(
             inferred_repo = rm.group(2)
     owner, repo_name = _split_repo(repo_override or inferred_repo, owner)
 
-    branch_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "--abbrev-ref", "HEAD"], check=False, timeout=10)
-    head_branch = branch_proc.stdout.strip() if branch_proc.returncode == 0 else "local"
-    sha_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", "HEAD"], check=False, timeout=10)
+    # A range with an end is about that commit, and another branch can be checked out. The others are about what is in the folder.
+    start, has_end, end = (git_range or "").replace("...", "..").partition("..")
+    end = end or "HEAD"
+    sha_proc = rk.run_cmd(["git", "-C", str(git_root), "rev-parse", f"{end}^{{commit}}"], check=False, timeout=10)
     head_sha = sha_proc.stdout.strip() if sha_proc.returncode == 0 else ""
+    branches = _branches_at(git_root, end, head_sha)
+    head_branch = branches[0] if len(branches) == 1 else "local"
 
     diff_cmd = [
         "git", "-C", str(git_root),
@@ -1123,9 +1151,8 @@ def fetch_local_git_diff_entry(
     commit_msgs: List[str] = []
     if git_range:
         # The commits whose changes the diff shows: `main...HEAD` would also name those that only `main` has, and `main` its whole history.
-        start, _, end = git_range.replace("...", "..").partition("..")
         log_proc = rk.run_cmd(
-            ["git", "-C", str(git_root), "log", "--format=%B%x00", f"{start or 'HEAD'}..{end or 'HEAD'}", "--"],
+            ["git", "-C", str(git_root), "log", "--format=%B%x00", f"{start or 'HEAD'}..{end}", "--"],
             check=False,
             timeout=15,
         )
@@ -1143,7 +1170,9 @@ def fetch_local_git_diff_entry(
         "author": "local",
         "base": base_ref,
         "head": head_branch,
+        **({"branches_there": branches} if len(branches) > 1 else {}),
         "sha": head_sha,
+        **({} if has_end else {"uncommitted": True}),
         "diff_sha": _diff_sha(diff_proc.stdout),
         "url": "",
         "draft": False,
@@ -1250,7 +1279,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if prev_rev_path is not None:
         result["delta_context"] = dt_mod.build_delta_context(
             prev_rev_path,
-            result.get("prs") or [],
+            result,
             repo_path=local_repo_path,
             enable_remote_compare=not is_offline,
         )

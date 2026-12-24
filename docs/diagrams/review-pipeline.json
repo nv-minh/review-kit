@@ -4,7 +4,7 @@
   "style": "colorful",
   "autoLegend": false,
   "source": "../../README.md",
-  "caption": "The engine does everything that needs no AI, before and after the AI has read one short file. Nothing is published before a person has decided.",
+  "caption": "The engine does everything that needs no AI, before and after the AI has read two short files. Nothing is published before a person has decided.",
   "elements": [
     {"t": "frame", "id": "lane_rk", "x": 56, "y": 0, "w": 262, "h": 936, "title": "rk: the engine, no AI", "color": "l4", "fill": "l4"},
     {"t": "frame", "id": "lane_ai", "x": 324, "y": 0, "w": 194, "h": 936, "title": "AI", "color": "l6", "fill": "l6"},
@@ -22,7 +22,7 @@
     {"t": "text", "x": 24, "y": 792.0, "text": "decide", "size": 15, "align": "center", "color": "muted"},
     {"t": "box", "id": "start", "x": 554, "y": 48, "w": 130, "h": 78, "text": "Start", "sub": "ask your agent\nto review a PR", "size": 18, "category": "you", "color": "node", "fill": "soft"},
     {"t": "box", "id": "prepare", "x": 100, "y": 40, "w": 190, "h": 94, "text": "rk prepare", "sub": "puts risky files first,\nreads the spec,\nruns the rules", "size": 18, "category": "script", "color": "l4", "fill": "soft"},
-    {"t": "doc", "id": "pack", "x": 152, "y": 176, "w": 138, "h": 58, "text": "llm-pack.json:\nwhat the AI reads", "size": 15, "color": "ink"},
+    {"t": "doc", "id": "pack", "x": 152, "y": 176, "w": 138, "h": 58, "text": "two short files:\nwhat the AI reads", "size": 15, "color": "ink"},
     {"t": "box", "id": "lenses", "x": 337, "y": 286, "w": 168, "h": 108, "text": "Up to 6 reviewers", "sub": "one skill for each job:\nsummary, spec, bugs,\nquality, security, impact", "size": 17, "category": "ai", "color": "l6", "fill": "soft"},
     {"t": "box", "id": "judge", "x": 337, "y": 486, "w": 168, "h": 94, "text": "Judge", "sub": "a new AI that tries\nto refute the\nserious findings", "size": 18, "category": "ai", "fill": "soft"},
     {"t": "box", "id": "verify", "x": 100, "y": 450, "w": 190, "h": 166, "text": "rk verify: 5 gates", "sub": "a finding stays only if\n1 its file is in the diff\n2 its file is not generated\n3 not yet dismissed twice\n4 the judge did not drop it\n5 then: grades for the PR", "size": 18, "category": "script", "fill": "soft"},
