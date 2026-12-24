@@ -123,7 +123,7 @@ def read_link(url: str, owners: Iterable[str] = ()) -> Link:
 
 
 _PAGE_RE = re.compile(r"/(?:pages|blog)/(?:edit-v2/|edit/|\d{4}/\d\d/\d\d/)?(\d+)(?:/|$)")
-_TINY_RE = re.compile(r"/x/([A-Za-z0-9_-]+)")  # behind it may stand a word of the text that somebody took for a part of the address
+_TINY_RE = re.compile(r"^(?:/(?!display/|spaces/)[\w-]+)?/x/([A-Za-z0-9_-]+)")  # behind it may stand a word of the text that somebody took for a part of the address
 # Whiteboards and databases have no text to fetch; `display` has the title of a page, and not its number.
 # Neither has the first page of a space, and a short address does not show the number.
 _NO_NUMBER_RE = re.compile(r"/((?:whiteboard|database|embed|folder|display|download/attachments|external|access-link)/.+|wiki/spaces/[^/]+(?=(?:/overview)?/?$)|l/cp?/.+)")

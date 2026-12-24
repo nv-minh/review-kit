@@ -54,6 +54,35 @@ class OneBadAnswerTests(TicketTestCase):
                 self.assertEqual(sorted(self.texts()), [other for other in self.all if other != title])
                 self.assertIn("it cannot be read here (RecursionError", self.all_unread()[name])
 
+    def test_an_answer_that_is_too_deep_for_any_program(self) -> None:
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}})
+        self.twg.add_issue("PAY-7", "Limit payments on SCR-012", f"See {ticket_url('PAY-8')} and {page_url(900)} and {page_url(901)}")
+        self.all[0] += " on SCR-012"
+        deep: Dict[str, Any] = {}
+        for _ in range(3000):
+            deep = {"data": deep}
+        for command, about, lost, unread in (
+            ("workitem get", "PAY-8", 1, ticket_url("PAY-8")), ("content get", "900", 2, page_url(900)), ("comments list", "900", None, "comments on Orders"), ("search query", "", None, "pages about SCR-012"),
+            ("rovo search", "", None, "pages about PAY-7"), ("confluence tree", "", None, f"pages below {page_url(900)}"),
+        ):
+            with self.subTest(command):
+                self.review_with(command, deep, about)
+                self.assertEqual(sorted(self.texts()), [title for n, title in enumerate(self.all) if n != lost])
+                self.assertIn(unread, self.all_unread())
+
+    def test_one_wrong_key_does_not_cost_the_tickets_that_were_asked_for_with_it(self) -> None:
+        """An old `twg` gives up at the first key that is no ticket."""
+        self.twg.add_issue("PAY-7", "Limit payments", f"See {ticket_url('PAY-8')}, PAY-404 and {page_url(900)}")
+        real = self.twg.run
+
+        def run(args: List[str], **more: Any) -> Any:
+            keys = [word for word in args if word.startswith("PAY-")]
+            return (None, "PAY-404 does not exist") if args[:3] == ["jira", "workitem", "get"] and "PAY-404" in keys else real(args, **more)
+
+        with mock.patch.object(self.twg, "run", run):
+            self.review(title="PAY-7 Limit payments", twg=True)
+        self.assertEqual(sorted(self.texts()), self.all[:3])
+
     def test_a_hit_of_a_search_that_nobody_can_read_is_said_and_the_others_count(self) -> None:
         self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}})
         self.twg.add_page("902", "SCR-012 rules", "The screen.")

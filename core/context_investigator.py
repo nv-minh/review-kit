@@ -567,12 +567,19 @@ def _why_incomplete(data: Optional[Any], error: str) -> Incomplete:
 AT_ONCE = 4  # so many programs run beside each other
 
 
-def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any]) -> List[Any]:
-    """The results of `fn` for each item, in the order of the items."""
+def _in_parallel(fn: Callable[[Any], Any], items: Sequence[Any], failed: Callable[[str], Any]) -> List[Any]:
+    """The results of `fn` for each item, in the order of the items. Where it breaks, the result is what `failed` makes of the reason."""
+
+    def result(item: Any) -> Any:
+        try:
+            return fn(item)
+        except Exception as exc:
+            return failed(why_unreadable(exc))
+
     if len(items) < 2:
-        return [fn(item) for item in items]
+        return [result(item) for item in items]
     with concurrent.futures.ThreadPoolExecutor(max_workers=min(AT_ONCE, len(items))) as pool:
-        return list(pool.map(fn, items))
+        return list(pool.map(result, items))
 
 
 @contextlib.contextmanager
@@ -1145,14 +1152,14 @@ class _Investigation:
         """Search for the tickets, screens and operations of the change, as far as the limit allows; then for a label if too little was found."""
         most = self.limit("max_search_queries", 12)
         planned = self._planned_searches()
-        for search, (data, error) in zip(planned, _in_parallel(self._run_search, planned[:most])):
-            self._take_search_results(search, data, error)
+        for search, answer in zip(planned, _in_parallel(self._run_search, planned[:most], lambda why: (None, why))):
+            self._take_answer(search, *answer)
 
         hits = [p for p in self.pages.values() if p["relevance_score"] >= self.min_score]
         terms = filter_meaningful_terms(self.signals["ui_labels_ja"] + self.signals["routes"], min_len=3)
         if len(hits) < 2 and len(planned) < most and terms:
             search = _Search("cql", terms[0], self._cql(self._space(), terms[0]), "space_fallback", f"Confluence fallback search for `{terms[0]}`")
-            self._take_search_results(search, *self._run_search(search))
+            self._take_answer(search, *self._run_search(search))
 
         # Nothing links a page that only a search finds, so nobody else would say that it is missing.
         for (why, is_gap), found_little in self.searches_failed.items():
@@ -1207,6 +1214,10 @@ class _Investigation:
     def _answer_file(search: _Search) -> str:
         """Where the agent saves what its MCP answers to a search."""
         return f"twg-search-{search.folder_kind}-{re.sub(r'[^A-Za-z0-9]+', '-', search.term)[:40]}-{hashlib.sha256(search.query.encode('utf-8')).hexdigest()[:8]}.json"
+
+    def _take_answer(self, search: _Search, data: Optional[Any], error: Optional[str]) -> None:
+        with _or(functools.partial(self._miss_hits, search, is_gap=True)):
+            self._take_search_results(search, data, error)
 
     def _take_search_results(self, search: _Search, data: Optional[Any], error: Optional[str]) -> None:
         rows = rows_in(data) or []
@@ -1299,9 +1310,13 @@ class _Investigation:
         def fetch_tree(parent: Dict[str, Any]) -> TwgAnswer:
             return self.run_twg(["confluence", "tree", "--target", parent["page_id"], "--depth", "2", "--site", self.site, "-o", "json"])
 
-        for parent, (data, error) in zip(parents, _in_parallel(fetch_tree, parents)):
-            below = pages_below_in(data)
-            error = error or ("the answer has no list of pages" if below is None else "the answer says that there are more" if goes_on(data) else None)
+        for parent, (data, error) in zip(parents, _in_parallel(fetch_tree, parents, lambda why: (None, why))):
+            below: Optional[List[Dict[str, Any]]] = None
+            try:
+                below = pages_below_in(data)
+                error = error or ("the answer has no list of pages" if below is None else "the answer says that there are more" if goes_on(data) else None)
+            except Exception as exc:
+                error = why_unreadable(exc)
             added: List[str] = []
             for child in below or []:
                 child_id = str(child.get("id") or "").strip()
@@ -1333,7 +1348,7 @@ class _Investigation:
         """Read the best pages, then the best of those that they link to, until nothing is left or the limit is reached. How many are new."""
         before = len(self.pages_tried)
         while batch := self._next_pages(at_least)[: min(AT_ONCE, max(0, self.max_pages - len(self.pages_tried)))]:  # each of them may link a better one
-            for page, (content, why, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch)):
+            for page, (content, why, from_copy) in zip(batch, _in_parallel(self._fetch_page, batch, lambda why: (None, why, False))):
                 self.pages_tried.add(page["page_id"])
                 if content is None:
                     self._report_unread_page(page, why)

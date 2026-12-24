@@ -54,6 +54,11 @@ class FindLinksTests(unittest.TestCase):
             self.assertEqual(doc_links.find_links(text), ["https://acme.io/a", "https://acme.io/b"])
         self.assertEqual(doc_links.find_links("https://acme.io/仕様とhttps://acme.io/b")[1:], ["https://acme.io/b"])
 
+    def test_a_part_of_an_address_that_only_looks_like_a_short_one(self) -> None:
+        for address, name in ((f"{WIKI}/display/x/Orders", "display/x/Orders"), (f"{WIKI}/spaces/x/Orders", "acme.atlassian.net/wiki/spaces/x/Orders"), (f"{WIKI}/x/1", str(int.from_bytes(b"\xd4", "little"))), ("https://wiki.acme.io/x/1", "212"), ("https://acme.io/confluence/x/1", "212")):
+            with self.subTest(address):
+                self.assertEqual(doc_links.read_link(address).name, name)
+
     def test_an_address_as_a_phone_or_a_browser_writes_it(self) -> None:
         for text in ("See Https://acme.atlassian.net/wiki/x/1", "HTTPS://acme.atlassian.net/wiki/x/1", "acme.atlassian.net/wiki/x/1", "[page](acme.atlassian.net/wiki/x/1)", "詳細はacme.atlassian.net/wiki/x/1を参照", "<Https://acme.atlassian.net/wiki/x/1>"):
             with self.subTest(text):

@@ -942,6 +942,21 @@ class SpecCommandTests(TicketTestCase):
         self.spec("--fetch-atlassian", *keys)
         self.assertEqual(list(self.unread()), [ticket_url(f"PAY-{n}") for n in range(3, 10)])
 
+    def test_a_ticket_or_a_page_that_nobody_can_read_does_not_stop_the_command(self) -> None:
+        deep: Dict[str, Any] = {"type": "text", "text": "x"}
+        for _ in range(3000):
+            deep = {"type": "blockquote", "content": [deep]}
+        for key in ("PAY-7", "PAY-8"):
+            self.twg.add_issue(key, "Limit", "One mail")
+        for n in (901, 902, 903):
+            self.twg.add_page(str(n), f"Page {n}", "Once a day.")
+        odd = {"PAY-7": {"data": [{"key": "PAY-7", "fields": {"summary": "Limit", "description": deep}}, self.twg.issues["PAY-8"]]}, "901": {"data": {"id": "901", "title": "Page 901", "body": {"atlas_doc_format": {"value": deep}}}}, "902": {"data": [[deep] * 2]}}
+        real = self.twg.run
+        self.twg.run = lambda args, **more: next(((answer, None) for name, answer in odd.items() if name in args and "comments" not in args), None) or real(args, **more)  # type: ignore[method-assign]
+        self.spec("--fetch-atlassian", "--jira-key=PAY-7", "--jira-key=PAY-8", *(f"--confluence-id={n}" for n in (901, 902, 903)))
+        self.assertEqual([d["title"] for d in self.contract()["documents"]], ["Jira PAY-8: Limit", "Page 903 (903)"])
+        self.assertEqual({name.rpartition("/")[2]: "RecursionError" in why for name, why in self.unread().items()}, {"PAY-7": True, "901": True, "902": True})
+
     def test_a_page_of_another_site_is_not_the_page_with_its_number_here(self) -> None:
         self.twg.add_page("901", "Checkout", "The name is needed.")
         other = "https://other.atlassian.net/wiki/spaces/PAY/pages/901/Fax"

@@ -760,9 +760,17 @@ class SpecAccumulator:
             raise Unreadable(NO_WORDS + (f" (not read: {', '.join(self._text.missing)})" if self._text.missing else ""))
         self.add_parsed_source(src_type, title, ref, note, before=before)
 
-    def add_broken(self, path: Path, why: str) -> None:
+    @contextlib.contextmanager
+    def one_of_many(self, name: str, ref: str) -> Iterator[None]:
+        """Whatever is wrong with the document that is read inside, the others are read, and this one is listed with the reason."""
+        try:
+            yield
+        except Exception as exc:
+            self.add_broken(Path(name), why_unreadable(exc), ref)
+
+    def add_broken(self, path: Path, why: str, ref: str = "") -> None:
         """The file of the document that is read now cannot be read to its end. What there is of it stays, and the rest is named as missing."""
-        ref = self._url or str(path)
+        ref = ref or self._url or str(path)
         link = read_link(ref, self._owners)
         kind = link.kind if link.host else "file"
         if self._text.lines:
@@ -2118,8 +2126,10 @@ def fetch_atlassian_via_cli(
     if wanted:
         issues, why = get_tickets(rk.twg_run_json, site, wanted)
         for issue in issues:
-            save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
-        _ingest_json_data(acc, {"data": issues}, ref=f"https://{site}/browse/{wanted[0]}")
+            url = f"https://{site}/browse/{issue['key']}"
+            with acc.one_of_many(str(issue["key"]), url):
+                save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
+                _ingest_json_data(acc, {"data": [issue]}, ref=url)
         for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
             reason = f"over the limit max_jira_issues={max_tickets}" if key not in wanted else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
             acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
@@ -2131,13 +2141,14 @@ def fetch_atlassian_via_cli(
         if n >= max_pages:
             acc.add_unavailable("confluence", url, f"over the limit max_confluence_pages={max_pages}")
             continue
-        page, why_not = get_page(rk.twg_run_json, site, page_id)
-        if page is None:
-            acc.add_unavailable("confluence", url, f"{why_not}; an Atlassian MCP may be able to read it")
-            continue
-        kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}
-        save(f"twg-confluence-{page_id}.json", kept)
-        _ingest_json_data(acc, kept, ref=url)
+        with acc.one_of_many(page_id, url):
+            page, why_not = get_page(rk.twg_run_json, site, page_id)
+            if page is None:
+                acc.add_unavailable("confluence", url, f"{why_not}; an Atlassian MCP may be able to read it")
+                continue
+            kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}
+            save(f"twg-confluence-{page_id}.json", kept)
+            _ingest_json_data(acc, kept, ref=url)
 
 
 def _links_by_ticket(text: str, keys: Sequence[str], rules: Dict[str, Any]) -> Iterator[Tuple[str, str]]:

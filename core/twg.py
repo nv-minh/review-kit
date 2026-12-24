@@ -22,10 +22,15 @@ def get_tickets(run: Run, site: str, keys: Sequence[str]) -> Tuple[List[Dict[str
     if not keys:
         return [], {}
     data, error = run(["jira", "workitem", "get", *keys, "--site", site, "--full", "-o", "json"])
+    issues: List[Dict[str, Any]] = []
+    said: Dict[str, str] = {}
     try:
         issues, said = tickets_in(data), errors_in(data)
     except Exception as exc:
-        return [], dict.fromkeys(keys, why_unreadable(exc))
+        error = why_unreadable(exc)
+    if len(keys) > 1 and not issues and not said and "timed out" not in str(error):  # an old `twg` gives up at the first key that is no ticket
+        alone = [get_tickets(run, site, [key]) for key in keys]
+        return [issue for found, _ in alone for issue in found], {key: why for _, missed in alone for key, why in missed.items()}
     if len(issues) >= len(keys):  # what the answer lacks is a part of these tickets
         return [{**issue, "missing": [error]} for issue in issues] if error else issues, {}
     read = {issue["key"] for issue in issues}
@@ -43,6 +48,10 @@ def get_page(run: Run, site: str, page_id: str) -> Tuple[Optional[Dict[str, Any]
             continue
         whole = ["--include-replies", "true", "--limit", MOST_COMMENTS, "--body-format", "md"]
         comments, unheard = run(["confluence", "content", "comments", "list", "--id", page_id, *whole, "--site", site, "-o", "json"])
+        try:
+            what_a_page_lacks({"comments": comments})
+        except Exception as exc:
+            comments, unheard = None, why_unreadable(exc)
         missing = [LOST_IN_MARKDOWN if form == "md" else "", error, f"some comments: {unheard}" if comments and unheard else ""]
         return {**page, "missing": missing, "comments": comments, "comments_missed": "" if comments is not None else unheard or NOT_RETURNED}, ""
     return None, why

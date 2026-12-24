@@ -624,7 +624,7 @@ class FileTests(unittest.TestCase):
             with self.subTest(text, encoding=encoding):
                 raw = text.encode(encoding)
                 self.assertEqual((dt.read_file(self.file("spec.txt", raw)), dt.doubt_about_letters(raw)), (text, doubt))
-        for raw in (b"PK\x03\x04\xf6", b"\xd0\xcf\x11\xe0\xf6", b"%PDF-1.7\n\xf6", b"\x89PNG\x00\xf6", b"MIME-Version: 1.0\nContent-Type: text/plain; charset=latin1\n\nGr\xf6\xdfe"):
+        for raw in (b"PK\x03\x04\xf6", b"\xd0\xcf\x11\xe0\xf6", b"%PDF-1.7\n\xf6", b"\x89PNG\x00\xf6", b"MIME-Version: 1.0\nReceived: " + b"x" * 1100 + b"\nContent-Type: text/plain; charset=latin1\n\nGr\xf6\xdfe"):
             self.assertEqual(dt.doubt_about_letters(raw), "", raw)
 
     def test_a_page_that_says_its_encoding(self) -> None:
@@ -683,6 +683,11 @@ class FileTests(unittest.TestCase):
         page.add_related("<p>The second sheet</p>", subtype="html")
         page.add_related(b"%PDF-1.7", maintype="application", subtype="pdf", filename="rules.pdf")
         self.assertEqual(dt.read_file(self.file("f.eml", page.as_bytes())), "See the limits ![img](cid:1)\n\n## limits.csv\n\nItem,Rows\nOrder,100\n\nThe second sheet\n\n![rules.pdf]()")
+        saved = (
+            "MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n--x\nContent-Type: application/xhtml+xml\n\n<html><body><p>One</p></body></html>\n--x\nContent-Type: text/xml\nContent-Location: filelist.xml\n\n"
+            "<xml><File HRef='a.css'/></xml>\n--x\nContent-Type: multipart/alternative; boundary=y\n\n--y\nContent-Type: text/plain\n\nTwo\n--y--\n--x--\n"
+        )
+        self.assertEqual(dt.read_file(self.file("g.mht", saved.encode())), "One\n\nTwo", "the list of the files that Word and Excel save with a page says nothing")
         parts = "".join(f"--x\nContent-Type: {kind}\nContent-Transfer-Encoding: base64\n\n{said}\n" for kind, said in (("text/plain", "T25l"), ("text/plain", ""), ("image/png", "iVBORw0KGgoAAAAN")))
         self.assertEqual(dt.read_file(self.file("d.eml", f"MIME-Version: 1.0\nContent-Type: multipart/mixed; boundary=x\n\n{parts}--x--\n".encode())), "One\n\n![image/png]()")
 

@@ -757,7 +757,7 @@ class SpecFolderTests(DocumentTestCase):
         for ssot, name in (({"local_spec_dirs": ["specs"]}, "local_spec_dirs"), ({"external_sources": "docs/sources.md"}, "external_sources")):
             with self.subTest(name):
                 (row,) = self.not_read(self.discover({}, **ssot))
-                self.assertEqual((name in row["reason"], row.get("from")), (True, None))
+                self.assertEqual((name in row["reason"], row["reason"].endswith("and there is none"), row.get("from")), (True, True, None))
 
     def test_a_folder_where_nobody_looked_is_said(self) -> None:
         contract = self.discover({"specs/orders.md": "The bank sends a file."}, title="Read the preview rows")

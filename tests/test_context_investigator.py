@@ -515,8 +515,11 @@ class TicketTests(InvestigationTestCase):
             old.unlink()
         self.assertEqual(review(limits={"max_jira_issues": 1}), ([], {"PAY-7, XY-9, MAIL-4, GPT-5": "over the limit max_jira_issues=1"}))
         answer = self.twg.run
-        self.twg.run = lambda args: (None, "HTTP 500") if "PAY-7" in args else answer(args)  # type: ignore[method-assign]
-        self.assertEqual(review(), ([], {"PAY-7, XY-9, MAIL-4, GPT-5": "HTTP 500"}))
+        for error in ("HTTP 500", "twg execution failed: it timed out after 90 seconds"):
+            self.twg.calls.clear()
+            self.twg.run = lambda args, error=error: (self.twg.calls.append(args), (None, error))[1] if "workitem" in args and "SHOP-1" not in args else answer(args)  # type: ignore[method-assign,misc]
+            self.assertEqual(review(), ([], {"PAY-7, XY-9, MAIL-4, GPT-5": error}))
+            self.assertEqual(sum("MAIL-4" in call for call in self.twg.calls), 2 if "500" in error else 1, "once more on its own, unless that takes long")
 
     def test_without_twg_the_agent_gets_the_tickets_that_are_only_mentioned(self) -> None:
         def asked() -> Tuple[List[str], Dict[str, str]]:

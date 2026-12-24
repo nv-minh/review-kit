@@ -1227,7 +1227,7 @@ def _decoded(raw: bytes) -> Tuple[str, bool]:
             texts[encoding] = raw.decode(encoding)
     is_unix = "euc_jp" in texts and not _HALF_WIDTH_RE.fullmatch(texts.get("cp932", "\ufffd"))  # for a Windows such a text is a mix of ｶﾀｶﾅ and rare letters
     text = texts["euc_jp"] if is_unix else texts.get("cp932", "")
-    is_japanese = bool(_KANA_RE.search(text) or (text and not is_unix and _LETTERS_OF_A_JAPANESE_WINDOWS_RE.search(raw)))
+    is_japanese = bool(_KANA_RE.search(text) or (text and _LETTERS_OF_A_JAPANESE_WINDOWS_RE.search(raw)))
     if is_japanese or (text and not _NOT_JAPANESE_RE.search(text)):
         return text, not is_japanese
     text = raw.decode("utf-8-sig", errors="replace")  # a file that was cut, or with a broken letter
