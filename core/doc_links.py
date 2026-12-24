@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 from urllib.parse import SplitResult, parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
@@ -43,6 +43,12 @@ class Link(NamedTuple):
     @property
     def key(self) -> str:
         return f"{self.kind}:{self.name}" if self.kind else ""
+
+
+def design_key(url: str, saved: Any) -> str:
+    """The name of a design: its file and its node. One that a person wrote down without its address has the name of the file it was `saved` in."""
+    link = read_link(url)
+    return link.key if link.kind == "figma" else str(saved or "")
 
 
 def site_host(site: str) -> str:

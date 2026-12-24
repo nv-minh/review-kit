@@ -50,7 +50,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long people work on the ticket comes last.
 - The page says next to a document when it was read in part, when some of its requirements had no place ("15 of 45 requirements kept"), and when no result of the AI names it.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
-- `rk export --format markdown` says what the change does and what to ask the author.
+- `rk export --format markdown` says what the change does, whether the description of the pull request is right, what to ask the author, and which documents nobody read. Each finding has its ID, and a severe one its reason.
 - `rk eval` prints the reason when a sample case gets another verdict than it expects.
 - The profiles guide describes `discovery_limits`, where `ssot` looks for documents and team rules, the pattern for ticket keys, and how to state a time limit once for all reviews.
 
@@ -102,7 +102,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **A credential right next to a Japanese word is masked,** and so is each one in a line with several. `トークンはghp_…です` was not, and of `password="…" old_password="…"` only the first one was. And a rule about passwords, such as `password: 8〜64文字（英大文字A-Z必須）` or `password: required|min:8`, is no password any more.
 - **One defect that several lenses report is one finding.** Each lens gives its findings rule names of its own, so one defect took up to three rows and cost points for each. Two findings become one when one title says all that the other says, with the same names and numbers. In doubt both stay, and so do findings about security or business. The page names what was merged, and the next round compares each of them by itself.
 - The name of a product, such as `BigQuery`, no longer counts as a name of the new code, and a name begins at the start of a word: `MailServer` was `ailServer` in the pack.
-- The sentence that `rk-brief` writes about a design reached the page only under one name of the field, and a design that it did not name was gone.
+- The sentence that `rk-brief` writes about a design reached the page only under one name of the field, and a design that it did not name was gone. Designs of two Figma files with the same layer number, such as the first page of each, were taken for one. And the number of labels next to a design was that of all designs of the screen.
 - The lenses read 20,000 characters of the description of a pull request, and not only the first 1200. Authors paste a spec there, and what is still open is often at the end. Several pull requests share 40,000 characters, and each has at least 4000. Of the comments, the newest are whole, up to 20,000 characters, and the others are counted. Before, the lenses got the first 300 characters of the first five.
 - The page names the Low findings over the limit. Before, it said only how many there are.
 - `REV-SQL-UNSAFE-WRITE` and `SEC-LOCKFILE-TAMPER` report at most five places of a file. The last one now says in which lines the others are. Before, nothing said that there are more.

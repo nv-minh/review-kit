@@ -40,6 +40,7 @@ from core import cwe_catalog as cwe_cat
 from core import rk_common as rk
 from core import secret_patterns
 from core import spec_ingest
+from core.doc_links import design_key, read_link
 from core.file_changes import FileChange, change_at, index_changes
 from core.source_refs import Sources
 from core.spec_answers import SpecAnswers, db_target
@@ -699,10 +700,7 @@ def build_baseline_ticket_brief(
     figma_highlights: List[Dict[str, Any]] = []
     for ft in (spec_data or {}).get("figma_targets") or []:
         nid = str(ft.get("normalized_node_id") or ft.get("node_id") or "")
-        matched_ui = [
-            u for u in ui_states
-            if (not nid and ft.get("url")) or (nid and nid in str(u.get("figma_node") or "")) or str(ft.get("screen_hint") or "") == str(u.get("screen") or "")
-        ]
+        matched_ui = [u for u in ui_states if u.get("design") == design_key(str(ft.get("url") or ""), ft.get("items_json_path"))]
         labels_cnt = sum(1 for u in matched_ui if u.get("state_name") in ("label", "default", "structure"))
         states_found = list(dict.fromkeys(
             str(u.get("state_name") or "") for u in matched_ui
@@ -929,6 +927,23 @@ def _normalize_llm_brief(llm_brief: Dict[str, Any]) -> Dict[str, Any]:
     return nb
 
 
+def _file_and_node(design: Dict[str, Any]) -> Tuple[str, str]:
+    """What makes a design one of its own: the first page of every file in Figma has the same node, and a link to a whole file has none."""
+    link = read_link(str(design.get("url") or ""))
+    file, _, node = link.name.partition("/") if link.kind == "figma" else ("", "", "")
+    said = rk.normalize_figma_node_id(str(design.get("node") or ""))
+    return file, node if said in ("", "root") else said
+
+
+def _same_design(said: Dict[str, Any], designs: Sequence[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """The design that a row of the brief is about. Without its file or its node, the name of the screen has to tell."""
+    file, node = _file_and_node(said)
+    same = [design for design in designs if (file or _file_and_node(design)[0], node) == _file_and_node(design)] if file or node else list(designs)
+    if len(same) > 1 or not (file or node):
+        same = [design for design in same if design.get("screen") == said.get("screen")]
+    return same[0] if len(same) == 1 else None
+
+
 def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Overlay LLM-authored `review-kit.brief.v1` onto deterministic baseline while preserving verified lineage."""
     if not isinstance(llm_brief, dict):
@@ -949,35 +964,13 @@ def merge_ticket_brief(baseline: Dict[str, Any], llm_brief: Optional[Dict[str, A
         for k, v in llm_brief["biz_summary"].items():
             if v or k in ("in_scope", "out_of_scope"):  # an empty list is an answer: `rk-brief` found nothing about the scope
                 bz[k] = v
-        # Merge Figma highlights per (node, url) so LLM enrichment NEVER drops verified local screenshot_path
-        llm_fgs = llm_brief["biz_summary"].get("ui_figma_highlights")
-        if llm_fgs and base_fgs:
-            base_by_node = {
-                (str(x.get("node") or "").replace("-", ":"), str(x.get("url") or "")): x
-                for x in base_fgs if isinstance(x, dict)
-            }
-            base_by_node_only = {
-                str(x.get("node") or "").replace("-", ":"): x
-                for x in base_fgs if isinstance(x, dict) and x.get("node")
-            }
-            merged_fgs: List[Dict[str, Any]] = []
-            for fg in llm_fgs:
-                if not isinstance(fg, dict):
-                    continue
-                n_norm = str(fg.get("node") or "").replace("-", ":")
-                b_match = base_by_node.get((n_norm, str(fg.get("url") or ""))) or base_by_node_only.get(n_norm)
-                if b_match:
-                    item = dict(b_match)
-                    for fk, fv in fg.items():
-                        if fv not in (None, "", []):
-                            item[fk] = fv
-                    merged_fgs.append(item)
-                else:
-                    merged_fgs.append(fg)
-            named = {str(x.get("node") or "").replace("-", ":") for x in merged_fgs}
-            bz["ui_figma_highlights"] = [*merged_fgs, *(x for x in base_fgs if str(x.get("node") or "") not in named)]
-        elif not llm_fgs and base_fgs:
-            bz["ui_figma_highlights"] = base_fgs
+        # The brief has a sentence for some designs. What the kit knows of these stays, such as the picture, and the others are listed after them.
+        said_of = [(fg, _same_design(fg, base_fgs)) for fg in llm_brief["biz_summary"].get("ui_figma_highlights") or []]
+        named = [design for _, design in said_of]
+        bz["ui_figma_highlights"] = [
+            *({**(design or {}), **{key: value for key, value in fg.items() if value not in (None, "", [])}} for fg, design in said_of),
+            *(design for design in base_fgs if not any(design is other for other in named)),
+        ]
         merged["biz_summary"] = bz
 
     if isinstance(llm_brief.get("tech_summary"), dict):

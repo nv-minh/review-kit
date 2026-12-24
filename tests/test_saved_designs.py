@@ -11,7 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Tuple
 from pipeline_support import PipelineTestCase
 from test_tool_answers import in_blocks
 
-from core import context_investigator, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_investigator, findings_verifier as fv, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.spec_answers import SpecAnswers  # noqa: E402
 
 KEY = "AbCdEf1234567890AbCdEf"
@@ -173,6 +173,19 @@ class FormTests(SavedDesignTestCase):
         self.assertEqual(SpecAnswers(contract, by_name).not_named(), {0, 1}, "both have this name")
         self.save(f"figma-items-{KEY}_1_9.json", '<frame id="1:9" name="Receipt"><text id="5:9" name="Paid" /></frame>')
         self.assertEqual(SpecAnswers(self.read(link("1:2"), link("1:9")), by_name).not_named(), {1})
+
+    def test_the_board_counts_the_labels_of_each_design_once(self) -> None:
+        """Designs of one ticket often have the same screen, the first page of each file the same node, and `1:2` also stands in `11:23`."""
+        other = link("1:2").replace(KEY, "B" * 22)
+        rows = {f"{KEY}_1_2": ("1:2", 1), f"{KEY}_11_23": ("11:23", 2), f"{'B' * 22}_1_2": ("1:2", 3), f"{KEY}_root": ("", 4)}
+        for name, (node, count) in rows.items():
+            source = {"source": f"figma://{name.partition('_')[0]}/{node}".rstrip("/")} if count % 2 else {}  # an answer of the MCP does not say where it is from
+            self.save(f"figma-items-{name}.json", {"screen": "Checkout", **source, "items": [{"label": f"Label {n}", "node": f"{node or '0:1'}{n}", "type": "text"} for n in range(count)]})
+        by_hand = self.save("figma-items-receipt.json", {"screen": "Checkout", "items": [{"label": f"Row {n}"} for n in range(5)], "states": [{"name": "paid", "note": "green"}]})
+        mine = self.write("mine/figma-mail.json", json.dumps({"screen": "Mail", "source": f"figma://{KEY}/3:4", "items": [{"label": f"Line {n}"} for n in range(6)]}))
+        contract = self.read(link("1:2"), link("11:23"), other, link(), link("3:4"), docs=[mine])
+        shown = fv.build_baseline_ticket_brief(slice_data={}, probe_data={}, spec_data=contract, findings=[], perspective="peer")["biz_summary"]["ui_figma_highlights"]
+        self.assertEqual({row["url"]: (row["labels_checked"], row["states_checked"]) for row in shown}, {link("1:2"): (1, []), link("11:23"): (2, []), other: (3, []), link(): (4, []), link("3:4"): (6, []), "": (5, ["paid"])}, by_hand.name)
 
     def test_what_is_no_design_is_not_read_as_one(self) -> None:
         for form, (answer, why) in REFUSALS.items():

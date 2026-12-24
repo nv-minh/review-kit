@@ -984,14 +984,6 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         self.assertIn("export only", md)
         self.assertIn("Why no test?", md)
 
-    def test_the_labels_of_a_design_are_its_own(self):
-        """A person can save a design without saying where it is."""
-        states = [{"screen": screen, "state_name": "label", "figma_node": node} for screen, node in (("Pay", "1:3"), ("Pay", ""), ("Refund", "1:9"))]
-        rest = {"file_name": "x", "status": "parsed", "reason": "", "screenshot_path": ""}
-        designs = [{**rest, "screen_hint": "Pay", "url": ""}, {**rest, "screen_hint": "All", "url": "https://www.figma.com/design/abc"}, {**rest, "screen_hint": "x", "url": "", "normalized_node_id": "1:9"}]
-        board = verify(self.s, self.p, spec_data={"figma_targets": designs, "ui_states": states})
-        self.assertEqual([row["labels_checked"] for row in board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]], [2, 3, 1])
-
     def test_a_design_that_the_lens_says_nothing_about_stays_on_the_board(self):
         """The lens writes a sentence only for the designs that this change is about. In one review it called that sentence `summary`, and the page did not show it."""
         designs = [{"screen_hint": screen, "url": "", "normalized_node_id": node, "status": "parsed", "reason": "", "screenshot_path": ""} for screen, node in (("Pay", "1:3"), ("Refund", "1:9"), ("Mail", "2:4"))]
@@ -999,6 +991,31 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         board = verify(self.s, self.p, spec_data={"figma_targets": designs}, brief_data={"biz_summary": {"ui_figma_highlights": said}})
         rows = board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]
         self.assertEqual([(row["screen"], row["note"]) for row in rows], [("Mail", "It has no button to send again."), ("Refund", "The amount is red."), ("Pay", "")])
+
+    def test_designs_of_two_files_are_two_designs(self):
+        """The first page of each file in Figma has the node 0:1, and a link to a whole file has none."""
+        def design(picture, screen, key="", node=""):
+            url = f"https://www.figma.com/design/{key * 22}/Shop" + (f"?node-id={node}" if node else "") if key else ""
+            return {"screen_hint": screen, "url": url, "normalized_node_id": node.replace("-", ":"), "status": "parsed", "reason": "", "screenshot_path": picture}
+
+        def shown(designs, **said):
+            """The picture of each design on the page, first of the one that the brief names."""
+            board = verify(self.s, self.p, spec_data={"figma_targets": designs}, brief_data={"biz_summary": {"ui_figma_highlights": [{"note": "It has no total.", "screenshot_path": "", **said}]}})
+            rows = board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]
+            self.assertEqual([row["note"] for row in rows], ["It has no total.", *[""] * (len(rows) - 1)])
+            return [row.get("screenshot_path", "") for row in rows]
+
+        for node in ("0-1", ""):
+            with self.subTest(node):
+                buyer, admin = design("buyer.png", "Checkout", "A", node), design("admin.png", "Checkout", "B", node)
+                self.assertEqual(shown([buyer, admin], screen="Admin", node=node, url=admin["url"].replace("Shop", "Renamed")), ["admin.png", "buyer.png"])
+        page = design("page.png", "Checkout", "A", "0-1")
+        self.assertEqual(shown([page, design("other.png", "Mail", "B", "0-1")], screen="Mail", node="0:1"), ["other.png", "page.png"], "the name of the screen has to tell")
+        self.assertEqual(shown([page, design("other.png", "Mail", "B", "7-1")], screen="Mail", node="0-1"), ["page.png", "other.png"], "only one has this node")
+        self.assertEqual(shown([page, design("other.png", "Checkout", "B", "0-1")], screen="Checkout", node="0:1"), ["", "page.png", "other.png"], "nobody knows which one it means")
+        by_hand = [design("one.png", "Checkout"), design("two.png", "Mail")]
+        self.assertEqual(shown(by_hand, screen="Mail"), ["two.png", "one.png"])
+        self.assertEqual(shown(by_hand[1:], screen="Letter"), ["", "two.png"])
 
     def test_a_brief_part_of_another_type_is_left_out(self):
         for brief in (

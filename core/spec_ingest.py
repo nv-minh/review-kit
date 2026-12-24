@@ -45,7 +45,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, Mention, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
+from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
@@ -936,6 +936,7 @@ class SpecAccumulator:
         state_name: str = "default",
         expected_behavior: str = "",
         figma_node: str = "",
+        design: str = "",
         required: Optional[bool] = None,
     ) -> str:
         self.stated += 1
@@ -950,6 +951,7 @@ class SpecAccumulator:
                 "state_name": state_name,
                 "expected_behavior": expected_behavior,
                 "figma_node": figma_node,
+                "design": design,
                 "source_ref": source_ref,
             }
         )
@@ -1965,6 +1967,7 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     if design["status"] == "unavailable":
         acc.add_unavailable("figma", design["figma_url"] or design["source"] or str(path), design["reason"])
         return
+    add_ui_state = functools.partial(acc.add_ui_state, screen=screen, design=design_key(acc._url or design["figma_url"] or design["source"], path))
 
     def say(node: Any, words: str) -> None:
         acc.add_lines(f"figma:{screen}:", ((str(node or "root"), part) for part in split_line(" ".join(words.split()))))
@@ -1985,8 +1988,8 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         label = shown(label)
         if not label:
             continue
-        acc.add_ui_state(
-            screen=screen, label=label, element_type=kind, required=required, state_name="label",
+        add_ui_state(
+            label=label, element_type=kind, required=required, state_name="label",
             expected_behavior=f"Exact label '{label}'" + (" (required)" if required else ""), figma_node=node, source_ref=source_ref,
         )
         if required:
@@ -1997,7 +2000,7 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
         source_ref = f"figma:{screen}:{node or 'root'}"
         say(node, f"[state {title}] {note}")
         note = shown(note)
-        acc.add_ui_state(screen=screen, label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
+        add_ui_state(label=title, element_type="state", state_name=title, expected_behavior=note, figma_node=node, source_ref=source_ref)
         acc.add_requirement(title=f"UI state [{screen}] {title}", statement=f"Screen {screen} handles '{title}' state: {note}", category="ui_state", source_ref=source_ref)
     for comment in design["comments"] or []:
         said, author, node = str(comment["message"]).strip(), str(comment.get("author") or ""), str(comment.get("node") or "root")
@@ -2016,8 +2019,8 @@ def parse_design(acc: SpecAccumulator, path: Path, name: str, *, others: Sequenc
     for layer in design["layers"] or []:
         say(layer.get("node"), f"[{layer.get('type') or 'layer'}] {layer['name']}")
     for node, kind, name in layers[:MOST_LAYERS]:
-        acc.add_ui_state(
-            screen=screen, label=name[:140], element_type=kind, state_name="structure",
+        add_ui_state(
+            label=name[:140], element_type=kind, state_name="structure",
             expected_behavior=f"Figma {kind} `{name}` (node {node})", figma_node=node, source_ref=f"figma:{screen}:{node}",
         )
     acc.note_missing(*(missing or design["missing"]))
@@ -2073,6 +2076,7 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
                 state_name=us.get("state_name", "default"),
                 expected_behavior=us.get("expected_behavior", ""),
                 figma_node=us.get("figma_node", ""),
+                design=us.get("design", ""),
                 source_ref=us.get("source_ref", f"json:{name}"),
             )
         for br in data.get("business_rules", []):
