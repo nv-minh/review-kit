@@ -56,12 +56,20 @@ def error_in(answer: Any) -> str:
     return _said(said) or "the answer is an error without a reason"
 
 
-_UNKNOWN_RE = re.compile(r"\bnot exist\b|\bnot (?:be )?found\b|\bno longer exists\b|\b404\b", re.IGNORECASE)
+_UNKNOWN_RE = re.compile(r"\bnot exist\b|\b(?:can)?not (?:be )?found\b|\bno longer exists\b|\bthere is no \w+ with\b|\bdid not return it\b|\b404\b", re.IGNORECASE)
 
 
 def is_unknown(why: str) -> bool:
     """Whether the words of an error say that there is no such ticket or page. Other errors say nothing about that."""
     return bool(_UNKNOWN_RE.search(why))
+
+
+_GONE_RE = re.compile(r"\bthere is no layer\b|\b(?:node|layer)\b[^.]{0,60}\b(?:not (?:be )?found|not exist|no longer exists|invalid)\b", re.IGNORECASE)
+
+
+def is_gone(why: str) -> bool:
+    """Whether the words of an error say that a file has no such design. Then no other tool and no other account can read it."""
+    return bool(_GONE_RE.search(why))
 
 
 def errors_in(answer: Any) -> Dict[str, str]:
@@ -99,10 +107,20 @@ NO_TEXT = "the answer has no text of it"
 EMPTY = "the answer that was saved is empty"
 _RESULT = {"content", "structuredContent", "isError", "_meta"}  # the names in a result of the MCP protocol
 _BLOCKS = {"text": "text", "resource": "resource", "resource_link": "uri", "image": "data", "audio": "data"}  # and the parts of its content, with what each of them has
+# How a tool says in a sentence that it has no answer: it speaks of what it was asked for, and of what happened. A document tells what always holds
+# (`The page is not found when …`), or goes on (`Page not found is shown when …`).
+_ASKED_FOR = r"(?:issue|ticket|work item|page|content|space|file|design|frame|layer|node|url|link|key|id)"
+_NUMBER = r"(?:[A-Z][A-Z0-9_]+-\d+|\d{4,})"
+_NAMED = rf"(?:(?:the |this )?(?:(?:provided|given|requested|specified|figma|jira|confluence) )*{_ASKED_FOR}(?: {_ASKED_FOR})*(?: with id)?(?: \S*\d\S*)?(?: provided| given)?|{_NUMBER})"
+_NOT_THERE = r"(?:does(?: not|n't) exist|no longer exists|(?:(?:was|could|can)(?: not|n't)|cannot|not) (?:be )?(?:found|accessed|opened)|was (?:invalid|not valid|not available|unavailable))"
+_SENTENCES = (
+    rf"{_NAMED} {_NOT_THERE}", rf"(?:{_ASKED_FOR} )?{_NUMBER} is not found", rf"no {_ASKED_FOR} (?:was |could be )?found", rf"there is no {_ASKED_FOR} with (?:the|this)(?: given)? id",
+    r"you (?:do not|don't) have (?:access|permission)", r"you(?: have|'ve) (?:reached|exceeded) [^.]{0,60}\blimit", r"you currently have nothing selected", r"rate limit (?:exceeded|reached)", r"too many requests",
+)
 _REFUSAL_RE = re.compile(
     r"(?:mcp )?error(?: -?\d+)?:|(?:http )?[45]\d\d (?:bad|unauthorized|forbidden|not found|too many|internal|service|gateway|error)|request (?:failed|timed out)"
     r"|(?:unauthorized|forbidden|access denied|permission denied|not found|timed? ?out)\b"
-    r"|(?:(?:the |this )?(?:issue|ticket|work item|page|content|space)(?: with id)?(?: \S*\d\S*)?|[A-Z][A-Z0-9_]+-\d+|\d{5,}) (?:does not exist|(?:(?:was|is|could|can) ?)?not (?:be )?found)\b",
+    rf"|(?:{'|'.join(_SENTENCES)})\b(?! (?:is|are|must|should|shall|will|may|can|when|if|while|after|before|page|message|error)\b)",
     re.IGNORECASE,
 )
 MOST_CHARS_OF_A_REFUSAL = 1000  # a longer text is a document, whatever it begins with
@@ -165,7 +183,7 @@ def _read(path: Path) -> Tuple[Any, str]:
     if shows_layers(answer):
         return answer, ""  # a design may be about an error, and an outline has its words in its tags
     words = " ".join(rich_text(answer).strip("# \n").split())
-    if _ELSEWHERE_RE.match(words) or (len(words) <= MOST_CHARS_OF_A_REFUSAL and _REFUSAL_RE.match(words)):
+    if _ELSEWHERE_RE.match(words) or (len(words) <= MOST_CHARS_OF_A_REFUSAL and _REFUSAL_RE.match(words.replace("’", "'"))):
         return None, f"the answer that was saved is an error: {words[:MOST_WORDS]}"
     broken = re.match(r'\s*(?:\{\s*"|\[\s*[\[{"])', answer)
     return answer, "a part of it may be missing: what was saved is no valid JSON" if broken else "" if words else EMPTY

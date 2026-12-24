@@ -5,14 +5,16 @@ from __future__ import annotations
 import itertools
 import json
 import unittest
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from unittest import mock
 
 from pipeline_support import FakeTwg, PipelineTestCase, write_workbook
 
-from core import context_investigator as ci, rk_common as rk  # noqa: E402  (pipeline_support puts the repo on sys.path)
+from core import context_investigator as ci, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.document_text import page_to_markdown  # noqa: E402
+from packs.trackers import github_issues  # noqa: E402
 
 SITE = "acme.atlassian.net"
 FIGMA_KEY = "AbCdEf1234567890AbCdEf"
@@ -53,6 +55,11 @@ class InvestigationTestCase(PipelineTestCase):
             twg_runner=self.twg.run if twg else None,
             **(options or {}),
         )
+
+    @staticmethod
+    def compile(inv: Dict[str, Any], *docs: Path) -> Dict[str, Any]:
+        """The contract of what an investigation found, and of the files that it was given."""
+        return spec_ingest.ingest_specs(spec_id="t", doc_paths=docs, inline_texts=[], slice_data=None, rules=rk.load_rules(profile="default"), discover_external=False, investigation_data=inv)
 
     def add_page(self, page_id: int, title: str, text: str = "text", found_by: str = "") -> None:
         """A Confluence page, which every search whose query contains `found_by` finds."""
@@ -103,6 +110,48 @@ class LinkTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["42", "51"], "a page that a design of the change links, then the best one of the search")
         self.assertEqual([(p["how_found"], p["hop"]) for p in inv["confluence_pages"][:1]], [(f"Embedded link in figma:{FIGMA_KEY}/1:2", 4)])
 
+    def test_a_given_file_does_not_take_the_places_of_what_the_change_itself_links(self) -> None:
+        """The file may be a workbook with all screens, and each of its rows says more than a bare link."""
+        issue = {"owner": "acme", "repo": "shop", "number": 70, "key": "acme/shop#70", "url": "", "closing": True, "is_spec": True}
+        limits = {"max_figma_nodes": 2, "max_confluence_pages": 2, "max_jira_issues": 3, "max_github_issues": 2}
+        for n in (9, *range(50, 60)):
+            self.add_page(n, f"Page {n}")
+            self.twg.add_issue(f"MAIL-{n}", f"Mail {n}", "text")
+
+        def what_is_read(place: str, link: str, by_hand: Dict[str, Any]) -> List[str]:
+            says = {name: f"See {link}" if name == place else "text" for name in ("ticket", "issue")}
+            self.twg.add_issue("PAY-7", "Orders", says["ticket"], issuelinks=[{"outwardIssue": {"key": "MAIL-9"}}] if place == "related ticket" else [])
+
+            def fetch(owner: str, repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+                return {"title": "Orders", "body": says["issue"] if number == 70 else "text"}, None
+
+            options = {"doc_paths": [self.tmp / "screens.xlsx"], "gh_issue_fetcher": fetch, "use_cache": False, **(by_hand if place == "by hand" else {})}
+            inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], github_issues=[issue], explicit_urls=[link] if place == "pull request" else [], limits=limits, options=options)
+            tickets = [ticket["key"] for rows in inv["jira_context"].values() for ticket in rows]
+            return [*(design["url"] for design in inv["figma_targets"]), *read_pages(inv), *tickets, *(issue["key"] for issue in inv["github_issues"])]
+
+        everywhere = ("pull request", "ticket", "issue")
+        for url, name, by_hand, places in (
+            (lambda n: design_url(f"1-{n}"), lambda n: design_url(f"1-{n}"), {"explicit_figma_urls": [design_url("1-9")]}, (*everywhere, "by hand")),
+            (page_url, str, {"explicit_confluence_ids": ["9"]}, (*everywhere, "by hand")),
+            (lambda n: f"https://{SITE}/browse/MAIL-{n}", lambda n: f"MAIL-{n}", {"explicit_jira_keys": ["MAIL-9"]}, (*everywhere, "related ticket", "by hand")),
+            (lambda n: f"https://github.com/acme/shop/issues/{n}", lambda n: f"acme/shop#{n}", {}, everywhere),
+        ):
+            write_workbook(self.tmp / "screens.xlsx", {"Screens": [[f"SCR-012 Orders {n}", url(n)] for n in range(50, 60)]})
+            for place in places:
+                with self.subTest(name(9), place=place):
+                    read = what_is_read(place, url(9), by_hand)
+                    self.assertEqual((name(9) in read, name(59) in read), (True, False), read)
+
+    def test_a_ticket_that_was_saved_as_a_file_links_like_the_ticket(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": [[f"SCR-012 Orders {n}", design_url(f"5-{n}")] for n in range(9)]})
+        named = ["PAY-7", "SCR-012"]  # both stand in the title of the pull request, and look like a ticket
+        for name, text, first in (("PAY-7.md", "text", "1:9"), ("ticket.md", "# PAY-7: Orders", "1:9"), ("notes.md", "# Not for PAY-7", "5:0"), ("screen.md", "# SCR-012 Orders", "5:0")):
+            with self.subTest(name):
+                docs = [self.tmp / "screens.xlsx", self.write(name, f"{text}\n\nDesign: {design_url('1-9')}")]
+                inv = self.investigate(primary_jira_keys=named, jira_keys=named, screen_ids=named[1:], options={"doc_paths": docs}, limits={"max_figma_nodes": 1})
+                self.assertEqual([t["normalized_node_id"] for t in inv["figma_targets"]], [first])
+
     def test_a_design_of_the_change_has_its_place_before_the_others(self) -> None:
         self.add_page(42, "Rules", design_url("3-4"))
         design, files = self.add_design("1-2", page_url(42)), [self.new_file("svc/orders.py", f"# {design_url('5-6')}")]
@@ -146,6 +195,11 @@ class LinkTests(InvestigationTestCase):
         self.assertEqual(read_pages(self.investigate(explicit_urls=links)), ["41", "42", "43"])
         inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
         self.assertEqual((read_pages(inv), unread_around(inv)), (["41", "42"], {"pages below Rules": "not looked for: over the limit max_tree_expansions=1"}))
+        del self.twg.pages["41"]
+        for why, read in (("page 41 not found", ["42", "43"]), ("HTTP 500", ["42"])):
+            self.twg.why_not["41"] = why
+            inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1}, options={"use_cache": False})
+            self.assertEqual(read_pages(inv), read, "nothing is below a page that is gone")
 
     def test_a_page_or_a_ticket_may_link_others_without_the_site(self) -> None:
         self.twg.add_issue("PAY-7", "Limit", "See [the rules](/wiki/spaces/PAY/pages/41/Rules)")
@@ -410,7 +464,7 @@ class FindPagesTests(InvestigationTestCase):
         self.add_page(16, "PAY-7 limits")
         self.twg.found['"PAY-7"'] = [
             {"source": "confluence", "url": page_url(16), "title": "PAY-7 limits", "snippet": "s"},
-            {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
+            {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet", "snippet": "167 OK / 0 NG"},
             {"source": "google-drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
             {"source": "jira", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"},
         ]
@@ -418,6 +472,8 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual(read_pages(inv), ["16"])
         self.assertEqual([d["title"] for d in inv["google_drive_links"]], ["Limits sheet"])
         self.assertEqual([i["key"] for i in inv["jira_context"]["linked_issues"]], ["PAY-8"])
+        reasons = {u["title"]: u["reason"] for u in self.compile(inv)["unavailable_sources"]}
+        self.assertEqual(reasons, {"Limits sheet": spec_ingest.HOW_TO_READ["google_sheets"]}, "the words that a search found are no reason")
 
     def test_the_address_of_a_hit_says_what_it_is(self) -> None:
         """`twg` can call the place where it found something by another name, and it can find something else."""
@@ -561,6 +617,38 @@ class TicketTests(InvestigationTestCase):
             left_out["MAIL-4, GPT-5"] = "only mentioned, and not read: over the limit max_jira_issues=3"
             self.assertEqual(unread_around(inv), {} if limit == 11 else left_out, "nobody misses what Jira does not know")
 
+    def test_the_names_of_screens_do_not_take_the_places_of_the_linked_tickets(self) -> None:
+        """With a screen in the title, each screen in the description looks like a ticket of the same project."""
+        screens = [f"SCR-{n:03}" for n in range(12, 25)]
+        self.twg.add_issue("PAY-7", "Orders", f"See https://{SITE}/browse/MAIL-4 and the rules of MAIL-5")
+        for key in ("MAIL-4", "MAIL-5"):
+            self.twg.add_issue(key, "Mail", "text")
+        inv = self.investigate(primary_jira_keys=["PAY-7", "SCR-012"], jira_keys=["PAY-7", *screens], screen_ids=screens, limits={"max_jira_issues": 5})
+        self.assertEqual([t["key"] for rows in inv["jira_context"].values() for t in rows], ["PAY-7", "MAIL-4", "MAIL-5"])
+
+    def test_what_does_not_exist_gives_its_place_to_the_next_one(self) -> None:
+        """As often as there are places, so that nobody waits for a long list of old links. What may still be read in another way keeps its place."""
+        numbers = range(61, 71)
+
+        def review(gone: Sequence[int], why: str = "HTTP 404: Not Found") -> Tuple[List[Any], Counter[str]]:
+            self.twg = FakeTwg()
+            self.twg.why_not = {name: why for n in gone for name in (f"MAIL-{n}", str(n))}
+            links = [f"https://{SITE}/browse/MAIL-{n} {page_url(n)} https://github.com/acme/shop/issues/{n}" for n in numbers]
+            self.twg.add_issue("PAY-7", "Orders", " ".join(links))
+            for n in set(numbers) - set(gone):
+                self.twg.add_issue(f"MAIL-{n}", "Mail", "text")
+                self.add_page(n, f"Rules {n}")
+            fetch = lambda _owner, _repo, n: (None, why) if n in gone else ({"title": "Mail", "body": "text"}, None)  # noqa: E731
+            limits = {"max_jira_issues": 3, "max_confluence_pages": 2, "max_github_issues": 2}
+            inv = self.investigate(jira_keys=["PAY-7"], limits=limits, options={"gh_issue_fetcher": fetch, "use_cache": False})
+            read = [t["key"] for t in inv["jira_context"]["linked_issues"]], sorted(read_pages(inv)), [i["number"] for i in inv["github_issues"]]
+            return list(read), Counter(u["type"] for u in inv["unavailable_sources"] if u["type"] != "search" and "over the limit" not in u["reason"])
+
+        self.assertEqual(review([61, 62]), ([["MAIL-63", "MAIL-64"], ["63", "64"], [63, 64]], {"jira": 2, "confluence": 2, "github-issue": 2}))
+        self.assertEqual(review(numbers), ([[], [], []], {"jira": 5, "confluence": 4, "github-issue": 4}))
+        self.assertEqual(review([61, 62], "HTTP 403: Forbidden"), ([[], [], []], {"jira": 2, "confluence": 2, "github-issue": 2}))
+        self.assertEqual(review([61, 62], "referenced number is a pull request, not an issue")[0][2], [63, 64])
+
     def test_a_ticket_of_another_project_that_a_text_only_mentions_is_not_lost(self) -> None:
         self.twg.add_issue("SHOP-1", "Orders", "Like MAIL-4, with GPT-5, on SCR-044")
         for key in ("PAY-7", "MAIL-4"):
@@ -688,6 +776,8 @@ class ReadPagesTests(InvestigationTestCase):
         self.assertEqual(unread_around(inv), {"pages below Checkout 41": "not looked for: `twg` is not installed"}, "the other pages are gaps themselves")
         inv = self.investigate(explicit_urls=links, limits={"max_tree_expansions": 1})
         self.assertEqual(unread_around(inv), {"pages below Checkout 42, Checkout 43": "not looked for: over the limit max_tree_expansions=1"})
+        inv = self.investigate(explicit_urls=[page_url(41), page_url(44)], limits={"max_tree_expansions": 1})
+        self.assertEqual(list(unread_around(inv)), [f"pages below {page_url(44)}"], "nobody could read that page, so nobody knows its title")
         self.assertEqual(unread_around(self.investigate(explicit_urls=links)), {})
 
     def test_a_page_comes_before_the_pages_below_it(self) -> None:
@@ -927,6 +1017,124 @@ class ClosestFirstTests(InvestigationTestCase):
         inv = self.investigate(explicit_urls=[page_url(41)], files=self.CODE, limits={"max_confluence_pages": 3})
         self.assertEqual(sorted(read_pages(inv)), ["41", "63", "65"], "the heading counts, and the rest of the line")
 
+    def test_a_link_that_is_struck_out_comes_last(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Designs": [["Old list", design_url("1-2")], ["List", design_url("1-3")]]}, looks={"Designs": {"A1": "strike", "B1": "strike"}})
+        self.twg.add_issue("PAY-7", "Orders", f"- ~~[Old row]({design_url('1-4')})~~\n- [Row]({design_url('1-5')})")
+        inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
+        self.assertEqual({t["normalized_node_id"] for t in inv["figma_targets"]}, {"1:3", "1:5"})
+        self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Old list", "Old row"]), "and it is no gap in the spec")
+
+    def test_an_issue_that_is_struck_out_comes_last(self) -> None:
+        asked: List[int] = []
+
+        def fetch(_owner: str, _repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+            asked.append(number)
+            return {"title": f"Issue {number}", "body": "~~See #73~~\n\nSee #74" if number == 72 else "text"}, None
+
+        issues = github_issues.extract_github_issue_refs({"prs": [{"owner": "acme", "repo": "shop", "number": 5, "body": "~~Fixes #71~~\n\nFixes #72\n\n~~#75~~"}]})
+        self.twg.add_issue("PAY-7", "Orders", "https://github.com/acme/shop/issues/75 https://github.com/acme/shop/issues/76")
+        for most, unread_ones in ((9, {}), (4, {"acme/shop#71, acme/shop#73": "only mentioned, and over the limit max_github_issues=4"})):
+            asked.clear()
+            inv = self.investigate(jira_keys=["PAY-7"], github_issues=issues, limits={"max_github_issues": most}, options={"gh_issue_fetcher": fetch, "refresh": True})
+            self.assertEqual((asked, unread(inv), unread_around(inv)), ([72, 74, 75, 76, 71, 73][:most], {}, unread_ones))
+
+    def test_what_the_ticket_strikes_out_does_not_come_first_in_a_given_file(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Designs": [["List", design_url("1-3"), page_url(43)], ["Old row", design_url("1-4"), page_url(44)]]})
+        old = f"~~[Old row]({design_url('1-4')}) and [Old rules]({page_url(44)})~~"
+        for number in (43, 44):
+            self.add_page(number, f"Page {number}")
+        self.twg.add_issue("PAY-7", "Orders", old)
+        for exported in ([], [self.write("PAY-7.md", old)]):
+            with self.subTest(exported=bool(exported)):
+                inv = self.investigate(
+                    primary_jira_keys=["PAY-7"], jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx", *exported]}, limits={"max_figma_nodes": 1, "max_confluence_pages": 1},
+                )
+                self.assertEqual(([t["normalized_node_id"] for t in inv["figma_targets"]], read_pages(inv)), (["1:3"], ["43"]))
+            self.twg.issues.clear()
+
+    def test_the_places_for_pages_go_to_the_screen_of_the_change_too(self) -> None:
+        rows = [[f"SCR-{n:03}", f"Screen {n}", page_url(500 + n)] for n in range(10, 20)]
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": [*rows, ["Common rules", "", page_url(700)]]})
+        for n in (*range(510, 520), 700):
+            self.add_page(n, f"Page {n}")
+        limits, options = {"max_confluence_pages": 2}, {"doc_paths": [self.tmp / "screens.xlsx"]}
+        inv = self.investigate(screen_ids=["SCR-017"], options=options, limits=limits)
+        self.assertEqual(read_pages(inv), ["517", "700"], "the page of the screen, then the one that is linked for no screen")
+        contract = self.compile(inv, self.tmp / "screens.xlsx")
+        others = [ref for ref, why in unread_around(contract).items() if why.startswith("over the limit max_confluence_pages")]
+        self.assertEqual((unread(inv), rk.unread_specs(contract), len(others)), ({}, [], 9), "the pages of other screens are no gaps")
+        self.assertEqual(len(unread(self.investigate(options=options, limits=limits))), 9, "nobody knows the screen of the change")
+
+    def test_a_page_says_by_its_title_which_screen_it_is_about(self) -> None:
+        """Also when a row links it for another screen, and when only a search found it."""
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": [["Rules", page_url(41)], ["SCR-013 uses", page_url(42)]]})
+        self.add_page(41, "Rules")
+        self.add_page(42, "SCR-012 Orders", found_by='title ~ "SCR-012"')
+        limits = {"max_confluence_pages": 1}
+        self.assertEqual(read_pages(self.investigate(screen_ids=["SCR-012"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits=limits)), ["42"])
+        self.add_page(51, "SCR-013 SendMail", found_by='title ~ "SendMail"')
+        self.add_page(52, "SendMail", found_by='title ~ "SendMail"')
+        self.assertEqual(read_pages(self.investigate(screen_ids=["SCR-099"], rpc_ops=["SendMail"], limits=limits)), ["52"])
+
+    def test_the_places_for_tickets_that_a_page_links_go_to_the_screen_of_the_change(self) -> None:
+        self.twg.add_issue("PAY-7", "Orders", page_url(41))
+        self.add_page(41, "Orders", "\n\n".join(f"SCR-01{n}: https://{SITE}/browse/MAIL-{n}" for n in (4, 3, 2)))
+        for n in (2, 3, 4):
+            self.twg.add_issue(f"MAIL-{n}", "Mail", "text")
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_jira_issues": 2})
+        self.assertEqual([t["key"] for rows in inv["jira_context"].values() for t in rows], ["PAY-7", "MAIL-2"])
+
+    def test_an_issue_of_another_screen_that_nobody_can_read_is_no_gap(self) -> None:
+        rows = [[name, f"https://github.com/acme/shop/issues/{number}"] for name, number in (("SCR-012", 71), ("SCR-013", 72), ("Rules", 73))]
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": rows})
+        options = {"doc_paths": [self.tmp / "screens.xlsx"], "gh_issue_fetcher": lambda *_ref: (None, "HTTP 403: Forbidden")}
+        inv = self.investigate(screen_ids=["SCR-012"], options=options)
+        self.assertEqual((sorted(unread(inv)), list(unread_around(inv))), (["acme/shop#71", "acme/shop#73"], ["acme/shop#72"]))
+
+    def test_a_design_for_no_screen_comes_before_those_for_other_screens(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"SCR-013 Mail": [["Mail", design_url("13-1")], ["Order mail", design_url("13-2")]], "SCR-012 List": [["List", design_url("12-1")]]})
+        self.add_page(41, "Refund list", f"Design: {design_url('9-9')}")
+        self.twg.add_issue("PAY-7", "Orders", page_url(41))
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
+        self.assertEqual([t["normalized_node_id"] for t in inv["figma_targets"]], ["12:1", "9:9"], "the spec page of the ticket links it")
+        book = self.write("other.md", f"Mail: {design_url('13-1')}")
+        inv = self.investigate(screen_ids=["SCR-012"], options={"doc_paths": [self.tmp / "screens.xlsx", book]}, limits={"max_figma_nodes": 0})
+        self.assertEqual(sorted(unread(inv)), [design_url("12-1"), design_url("13-1")], "one of two documents links it without a word about another screen")
+
+    def test_a_part_of_the_screen_is_no_other_screen(self) -> None:
+        """A dialog of `SCR-012` may be `SCR-012_1`, and the whole of `SCR-012_1` is `SCR-012`."""
+        names = ["Colors", "SCR-013_1", "SCR-0121", "SCR-012-2", "SCR-012_1", "SCR-012"]
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": [[name, design_url(f"1-{n}")] for n, name in enumerate(names)]})
+        for own, read, others in (
+            ("SCR-012", ["SCR-012"], ["SCR-0121", "SCR-013_1"]),
+            ("SCR-012", ["SCR-012", "SCR-012-2", "SCR-012_1"], ["SCR-0121", "SCR-013_1"]),
+            ("SCR-012_1", ["SCR-012", "SCR-012_1"], ["SCR-012-2", "SCR-0121", "SCR-013_1"]),
+            ("SCR-013", ["SCR-013_1"], ["SCR-012", "SCR-012-2", "SCR-0121", "SCR-012_1"]),
+        ):
+            with self.subTest(own, places=len(read)):
+                inv = self.investigate(screen_ids=[own], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": len(read)})
+                self.assertEqual(sorted(names[int(t["normalized_node_id"][2:])] for t in inv["figma_targets"]), read)
+                self.assertEqual(sorted(unread_around(inv)), others, "they are for another screen")
+
+    def test_the_title_of_a_page_says_for_which_screen_its_links_are(self) -> None:
+        write_workbook(self.tmp / "screens.xlsx", {"Screens": [["Orders", design_url("1-1")], ["SCR-013", design_url("13-1")]]})
+        self.twg.add_issue("PAY-7", "Orders", page_url(41))
+        self.add_page(41, "[SCR-012] Orders", f"Figma: {design_url('12-1')}\n\nMail: {page_url(42)}")
+        self.add_page(42, "[SCR-013] Mail", f"Figma: {design_url('13-1')}")
+        note = self.write("SCR-013 notes.md", f"Figma: {design_url('13-2')}")
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], options={"doc_paths": [self.tmp / "screens.xlsx", note]}, limits={"max_figma_nodes": 1})
+        self.assertEqual((read_pages(inv), [t["normalized_node_id"] for t in inv["figma_targets"]]), (["41", "42"], ["12:1"]))
+        self.assertEqual(sorted(unread(inv)), [design_url("1-1"), design_url("13-2")], "somebody gave the file for this review, whatever its name is")
+
+    def test_a_long_list_in_a_page_about_the_screen_does_not_push_out_a_short_one(self) -> None:
+        self.twg.add_issue("PAY-7", "Orders", f"{page_url(41)} {page_url(42)}")
+        self.add_page(41, "[SCR-012] Orders", " ".join(page_url(n) for n in range(51, 60)))
+        self.add_page(42, "Mapping", page_url(61))
+        for n in (*range(51, 60), 61):
+            self.add_page(n, f"Part {n}")
+        inv = self.investigate(jira_keys=["PAY-7"], screen_ids=["SCR-012"], limits={"max_confluence_pages": 5})
+        self.assertEqual(sorted(read_pages(inv)), ["41", "42", "51", "52", "61"])
+
     def test_the_places_for_designs_go_to_the_screen_of_the_change(self) -> None:
         write_workbook(self.tmp / "screens.xlsx", {
             "SCR-011 List": [["List", design_url("11-1")], ["Empty list", design_url("11-2")], ["Row", "SCR-012", design_url("12-1")]],
@@ -939,8 +1147,30 @@ class ClosestFirstTests(InvestigationTestCase):
         self.assertEqual([(t["normalized_node_id"], t["screen_hint"]) for t in inv["figma_targets"]], [("12:1", "SCR-012"), ("12:2", "SCR-012"), ("12:3", "SCR-012")])
         over = "over the limit max_figma_nodes=3"
         self.assertEqual((unread(inv), unread_around(inv)), ({}, {"List": over, "Empty list": over, "Mail": over}), "the designs of other screens are no gaps")
+        contract = self.compile(inv, self.tmp / "screens.xlsx")
+        names = ["Row SCR-012", "Details", "Error"]
+        self.assertEqual([u["title"] for u in rk.unread_specs(contract)], names, "also when the file that links them is read once more")
+        self.assertEqual([row["title"] for row in contract["discovery_lineage"] if row["source_type"] == "figma"], names, "the page has both lists")
+        self.assertEqual(unread_around(contract), {"List": over, "Empty list": over, "Mail": over})
+        inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
+        contract = self.compile(inv, self.tmp / "screens.xlsx")
+        self.assertIn(("Error", "over the limit max_figma_nodes=2"), [(u["title"], u["reason"]) for u in rk.unread_specs(contract)], "one of its own screen is a gap")
         inv = self.investigate(options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 5})
         self.assertEqual(unread(inv), {design_url("13-1"): "over the limit max_figma_nodes=5"}, "nobody knows the screen of the change")
+        inv = self.investigate(screen_ids=["SCR-012"], explicit_urls=[design_url("13-1")], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 0})
+        self.assertEqual({"13:1", "12:1"} & {ref.rpartition("=")[2].replace("-", ":") for ref in unread(inv)}, {"13:1", "12:1"}, "the pull request links this one itself, whatever the workbook says")
+
+    def test_a_design_that_nobody_read_has_a_name_that_tells_it_from_the_others(self) -> None:
+        """A sentence such as `See …` is no name, and neither is that of a file, which has many designs."""
+        write_workbook(self.tmp / "screens.xlsx", {"List": [["Orders"], ["Mail"]]}, links={"List": {"A1": design_url("1-1")}})
+        for text, name in (
+            (f"See {design_url('1-2')}", "Shop: See"), (f"- 一覧画面：{design_url('1-2')}", "Shop: 一覧画面"), (f"[Error]({design_url('1-2')})", "Error"),
+            (f"| SCR-012 | Orders | {design_url('1-2')} |", "SCR-012 Orders"), (f"See {design_url('1-2')}\n\n[Error]({design_url('1-2')})", "Error"),
+            (design_url("1-2"), "Shop"), (f"{design_url('1-2')}\n\nSee {design_url('1-2')}", "Shop: See"), (f"See {design_url('1-2').replace('/Shop', '')}", None), ("text", "Orders"),
+        ):
+            self.twg.add_issue("PAY-7", "Orders", text)
+            inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"], "use_cache": False}, limits={"max_figma_nodes": 0})
+            self.assertEqual([u.get("title") for u in inv["unavailable_sources"] if u["type"] == "figma"][0], name, text)
 
 
 class DesignTests(InvestigationTestCase):
@@ -1177,6 +1407,15 @@ class DesignTests(InvestigationTestCase):
             target = self.investigate(options=token_options, explicit_urls=[design_url("1-2")])["figma_targets"][0]
             self.assertEqual(target["status"], "unavailable")
             self.assertIn(reason, target["reason"])
+
+    def test_with_a_token_the_next_design_is_read_at_once_when_one_is_gone(self) -> None:
+        def fetch(endpoint: str, token: str) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+            node = endpoint.rpartition("=")[2].replace("%3A", ":")
+            return {"nodes": {node: None if node == "1:2" else {"document": {"id": node, "type": "TEXT", "name": "Pay", "characters": "Pay now"}}}}, None
+
+        result = self.investigate(options={"figma_token": "t", "figma_fetcher": fetch}, limits={"max_figma_nodes": 1}, explicit_urls=[design_url("1-2"), design_url("1-3"), design_url("1-4")])
+        self.assertEqual([(t["normalized_node_id"], t["status"]) for t in result["figma_targets"]], [("1:2", "unavailable"), ("1:3", "parsed")])
+        self.assertEqual(unread(result)[design_url("1-4")], "over the limit max_figma_nodes=1")
 
     def test_an_answer_that_the_agent_saved_is_used(self) -> None:
         for status, expected in (("ok", "parsed"), ("unavailable", "unavailable")):

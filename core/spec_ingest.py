@@ -45,7 +45,9 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
-from core.doc_links import DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, with_site
+from core.doc_links import (
+    DOCUMENT_FILE_RE, Mention, design_key, find_links, find_places, link_titles, mentions_in, read_link, site_host, struck_links, valid_links, with_site,
+)
 from core.document_text import (
     DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, doubt_about_letters, has_a_name, is_an_export, is_longer, join_runs,
     links_without_address, numbered_lines, office_xml,
@@ -53,7 +55,7 @@ from core.document_text import (
 )
 from core.number_format import KNOWN_FORMATS, shown_number
 from core.secret_patterns import redact
-from core.tool_answers import OUTSIDE, RESOLVED, how_much, joined, name_of_the_frame, read_design, shows_layers, unwrapped
+from core.tool_answers import OUTSIDE, RESOLVED, how_much, is_unknown, joined, name_of_the_frame, read_design, shows_layers, unwrapped
 from core.twg import NOT_RETURNED, get_page, get_tickets, to_keep
 
 
@@ -614,13 +616,14 @@ class SpecAccumulator:
         self._texts_read: Dict[str, Tuple[str, str]] = {}  # the text of each document, and its key in `_documents`
         self._documents: Dict[Tuple[str, str], _Document] = {}
         self._here: Dict[str, Dict[str, Any]] = {}  # what the document states that is read now
-        self.own_tickets: Sequence[str] = ()  # the keys of the tickets of the change
+        self.own_tickets: Sequence[str] = ()  # those that the change is for
         self._url, self._limit = "", None  # type: Tuple[str, Optional[int]]
         self._text = _Text()  # of the document that is read now
         self.folder: Optional[Path] = None  # where that document stands, when it is a file
         self._files: Dict[Path, Tuple[str, ...]] = {}  # the folders and the name of each local file that is known here
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
+        self._of_other_screens: Set[str] = set()  # and for the pages and designs that are only linked for other screens than that of the change
         self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
@@ -634,6 +637,10 @@ class SpecAccumulator:
     def add_tickets(self, *keys: str) -> None:
         """Tickets that the change or one of its documents names."""
         self.jira_keys += [key for key in dict.fromkeys(keys) if key and key not in self.jira_keys]
+
+    def set_own_tickets(self, keys: Sequence[str]) -> None:
+        """The tickets that the change is for. What may as well be a screen, `SCR-12`, only counts when there is no other."""
+        self.own_tickets = [key for key in keys if not rk.may_be_no_ticket(key, self.rules)] or keys
 
     def add_jira_keys(self, *texts: Optional[str]) -> None:
         self.add_tickets(*rk.extract_jira_keys(*texts, profile=self.rules))
@@ -695,23 +702,26 @@ class SpecAccumulator:
             row["reason"] = reason
         if title and not row.get("title"):
             row["title"] = title
-        if not (self._limit is not None if background is None else background):
+        if name in self._of_other_screens:
+            row["from"] = "background"
+        elif not (self._limit is not None if background is None else background):
             row.pop("from", None)
 
     def note_links(self, text: str, background: Optional[bool] = None) -> None:
         """List the documents that `text` links to as not read yet. Reading one takes it off the list.
 
         Other pull requests and the addresses that nobody here knows are only listed for a document of the change itself, and never as a gap.
+        A link that is struck out is no gap either.
         """
         links = find_links(text)
-        titles = link_titles(text) if links else {}
+        titles, struck = (link_titles(text), struck_links(text)) if links else ({}, set())
         around = self._limit is not None if background is None else background
         for url in links:
             link = read_link(url, self._owners)
             kind = link.kind or ("web" if link.name else "")
             is_aside = kind in ("web", "github_pr")
             if kind and not (is_aside and around):
-                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or is_aside)
+                self.add_unavailable(kind, url, HOW_TO_READ.get(kind, NOT_FETCHED), title=titles.get(url, ""), background=around or is_aside or url in struck)
 
     def note_files(self, text: str) -> List[str]:
         """List the files that `text` links by their place, as in `[Limits](../limits.md)`. The result are those that are not there."""
@@ -822,6 +832,11 @@ class SpecAccumulator:
         for document in self._documents.values():
             yield from mentions_in(document.text.lines)
 
+    def links_of_the_ticket(self) -> List[str]:
+        """What a ticket links that somebody saved as a file. What is struck out there does not count."""
+        texts = ("\n".join(line for _, line in document.text.lines) for document in self._documents.values() if document.source.get("ticket"))
+        return [url for text in texts for url in valid_links(text)]
+
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
         self._text.missing += [part for part in what if part and part not in self._text.missing]
@@ -857,6 +872,8 @@ class SpecAccumulator:
         """Take over the unread documents that an investigation or another contract lists. What a contract around the change lists is around it too."""
         for row in rows:
             around = self._limit is not None or row.get("from") == "background"
+            if row.get("of_another_screen"):
+                self._of_other_screens.add(self._name_of(str(row.get("type")), str(row.get("ref"))))
             self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=around)
 
     def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
@@ -1157,11 +1174,12 @@ class SpecAccumulator:
         return [{**row, **({"rank": rank[n]} if n in rank else {})} for n, row in enumerate(rows)]
 
     def _how_found(self) -> List[Dict[str, Any]]:
-        """How each document was found, with the address and the state that it has in the lists of read and unread ones."""
+        """How each document was found, with the name, the address and the state that it has in the lists of read and unread ones."""
         rows = []
         for row in self.discovery_lineage:
             name = self._name_of(row["source_type"], row["ref"])
-            now = {"ref": self.unread[name]["ref"]} if name in self.unread else {"status": "parsed"} if name in self._read else {}
+            unread = self.unread.get(name)
+            now = {"ref": unread["ref"], "title": unread.get("title") or row["title"]} if unread else {"status": "parsed"} if name in self._read else {}
             rows.append({**row, **now})
         return rows
 
@@ -2327,28 +2345,33 @@ def fetch_atlassian_via_cli(
             (cache_dir / name).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
 
     keys = list(dict.fromkeys(k for k in [*explicit_jira_keys, *acc.jira_keys] if k))
-    wanted = keys[:max_tickets]
-    if wanted:
-        issues, why = get_tickets(rk.twg_run_json, site, wanted)
+    places, rest, why = rk.Places(max_tickets), list(keys), {}
+    for batch in places.batches(rest):
+        issues, said = get_tickets(rk.twg_run_json, site, batch)
+        places.give_back(sum(map(is_unknown, said.values())))
+        why.update(said)
         for issue in issues:
             url = f"https://{site}/browse/{issue['key']}"
             with acc.one_of_many(str(issue["key"]), url):
                 save(f"twg-jira-{issue['key']}.json", {"data": [issue]})
                 _ingest_json_data(acc, {"data": [issue]}, ref=url)
-        for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
-            reason = f"over the limit max_jira_issues={max_tickets}" if key not in wanted else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
-            acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
+    for key in keys:  # the ones that were read just now are skipped by `add_unavailable`
+        reason = f"over the limit max_jira_issues={max_tickets}" if key in rest else f"{why.get(key, NOT_RETURNED)}; an Atlassian MCP may be able to read it"
+        acc.add_unavailable("jira", f"https://{site}/browse/{key}", reason)
 
     links = [read_link(str(row["ref"])) for row in acc.unread.values()]
     pages = dict.fromkeys([*(str(p).strip() for p in explicit_page_ids), *(link.name for link in links if link.is_page and link.host == site)])
-    for n, page_id in enumerate(page for page in pages if page.isdigit()):
+    places = rk.Places(max_pages)
+    for page_id in filter(str.isdigit, pages):
         url = f"https://{site}/wiki/pages/{page_id}"
-        if n >= max_pages:
+        if not places.left:
             acc.add_unavailable("confluence", url, f"over the limit max_confluence_pages={max_pages}")
             continue
+        places.left -= 1
         with acc.one_of_many(page_id, url):
             page, why_not = get_page(rk.twg_run_json, site, page_id)
             if page is None:
+                places.give_back(is_unknown(why_not))
                 acc.add_unavailable("confluence", url, f"{why_not}; an Atlassian MCP may be able to read it")
                 continue
             kept = {"data": to_keep(page, page_id, f"Confluence {page_id}")}
@@ -2440,7 +2463,7 @@ def discover_external_sources(
                 is_about_it = True
                 with acc.reading("" if is_own else str(path), None if is_own else background):
                     parse_file(acc, path, name=name, src_type="slice_spec")
-            elif not text and not _MEDIA_FILE_RE.search(name) and not rk.extract_jira_keys(name):
+            elif not text and not _MEDIA_FILE_RE.search(name) and not rk.extract_jira_keys(name, profile=rules):
                 no_words.append(name)
             elif text:
                 others.append(name)
@@ -2467,6 +2490,7 @@ def read_local_documents(
     """
     acc = SpecAccumulator("local", slice_data={"prs": list(prs)}, site=site, rules=rules)
     acc.add_tickets(*tickets)
+    acc.set_own_tickets(own_tickets)
     there = [doc for doc in docs if doc.is_file()]
     for doc in there:
         parse_file(acc, doc)
@@ -2682,7 +2706,7 @@ def ingest_investigation_data(
                 parse_file(acc, there[0], reader=functools.partial(parse_design, others=there[1:], screen=str(ft.get("screen_hint") or ""), missing=missing))
         elif address or gone:
             reason = lost or str(ft.get("reason") or HOW_TO_READ["figma"])
-            acc.add_unavailable("figma", address or gone[0], reason, title=str(ft.get("file_name") or ""), background=not ft.get("is_spec", True))
+            acc.add_unavailable("figma", address or gone[0], reason, title=str(ft.get("title") or ft.get("file_name") or ""), background=not ft.get("is_spec", True))
 
     # 4. Google Drive / Sheets links
     for gd in acc.google_drive_links:
@@ -2700,7 +2724,7 @@ def ingest_investigation_data(
             }
         )
         kind = read_link(str(gd["url"])).kind or "google_drive"
-        acc.add_unavailable(kind, str(gd["url"]), str(gd.get("note") or HOW_TO_READ[kind]), title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
+        acc.add_unavailable(kind, str(gd["url"]), HOW_TO_READ[kind], title=str(gd.get("title") or ""), background=not gd.get("is_spec", True))
 
 
 _Reader = Callable[[SpecAccumulator, Path, str], None]
@@ -2794,7 +2818,7 @@ def ingest_specs(
     jira_keys = rk.given_ticket_keys(jira_keys, rules)
     ticket_keys = [*jira_keys, *(k for pr in prs for k in [*rk.own_ticket_keys(pr, rules), *rk.possible_ticket_keys(pr, rules)])]
     acc.add_tickets(*ticket_keys)
-    acc.own_tickets = [key for key in ticket_keys if not rk.may_be_no_ticket(key, rules)] or ticket_keys
+    acc.set_own_tickets(ticket_keys)
     acc.add_jira_keys(*(text for pr in prs for _, text in rk.pr_texts(pr)))
 
     of_designs = {Path(file).resolve() for ft in (investigation_data or {}).get("figma_targets") or [] if ft.get("status") == "parsed" for file in ft.get("saved_files") or ()}

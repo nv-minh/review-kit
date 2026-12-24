@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import time
 import unittest
+import unittest.mock
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from pipeline_support import FakeGitHub, PipelineTestCase, new_file
@@ -57,9 +59,9 @@ def shown(patch: str) -> List[Tuple[int, str]]:
 class ClonesTests(PipelineTestCase):
     """A lens also reads the code around the change. Without a place it searches the disk for it, and a clone can show another branch."""
 
-    def clones(self, sha: str = "", repos: Sequence[str] = ()) -> Any:
-        rules = {**RULES, "repos": [{"name": name} for name in repos]}
-        return build([new_file("src/a.py", "x = 1")], rules=rules, meta={"sha": sha}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
+    def clones(self, sha: str = "", repos: Sequence[str] = (), **more: str) -> Any:
+        rules = {**RULES, "repos": [{"name": name, "default_branch": more.pop("branch", "main")} for name in repos]}
+        return build([new_file("src/a.py", "x = 1")], rules=rules, meta={"sha": sha, **more}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
 
     def test_the_pack_says_where_the_code_is_and_which_commit_is_the_change(self) -> None:
         shop = self.make_repo("work/shop", {"src/a.py": "x = 0\n"})
@@ -75,6 +77,35 @@ class ClonesTests(PipelineTestCase):
             self.clones(repos=["shop-web", "shop", "shop-mail"]),
             [{"repo": "shop", "path": str(shop.resolve()), "pr": "shop#5"}, {"repo": "shop-web", "path": str(web.resolve())}],
         )
+
+    def test_another_repository_is_read_as_it_was_at_the_time_of_the_change(self) -> None:
+        """Its folder can show another branch, or code that is newer than the change. And each lens has to read the same code."""
+        origin, commits = self.make_repo("origin", {"a.txt": "a\n"}), {}
+        for branch, day in (("main", "2026-03-01"), ("main", "2026-03-05"), ("develop", "2026-03-02")):
+            self.git(origin, "checkout", "-q", "-B", branch)
+            with unittest.mock.patch.dict(os.environ, {"GIT_COMMITTER_DATE": f"{day}T10:00:00Z"}):
+                self.commit(origin, {f"{branch}.txt": day})
+            commits[day] = self.git(origin, "rev-parse", "HEAD").strip()
+        self.git(origin, "checkout", "-q", "main")
+        self.make_repo("work/shop", {"a.txt": "a\n"})
+        web = self.tmp / "work/shop-web"
+        self.git(self.tmp, "clone", "-q", str(origin), str(web))
+        self.git(web, "checkout", "-q", "-b", "mine")
+        self.commit(web, {"b.txt": "b\n"})
+        for when, branch, day in (
+            ("2026-03-04T08:00:00Z", "main", "2026-03-01"),
+            ("2026-03-06T08:00:00Z", "main", "2026-03-05"),
+            ("2026-03-04T08:00:00Z", "develop", "2026-03-02"),
+            ("2026-03-04T08:00:00Z", "gone", "2026-03-01"),
+            ("2026-02-01T08:00:00Z", "main", ""),
+            ("", "main", ""),
+        ):
+            with self.subTest(when=when, branch=branch):
+                row = self.clones(repos=["shop-web"], updated_at=when, branch=branch)[1]
+                self.assertEqual((row["repo"], row.get("commit", "")), ("shop-web", commits.get(day, "")))
+        self.git(web, "remote", "set-head", "origin", "--delete")
+        row = self.clones(repos=["shop-web"], updated_at="2026-03-04T08:00:00Z", branch="")[1]
+        self.assertEqual(row.get("commit"), commits["2026-03-01"], "a clone does not always know its default branch")
 
     def test_a_clone_that_does_not_have_the_change_is_a_warning(self) -> None:
         shop, gh = self.make_repo("work/shop", {"src/a.py": "x = 0\n"}), FakeGitHub()
@@ -140,8 +171,9 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(saved["prs"][0]["body"], ["Why.", "", "How."])
         self.assertEqual({**saved, "prs": 0, "prod_diffs": 0}, {**pack, "prs": 0, "prod_diffs": 0}, "nothing else is different")
 
-    def test_a_sign_of_japanese_counts_as_a_token(self) -> None:
-        for text, tokens in (("word " * 76, 100), ("注文は二十件まで" * 10, 80), ("注文 " * 38, 86)):
+    def test_the_tokens_of_a_text_are_counted_as_measured(self) -> None:
+        """5,554 results of tools, each with the tokens that the API counted. The old rate, 3.8 letters for a token, made a pack look much smaller than it is."""
+        for text, tokens in (("word " * 48, 100), ("注文は二十件まで" * 10, 112), ("注文 " * 24, 77)):
             with self.subTest(text=text[:5]):
                 self.assertEqual(rk.estimated_tokens(text), tokens)
 

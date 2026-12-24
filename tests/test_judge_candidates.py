@@ -39,7 +39,7 @@ class CandidateTests(PipelineTestCase):
 
     def test_the_judge_gets_what_is_severe_and_the_names_of_the_rest(self) -> None:
         found = self.candidates(
-            probe=[finding("F-01", "HIGH")], audit=[finding("F-01", "critical", rule_id="AUD-1"), finding("F-02", "MEDIUM")], sec=[finding("S-01", "MEDIUM", "SECURITY"), finding("S-02", "LOW", "SECURITY")],
+            probe=[finding("F-01", "high")], audit=[finding("F-01", "CRITICAL", rule_id="AUD-1"), finding("F-02", "MEDIUM")], sec=[finding("S-01", "MEDIUM", "SECURITY"), finding("S-02", "LOW", "SECURITY")],
         )
         self.assertEqual([f["finding_id"] for f in found["candidates"]], ["rk-audit:F-01", "probe.json:F-01", "rk-sec:S-01"], "the most severe first")
         self.assertEqual(found["others"], ["rk-audit:F-02 MEDIUM acme/shop svc/mail.go:7 Title of F-02", "rk-sec:S-02 LOW acme/shop svc/mail.go:7 Title of S-02"])
@@ -47,6 +47,11 @@ class CandidateTests(PipelineTestCase):
         self.assertEqual((first["rule_id"], first["why"], first["severity"]), ("AUD-1", "Why F-01", "CRITICAL"))
         self.assertFalse({"draft_comment", "action", "pass_name"} & first.keys(), "they say nothing about whether it is true")
         self.assertIn("3 findings for the judge, and 2 others", self.printed)
+
+    def test_the_judge_sees_the_severity_that_the_board_gives(self) -> None:
+        self.write("run/lens-biz.json", json.dumps({"schema": "review-kit.lens.v1", "lens": "biz", "findings": [finding("B-01", "LOW", "BIZ")], "data_sources": [{"source": "all.csv", "status": "DRIFT", "finding_ids": ["B-01"]}]}))
+        (first,) = self.candidates(tier="deep")["candidates"]
+        self.assertEqual((first["finding_id"], first["severity"], first["challenge_note"]), ("rk-biz:B-01", "MEDIUM", fv.ANOTHER_SOURCE_NOTE))
 
     def test_what_a_lens_says_about_a_finding_is_not_lost(self) -> None:
         """The judge is told to check the attack, the document that is cited and the rule of the profile. It cannot, when nobody shows them."""
@@ -67,6 +72,21 @@ class CandidateTests(PipelineTestCase):
         everything = fv.all_candidates({"findings": [finding("F-01", "HIGH")]}, None, None, [{"lens": name, "findings": f} for name, f in lenses.items()])
         judged = fv._match_judge_verdicts(everything, {"verdicts": [{"finding_id": f["finding_id"], "decision": "KEEP"} for f in found["candidates"]]})
         self.assertEqual((len(judged.verdicts), judged.warnings), (4, []))
+
+    def test_a_file_that_rk_verify_refuses_does_not_reach_the_judge(self) -> None:
+        """The work of the judge would be for nothing."""
+        good = {"schema": "review-kit.lens.v1", "lens": "biz", "findings": [finding("B-01", "HIGH", "BIZ")]}
+        empty = self.write("run/slice.json", "{}")
+        for part, broken in (("data_sources", 5), ("findings", 5), ("findings", ["text"]), ("findings", [{**good["findings"][0], "severity": "Bad"}]), ("schema", "other")):
+            with self.subTest(part, broken=str(broken)[:20]):
+                lens, said = self.write("run/lens-biz.json", json.dumps({**good, part: broken})), []
+                for command in (["candidates", str(lens.parent)], ["verify", "--slice", str(empty), "--probe", str(empty), "--lens", str(lens)]):
+                    printed = io.StringIO()
+                    with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+                        self.assertEqual(cli.main(command), 2, printed.getvalue())
+                    said.append(printed.getvalue())
+                self.assertRegex(said[1], rf"^error: invalid lens output \(.*lens-biz\.json\): .*{part}")
+                self.assertEqual(said[0], said[1])
 
     def test_without_a_severe_finding_nobody_starts_the_judge(self) -> None:
         self.assertEqual(self.candidates(quality=[finding("Q-01", "MEDIUM", "QUALITY")])["candidates"], [])

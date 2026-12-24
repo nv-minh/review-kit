@@ -24,6 +24,7 @@ from core import (  # noqa: E402
     findings_verifier as fv,
     probe_runner as pr_mod,
     profile_loader as pl,
+    render_board,
     rk_common as rk,
 )
 
@@ -255,6 +256,7 @@ class JudgeVerdictTests(unittest.TestCase):
             ({"verification_status": "LIKELY"}, "LIKELY", 90),
             ({"verification_status": "DROPPED"}, "NEEDS_HUMAN_CHECK", 90),
             ({"decision": "DOWNGRADE", "new_severity": "LOW"}, "NEEDS_HUMAN_CHECK", 90),
+            ({"decision": "DOWNGRADE", "new_severity": "LOW", "verification_status": "PROVEN"}, "PROVEN", 90),
             ({"confidence": 10}, "PROVEN", 50),
             ({"confidence": 99}, "PROVEN", 90),
         ):
@@ -287,6 +289,27 @@ class OneDefectTests(unittest.TestCase):
 
     def same(self, fid, main, **verdict):
         return {"finding_id": fid, "lens": {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "security.json"}[fid[0]], "decision": "KEEP", "duplicate_of": main, **verdict}
+
+    def test_the_card_has_the_proof_of_the_main_finding(self):
+        """The judge proves the main finding, and says of the other one only that it is the same."""
+        for more in ({}, {"category": "QUALITY", "rule_id": "QUAL-LIMIT"}):  # the card is B-01, which is protected, or A-01, the main one
+            (card,) = self.board(
+                {"finding_id": "A-01", "lens": "rk-audit", "decision": "KEEP", "challenge_note": "Line 42 never reads the setting."},
+                self.same("B-01", "rk-audit:A-01", challenge_note="Same defect as A-01."),
+                self.same("I-01", "rk-audit:A-01"),
+                biz=more,
+            )["findings"]
+            self.assertEqual((card["id"], card["challenge_note"]), ("A-01" if more else "B-01", "Line 42 never reads the setting."))
+
+    def test_the_judge_rates_the_card_as_the_worse_of_its_findings(self):
+        lower = {"decision": "DOWNGRADE", "new_severity": "LOW"}
+        for of_the_others, rated in (({}, None), (lower, "MEDIUM")):
+            (card,) = self.board(
+                {"finding_id": "B-01", "lens": "rk-biz", "decision": "DOWNGRADE", "new_severity": "MEDIUM"},
+                self.same("A-01", "rk-biz:B-01", **of_the_others),
+                self.same("I-01", "rk-biz:B-01", **of_the_others),
+            )["findings"]
+            self.assertEqual((card["severity"], card.get("judge_severity")), ("HIGH", rated), of_the_others)
 
     def test_it_is_one_card_and_counts_once(self):
         apart = self.board()
@@ -1307,7 +1330,8 @@ class AnotherFileQuestionTests(unittest.TestCase):
 
     def test_nobody_is_asked_about_what_the_review_already_says(self):
         self.assertEqual(self.asked(row={"source": "`Export.csv` (bucket)"}), [], "the change uses it")
-        self.assertEqual(self.asked(row={"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}), [], "the row is open")
+        row = {"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}
+        self.assertEqual([q["topic"] for q in self.asked(row=row)], ["converted.csv (bucket)"], "the row is a question of its own")
         about_it = finding(id="B-01", category="BIZ", title="The export reads the large file", why="The design says `export.csv`.")
         self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[about_it])], "a finding is about it")
         about_another = {**about_it, "why": "Nobody deletes `old_export.csv`."}
@@ -1360,6 +1384,63 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(len(self.asked(row={"source": "bucket"}, diff=DIFF.replace("too big", "too big for all.csv"))), 1, "its code names one")
         self.assertEqual(self.asked(row={"source": "bucket"}, diff=DIFF.replace("out = []", "out = open('all.csv')")), [], "only old code names one")
         self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
+
+
+class AnotherSourceTests(unittest.TestCase):
+    """The code reads one file or table, and a document names another one. In one review two documents disagreed, so the lens was not sure and wrote LOW.
+
+    The finding was the last one of the page, nobody asked the author, and the next commit read the other file.
+    """
+
+    ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "DRIFT", "spec_expected": "The export reads `export.csv`.", "source_ref": "confluence:9#L4", "finding_ids": ["B-01"]}
+    BRIEF = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"priority": "HIGH", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+
+    def board(self, *rows, severity="LOW", brief=BRIEF, title="Another file", **kw):
+        found = finding(id="B-01", category="BIZ", rule_id="BIZ-SOURCE", severity=severity, confidence=60, title=title)
+        output = lens(found, name="rk-biz", data_sources=[{**self.ROW, **row} for row in rows or ({},)])
+        return verify(*make_slice(), lens_outputs=[output], brief_data=brief, **kw)
+
+    def questions(self, *rows, **kw):
+        return self.board(*rows, **kw)["ticket_brief"]["reviewer_questions"]
+
+    def test_a_finding_about_it_is_no_small_remark(self):
+        def got(row=None, **kw):
+            (f,) = self.board(row or {}, **kw)["findings"]
+            return f["severity"], f.get("challenge_note")
+
+        self.assertEqual(got(), ("MEDIUM", "At least MEDIUM: a document names another source than the code uses."))
+        for severity in ("MEDIUM", "HIGH"):
+            self.assertEqual(got(severity=severity), (severity, None))
+        for row in ({"status": "MATCH"}, {"status": "UNVERIFIABLE"}, {"finding_ids": []}, {"finding_ids": ["B-02"]}):
+            self.assertEqual(got(row), ("LOW", None), row)
+
+    def test_the_author_is_asked_which_one_is_right(self):
+        question, other = self.questions()
+        self.assertEqual((question["topic"], question["source_ref"], question["priority"], other["topic"]), ("converted.csv (bucket)", "confluence:9#L4", "HIGH", "Scope"))
+        self.assertEqual(question["question_vi"], "Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? `converted.csv (bucket)`: “The export reads `export.csv`.”")
+        self.assertEqual(question["draft_en"], "The design says something else about the data that this change uses. Is that intended? `converted.csv (bucket)`: “The export reads `export.csv`.”")
+        self.assertEqual([q["topic"] for q in self.questions({"finding_ids": []})], ["converted.csv (bucket)", "Scope"], "a row without a finding")
+
+    def test_several_sources_share_one_question(self):
+        question, _ = self.questions({}, {"source": "`orders`", "spec_expected": "It reads `order_snapshots`.", "source_ref": "confluence:9#L7"}, {"source": "users", "status": "MATCH"})
+        self.assertEqual((question["topic"], question["source_ref"]), ("converted.csv (bucket), orders", "confluence:9#L4, confluence:9#L7"))
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: “The export reads `export.csv`.” `orders`: “It reads `order_snapshots`.”"), question["draft_en"])
+
+    def test_nobody_is_asked_twice(self):
+        self.assertEqual([q["topic"] for q in self.questions(severity="HIGH")], ["Scope"], "the finding asks for the correction")
+        for text in ("Sao không đọc `export.csv`?", "Is export.csv no longer used?"):
+            brief = {**self.BRIEF, "reviewer_questions": [{"topic": "Source", "question_vi": text}]}
+            self.assertEqual([q["topic"] for q in self.questions(brief=brief)], ["Source"])
+        about_the_other = {**self.BRIEF, "reviewer_questions": [{"topic": "Size", "question_vi": "File `converted.csv` lớn cỡ nào?"}]}
+        self.assertEqual([q["topic"] for q in self.questions(brief=about_the_other)], ["converted.csv (bucket)", "Size"], "this one is about the file of the code")
+        self.assertEqual([q["topic"] for q in self.questions(brief=None)], ["Another file"], "without a brief each finding is a question")
+
+    def test_the_draft_is_in_the_language_of_the_pull_request(self):
+        question, _ = self.questions({"spec_expected": "Tab export phải đọc `export.csv`."})
+        self.assertIn("“Tab export phải đọc `export.csv`.”", question["question_vi"])
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: `export.csv`"), question["draft_en"])
+        question, _ = self.questions({"spec_expected": "Tab export phải đọc file khác."})
+        self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`"), question["draft_en"])
 
 
 class LensResultTests(unittest.TestCase):
@@ -1655,12 +1736,26 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(intent(lens_outputs=[lens(finding(category="BIZ"))]), "DRIFT_DETECTED")
         self.assertEqual(intent(body="export limit"), "SPARSE_PR_DESC")
 
-    def test_only_a_few_low_findings_are_shown(self):
-        lows = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"t{n}") for n in range(8)]
-        board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
-        self.assertEqual([f["severity"] for f in board["findings"]], ["MEDIUM"] + ["LOW"] * RULES["low_cap"])
-        self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (8 - RULES["low_cap"], 8))
-        self.assertEqual(board["low_omitted"], [{"title": f"t{n}", "repo": "svc", "file": "src/billing/export.py", "line": 42} for n in range(RULES["low_cap"], 8)])
+    def test_only_remarks_about_style_give_way_to_the_limit(self):
+        """Who does not see what can go wrong does not know that somebody found it. How the code reads can wait."""
+        style = [finding(id=f"Q-{n}", severity="LOW", category=("QUALITY", "TEST")[n % 2], rule_id=f"R{n}", title=f"style {n}", confidence=95 - n) for n in range(6)]
+        wrong = [finding(id=f"A-{n}", severity="LOW", category=kind, rule_id=f"W{n}", title=f"wrong {n}", confidence=55 - n) for n, kind in enumerate(("CORRECTNESS", "IMPACT", "BIZ"))]
+        board = verify(self.s, self.p, lens_outputs=[lens(*style, *wrong, finding(id="M", severity="MEDIUM", rule_id="M", title="medium"))])
+        self.assertEqual([f["title"] for f in board["findings"]], ["medium", "wrong 2", "wrong 0", "wrong 1", "style 0", "style 1"])
+        self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (4, 9))
+        self.assertEqual([(f["title"], f["why"], f["action"], f["line"]) for f in board["low_omitted"]], [(f"style {n}", "amount*qty can overflow", "use Decimal", 42) for n in range(2, 6)])
+
+    def test_what_can_go_wrong_is_shown_however_much_it_is(self):
+        wrong = [finding(id=f"A-{n}", severity="LOW", rule_id=f"R{n}", title=f"wrong {n}") for n in range(9)]
+        board = verify(self.s, self.p, lens_outputs=[lens(*wrong, finding(id="Q", severity="LOW", category="QUALITY", rule_id="Q", title="style"))])
+        self.assertEqual((len(board["findings"]), [f["title"] for f in board["low_omitted"]]), (9, ["style"]))
+        self.assertIn("wrong 8", render_board.render_html(board)[0], "the page takes such a board")
+
+    def test_the_many_low_reports_of_a_scanner_give_way_too(self):
+        reports = [finding(id=f"S-{n}", severity="LOW", category="SECURITY", rule_id=f"SCA-{n}", title=f"advisory {n}", confidence=95) for n in range(9)]
+        board = verify(self.s, self.p, security_data={"findings": reports}, lens_outputs=[lens(finding(severity="LOW", rule_id="W", title="wrong", confidence=55))])
+        titles = [f["title"] for f in board["findings"]]
+        self.assertEqual((len(titles), "wrong" in titles, board["low_omitted_count"]), (RULES["low_cap"], True, 5))
 
     def test_findings_get_their_own_ids(self):
         pair = [finding(id="A-01", rule_id="R1", title="a"), finding(id="A-01", rule_id="R2", title="b"), finding(id="", rule_id="R3", title="c")]
@@ -1689,6 +1784,18 @@ class VerdictTests(unittest.TestCase):
                 got = self.verdict(*severities, lang=lang)
                 self.assertEqual((got["status"], got["highest_severity"]), (status, highest))
                 self.assertIn(text, got["headline"])
+
+    def test_the_headline_names_what_the_judge_rates_lower(self):
+        """It counted two HIGH findings, and did not say that one of them was only MEDIUM for the judge."""
+        s, p = make_slice()
+        found = [finding(id=f"B-{n}", severity=sev, rule_id=f"BIZ-{n}", title=f"t{n}", category="BIZ") for n, sev in enumerate(("HIGH", "HIGH", "MEDIUM"))]
+        for lowered, words in (((0, 2), ("; the judge rates 1 HIGH lower", "; judge xếp 1 HIGH thấp hơn")), ((2,), ("", ""))):
+            verdicts = judge(*({"finding_id": f"B-{n}", "decision": "DOWNGRADE", "new_severity": "LOW"} for n in lowered))
+            for lang, base, tail in (("en", "Changes requested — 2 HIGH findings require resolution before merge", words[0]), ("vi", "Cần sửa — 2 HIGH finding cần xác nhận trước khi merge", words[1])):
+                rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+                board = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, lens_outputs=[lens(*found, name="rk-biz")], judge_data=verdicts)
+                self.assertEqual((board["verdict"]["status"], board["verdict"]["headline"]), ("NEEDS_CHANGES", base + tail))
+                self.assertEqual([f["id"] for f in board["findings"]], ["B-1", "B-0", "B-2"] if 0 in lowered else ["B-0", "B-1", "B-2"], "the ones that the judge rates lower come after the others")
 
     def test_the_headline_counts_only_what_is_there(self):
         s, p = make_slice()
@@ -1721,6 +1828,28 @@ class VerdictTests(unittest.TestCase):
             self.assertEqual([way in said for way in ways] + ["901" in said], [True, True, True, False], said)
         many = [{**page, "ref": f"page {n}", "reason": f"error {n}"} for n in range(9)]
         self.assertTrue(rk.describe_unread_specs({"unavailable_sources": [*designs, *many]}).endswith("page 4 (error 4); +24"), "all that is not named is counted")
+
+    def test_the_first_point_has_the_titles_of_unread_documents(self):
+        """Three long addresses of designs filled it, and nobody could see from them whether the designs matter."""
+        s, p = make_slice()
+        link = "https://www.figma.com/design/AbCdEf/Shop?node-id=1-"
+        designs = [{"type": "figma", "ref": f"{link}{n}", "title": title, "reason": "over the limit max_figma_nodes=6"} for n, title in enumerate(("Order list > Empty " * 4, "Shop", "Shop"))]
+        spec = {"sources": [], "requirements": [], "unavailable_sources": [*designs, {"type": "confluence", "ref": "page 900", "title": "Refunds", "reason": "HTTP 403"}]}
+        said = verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0]
+        self.assertIn(f"Refunds (HTTP 403); Order list > Empty Order list > Empty O…, {link}1, {link}2 (over the limit", said, "a title that two designs have names none of them")
+        self.assertIn(f"page 900 (HTTP 403); {link}0, ", rk.spec_warnings(spec)[0], "an agent needs the address")
+        why = "the answer that was saved is an error: The layer was not found. " + "It may have been deleted. " * 9
+        spec["unavailable_sources"] = [{**designs[1], "reason": why}]
+        self.assertIn(f"Shop ({why[:159].rstrip()}…)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
+        self.assertIn(why.strip(), rk.spec_warnings(spec)[0])
+        path = "/srv/" + "docs/" * 20 + "rules.md"
+        spec["unavailable_sources"] = [{"type": "file", "ref": path, "reason": "there is no such file"}]
+        self.assertIn(f": …{path[-59:]} (there is no such file)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
+        self.assertIn(f": {path} (there is no such file)", rk.spec_warnings(spec)[0])
+
+    def test_a_written_board_without_findings_says_so(self):
+        board = {"summary": {"severity_counts": {"HIGH": 0, "LOW": 0}}, "verdict": {"status": "LOOKS_GOOD"}}
+        self.assertEqual(fv.written_board(board, Path("review.json")), "review board JSON written: review.json (verdict=LOOKS_GOOD, no findings)")
 
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()

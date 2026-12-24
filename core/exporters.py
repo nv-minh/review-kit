@@ -256,6 +256,10 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             lines.append(f"| `{f.get('id', '')}` | {icon} **{sev}**{dtag} | `{cat}` | {loc} | {title} | {action} |")
         if len(findings) > max_findings:
             lines.append(f"\n_... +{len(findings) - max_findings} additional finding(s) omitted._")
+    folded = [f"{' '.join(str(f.get('title') or '').split())} (`{f.get('file', '')}:{f.get('line', 1)}`)" for f in (board.get("low_omitted") or [])[:5]]
+    if board.get("low_omitted_count"):
+        rest = int(board["low_omitted_count"]) - len(folded)
+        lines.append(f"\n{board['low_omitted_count']} more LOW remarks: {', '.join([*folded, *([f'+{rest}'] if rest > 0 else [])])}")
 
     if resolved:
         lines.extend(["", f"### Resolved Since Previous Round ({len(resolved)})"])

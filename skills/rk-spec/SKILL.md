@@ -28,7 +28,7 @@ Auto-hydrates (within profile budgets):
    - Your Atlassian server can have another name than `mcp__atlassian__`. When it has no such tool, make the call in `older_server`.
    - A Figma query has `requires_skill`: load that skill first (`figma-design-to-code/SKILL.md` before any `get_design_context` call).
 2. **Save the answer unchanged to `save_as`.** `rk` reads JSON, HTML, Markdown, the code of a design and its outline. What you shorten or extract is lost for the review.
-   - The call failed: save its error message. The review then names the reason.
+   - The call failed: save `{"error": "<what the tool said>"}`. Its words alone look like a document. The review then names the reason, and asks for the next document when this one no longer exists.
    - A design is too large for one answer: call the tool for each part of it, and save each answer as `<save_as without .json>-<nodeId>.json`.
    - `get_screenshot`: save the picture itself.
 3. **Run `rk investigate` again** (the command of Step 1). It reads what you saved, and may ask for the documents that these answers link. Repeat until every query that is left has `"asked_before": true`, at most three times.

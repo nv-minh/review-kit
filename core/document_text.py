@@ -1240,6 +1240,10 @@ _STRICT_NAME_RE = re.compile(rb"http://purl\.oclc\.org/ooxml/(\w+)/(\w+)")
 NO_WORDS = "it has no words that can be read here; save what it shows as text or as a Word file, and pass that with `--doc`"
 
 
+def is_picture(raw: bytes) -> bool:
+    return raw.startswith(_PICTURES) and b"\x00" in raw[:8192]
+
+
 def read_file(path: Path) -> str:
     """The text of a file that is Markdown, plain text, HTML, a mail or a Word file, whatever its name says."""
     return _text_of(path.read_bytes(), path.name)
@@ -1251,7 +1255,7 @@ def _text_of(raw: bytes, name: str) -> str:
         raise Unreadable("a PDF cannot be read here; save it as text or as a Word file, and pass that with `--doc`")
     if raw.lstrip()[:5] == b"{\\rtf":
         raise Unreadable("Rich Text Format cannot be read here; save it as text or as a Word file, and pass that with `--doc`")
-    if raw.startswith(_PICTURES) and b"\x00" in raw[:8192]:
+    if is_picture(raw):
         raise Unreadable("it is a picture; describe in a text what it shows, and pass that with `--doc`")
     if raw.startswith(b"PK\x03\x04") and (suffix == ".docx" or b"word/document.xml" in raw):
         text = _read_word_file(raw)

@@ -62,10 +62,14 @@ class FindTests(PipelineTestCase):
 
     def test_a_long_line_shows_what_stands_around_the_name(self) -> None:
         self.compile(orders=f"# Orders\n\n{'Some words. ' * 60}The limit is 2GB for `orders.csv`. {'More words. ' * 60}\n")
-        (_, line), other = self.find("orders.csv"), self.find("2 GB")
+        (_, line, how), other = self.find("orders.csv"), self.find("2 GB")
         self.assertIn("The limit is 2GB for `orders.csv`. More", line)
         self.assertLess(len(line), 420)
         self.assertIn("The limit is 2GB", other[1])
+        self.assertEqual(how, "(`…` is a cut: the place, such as `md:orders.md#L3`, shows the whole line)")
+        self.assertEqual("".join(self.find("md:orders.md#L3", "--around", "0")[1:]).count("words."), 120)
+        self.compile(orders="# Orders\n\n" + f"{'Some words. ' * 60}`orders.csv`\n\n" * 3)
+        self.assertEqual(["is a cut" in line for line in self.find("orders.csv")], [False, False, False, False, True], "once is enough")
 
     def test_what_is_not_shown_is_counted(self) -> None:
         rows = "".join(f"The currency number {n}.\n\n" for n in range(9))
@@ -74,7 +78,13 @@ class FindTests(PipelineTestCase):
         self.assertEqual((lines[0], len(lines)), ("`currency`: 10 lines in 2 documents", 5))
         shown = [line.split("#")[0] for line in lines[1:4]]
         more = {name: count - shown.count(f"md:{name}.md") for name, count in (("a", 9), ("b", 1))}
-        self.assertEqual(lines[4], "(+7 lines: " + ", ".join(f"{count} in md:{name}.md#" for name, count in more.items() if count) + ")")
+        self.assertEqual(lines[4], "(+7 lines: " + ", ".join(f"{count} in md:{name}.md#" for name, count in more.items() if count) + ". `--most 10` shows all)")
+        self.assertEqual(len(self.find("currency", "--most", "10")), 11)
+        self.compile(a="# A\n\n" + "".join(f"The currency number {n}.\n\n" for n in range(50)), b="# B\n\nOne currency.\n")
+        self.assertTrue(self.find("currency")[-1].endswith(". `--in md:a.md` shows more of that document)"), "nobody should read 51 lines at once")
+        in_one = self.find("currency", "--in", "md:a.md")
+        self.assertEqual((in_one[0], in_one[-1]), ("`currency`: 50 lines in 1 document", "(+42 lines: 42 in md:a.md#. `--most 40` shows more)"))
+        self.assertTrue(self.find("currency", "--in", "md:a.md", "--most", "40")[-1].endswith(". `--most 50` shows all)"))
 
     def test_several_names_are_looked_up_at_once(self) -> None:
         self.compile(orders="# Orders\n\nThe `order_id` is the key.\n")

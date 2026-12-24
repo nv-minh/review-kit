@@ -16,7 +16,7 @@ Run **ONLY** when `llm-pack.routing.active_lenses` includes `"rk-sec"` (auto-tri
 
 1. Read `$RUN/llm-pack.json` (`security_surface`, `prod_diffs`, `project_conventions`, `static_findings`, `workspace_topology`, `recommended_ssot_docs`, `delta_context`).
 2. Never duplicate findings already reported in `static_findings` unless you uncover a deeper root cause or broader attack path.
-3. Use read-only repository inspection ONLY when verifying sibling handlers, middleware chains, or ORM/sanitizer guards: `git -C <path> grep -n -F <name> <commit>` finds a name, and `git -C <path> show <commit>:<file> | sed -n '40,90p'` shows a part of a file. `clones` in the pack has the `path` of each repository on this machine, and the `commit` of the change. Where there is no `commit`, leave it out and read the files in the folder.
+3. Use read-only repository inspection ONLY when verifying sibling handlers, middleware chains, or ORM/sanitizer guards: `git -C <path> grep -n -F <name> <commit>` finds a name, and `git -C <path> show <commit>:<file> | sed -n '40,90p'` shows a part of a file. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
 
 ## 3-Phase Comparative Security Methodology
 
@@ -52,3 +52,17 @@ Emit valid `review-kit.lens.v1` (`lens: "security"`) with grounded `findings[]` 
 - Exact `repo`, `file`, `line` in diff, `severity`, `evidence_tier`, `confidence` (`>= 65`), and polite English `draft_comment` (`comment_kind: "blocking"|"question"|"suggestion"|"nit"`).
 
 Every finding needs `id` (for example `S-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
+
+Write the file also when there is nothing to report:
+
+```json
+{"schema": "review-kit.lens.v1", "lens": "security", "findings": []}
+```

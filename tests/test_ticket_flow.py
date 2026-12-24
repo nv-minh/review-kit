@@ -618,6 +618,32 @@ class PullRequestTextTests(TicketTestCase):
         asked = " ".join(self.twg.query(call) for call in self.twg.calls)
         self.assertEqual([name for name in names if name not in asked], [])
 
+    def test_a_ticket_names_its_screens_as_the_project_writes_them(self) -> None:
+        self.write_profile("acme", trackers={"atlassian": {"enabled": True, "site": SITE, "space_key": "PAY"}}, signals={"screen_id_patterns": [r"\bA-\d{2}\b"]})
+        for sign, issue in (("ticket", ""), ("issue", "Fixes #70")):
+            text = "The list A-12 and the mail A-18, not the old SCR-011"
+            self.twg.add_issue("PAY-7", "Orders", "text" if issue else text)
+            self.gh.add_issue("acme/shop", 70, "Orders", text)
+            with self.subTest(sign):
+                self.review(title="PAY-7 A-12 Orders", body=issue, twg=True)
+                self.assertEqual(self.artifact("investigation.json")["pr_signals"]["screen_ids"], ["A-12", "A-18"])
+
+    def test_what_the_pull_request_strikes_out_is_no_part_of_the_spec(self) -> None:
+        """Many a template has lines that the author strikes out, because they do not apply."""
+        old_design, design = (f"https://www.figma.com/design/Ab12Cd34Ef56/Shop?node-id=1-{n}" for n in (4, 5))
+        self.limit(max_figma_nodes=1, max_confluence_pages=1)
+        for number in (44, 45):
+            self.twg.add_page(str(number), f"Page {number}", "text")
+        body = f"- ~~Old list: {old_design}~~\n- List: {design}\n- ~~Old rules: {page_url(44)}~~\n- Rules: {page_url(45)}"
+        self.review(body=body, twg=True)
+        found = self.artifact("investigation.json")
+        self.assertEqual([(t["normalized_node_id"], t["title"]) for t in found["figma_targets"]], [("1:5", "Shop: List")])
+        self.assertEqual([p["page_id"] for p in found["confluence_pages"] if p["fetched"]], ["45"])
+        self.assertEqual((list(self.unread()), list(self.unread_around())), ([design], [old_design, page_url(44)]))
+        self.limit()
+        self.review(body=body, twg=True)
+        self.assertEqual([t["title"] for t in self.artifact("investigation.json")["figma_targets"]], ["Shop: List", "Shop: Old list"], "nobody loses it when there is room")
+
     def test_a_document_that_nothing_here_can_open_is_named(self) -> None:
         self.write_profile("plain")
         link = "https://www.notion.so/acme/Orders-1"
@@ -680,6 +706,7 @@ class BoardTests(TicketTestCase):
         self.assertEqual(rows, {
             "Jira PAY-7: Payment limit": ("parsed", None), "Orders of PAY-7 (902)": ("parsed_empty", "background"),
             "Order export": ("unavailable", None), "Orders of PAY-7, part 903": ("unavailable", "background"), "Old tool": ("unavailable", "background"),
+            f"pages below {page_url(901)}": ("unavailable", "background"), f"pages below {page_url(903)}": ("unavailable", "background"),
         })
 
     def marked(self, *rows: Dict[str, Any], **output: Any) -> List[str]:
@@ -1195,15 +1222,19 @@ class SpecCommandTests(TicketTestCase):
         self.assertIn("above 500 USD", texts)
         self.assertIn("Every payment has a receipt", texts)
 
-    def test_every_page_that_was_asked_for_is_read_or_named(self) -> None:
-        self.limit(max_confluence_pages=2)
+    def test_every_ticket_and_page_that_was_asked_for_is_read_or_named(self) -> None:
+        self.limit(max_jira_issues=2, max_confluence_pages=2)
         for n in (1, 3, 4):
+            self.twg.add_issue(f"PAY-{n}", f"Ticket {n}", f"Rule {n} of the shop.")
             self.twg.add_page(str(900 + n), f"Page {n}", f"Rule {n} of the bank.")
-        self.spec("--fetch-atlassian", *(f"--confluence-id={900 + n}" for n in range(1, 5)))
-        self.assertEqual([d["title"] for d in self.contract()["documents"]], ["Page 1 (901)"])
-        reasons = list(self.unread().values())
-        self.assertIn("page 902 not found", reasons[0])
-        self.assertEqual(reasons[1:], ["over the limit max_confluence_pages=2"] * 2)
+        for how in ("--fetch-atlassian", "--investigate"):
+            for why, read in (({}, [1, 3]), (dict.fromkeys(("PAY-2", "902"), "HTTP 403: Forbidden"), [1])):
+                self.twg.why_not = why
+                self.spec(how, *(f"--jira-key=PAY-{n}" for n in range(1, 5)), *(f"--confluence-id={900 + n}" for n in range(1, 5)))
+                self.assertEqual([d["title"] for d in self.contract()["documents"]], [*(f"Jira PAY-{n}: Ticket {n}" for n in read), *(f"Page {n} (90{n})" for n in read)], how)
+                unread = {int(name[-1]): "over the limit" in why for name, why in self.unread().items()}
+                self.assertEqual(unread, {n: n != 2 for n in range(2, 5) if n not in read}, how)
+                self.assertEqual(len(self.unread()), 2 * len(unread), "of both kinds")
 
     def test_what_is_missing_from_the_contract_is_printed(self) -> None:
         doc = self.write("notes.md", "# Notes\n\nNothing decided yet.\n")
@@ -1271,7 +1302,7 @@ class WhichSiteTests(TicketTestCase):
                 self.assertEqual((self.unread(), self.unread_around(), list(self.texts())), ({"PAY-7": why}, {}, ["rules.md"]))
                 board = self.artifact("review.json")
                 self.assertEqual(board["verdict"]["status"], "APPROVE_WITH_NOTES")
-                self.assertIn("PAY-7", board["verdict"]["human_must_check"][0])
+                self.assertIn(f"PAY-7 ({why})", board["verdict"]["human_must_check"][0], "the way out stands at the end of the reason")
                 self.assertEqual(self.artifact("spec-pack.json")["unavailable_sources"], [{"documents": ["PAY-7"], "reason": why}])
                 self.assertEqual(self.warnings()[0], f"linked spec not read: PAY-7 ({why})")
 

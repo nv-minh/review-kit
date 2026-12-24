@@ -31,7 +31,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -585,7 +585,7 @@ def compute_scorecards(
 
 
 def _say_unread(spec_data: Optional[Dict[str, Any]], is_en: bool) -> str:
-    unread = rk.describe_unread_specs(spec_data)
+    unread = rk.describe_unread_specs(spec_data, by_title=True)
     return (
         f"Linked documents that nobody read: {unread}. Fix the access, raise the limit in the profile, or pass them with `--doc`, then run `rk prepare` again."
         if is_en
@@ -1409,7 +1409,7 @@ class _Firewall:
             return "low_confidence", f"Confidence {f['confidence']}% below drop threshold ({self.min_confidence}%)."
         if status in rk.VERIFICATION_STATUSES and (not locked or status in ("LIKELY", "NEEDS_HUMAN_CHECK", "UNVERIFIED")):
             f["verification_status"] = status
-        if locked and decision == "DOWNGRADE":
+        if locked and decision == "DOWNGRADE" and status != "PROVEN":
             f["verification_status"] = "NEEDS_HUMAN_CHECK"
         return None
 
@@ -1461,9 +1461,11 @@ class _Firewall:
                 names = [_finding_name(x["origin"], str(x["source"]), str(x["id"])) for x in (f, main)]
                 self.warnings.append(f"Both {names[0]} and {names[1]} stay: the judge calls them one defect, but they are protected and in two files.")
                 continue
+            proof = card.get("challenge_note")  # what the judge says of the other one is only that it is the same
             card, other = sorted((card, other), key=lambda x: (x["category"] != "SECURITY", not self._is_locked(x)))
             _merge_into(card, other)
-            card["severity"] = rk.severity_max([card["severity"], other["severity"]])
+            if proof:
+                card["challenge_note"] = proof
             card["confidence"] = max(card["confidence"], other["confidence"])
             self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
             gone.add(id(other))
@@ -1526,9 +1528,19 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
     return _merge_into(winner, loser)
 
 
+def _rated(f: Dict[str, Any]) -> str:
+    """The severity that the judge gives a finding, also when it may not change it."""
+    return str(f.get("judge_severity") or f["severity"])
+
+
 def _merge_into(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]:
     if not (winner.get("disproved") and loser.get("disproved")):
         winner.pop("disproved", None)
+    rated = rk.severity_max([_rated(winner), _rated(loser)])
+    winner["severity"] = rk.severity_max([winner["severity"], loser["severity"]])
+    winner.pop("judge_severity", None)
+    if rated != winner["severity"]:
+        winner["judge_severity"] = rated
     winner["req_ids"] = list(dict.fromkeys([*winner["req_ids"], *loser["req_ids"]]))
     winner["merged_from"] = [*(winner.get("merged_from") or []), *(loser.get("merged_from") or []), rk.merged_part(loser)]
     if winner["category"] == "SECURITY":
@@ -1566,11 +1578,12 @@ def _load_previous_board(path: Optional[Path], delta_context: Optional[Dict[str,
 
 
 def _importance(f: Dict[str, Any]) -> Tuple[Any, ...]:
-    """Sort key: the most important finding first, and what the judge disproved last."""
+    """Sort key: the most important finding first, and what the judge disproved last. What can go wrong comes before how the code reads."""
     return (
         bool(f.get("disproved")),
         rk.SEVERITY_RANK.get(f["severity"], 9),
-        0 if f["category"] == "BIZ" else 1,
+        rk.SEVERITY_RANK.get(_rated(f), 9),
+        {"BIZ": 0, "QUALITY": 2, "TEST": 2}.get(f["category"], 1),
         -int(f.get("confidence", 0)),
         f["repo"],
         f["file"],
@@ -1621,6 +1634,9 @@ LIMIT_QUESTIONS = {
 QUOTES_PER_QUESTION = 3
 MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
+LATIN_LETTER_WITH_A_MARK_RE = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")  # Vietnamese, but not a Japanese document that somebody quotes
+NAME_IN_TEXT_RE = re.compile(r"(?<![\w.-])(?=[\w.-]*[A-Za-z])(?:\w[\w-]*(?:[._]\w[\w-]*)+|(?<=`)\w[\w-]*(?=`))", re.ASCII)  # `orders`, order_items or preview.csv
+ANOTHER_SOURCE_NOTE = "At least MEDIUM: a document names another source than the code uses."
 # The part of an entry point that is the same in every language: "GET /orders", "gRPC OrderService.Export", "job nightly-mails" or "loadOrders".
 ENTRY_NAME_RE = re.compile(
     r"(?<!\S)(?:(?:GET|HEAD|POST|PUT|PATCH|DELETE|g?RPC|mutation|query|subscription|job) )?"
@@ -1677,6 +1693,42 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     return questions
 
 
+def _words_in(rows: Any) -> Set[str]:
+    return {word.strip(".-").lower() for text in rk.texts_in(rows) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+
+
+def _questions_about_sources(rows: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], asked: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """What to ask the author about data that the code uses in another way than a document says.
+
+    Two documents can disagree, and only the author knows which one is right. A HIGH finding asks for the correction already.
+    """
+    topics, words = {q.get("topic") for q in asked}, _words_in(asked)
+    settled = {f["id"] for f in findings if rk.SEVERITY_RANK[f["severity"]] <= rk.SEVERITY_RANK["HIGH"] or f["title"][:90] in topics}
+    open_rows = []
+    for row in rows:
+        source, said, place = (str(row.get(name) or "").strip() for name in ("source", "spec_expected", "source_ref"))
+        names = [name for name in dict.fromkeys(NAME_IN_TEXT_RE.findall(said)) if name.lower() not in source.lower()]
+        if row["status"] != "DRIFT" or not source or settled & set(row["finding_ids"]) or words & {name.lower() for name in names}:
+            continue
+        quote = f"“{said}”" if said else ""
+        in_english = ", ".join(f"`{name}`" for name in names) if LATIN_LETTER_WITH_A_MARK_RE.search(said) else quote
+        open_rows.append((source.replace("`", ""), quote, in_english, place))
+    if not open_rows:
+        return []
+    sources, quotes, drafts, places = zip(*open_rows)
+
+    def listed(texts: Sequence[str]) -> str:
+        return " ".join(f"`{source}`" + (f": {text}" if text and at < QUOTES_PER_QUESTION else "") for at, (source, text) in enumerate(zip(sources, texts)))
+
+    return [{
+        "priority": "HIGH",
+        "topic": ", ".join(sources),
+        "question_vi": f"Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? {listed(quotes)}",
+        "draft_en": f"The design says something else about the data that this change uses. Is that intended? {listed(drafts)}",
+        "source_ref": ", ".join(filter(None, places)),
+    }]
+
+
 def _questions_about_files(
     slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, said: Sequence[Dict[str, Any]]
 ) -> List[Dict[str, Any]]:
@@ -1692,7 +1744,7 @@ def _questions_about_files(
     names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if answers.is_about_the_change(n.get("source_ref"))]
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
     differences = [row for table in tables for row in table if _status(row) not in MATCHED and id(row) not in results.not_checked]
-    words = {word.strip(".-").lower() for text in rk.texts_in([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+    words = _words_in([sources, differences, *said])
     open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
         return []
@@ -2042,11 +2094,22 @@ def all_candidates(
     sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
     sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
     return [
-        {**item, "origin": origin, "source": source}
+        {**item, **({"severity": "MEDIUM", "challenge_note": ANOTHER_SOURCE_NOTE} if is_small and str(item.get("id")) in elsewhere else {}), "origin": origin, "source": source}
         for data, origin, source in sources
+        for elsewhere in [_about_another_source(data or {})]
         for item in (data or {}).get("findings") or []
         if isinstance(item, dict)
+        for is_small in [str(item.get("severity")).upper() == "LOW"]
     ]
+
+
+def _about_another_source(output: Dict[str, Any]) -> Set[str]:
+    """The findings of a lens about a file or a table for which a document names another one.
+
+    When two documents disagree, a lens is not sure, and it likes to write LOW. But whoever gets the wrong data has no small problem.
+    """
+    rows = [row for row in output.get("data_sources") or [] if isinstance(row, dict) and _read_status(row.get("status")) == "DRIFT"]
+    return {fid for row in rows for fid in rk.as_str_list(row.get("finding_ids"))}
 
 
 def verify_and_assemble(
@@ -2117,7 +2180,9 @@ def verify_and_assemble(
         f.update({name: places for name, places in {"also_in": rk.also_in(f)}.items() if places})
 
     low_cap = int(rules.get("low_cap", 5))
-    omitted = [f for f in findings if f["severity"] == "LOW"][low_cap:]
+    low = [f for f in findings if f["severity"] == "LOW"]
+    small = [f for f in low if rk.may_be_folded(f)]
+    omitted = small[max(0, low_cap - len(low) + len(small)) :]
     omitted_ids = {f["id"] for f in omitted}
     shown = [f for f in findings if f["id"] not in omitted_ids]
     counted = [f for f in findings if not f.get("disproved")]
@@ -2153,6 +2218,10 @@ def verify_and_assemble(
         unchecked=unchecked + [str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
+    lower = {s: sum(1 for f in counted if f["severity"] == s != _rated(f)) for s in ("BLOCKER", "CRITICAL", "HIGH")}
+    if any(lower.values()):
+        names = ", ".join(f"{number} {severity}" for severity, number in lower.items() if number)
+        headline += f"; the judge rates {names} lower" if is_en else f"; judge xếp {names} thấp hơn"
     disproved = len(findings) - len(counted)
     if disproved:
         headline += f"; {disproved} disproved finding(s) not counted" if is_en else f"; {disproved} finding bị bác, không tính"
@@ -2181,6 +2250,7 @@ def verify_and_assemble(
     )
     brief = merge_ticket_brief(brief, brief_data)
     asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
+    asked = [*_questions_about_sources(results.data_sources, findings, asked), *asked]
     asked = [*_questions_about_files(slice_data, spec_data, results, answers, [*shown, *asked]), *asked]
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
@@ -2241,7 +2311,7 @@ def verify_and_assemble(
         "findings": shown,
         "suppressed_findings": firewall.suppressed,
         "low_omitted_count": len(omitted),
-        "low_omitted": [{k: f[k] for k in ("title", "repo", "file", "line")} for f in omitted[:MAX_OMITTED_FINDINGS]],
+        "low_omitted": omitted[:MAX_OMITTED_FINDINGS],
         "blast_radius": results.blast_radius,
         "variant_matrix": results.variant_matrix,
         "spec_sources": [*({**source, **answer_about.get(n, {})} for n, source in enumerate(read)), *unread],
@@ -2297,6 +2367,22 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
     return ap.parse_args(argv)
 
 
+def written_board(board: Dict[str, Any], path: Path) -> str:
+    """What a command says about the board that it has written."""
+    counts = ", ".join(f"{number} {severity}" for severity, number in board["summary"]["severity_counts"].items() if number)
+    return f"review board JSON written: {path} (verdict={board['verdict']['status']}, {counts or 'no findings'})"
+
+
+def read_lenses(paths: Sequence[Union[str, Path]]) -> List[Dict[str, Any]]:
+    """The results of the lenses. A model wrote them."""
+    lenses = [rk.load_json_object(path, "lens JSON") for path in paths]
+    for path, lens in zip(paths, lenses):
+        errors = rk.validate_lens_output(lens)
+        if errors:
+            raise rk.ReviewKitError(f"invalid lens output ({path}): " + "; ".join(errors))
+    return lenses
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     from core import exporters
 
@@ -2314,14 +2400,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     judge_data = load_json_opt(args.judge, "judge")
     brief_data = load_json_opt(args.brief, "brief")
     rules = rk.rules_of_run(args, slice_data)
-    lens_files = rk.expand_files(args.lens)
-    lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
+    lenses = read_lenses(rk.expand_files(args.lens))
     # These files can come from a model.
     for label, path, data, validate in (
         ("spec contract", spec_path, spec_data, rk.validate_spec_contract),
         ("judge verdicts", args.judge, judge_data, rk.validate_judge_verdicts),
         ("ticket brief", args.brief, brief_data, rk.validate_ticket_brief),
-        *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(lens_files, lenses)),
     ):
         errors = validate(data) if data is not None else []
         if errors:
@@ -2380,6 +2464,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_path = Path(args.out)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(out_text + "\n", encoding="utf-8")
+        print(written_board(board, out_path))
     else:
         print(out_text)
 

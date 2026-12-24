@@ -12,7 +12,7 @@ Analyze cross-layer and cross-repo blast radius whenever `llm-pack.routing.activ
 
 1. Read `$RUN/llm-pack.json` (`prod_diffs`, `impact_signals`, `workspace_topology`, `static_findings`, `recommended_ssot_docs`).
 2. Read ONLY architecture/topology docs listed in `recommended_ssot_docs` (skip if none). If `workspace_topology` lists downstream repos (`from -> to == PR repo`) whose `trigger_layers` overlap touched layers, explicitly verify contract/schema/deploy impact on those downstream repos.
-3. For changed public symbols (RPCs, GraphQL ops, REST routes, DB tables, shared types), trace callers read-only via `codebase-memory-mcp` (preferred) or `git -C <path> grep -n -F <symbol> <commit>`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` of the change. Where there is no `commit`, leave it out and read the files in the folder.
+3. For changed public symbols (RPCs, GraphQL ops, REST routes, DB tables, shared types), trace callers read-only via `codebase-memory-mcp` (preferred) or `git -C <path> grep -n -F <symbol> <commit>`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
 
 ## Checks
 
@@ -28,6 +28,15 @@ Follow each change to where a search for its name stops: the JSON key that a cli
 Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (exact `repo`, `file`, `line` in diff, `severity`, `category: "IMPACT"|"SECURITY"|"CORRECTNESS"`, `evidence_tier`, `confidence`, `draft_comment`), and optional `codebase_memory_traces[]`.
 
 Every finding needs `id` (for example `I-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
+`rule_id` names the kind of defect, the same in every review: `IMPACT-OLD-CLIENT`.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
 
 The file also has these three lists, max 6 rows each. The page shows them next to the findings. A `source_ref` is `path:line`; a removed line has its old number with a minus, `path:-12`; outside the diff the path begins with the repo: `shop-web/src/api/me.ts:4`.
 
@@ -37,6 +46,9 @@ The file also has these three lists, max 6 rows each. The page shows them next t
 
 ```json
 {
+  "schema": "review-kit.lens.v1",
+  "lens": "impact",
+  "findings": [],
   "safety_facts": [
     {"fact": "No other repo reads `users.lang`.", "tier": "T4", "proof": "git grep -n -F lang in shop-web and shop-jobs: 0 hits"},
     {"fact": "The mobile app ignores fields that it does not know.", "tier": "T1", "proof": ""}

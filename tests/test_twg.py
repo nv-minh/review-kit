@@ -14,7 +14,7 @@ if str(KIT_ROOT) not in sys.path:
 
 from core import twg  # noqa: E402
 from core.document_text import KEPT, LOST_IN_MARKDOWN, page_to_markdown  # noqa: E402
-from core.tool_answers import NO_TEXT  # noqa: E402
+from core.tool_answers import NO_TEXT, is_unknown  # noqa: E402
 
 SITE = "acme.atlassian.net"
 PARTIAL = "twg returned partial results"
@@ -55,6 +55,7 @@ class TicketTests(unittest.TestCase):
             with self.subTest(error):
                 issues, unread = twg.get_tickets(FakeRun(("workitem", rows, error)), SITE, ["PAY-7", "PAY-8", "PAY-9"])
                 self.assertEqual((issues, unread), ([ticket("PAY-7")], {"PAY-8": "you cannot see it", "PAY-9": expected}))
+        self.assertTrue(is_unknown(twg.NOT_RETURNED), "an old `twg` says nothing about a ticket that does not exist")
 
     def test_a_ticket_that_comes_back_under_its_new_key_did_come(self) -> None:
         gone = {"key": "PAY-9", "error": "there is none"}

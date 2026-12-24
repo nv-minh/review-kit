@@ -15,6 +15,8 @@ Read **ONLY** these two files (never raw `slice.json` or raw Confluence dumps):
 1. `$RUN/llm-pack.json`: the pull requests and their diffs.
 2. `$RUN/spec-pack.json`, when it is there: what the documents say. What is closest to the change comes first, and `from: "background"` marks a document that is not one of the pull request itself. For more about one name, use `rk find "$RUN" <name>`.
 
+The code that the diff does not show is the work of the other lenses: do not search it.
+
 ## Sources
 
 Each step and each rule has a `source_ref`. `rk verify` looks it up, and the page links to it. It is one of these, or several with a comma between them:

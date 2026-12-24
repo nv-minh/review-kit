@@ -65,6 +65,11 @@ REFUSALS: Dict[str, Tuple[Any, str]] = {
     "a text that was too long": ("Error: result (120,000 characters) exceeds maximum allowed tokens. Output has been saved to /x/1.txt", "exceeds maximum allowed tokens"),
     "the beginning of a long text": (f"<persisted-output>\nOutput too large (90KB). Full output saved to: /x/1.txt\n\nPreview (first 2KB):\n{TEXT * 30}", "Full output saved to: /x/1.txt"),
     "a sentence about it": ("Page 900 was not found, or you do not have permission to view it.", "is an error: Page 900 was not found"),
+    "a sentence about the call": ("The issue ID provided was invalid. Please check it.", "is an error: The issue ID provided was invalid"),
+    "nothing of that name": ("No page was found for this ID.", "is an error: No page was found"),
+    "no access": ("You don’t have permission to view this content.", "is an error: You don’t have permission"),
+    "a limit of the tool": ("You've reached the call limit of your plan. Try again tomorrow.", "is an error: You've reached the call limit"),
+    "another limit": ("Rate limit exceeded, please try again tomorrow.", "is an error: Rate limit exceeded"),
     "an error page": ("<html><body><h1>503 Service Unavailable</h1></body></html>", "is an error: 503 Service Unavailable"),
     "an empty file": ("", "is empty"),
     "an empty object": ({}, "is empty"),
@@ -131,7 +136,11 @@ class SavedDocumentTests(SavedAnswerTestCase):
                     self.assertIn(name, self.asked_for(), "the agent can try again")
 
     def test_a_document_about_errors_is_no_error(self) -> None:
-        for text in ("Error codes: E1 is a missing name.", "500 rows are shown, and then a button.", "The page must say 404 Not Found when the order does not exist.", f"Error: {TEXT * 20}"):
+        for text in (
+            "Error codes: E1 is a missing name.", "500 rows are shown, and then a button.", "The page must say 404 Not Found when the order does not exist.", f"Error: {TEXT * 20}",
+            "Page not found is shown for an order that exists.", "The file is not found in the list.", "The page is not available for guests.", "The ID is invalid, so the import stops.", "Rate limit exceeded must be shown in red.", "No orders found: show the empty state.",
+            "Failed to load the orders of last year.", "We are having trouble with refunds of old orders.", "You reach the limit after 5 orders.",
+        ):
             with self.subTest(text[:40]):
                 self.compile(jira_PAY_7=text)
                 self.assertEqual(len(self.contract()["documents"]), 1)

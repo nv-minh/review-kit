@@ -179,6 +179,27 @@ def limit(rules: Dict[str, Any], name: str, default: int) -> int:
         raise ReviewKitError(f"`discovery_limits.{name}` in the profile must be a number: {value!r}") from None
 
 
+class Places:
+    """How many documents of one kind may still be read. What does not exist gives its place to the next one, but only as often as there are places."""
+
+    def __init__(self, most: int) -> None:
+        self.left = self.spare = max(0, most)
+
+    def give_back(self, how_many: int) -> int:
+        """So many do not exist. How many of their places are free again."""
+        back = min(how_many, self.spare)
+        self.left += back
+        self.spare -= back
+        return back
+
+    def batches(self, names: List[Any]) -> Iterator[List[Any]]:
+        """Take as many names as there are places, and again while some of them give theirs back. What stays in `names` got none."""
+        while names and self.left:
+            batch, names[: self.left] = names[: self.left], []
+            self.left -= len(batch)
+            yield batch
+
+
 def get_state_dir() -> Path:
     return pl.get_state_dir()
 
@@ -348,6 +369,11 @@ def mentions_key(text: str, key: str) -> bool:
     return key in (text or "") and re.search(key_pattern(key), text) is not None
 
 
+def is_part_of(name: str, whole: str) -> bool:
+    """Screens have numbers with parts: `SCR-12_3` and `SCR-12-3` are parts of `SCR-12`. A whole is a part of itself."""
+    return f"{name}-".startswith((f"{whole}-", f"{whole}_"))
+
+
 def texts_in(value: Any) -> Iterator[str]:
     """All texts in nested rows."""
     if isinstance(value, str):
@@ -411,9 +437,12 @@ def also_in_lines(numbers: Sequence[int]) -> str:
 
 
 def estimated_tokens(text: str) -> int:
-    """About how many tokens a model needs to read `text`: one for nearly four letters, but one for each sign of Japanese, Chinese or Korean."""
+    """About how many tokens a model needs to read `text`: five for twelve letters, but seven for five signs of Japanese, Chinese or Korean.
+
+    That is what 5,554 results of tools cost by the usage that the API reported in December 2026. Most of them are within 15% of it.
+    """
     signs = len(re.findall(r"[\u2e80-\uffff]", text))
-    return round((len(text) - signs) / 3.8 + signs)
+    return round((len(text) - signs) / 2.4 + 1.4 * signs)
 
 
 def prune_empty(obj: Any) -> Any:
@@ -437,6 +466,12 @@ def shorten(text: Any, limit: int) -> str:
     return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
 
 
+def shorten_address(address: Any, limit: int) -> str:
+    """`address` without its beginning when it is too long: its end says which document it is."""
+    said = str(address or "")
+    return said if len(said) <= limit else "…" + said[len(said) - limit + 1 :]
+
+
 def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The documents of the change itself that nobody could read. What only a document around it links is no gap in its spec."""
     return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
@@ -453,11 +488,20 @@ def by_reason(unread: Iterable[Tuple[str, Any]]) -> List[Tuple[str, List[str]]]:
     return sorted(names.items(), key=lambda told: told[0].startswith(OVER_A_LIMIT))
 
 
-def describe_unread_specs(spec_data: Optional[Dict[str, Any]]) -> str:
-    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none."""
-    told = by_reason((str(u.get("ref")), u.get("reason")) for u in unread_specs(spec_data))
+def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, by_title: bool = False) -> str:
+    """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none.
+
+    `by_title` is for people: they get an address only where two documents have the same title, or none. And what is long is cut, also a reason.
+    """
+    unread = unread_specs(spec_data)
+    titles = [shorten(" ".join(str(u.get("title") or "").split()), 40) for u in unread]
+    names = [str(u.get("ref")) for u in unread]
+    if by_title:
+        names = [title if title and titles.count(title) == 1 else shorten_address(name, 60) for title, name in zip(titles, names)]
+    told = by_reason((name, u.get("reason")) for u, name in zip(unread, names))
     more = sum(len(refs) for _, refs in told[5:])
-    return "; ".join([*(f"{', '.join(first_of(refs, 3))} ({reason})" for reason, refs in told[:5]), *([f"+{more}"] if more else [])])
+    said = [f"{', '.join(first_of(refs, 3))} ({shorten(reason, 160) if by_title else reason})" for reason, refs in told[:5]]  # what the kit says itself is shorter
+    return "; ".join([*said, *([f"+{more}"] if more else [])])
 
 
 def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:
@@ -1349,6 +1393,14 @@ def needs_judge(finding: Dict[str, Any], tier: str) -> bool:
     return SEVERITY_RANK.get(str(finding.get("severity")), len(SEVERITY_RANK)) <= SEVERITY_RANK[least]
 
 
+def may_be_folded(finding: Dict[str, Any]) -> bool:
+    """Whether a finding gives way when there are many LOW ones: a remark about style or tests, and what a scanner reports.
+
+    The others say what can go wrong. Who does not see such a finding does not know that somebody found it.
+    """
+    return finding.get("severity") == "LOW" and (finding.get("origin") == "tool" or infer_finding_category(finding) in ("QUALITY", "TEST"))
+
+
 def coerce_line(value: Any, default: int = 1) -> int:
     """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
     if isinstance(value, (list, tuple)):
@@ -1833,7 +1885,7 @@ def validate_review_payload(payload: Dict[str, Any], low_cap: int = 5) -> List[s
         sev = f.get("severity")
         if sev not in SEVERITY_ORDER:
             errors.append(f"findings[{idx}].severity invalid: {sev!r}")
-        if sev == "LOW":
+        if may_be_folded(f):
             low_count += 1
         tier = f.get("evidence_tier")
         if tier not in EVIDENCE_TIERS:

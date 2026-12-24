@@ -199,6 +199,14 @@ class CodeTests(CockpitTestCase):
             self.assertIn("**CRITICAL** (judge: MEDIUM) |", table)
 
 
+    def test_a_finding_that_was_joined_to_another_one_is_found_by_its_id(self) -> None:
+        """A text of a lens says "the same as A-07", and the page has A-07 only inside another finding."""
+        first, second, third = self.board["findings"]
+        joined = [{"id": "A-07", "title": "In other words", "source": "rk-audit", "file": second["file"]}, {"title": "Of an older board", "source": "rk-sec"}]
+        (found,) = self.play([("search", "a-07"), ("key", "j")], board={**self.board, "findings": [first, {**second, "merged_from": joined}, third]})
+        self.assertEqual(found["rows"], ["Second"])
+        self.assertIn("A-07 In other words (rk-audit); Of an older board (rk-sec)", found["note"])
+
     def test_a_defect_in_two_files_opens_both(self) -> None:
         first, second, _ = self.board["findings"]
         board = {**self.board, "findings": [first, {**second, "also_in": ["svc/b.py:11"]}]}
@@ -387,6 +395,14 @@ class OverviewTests(CockpitTestCase):
         self.assertIn("Cần tự kiểm tra thêm 3 mục" + "".join(checks[5:]), page["home"])
         self.assertIn("S-12, +3", page["home"])
 
+    def test_a_folded_finding_can_be_opened(self) -> None:
+        home = self.play([], board=self.full)[0]["home"]
+        self.assertIn("3 nhận xét nhỏ khác", home)
+        for text in ("Chữ của nút Refund", "Các nút khác của trang viết hoa", "Đổi thành kiểu của các nút khác", "Could we write this label", "+2"):
+            self.assertIn(text, home)
+        old = {**self.full, "low_omitted": [{"title": "Only a title", "repo": "orders-web", "file": "src/a.ts", "line": 3}], "low_omitted_count": 1}
+        self.assertIn("Only a title a.ts:3", self.play([], board=old)[0]["home"].replace("`", ""), "a board of an older kit")
+
     def test_the_reason_of_the_verdict_is_whole(self) -> None:
         def home(status: str, headline: str) -> str:
             return self.play([], board={**self.board, "verdict": {**self.board["verdict"], "status": status, "headline": headline}})[0]["home"]
@@ -417,19 +433,30 @@ class OverviewTests(CockpitTestCase):
             {"type": "confluence", "title": "Design", "ref": "https://acme.example/wiki/9", "status": "unavailable", "note": "HTTP 403"},
         ]
         own += [{**around("Preview", "parsed"), "names_the_code": True, "not_named": True}]  # only a search found it, and it is the design
-        own += [{**around("Mail", "parsed"), "names_the_code": True, "not_about": "It is about the mail."}]
-        others = [around(f"Epic{n}", "parsed") for n in range(3)] + [around(f"Wiki{n}", "unavailable") for n in range(20)]
+        own += [{**around(title, "parsed"), "names_the_code": True, "not_about": "They are about `send_mail`."} for title in ("Mail", "Bounce")]
+        own += [{"type": "figma", "title": f"Screen {n}", "ref": f"https://www.figma.com/design/A/Shop?node-id=1-{n}", "status": "unavailable", "note": "over the limit max_figma_nodes=6"} for n in range(2)]
+        others = [around(f"Epic{n}", "parsed") for n in range(3)] + [around(f"Wiki{n}", "unavailable") for n in range(2)]
         lineage = [{"title": "Design", "ref": "https://acme.example/wiki/9", "status": "parsed"}]  # the list of documents knows better
         for language, read, unread in (
-            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), Mail (AI cho là của phần khác), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
-            ("en", "Ticket (in part), Preview (no result names it), Mail (set aside by the AI), 3 around the change", "Design, 20 around the change"),
+            ("vi", "Ticket (một phần), Preview (AI không nhắc tới)2 tài liệu AI cho là của phần khácMail, Bounce: They are about send_mail.3 tài liệu xung quanhEpic0, Epic1, Epic2", "Design2 tài liệu vượt giới hạn của profileScreen 0, Screen 12 tài liệu xung quanhWiki0, Wiki1"),
+            ("en", "Ticket (in part), Preview (no result names it)2 set aside by the AIMail, Bounce: They are about send_mail.3 around the changeEpic0, Epic1, Epic2", "Design2 over a limit of the profileScreen 0, Screen 12 around the changeWiki0, Wiki1"),
         ):
             with self.subTest(language):
                 board = {**self.board, "project_brand": {"ui_lang": language}, "spec_sources": own + others, "ticket_brief": {"context_lineage": lineage}}
                 page = self.play([], board=board)[0]
                 self.assertIn(read, page["home"])
                 self.assertIn(unread, page["home"])
-                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/Mail", "https://acme.example/wiki/9"])
+                named = ["browse/PAY-7", "wiki/Preview", "wiki/Mail", "wiki/Bounce", "wiki/Epic0", "wiki/Epic1", "wiki/Epic2", "wiki/9", "wiki/Wiki0", "wiki/Wiki1"]
+                self.assertEqual([url for url in page["links"] if "acme.example" in url], [f"https://acme.example/{path}" for path in named], "each one opens, also in a list that is closed at first")
+
+    def test_a_long_name_of_a_document_is_cut(self) -> None:
+        """One name with five lines hides the others."""
+        path, words = "/srv/" + "docs/" * 20 + "rules.md", "Cart 🛒 " * 20
+        documents = [{"type": "figma", "title": words, "ref": "https://www.figma.com/design/A/Shop", "status": "unavailable"}, {"type": "file", "title": path, "ref": path, "status": "unavailable"}]
+        home = self.play([], board={**self.board, "spec_sources": documents})[0]["home"]
+        self.assertIn(f"{words[:59]}…, …{path[-59:]}", home, "a title is known by its beginning, and a file by the end of its path")
+        self.assertIn(path, home, "the tooltip has all of it")
+        self.assertNotIn("undefined", self.play([], board={**self.board, "spec_sources": [{"type": "file", "status": "unavailable"}]})[0]["home"])
 
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}

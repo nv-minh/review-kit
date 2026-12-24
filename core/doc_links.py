@@ -11,10 +11,11 @@ from __future__ import annotations
 
 import base64
 import re
-from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Set, Tuple
 from urllib.parse import SplitResult, parse_qs, parse_qsl, unquote, urlsplit
 
 from core import rk_common as rk
+from core.document_text import still_valid
 
 # People leave out `https://` before a site that everybody knows, and a phone writes `Https://`.
 _START = r"(?:(?i:https?)://|(?<![A-Za-z0-9_./:@%=-])(?=(?:[A-Za-z0-9-]+\.atlassian\.net|(?:www\.)?figma\.com|(?:docs|drive)\.google\.com)/))"
@@ -58,8 +59,8 @@ def site_host(site: str) -> str:
 
 
 def _clean(url: str) -> str:
-    """Without the end of the sentence, and without the signs that a Markdown converter puts before `_` and `-`."""
-    return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*\\")).replace("&amp;", "&")
+    """Without the end of the sentence and of what is struck out there, and without the signs that a Markdown converter puts before `_` and `-`."""
+    return _ESCAPED_RE.sub(r"\1", url.rstrip(".,;:!?*~\\")).replace("&amp;", "&")
 
 
 # Google, Outlook and Slack put an address of their own around a link, and a design is embedded like this.
@@ -88,6 +89,16 @@ def find_links(text: str) -> List[str]:
     return list(dict.fromkeys(address for forms in _LINK_RE.findall(text) for address in _addresses("".join(forms))))
 
 
+def valid_links(text: str) -> List[str]:
+    """The links in a text without those that stand only in words that are struck out."""
+    return find_links(still_valid(text))
+
+
+def struck_links(text: str) -> Set[str]:
+    """The links that stand only in words that are struck out. What they lead to is no longer a part of the document."""
+    return set(find_links(text)) - set(valid_links(text)) if "~~" in text else set()
+
+
 def link_titles(text: str) -> Dict[str, str]:
     """The words of the Markdown links in a text, by address."""
     titles: Dict[str, str] = {}
@@ -106,18 +117,20 @@ class Mention(NamedTuple):
     url: str
     words: str  # those of the Markdown link, or else the line
     around: str  # the line, its place, which may be the name of a sheet, and the heading above it. All without what belongs to other links
+    title: str = ""  # that of the text which has the link
+    is_name: bool = False  # the words are those of the link, or its row in a table, and not a sentence such as `See …`
 
 
 _CELL_LINK_RE = re.compile(r"\[link on [A-Z0-9:]+\]")
 
 
 def _without_links(line: str) -> str:
-    words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ")
-    return " ".join(words.strip(" #*+->").split())[:MOST_OF_A_LINE]
+    words = _CELL_LINK_RE.sub(" ", _LINK_RE.sub(" ", _WHOLE_LINK_RE.sub(" ", line))).replace("|", " ").replace("~~", "")
+    return " ".join(words.strip(" #*+->:：").split())[:MOST_OF_A_LINE]
 
 
-def mentions_in(lines: Iterable[Tuple[str, str]]) -> Iterator[Mention]:
-    """The links in the lines of a text, each with what stands there. A line is given with its place. The address behind a cell of a workbook has a line of its own, at the place of its row."""
+def mentions_in(lines: Iterable[Tuple[str, str]], title: str = "") -> Iterator[Mention]:
+    """The links in the lines of a text with this title, each with what stands there. A line is given with its place. The address behind a cell of a workbook has a line of its own, at the place of its row."""
     heading, row = "", ("", "")
     for place, line in lines:
         row = row if place and place == row[0] else (place, line)
@@ -126,7 +139,7 @@ def mentions_in(lines: Iterable[Tuple[str, str]]) -> Iterator[Mention]:
             words = _without_links(line if line == row[1] else f"{row[1]} {line}")
             heading = words if line.startswith("#") else heading
             titles, around = link_titles(line), f"{words}\n{place}\n{heading}"
-            yield from (Mention(url, titles.get(url) or words, around) for url in urls)
+            yield from (Mention(url, titles.get(url) or words, around, title, "|" in row[1] or bool(titles.get(url))) for url in urls)
 
 
 def with_site(text: str, site: str) -> str:

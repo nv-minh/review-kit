@@ -82,7 +82,7 @@ Every command refuses an argument that it does not know, and names an input file
 
 Without `twg`, the command line tool of Atlassian, and for a Figma design without `FIGMA_ACCESS_TOKEN`, an agent reads the documents through an MCP. `investigation.json` lists what it has to ask (`mcp_handoff_queries`).
 
-1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When the server has no such tool, `older_server` has the call for a server of before 2026.
+1. The agent calls each `tool` with its `arguments`, and saves the answer as it is under the name in `save_as`. When a call fails, it saves `{"error": "<what the tool said>"}` there. When the server has no such tool, `older_server` has the call for a server of before 2026.
 2. `rk investigate`, `rk spec` and `rk pack` run again. In a run folder of `rk prepare` they still know the files of `--doc`, the folders of `--workspace` and `--repo-path`, and what the steps before them wrote, also when the command names none of it. The same goes for `rk verify`.
 3. What was read now may link more, so `rk investigate` may ask again. Three rounds are enough for tickets, their pages and designs. A request with `"asked_before": true` has an answer already, and that answer does not help; the list of unread documents says why.
 
@@ -104,6 +104,16 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 | `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
+
+`rk-judge` may not lower the severity of a scanner finding or of a protected one, such as a business finding. The verdict counts such a finding as it is, and the headline says when the judge rates it lower.
+
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+
+- `BLOCKER`: data is lost or leaks, or the service stops.
+- `CRITICAL`: what the change is for does not work.
+- `HIGH`: in normal use, somebody gets a wrong result or an error.
+- `MEDIUM`: this happens only in a rare case, somebody waits too long, a test cannot find the error that it is for, or the code does something else than a document says, also when another document agrees with the code.
+- `LOW`: nobody gets a wrong result, for example style, a missing test or a text.
 
 A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).
 

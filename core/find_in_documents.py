@@ -23,6 +23,7 @@ from core.document_places import Documents, Place
 from core.document_text import split_place
 
 MOST_LINES = 8  # for each name
+MOST_AT_ONCE = 40  # to ask for, when a name is in more lines than an AI should read
 LINES_AROUND = 6  # before and after a place
 BEFORE, MOST_OF_A_LINE = 110, 320  # characters of a long line: before the name, and in all
 MOST_OF_A_HEADING = 80
@@ -37,14 +38,21 @@ class Hit(NamedTuple):
     at: int  # the line in its text
     found: "re.Match[str]"  # in the words of the line
 
+    @property
+    def place(self) -> str:
+        return str(self.document["src"] + split_place(self.document["src"], self.document["text"][self.at])[0])
+
+    @property
+    def is_long(self) -> bool:
+        return len(self.found.string) > MOST_OF_A_LINE
+
     def show(self) -> str:
-        place, words = split_place(self.document["src"], self.document["text"][self.at])
-        shown = words
-        if len(words) > MOST_OF_A_LINE:
+        words = self.found.string
+        if self.is_long:
             start = max(0, self.found.start() - BEFORE)
-            shown = ("…" if start else "") + words[start : start + MOST_OF_A_LINE] + ("…" if start + MOST_OF_A_LINE < len(words) else "")
+            words = ("…" if start else "") + words[start : start + MOST_OF_A_LINE] + ("…" if start + MOST_OF_A_LINE < len(words) else "")
         heading = _heading_above(self.document, self.at)
-        return f"{self.document['src']}{place} {f'[{heading}] ' if heading else ''}{shown}"
+        return f"{self.place} {f'[{heading}] ' if heading else ''}{words}"
 
 
 def _pattern_of(name: str) -> "re.Pattern[str]":
@@ -88,11 +96,18 @@ def find_name(documents: Documents, name: str, most: int, only: str = "") -> Lis
         named = [documents.documents[n]["src"][:-1] for n in documents.only_names(name)]
         return [f"`{name}`: no line has it. It is the document `{named[0]}`." if named else f"`{name}`: no document {f'called `{only}` ' if only else ''}has it"]
     hits.sort(key=lambda hit: hit.rank)
-    others = Counter(hit.document["src"] for hit in hits[most:])
+    shown, others = hits[:most], Counter(hit.document["src"] for hit in hits[most:])
     count = len({hit.document["src"] for hit in hits})
-    lines = [f"`{name}`: {len(hits)} line{'s' * (len(hits) > 1)} in {count} document{'s' * (count > 1)}", *(hit.show() for hit in hits[:most])]
+    lines = [f"`{name}`: {len(hits)} line{'s' * (len(hits) > 1)} in {count} document{'s' * (count > 1)}", *(hit.show() for hit in shown)]
+    lines += [f"(`…` is a cut: the place, such as `{hit.place}`, shows the whole line)" for hit in shown if hit.is_long][:1]
     left = sum(others.values())
-    return [*lines, f"(+{left} line{'s' * (left > 1)}: {', '.join(f'{n} in {src}' for src, n in others.most_common())})"] if left else lines
+    if left:
+        next_step = MOST_AT_ONCE if most < MOST_AT_ONCE < len(hits) else len(hits)
+        how = f"`--most {next_step}` shows {'all' if next_step == len(hits) else 'more'}"
+        if len(hits) > MOST_AT_ONCE and count > 1:
+            how = f"`--in {others.most_common(1)[0][0][:-1]}` shows more of that document"
+        lines.append(f"(+{left} line{'s' * (left > 1)}: {', '.join(f'{n} in {src}' for src, n in others.most_common())}. {how})")
+    return lines
 
 
 def find_place(documents: Documents, text: str, around: int) -> Optional[List[str]]:

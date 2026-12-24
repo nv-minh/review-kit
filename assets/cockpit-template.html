@@ -143,6 +143,9 @@ li { overflow-wrap: anywhere; }
 .home__grid .side { gap: 16px; font-size: 13.5px; }
 .side .sev { font-size: 17px; }
 .side .btn { justify-self: start; }
+.side details { margin-top: 5px; }
+.side summary { font-weight: 400; color: var(--ink-2); }
+.side details p { margin: 4px 0 8px 14px; }
 .ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: start; padding: 7px 0; border-bottom: 1px solid var(--line); }
 .ask .btn { padding: 2px 9px; font-size: 13px; }
 .more { margin-top: 28px; border-top: 1px solid var(--line); }
@@ -314,7 +317,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.kept": "giữ {0}/{1} yêu cầu",
       "side.partly": "một phần",
       "side.not_named": "AI không nhắc tới",
-      "side.not_about": "AI cho là của phần khác",
+      "side.not_about": "{0} tài liệu AI cho là của phần khác",
+      "side.over": "{0} tài liệu vượt giới hạn của profile",
       "side.around": "{0} tài liệu xung quanh",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
@@ -387,7 +391,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI kiểm lại cách khai thác",
       "scores.triggers": "Lý do phải soi bảo mật",
       "filtered": "Finding không hiện",
-      "filtered.low": "{0} finding mức Low không có trên trang này",
+      "filtered.low": "{0} nhận xét nhỏ khác (mức Low)",
       "filtered.dropped": "Bị loại khi kiểm chứng",
       "filtered.resolved": "Đã hết từ vòng trước",
       "filtered.warnings": "Kết quả của AI cần xem lại",
@@ -546,7 +550,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "side.kept": "{0} of {1} requirements kept",
       "side.partly": "in part",
       "side.not_named": "no result names it",
-      "side.not_about": "set aside by the AI",
+      "side.not_about": "{0} set aside by the AI",
+      "side.over": "{0} over a limit of the profile",
       "side.around": "{0} around the change",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
@@ -619,7 +624,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI check of the exploits",
       "scores.triggers": "Why security needs a look",
       "filtered": "Findings that are not shown",
-      "filtered.low": "{0} Low finding(s) are not on this page",
+      "filtered.low": "{0} more small remark(s) (Low)",
       "filtered.dropped": "Dropped when they were checked",
       "filtered.resolved": "Gone since the last round",
       "filtered.warnings": "Results of the AI to look at again",
@@ -919,7 +924,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       items: findings,
       groups: () => GROUPS.map(({ name, sev, has }) => ({
         name, sev,
-        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, ...list(f.also_in), f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+        rows: findings.filter((f) => has(f) && matches(f.id, ...list(f.merged_from).map((part) => part.id), f.title, f.file, ...list(f.also_in), f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
       })),
     },
     check: {
@@ -991,7 +996,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
           [t("proof.tier"), f.evidence_tier],
           [t("proof.rule"), f.rule_id],
           [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
-          [t("proof.merged"), [...new Set(list(f.merged_from).filter((part) => part.title && part.title !== f.title).map((part) => `${part.title} (${part.scanner || part.source})`))].join("; ")],
+          [t("proof.merged"), [...new Set(list(f.merged_from).filter((part) => part.title && part.title !== f.title).map((part) => `${part.id ? `${part.id} ` : ""}${part.title} (${part.scanner || part.source})`))].join("; ")],
           [t("proof.standard"), [f.cwe, f.owasp && `OWASP ${f.owasp}`].filter(Boolean).join(", ")],
           [t("proof.noise"), noise && ["noisy", "watch"].includes(noise.status) && t("noise", Math.round((noise.dismiss_rate || 0) * 100), noise.decided || 0)],
           [t("proof.id"), f.id],
@@ -1154,9 +1159,10 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       block(t("scores.scanners"), facts([...list(security.scanners).map((scanner) => [scanner.scanner, outcome(scanner.status)]), [t("scores.lens"), ran(security.ai_sec_lens_ran)], [t("scores.judge"), ran(security.exploit_judge_ran)], [t("scores.triggers"), list(security.triggers).join(", ")]])));
   }
   function filteredSection() {
-    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``, low = data.low_omitted_count > 0 && t("filtered.low", data.low_omitted_count);
+    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``, low = data.low_omitted_count > 0 && t("filtered.low", data.low_omitted_count), folded = list(data.low_omitted);
+    const whole = (f) => (f.why ? h("details", {}, h("summary", {}, say(`${f.title} ${where(f)}`)), h("div", { className: "section" }, para(f.why), block(t("action"), para(f.action)), block(word("label", "comment"), para(f.draft_comment)))) : `${f.title} ${where(f)}`);
     return section(t("filtered"),
-      block(low, bullets(list(data.low_omitted).map((f) => `${f.title} ${where(f)}`))) || para(low),
+      block(low, bullets([...folded.map(whole), ...others(data.low_omitted_count - folded.length)])) || para(low),
       block(t("filtered.dropped"), bullets(list(data.suppressed_findings).map((f) => `${f.title} ${where(f)}: ${f.challenge_note || word("", f.drop_reason)}`))),
       block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))),
       block(t("filtered.warnings"), bullets(list(data.warnings))));
@@ -1176,16 +1182,21 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       const key = source.url || source.ref || source.title;
       sources.set(key, { ...source, ...sources.get(key), status: source.status });  // `spec_sources` knows what was read in the end
     }
-    const documents = (isRead) => {
-      const all = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead), isAround = (source) => source.from === "background" && !source.names_the_code, around = all.filter(isAround);
-      const named = all.filter((source) => !isAround(source)).map((source) => {
-        const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named"), source.not_about && t("side.not_about")].filter(Boolean);
-        return [link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: [...missing, source.not_about].filter(Boolean).join("\n") }, ` (${notes.join(", ")})`)];
-      });
-      // What only stands around the change is a number: many names would hide the few that matter.
-      const others = around.length > 0 && h("span", { className: "muted", title: around.map((source) => source.title || source.ref).join("\n") }, t("side.around", around.length));
-      return [...named, others].filter(Boolean).map((part, i) => [i > 0 && ", ", part]);
+    // Many names would hide the few that matter: the others stand behind their number.
+    const groupOf = (source) => (source.from === "background" && !source.names_the_code ? "side.around" : source.not_about ? "side.not_about" : /^over the limit /.test(source.note) ? "side.over" : "");
+    const nameOf = (source) => {  // the beginning of a title, or the end of an address
+      const title = source.title === source.ref ? "" : source.title, signs = [...String(title || source.ref || "")];
+      return signs.length <= 60 ? signs.join("") : title ? `${signs.slice(0, 59).join("")}…` : `…${signs.slice(-59).join("")}`;
     };
+    const named = (some) => some.map((source, i) => {
+      const name = nameOf(source), whole = source.title || source.ref, missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
+      return [i > 0 && ", ", link(name, source.url || source.ref, [name !== whole && whole, source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
+    });
+    const documents = (isRead) => ["", "side.not_about", "side.over", "side.around"].map((group) => {
+      const some = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead && groupOf(source) === group), reasons = [...new Set(some.map((source) => source.not_about))];
+      const lines = reasons.map((reason) => h("p", {}, named(some.filter((source) => source.not_about === reason)), reason && h("span", { className: "muted" }, say(`: ${reason}`))));
+      return group && lines.length ? h("details", {}, h("summary", {}, t(group, some.length)), lines) : lines;
+    });
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
       h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),

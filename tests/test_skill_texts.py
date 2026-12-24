@@ -12,9 +12,11 @@ import pipeline_support  # noqa: F401  (puts the repo on sys.path)
 
 from core import findings_verifier as fv, installer, rk_common as rk
 from core.cli import SUBCOMMANDS
+from core.tool_answers import error_in
 
 TEXTS = {path.parent.name if path.name == "SKILL.md" else path.stem: path.read_text(encoding="utf-8") for path in sorted([*rk.KIT_ROOT.glob("skills/*/SKILL.md"), *rk.KIT_ROOT.glob("agents/*.md")])}
 PACKS = {"llm-pack": "core/context_pack.py", "spec-pack": "core/spec_pack.py"}
+LENSES = ("rk-audit", "rk-biz", "rk-impact", "rk-quality", "rk-sec")
 
 
 def fields_named(text: str) -> Iterator[Tuple[str, str]]:
@@ -58,6 +60,20 @@ class SkillTextTests(unittest.TestCase):
             for command in re.findall(r"(?:^|`)\s*rk ([a-z]+)", text, re.MULTILINE):
                 self.assertIn(command, {*SUBCOMMANDS, "profile", "doctor"}, skill)
 
+    def test_a_severity_means_the_same_everywhere(self) -> None:
+        """In one review a lens called a defect LOW because two documents disagree. So nobody saw it, and nobody asked the author."""
+        texts = {**{name: TEXTS[name] for name in (*LENSES, "rk-judge")}, "docs": (rk.KIT_ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")}
+        scales = {name: re.findall(r"^`severity` says [^\n]+\n\n(?:- `[A-Z]+`: [^\n]+\n)+", text, re.MULTILINE) for name, text in texts.items()}
+        self.assertEqual({name: len(found) for name, found in scales.items()}, dict.fromkeys(texts, 1))
+        self.assertEqual(len({found[0] for found in scales.values()}), 1)
+        self.assertEqual(re.findall(r"^- `([A-Z]+)`", scales["docs"][0], re.MULTILINE), list(rk.SEVERITY_ORDER))
+
+    def test_the_example_of_each_lens_is_a_file_that_the_kit_takes(self) -> None:
+        """A lens without findings has to write a file too, and one agent asked what is in there."""
+        for skill in LENSES:
+            with self.subTest(skill):
+                self.assertEqual(rk.validate_lens_output(self.example(skill)), [])
+
     def test_the_example_of_rk_biz_has_each_table_with_the_fields_that_the_page_shows(self) -> None:
         """In one review the skill named the tables and not their fields. The rows had other names, and most of their cells were empty on the page."""
         example = self.example("rk-biz")
@@ -68,6 +84,12 @@ class SkillTextTests(unittest.TestCase):
             row = fv._row_for_board(table, example[table][0])
             self.assertEqual([name for name in row if not re.search(rf"\.{name}\b", page)], [], table)
             self.assertTrue({"status", "finding_ids"} <= row.keys(), table)
+
+    def test_what_an_agent_saves_of_a_failed_call_is_an_error_for_the_kit(self) -> None:
+        """In one review it saved only the words, as the skill said. They looked like the text of a design."""
+        saved = re.search(r"The call failed: save `(.*?)`", TEXTS["rk-spec"])
+        assert saved
+        self.assertEqual(error_in(json.loads(saved[1])), "<what the tool said>")
 
     def test_the_agent_that_the_orchestrator_starts_comes_with_the_kit(self) -> None:
         self.assertIn(f"`{installer.AGENTS[0]}`", TEXTS["rk-orchestrator"])
