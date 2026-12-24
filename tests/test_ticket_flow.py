@@ -1033,6 +1033,14 @@ class WhichSiteTests(TicketTestCase):
                     self.review(title=title, path=path, profile="plain", twg=twg)
                     self.assertEqual((self.twg.calls, self.pending()), ([], 0))
 
+    def test_an_issue_is_named_when_the_profile_reads_none(self) -> None:
+        self.write_profile("plain", trackers={"github_issues": {"enabled": False}})
+        self.gh.add_issue("acme/shop", 70, "Payment limit", limit_spec(400))
+        for body, name in (("Fixes #70, and not #12", "acme/shop#70"), ("See https://github.com/acme/shop/issues/70", "https://github.com/acme/shop/issues/70")):
+            with self.subTest(body):
+                self.review(body=body, profile="plain")
+                self.assertEqual((self.unread(), self.unread_around()), ({name: "the profile has switched `trackers.github_issues` off"}, {}))
+
     def test_a_ticket_key_without_a_ticket_system_is_named_on_the_board(self) -> None:
         self.write_profile("plain")
         self.review(title="PAY-7 Limit payments", profile="plain", ci_mode=True)

@@ -886,20 +886,22 @@ class _Investigation:
         return self._read_issue_batch(list(self.issues_around.values()))
 
     def _read_issue_batch(self, refs: Sequence[Dict[str, Any]]) -> int:
-        config = (self.rules.get("trackers") or {}).get("github_issues") or {}
-        refs = [ref for ref in refs if ref["key"].lower() not in self.issues_tried] if config.get("enabled", True) else []
-        most, room = self.max_issues, max(0, self.max_issues - len(self.issues_tried))
+        refs = [ref for ref in refs if ref["key"].lower() not in self.issues_tried]
+        room, no_room = max(0, self.max_issues - len(self.issues_tried)), f"over the limit max_github_issues={self.max_issues}"
+        if not ((self.rules.get("trackers") or {}).get("github_issues") or {}).get("enabled", True):
+            refs = [ref for ref in refs if ref.get("closing")]  # `#12` alone may be anything
+            room, no_room = 0, "the profile has switched `trackers.github_issues` off"
         self.issues_tried.update(ref["key"].lower() for ref in refs)
         issues, log = gh_tracker.hydrate_github_issues(refs[:room], cache_dir=self.cache_dir if self.use_cache else None, gh_fetcher=self.fetch_issue, refresh=self.refresh)
         self.github_issues += issues
         self.discovery_log.extend(log)
         for ref in refs[room:]:
             if ref.get("closing"):
-                self.log_lookup("github-issue", ref["key"], "unavailable", f"over the limit max_github_issues={most}", background=not ref.get("is_spec"))
+                self.log_lookup("github-issue", ref["key"], "unavailable", no_room, background=not ref.get("is_spec"))
         # `#12` may be an issue, a pull request, or no number of either. So these are one entry, however many there are.
         mentioned = [ref["key"] for ref in refs[room:] if not ref.get("closing")]
         if mentioned:
-            self.log_lookup("github-issue", _some(mentioned), "unavailable", f"only mentioned, and over the limit max_github_issues={most}", background=True)
+            self.log_lookup("github-issue", _some(mentioned), "unavailable", f"only mentioned, and {no_room}", background=True)
         for issue in issues:
             texts = [issue.get("title", ""), issue.get("body", ""), *(str(c.get("body", "")) for c in issue.get("comments") or [])]
             combined = "\n".join(t for t in texts if t)
