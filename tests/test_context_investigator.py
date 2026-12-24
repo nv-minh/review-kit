@@ -411,17 +411,19 @@ class FindPagesTests(InvestigationTestCase):
         for key in ("PAY-7", "PAY-8"):
             self.twg.add_issue(key, "Limit", "text")
         self.add_page(16, "PAY-7 limits")
+        self.add_page(18, "Notes")
         self.twg.found['"PAY-7"'] = [
             {"app": "Confluence", "url": page_url(16), "title": "PAY-7 limits"},
+            {"app": "Confluence", "url": page_url(18), "title": "Notes", "text": "for PAY-7"},
             {"source": "drive", "url": "https://docs.google.com/spreadsheets/d/1", "title": "Limits sheet"},
             {"source": "jira-work-item", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"},
-            {"source": "jira", "url": f"https://{SITE}/jira/software/projects/PAY/boards/1", "title": "Board of PAY-7"},
+            *({"source": "jira", "url": f"https://{site}/jira/software/projects/PAY/boards/1", "title": "Board of PAY-7"} for site in (SITE, "other.atlassian.net")),
             {"source": "confluence", "url": "https://other.atlassian.net/wiki/spaces/PAY/pages/17/Rules", "title": "Other site"},
             {"source": "chat", "url": "https://acme.slack.com/archives/C1/p17", "title": "Talk about PAY-7"},
             {"source": "confluence", "title": "Notes on PAY-7"},
         ]
         inv = self.investigate(jira_keys=["PAY-7"])
-        self.assertEqual((read_pages(inv), [d["title"] for d in inv["google_drive_links"]], [i["key"] for i in inv["jira_context"]["linked_issues"]]), (["16"], ["Limits sheet"], ["PAY-8"]))
+        self.assertEqual((sorted(read_pages(inv)), [d["title"] for d in inv["google_drive_links"]], [i["key"] for i in inv["jira_context"]["linked_issues"]]), (["16", "18"], ["Limits sheet"], ["PAY-8"]))
         missed = unread_around(inv)
         self.assertEqual(list(missed), ["Other site", "Talk about PAY-7", "pages about PAY-7"], "a board is no document")
         self.assertIn("it is on other.atlassian.net", missed["Other site"])
@@ -438,8 +440,9 @@ class FindPagesTests(InvestigationTestCase):
         self.assertEqual(unread_around(self.investigate(screen_ids=["SCR-012"])), {}, "it says nothing at all")
 
     def test_a_search_for_tickets_that_finds_something_without_an_address_says_so(self) -> None:
-        self.twg.found['"SCR-012"'] = [{"issue": "PAY-7", "title": "Checkout screen"}]
-        self.assertIn("has no address: PAY-7, Checkout screen", unread_around(self.investigate(screen_ids=["SCR-012"]))["tickets about SCR-012"])
+        self.twg.add_issue("PAY-8", "Backend part", "text")
+        self.twg.found['"SCR-012"'] = [{"source": "jira", "url": f"https://{SITE}/browse/PAY-8", "title": "Backend part"}, {"issue": "PAY-7", "title": "Checkout screen"}]
+        self.assertEqual(unread_around(self.investigate(screen_ids=["SCR-012"]))["tickets about SCR-012"], "what the search found has no address: PAY-7, Checkout screen")
 
     def test_the_database_pages_of_a_changed_service_are_read(self) -> None:
         self.add_page(21, "Billing ERD")
