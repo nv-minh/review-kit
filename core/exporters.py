@@ -176,7 +176,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
         for f in findings[:max_findings]:
             sev = str(f.get("severity") or "MEDIUM")
             icon = _SEV_ICON.get(sev, "•")
-            dtag = f" `{f['delta_status']}`" if f.get("delta_status") else ""
+            dtag = (f" (judge: {f['judge_severity']})" if f.get("judge_severity") else "") + (f" `{f['delta_status']}`" if f.get("delta_status") else "")
             cat = str(f.get("category") or "QUALITY")
             loc = rk.table_cell(f"`{f.get('repo', '')}/{f.get('file', '')}:{f.get('line', 1)}`")
             title = rk.table_cell(f.get("title"))

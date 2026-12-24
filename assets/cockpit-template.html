@@ -258,6 +258,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "disproved.why": "Vì sao không tính vào điểm và kết luận",
       "action": "Cách sửa",
       "sure": "Độ tin cậy {0}%",
+      "judge_severity": "Judge đề xuất {0}",
       "proof": "Chi tiết kiểm chứng",
       "proof.judge": "Kết luận",
       "proof.tier": "Bằng chứng",
@@ -487,6 +488,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "disproved.why": "Why it does not count in the score and the verdict",
       "action": "How to fix it",
       "sure": "{0}% confident",
+      "judge_severity": "The judge suggests {0}",
       "proof": "How this was checked",
       "proof.judge": "Judgement",
       "proof.tier": "Evidence",
@@ -966,7 +968,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     drawChoices();
     const checked = f.disproved || f.confidence === undefined || f.confidence === null ? t("proof") : [t("sure", f.confidence), f.verification_status && word("verified", f.verification_status)].filter(Boolean).join(", ");
     return note(colourOf(f),
-      [f.disproved && h("b", {}, t("disproved")), h("span", { className: "sev", sev: colourOf(f) }, nameOf(f.severity)), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
+      [f.disproved && h("b", {}, t("disproved")), h("span", { className: "sev", sev: colourOf(f) }, nameOf(f.severity)), f.judge_severity && h("span", { className: "muted" }, t("judge_severity", nameOf(f.judge_severity))), h("span", {}, word("category", f.category)), f.delta_status && h("span", {}, word("delta", f.delta_status)),
         checks.filter((check) => check.kind === "req" && isAbout(f, check)).map((check) => button("text-btn", check.id, () => go("check", check.key), { title: check.title })),
         h("span", {}, `${findings.indexOf(f) + 1}/${findings.length}`)],
       f.title,
@@ -1239,7 +1241,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       ...(delta ? [`- **Delta:** ${delta.resolved_count || 0} resolved · ${delta.still_open_count || 0} still open · ${delta.new_count || 0} new`] : []), "",
       `### Verified Findings (${findings.length})`,
       ...(findings.length ? ["| Sev | Cat | Location | Finding | Action |", "|---|---|---|---|---|"] : ["_No blocking or quality findings reported._"]),
-      ...findings.map((f) => `| **${f.severity}**${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
+      ...findings.map((f) => `| **${f.severity}**${f.judge_severity ? ` (judge: ${f.judge_severity})` : ""}${f.delta_status ? ` \`${f.delta_status}\`` : ""} | \`${f.category || "QUALITY"}\` | \`${f.repo}/${f.file}:${f.line || 1}\` | ${cell(f.title)} | ${cell(f.disproved ? `Disproved: ${f.challenge_note}` : f.draft_comment || f.action)} |`),
     ].join("\n") + "\n";
   }
   // Gives the decisions to the agent, or downloads them. Returns the name of the file.

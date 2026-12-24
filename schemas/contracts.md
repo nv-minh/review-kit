@@ -191,6 +191,14 @@ Findings about one problem share one entry of `findings[]`. Its `merged_from[]` 
 
 Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
 
+Only the judge can tell that two findings with other words, or in two files, are one defect. Its verdict on the one has `duplicate_of`, the name of the other as `<lens>:<id>`:
+
+- They become one card with the worst severity of them. `merged_from[]` has the other one, with `repo` and `file` when it is in another file. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
+- A protected finding stays the card itself. Two protected ones, or two of a scanner, share a card only when they are in one file, and `rk verify` prints a warning when it does not follow the judge.
+- Findings of two pull requests keep a card each, because each author gets a comment.
+
+The judge cannot lower the severity of a protected finding or one of a scanner. The severity that it suggests is in `judge_severity`, and the page shows it next to the other one.
+
 `low_omitted_count` counts the `LOW` findings over the limit, and `low_omitted[]` names up to 20 of them: `title`, `repo`, `file`, `line`.
 
 ## What an AI says about the change, and where it comes from

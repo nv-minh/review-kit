@@ -31,7 +31,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, Iterator, List, NamedTuple, Optional, Sequence, Set, Tuple
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -242,20 +242,22 @@ def _lens_names(name: str) -> Set[str]:
     return {"security" if part == "sec" else part for part in parts if part}
 
 
-def _match_judge_verdicts(
-    candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]
-) -> Tuple[Dict[int, Dict[str, Any]], List[str]]:
-    """Pair verdicts with candidates by position. Returns `(verdict_by_index, warnings)`.
+class _Judged(NamedTuple):
+    """What the judge says, by the place of each candidate in the list."""
 
-    A verdict applies only when it names exactly one finding: two lenses can both emit `F-01`.
-    """
+    verdicts: Dict[int, Dict[str, Any]]
+    same_as: Dict[int, int]  # a finding that reports the defect of another one
+    warnings: List[str]
+
+
+def _match_judge_verdicts(candidates: Sequence[Dict[str, Any]], judge_data: Optional[Dict[str, Any]]) -> _Judged:
+    """Pair verdicts with candidates. One applies only when it names exactly one finding: two lenses can both emit `F-01`."""
     by_index: Dict[int, Dict[str, Any]] = {}
     warnings: List[str] = []
-    for verdict in (judge_data or {}).get("verdicts") or []:
-        if not isinstance(verdict, dict):
-            continue
-        fid = str(verdict.get("finding_id") or "").strip()
-        scope = str(verdict.get("lens") or verdict.get("source") or "").strip()
+
+    def find(what: str, scope: str, fid: str) -> Optional[int]:
+        """The finding with this name. Without one, or with several, there is a warning."""
+        scope, fid = scope.strip(), fid.strip()
         if not scope and ":" in fid:
             scope, fid = (part.strip() for part in fid.split(":", 1))
         hits = [i for i, cand in enumerate(candidates) if str(cand.get("id") or "").strip().lower() == fid.lower()]
@@ -267,15 +269,30 @@ def _match_judge_verdicts(
                 if candidates[i]["origin"] in origins and _lens_names(scope) & _lens_names(str(candidates[i]["source"]))
             ]
         if len(hits) == 1:
-            by_index[hits[0]] = verdict
-            continue
-        label = f"{scope}:{fid}" if scope else fid
-        if not hits:
-            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: no finding has that id and lens.")
-        else:
-            options = ", ".join(_finding_name(candidates[i]["origin"], str(candidates[i]["source"]), fid) for i in hits)
-            warnings.append(f"Judge verdict {verdict.get('decision')} for `{label}` was not applied: it could mean {options}.")
-    return by_index, warnings
+            return hits[0]
+        options = ", ".join(_finding_name(candidates[i]["origin"], str(candidates[i]["source"]), fid) for i in hits)
+        why = f"it could mean {options}" if hits else "no finding has that id and lens"
+        warnings.append(f"Judge verdict {what} `{f'{scope}:{fid}' if scope else fid}` was not applied: {why}.")
+        return None
+
+    for verdict in (judge_data or {}).get("verdicts") or []:
+        if isinstance(verdict, dict):
+            at = find(f"{verdict.get('decision')} for", str(verdict.get("lens") or verdict.get("source") or ""), str(verdict.get("finding_id") or ""))
+            if at is not None:
+                by_index[at] = verdict
+    same_as: Dict[int, int] = {}
+    for at, verdict in by_index.items():
+        main = find("duplicate of", "", str(verdict["duplicate_of"])) if verdict.get("duplicate_of") else None
+        if main is not None and main != at:
+            same_as[at] = main
+    for at, main in same_as.items():
+        if _is_drop(by_index[at]) and not _is_drop(by_index.get(main, {})):
+            by_index[at] = {**by_index[at], "decision": "KEEP", "verification_status": None}  # the defect is there, only not twice
+    return _Judged(by_index, same_as, warnings)
+
+
+def _is_drop(verdict: Dict[str, Any]) -> bool:
+    return str(verdict.get("decision", "KEEP")).upper() == "DROP" or verdict.get("verification_status") == "DROPPED"
 
 
 def _tour_patch_key(patch: Any) -> str:
@@ -451,11 +468,11 @@ def compute_scorecards(
     )
 
     # --- 1. Code Quality Scorecard (non-BIZ, non-hygiene findings across 4 dimensions; capped per rule family) ---
-    cq_findings = [
-        f
-        for f in findings
-        if rk.infer_finding_category(f) != "BIZ" and f.get("id") not in hygiene_ids
-    ]
+    def category_in_the_code(f: Dict[str, Any]) -> str:
+        """The category that counts for the code. A defect that also another lens than `rk-biz` reports is one of the code too."""
+        return next((category for category in map(rk.infer_finding_category, (f, *(f.get("merged_from") or ()))) if category != "BIZ"), "")
+
+    cq_findings = [f for f in findings if category_in_the_code(f) and f.get("id") not in hygiene_ids]
     dim_buckets: Dict[str, List[Dict[str, Any]]] = {
         "Correctness & Data": [],
         "Security & Authz": [],
@@ -463,7 +480,7 @@ def compute_scorecards(
         "Test Adequacy": [],
     }
     for f in cq_findings:
-        cat = rk.infer_finding_category(f)
+        cat = category_in_the_code(f)
         if cat == "SECURITY":
             dim_buckets["Security & Authz"].append(f)
         elif cat == "TEST":
@@ -1119,6 +1136,7 @@ class _Firewall:
         self.rejected: List[Dict[str, Any]] = []  # the same findings with all their fields
         self.disproved: Dict[Tuple[str, str], str] = {}  # why the judge dropped a finding, by its lens and its id there
         self.warnings: List[str] = []  # findings of a lens that do not fit the diff: the lens may have named the wrong place
+        self._card_of: Dict[int, Dict[str, Any]] = {}  # the card that a finding is on, by its `id()`
 
     def change_of(self, f: Dict[str, Any]) -> Optional[FileChange]:
         return next((c for c in self.changes.get((f["repo"], f["file"]), ()) if c.pr_id == f["pr_id"]), None)
@@ -1128,7 +1146,7 @@ class _Firewall:
         # Model lenses and imported SARIF can quote the credential they report. The place stays as it is: a masked
         # path would not be found in the diff, and the author could hide a file by naming its folder like a token.
         f.update({k: secret_patterns.redact(v) for k, v in f.items() if isinstance(v, str) and k not in ("repo", "file")})
-        for key in ("disproved", "merged_from"):
+        for key in ("disproved", "judge_severity", "merged_from"):
             f.pop(key, None)  # only the firewall says that, see `_judge` and `merge_same_cause`
         f["id"], f["repo"] = str(f.get("id") or "").strip(), str(f.get("repo") or "")
         if f["origin"] == "llm":
@@ -1294,16 +1312,19 @@ class _Firewall:
                 f["challenge_note"] = f"{f.get('challenge_note') or ''} {note}".strip()
         return None
 
+    def _is_locked(self, f: Dict[str, Any]) -> bool:
+        return f["origin"] == "tool" or _is_protected_finding(f, self.rules)
+
     def _judge(self, f: Dict[str, Any], verdict: Optional[Dict[str, Any]]) -> Optional[Tuple[str, str]]:
         """Apply the judge's verdict, and drop findings that nobody is confident about.
 
         Findings of scanners and protected findings are locked: the judge can comment on them and ask for a human
-        check, but can never drop them, change their severity or evidence, or raise their confidence.
+        check, but can never drop them, change their severity or evidence, or raise their confidence. The board shows
+        a lower severity that it suggests.
         A rule of the profile is only as good as its pattern: when the judge disproves such a finding, it stays on
         the board and in the gate of the CI, and no longer counts in the score and the verdict.
         """
-        protected = _is_protected_finding(f, self.rules)
-        locked = f["origin"] == "tool" or protected
+        protected, locked = _is_protected_finding(f, self.rules), self._is_locked(f)
         verdict = verdict or {}
         confidence = rk.percent(verdict.get("confidence"))
         if confidence is not None:
@@ -1312,14 +1333,14 @@ class _Firewall:
         if reason:
             f["challenge_note"] = reason
         severity = verdict.get("new_severity") or verdict.get("adjusted_severity")
-        if not locked and severity in rk.SEVERITY_ORDER and rk.SEVERITY_RANK[severity] >= rk.SEVERITY_RANK[f["severity"]]:
-            f["severity"] = severity
+        if severity in rk.SEVERITY_ORDER and rk.SEVERITY_RANK[severity] > rk.SEVERITY_RANK[f["severity"]]:
+            f["judge_severity" if locked else "severity"] = severity
         tier = verdict.get("new_evidence_tier") or verdict.get("adjusted_evidence_tier")
         if not locked and tier in rk.EVIDENCE_TIERS and rk.EVIDENCE_RANK[tier] <= rk.EVIDENCE_RANK[f["evidence_tier"]]:
             f["evidence_tier"] = tier
 
         decision, status = str(verdict.get("decision", "KEEP")).upper(), verdict.get("verification_status")
-        if decision == "DROP" or status == "DROPPED":
+        if _is_drop(verdict):
             if not locked:
                 note = reason or "Disproved by adversarial judge."
                 self.disproved[(str(f["source"]), str(f.get("id")))] = note
@@ -1368,11 +1389,42 @@ class _Firewall:
 
     def _one_card(self, group: Sequence[Dict[str, Any]]) -> Dict[str, Any]:
         card = functools.reduce(_merge_pair, group)
-        elsewhere = ", ".join(str(line) for line in sorted({f["line"] for f in group} - {card["line"]}))
-        if elsewhere:
-            is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
-            card["why"] = f"{card.get('why') or ''} ({'also on line' if is_en else 'cũng ở dòng'} {elsewhere})".strip()
+        self._card_of.update({id(f): card for f in group})
+        self._say_where_else(card, group)
         return card
+
+    def _say_where_else(self, card: Dict[str, Any], group: Sequence[Dict[str, Any]]) -> None:
+        """The other lines of a problem, and those in other files."""
+        is_en = str((self.rules.get("brand") or {}).get("ui_lang") or "vi").lower().startswith("en")
+        lines = ", ".join(str(line) for line in sorted({f["line"] for f in group if f["file"] == card["file"]} - {card["line"]}))
+        files = ", ".join(sorted({f"{f['file']}:{f['line']}" for f in group if f["file"] != card["file"]}))
+        for places, words in ((lines, "also on line" if is_en else "cũng ở dòng"), (files, "also in" if is_en else "cũng ở")):
+            if places:
+                card["why"] = f"{card.get('why') or ''} ({words} {places})".strip()
+
+    def merge_duplicates(self, cards: Sequence[Dict[str, Any]], same_as: Sequence[Tuple[Dict[str, Any], Dict[str, Any]]]) -> List[Dict[str, Any]]:
+        """One card for a defect that several lenses report in words of their own, as the judge says. Each pair is a finding and the main one.
+
+        What the judge may not drop must not disappear in another card either. So a protected finding is the card itself,
+        and two of them share one only when they are in the same file.
+        """
+        gone: Set[int] = set()
+        for f, main in same_as:
+            other, card = self._card_of.get(id(f)), self._card_of.get(id(main))
+            if other is None or card is None or other is card or other["pr_id"] != card["pr_id"]:
+                continue
+            if self._is_locked(other) and self._is_locked(card) and (other["repo"], other["file"]) != (card["repo"], card["file"]):
+                names = [_finding_name(x["origin"], str(x["source"]), str(x["id"])) for x in (f, main)]
+                self.warnings.append(f"Both {names[0]} and {names[1]} stay: the judge calls them one defect, but they are protected and in two files.")
+                continue
+            card, other = sorted((card, other), key=lambda x: (x["category"] != "SECURITY", not self._is_locked(x)))
+            _merge_into(card, other)
+            card["severity"] = rk.severity_max([card["severity"], other["severity"]])
+            card["confidence"] = max(card["confidence"], other["confidence"])
+            self._say_where_else(card, [other])
+            self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
+            gone.add(id(other))
+        return [card for card in cards if id(card) not in gone]
 
     def _new_code_at(self, f: Dict[str, Any]) -> str:
         change = self.change_of(f)
@@ -1428,14 +1480,15 @@ def _merge_pair(known: Dict[str, Any], f: Dict[str, Any]) -> Dict[str, Any]:
         return rk.SEVERITY_RANK[x["severity"]], -rk.EVIDENCE_RANK[x["evidence_tier"]], -int(x["confidence"])
 
     winner, loser = (f, known) if rank(f) < rank(known) else (known, f)
-    if not (known.get("disproved") and f.get("disproved")):
+    return _merge_into(winner, loser)
+
+
+def _merge_into(winner: Dict[str, Any], loser: Dict[str, Any]) -> Dict[str, Any]:
+    if not (winner.get("disproved") and loser.get("disproved")):
         winner.pop("disproved", None)
-    winner["req_ids"] = list(dict.fromkeys([*known["req_ids"], *f["req_ids"]]))
-    winner["merged_from"] = [
-        *(winner.get("merged_from") or []),
-        *(loser.get("merged_from") or []),
-        rk.merged_part(loser),
-    ]
+    winner["req_ids"] = list(dict.fromkeys([*winner["req_ids"], *loser["req_ids"]]))
+    place = {} if (loser["repo"], loser["file"]) == (winner["repo"], winner["file"]) else {"repo": loser["repo"], "file": loser["file"]}
+    winner["merged_from"] = [*(winner.get("merged_from") or []), *({**place, **part} for part in loser.get("merged_from") or []), {**rk.merged_part(loser), **place}]
     if winner["category"] == "SECURITY":
         seen_by = [
             *(winner.get("corroborated_by") or []),
@@ -1974,8 +2027,10 @@ def verify_and_assemble(
     )
     for candidate in candidates:
         firewall.normalize(candidate)
-    verdicts, warnings = _match_judge_verdicts(candidates, judge_data)
-    findings = firewall.merge_same_cause([f for i, f in enumerate(candidates) if firewall.admit(f, verdicts.get(i))])
+    judged = _match_judge_verdicts(candidates, judge_data)
+    warnings = judged.warnings
+    findings = firewall.merge_same_cause([f for i, f in enumerate(candidates) if firewall.admit(f, judged.verdicts.get(i))])
+    findings = firewall.merge_duplicates(findings, [(candidates[i], candidates[main]) for i, main in judged.same_as.items()])
     for f in findings:
         change = firewall.change_of(f)
         _hydrate_finding_snippet(f, change.hunks if change else ())

@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Iterator, Optional, Union
 
-from core import render_board
+from core import exporters, render_board
 from test_brief_sources import RIGHT, WRONG, board_of
 from test_multi_pr import change, finding, pr, review
 
@@ -188,6 +188,15 @@ class CodeTests(CockpitTestCase):
         self.assertIn("The caller checks it.", reason)
         self.assertNotIn("The caller checks it.", details)
         self.assertIn("| **CRITICAL** | `CORRECTNESS` | `app/svc/a.py:11` | First | Disproved: The caller checks it. |", copied["copied"])
+
+    def test_a_locked_finding_shows_the_severity_that_the_judge_suggests(self) -> None:
+        first, *others = self.board["findings"]
+        board = {**self.board, "findings": [{**first, "severity": "CRITICAL", "judge_severity": "MEDIUM"}, *others]}
+        opened, copied = self.play([("key", "j")], [("key", "s"), ("click", "Copy Markdown")], board=board)
+        self.assertTrue(opened["note"].startswith("CriticalJudge đề xuất Medium"), opened["note"])
+        self.assertNotIn("Judge đề xuất", self.play([("key", "j")])[0]["note"])
+        for table in (copied["copied"], exporters.export_markdown(board)):
+            self.assertIn("**CRITICAL** (judge: MEDIUM) |", table)
 
 
 class ListTests(CockpitTestCase):

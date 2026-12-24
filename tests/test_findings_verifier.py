@@ -260,6 +260,95 @@ class JudgeVerdictTests(unittest.TestCase):
             self.assertEqual((got["severity"], got["verification_status"], got["confidence"]), ("BLOCKER", status, confidence), verdict)
 
 
+    def test_a_lower_severity_that_the_judge_may_not_set_is_shown(self):
+        got = by_id(self.judged({"decision": "DOWNGRADE", "new_severity": "MEDIUM"}, category="BIZ", rule_id="BIZ-LIMIT"), "A-01")
+        self.assertEqual((got["severity"], got.get("judge_severity")), ("HIGH", "MEDIUM"))
+        for verdict, fields in (({"new_severity": "MEDIUM"}, {}), ({"new_severity": "CRITICAL"}, {"category": "BIZ"}), ({"new_severity": "HIGH"}, {"category": "BIZ"}), ({}, {"judge_severity": "LOW"})):
+            self.assertNotIn("judge_severity", by_id(self.judged(verdict, **fields), "A-01"), (verdict, fields))
+
+
+class OneDefectTests(unittest.TestCase):
+    """Several lenses report one defect in words of their own. Only the judge can tell that it is the same one."""
+
+    TWO_FILES = DIFF + DIFF.replace("src/billing/export.py", "src/billing/limits.py")
+
+    def setUp(self):
+        self.s, self.p = make_slice(self.TWO_FILES)
+        self.biz = finding(id="B-01", title="The limit of the spec is 500", category="BIZ", rule_id="BIZ-LIMIT", req_ids=["REQ-1"], confidence=80)
+        self.audit = finding(id="A-01", title="`LIMIT` is never read from the settings", confidence=95)
+        self.impact = finding(id="I-01", title="The mail job uses another limit", file="src/billing/limits.py", line=43, category="IMPACT")
+
+    def board(self, *verdicts, biz=(), audit=(), **more):
+        rows = [{"req_id": "REQ-1", "requirement": "At most 500", "status": "DRIFT", "finding_ids": ["B-01"]}]
+        outputs = [lens({**self.biz, **dict(biz)}, name="rk-biz", spec_coverage=rows), lens({**self.audit, **dict(audit)}), lens(self.impact, name="rk-impact")]
+        return verify(self.s, self.p, lens_outputs=outputs, judge_data=judge(*verdicts), **more)
+
+    def same(self, fid, main, **verdict):
+        return {"finding_id": fid, "lens": {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "security.json"}[fid[0]], "decision": "KEEP", "duplicate_of": main, **verdict}
+
+    def test_it_is_one_card_and_counts_once(self):
+        apart = self.board()
+        self.assertEqual((len(apart["findings"]), apart["verdict"]["status"]), (3, "NEEDS_CHANGES"))
+        board = self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01"))
+        (card,) = board["findings"]
+        self.assertEqual((card["id"], card["category"], card["severity"], card["confidence"]), ("B-01", "BIZ", "HIGH", 95))
+        self.assertEqual([(part["id"], part["title"]) for part in card["merged_from"]], [("A-01", self.audit["title"]), ("I-01", self.impact["title"])])
+        self.assertIn("src/billing/limits.py:43", card["why"], "where else it is")
+        self.assertEqual((board["summary"]["severity_counts"]["HIGH"], board["verdict"]["status"]), (1, "APPROVE_WITH_NOTES"))
+        self.assertEqual((board["scorecards"]["code_quality"]["score"], board["scorecards"]["business_accuracy"]["drift_reqs"]), (100 - 11, 1), "it is in the code too, and lowers that score once")
+        self.assertEqual(board["spec_coverage"][0]["finding_ids"], ["B-01"])
+        self.assertEqual(self.board(self.same("A-01", "rk-biz:B-01", decision="DROP"), self.same("I-01", "rk-biz:B-01", decision="DROP"))["findings"][0]["merged_from"], card["merged_from"], "a duplicate is not disproved")
+
+    def test_the_protected_finding_is_the_card_with_the_worst_severity(self):
+        """What the judge may not drop or lower must not disappear in another card."""
+        for verdicts in ([self.same("B-01", "rk-audit:A-01")], [self.same("A-01", "rk-biz:B-01")], [self.same("A-01", "rk-biz:B-01"), self.same("B-01", "rk-audit:A-01")]):
+            card = by_id(self.board(*verdicts, audit={"severity": "CRITICAL", "evidence_tier": "T4"}), "B-01")
+            self.assertEqual((card["category"], card["severity"], card["title"]), ("BIZ", "CRITICAL", self.biz["title"]), verdicts)
+
+    def test_without_a_protected_one_the_judge_says_which_is_the_card(self):
+        for main, fid, title in (("rk-impact:I-01", "A-01", self.impact["title"]), ("rk-audit:A-01", "I-01", self.audit["title"])):
+            found = {f["title"]: [part["title"] for part in f.get("merged_from") or []] for f in self.board(self.same(fid, main))["findings"]}
+            self.assertEqual(found, {self.biz["title"]: [], title: [{self.impact["title"]: self.audit["title"], self.audit["title"]: self.impact["title"]}[title]]})
+
+    def test_two_protected_findings_are_one_card_only_in_one_file(self):
+        def left(**place):
+            scanned = {"findings": [finding(id="S-1", rule_id="SEC-LIMIT", category="SECURITY", evidence_tier="T4", title="No limit", **place)]}
+            board = self.board(self.same("S-1", "rk-biz:B-01"), security_data=scanned)
+            return sorted(f["id"] for f in board["findings"]), " ".join(board.get("warnings") or [])
+
+        self.assertEqual(left(), (["A-01", "I-01", "S-1"], ""), "the one about security stays")
+        ids, warning = left(file="src/billing/limits.py")
+        self.assertEqual(ids, ["A-01", "B-01", "I-01", "S-1"])
+        self.assertIn("security.json:S-1", warning)
+
+    def test_what_the_judge_calls_a_duplicate_of_nothing_stays(self):
+        for main in ("rk-biz:B-09", "rk-audit:A-01", "B-01 or so"):
+            board = self.board(self.same("A-01", main))
+            self.assertEqual(len(board["findings"]), 3, main)
+            self.assertEqual(main != "rk-audit:A-01", any(f"`{main}`" in w for w in board.get("warnings") or []), main)
+        dropped = {"finding_id": "I-01", "lens": "rk-impact", "decision": "DROP", "challenge_note": "The job is gone."}
+        for decision, left in (("KEEP", ["A-01", "B-01"]), ("DROP", ["B-01"])):
+            board = self.board(dropped, self.same("A-01", "rk-impact:I-01", decision=decision))
+            self.assertEqual(sorted(f["id"] for f in board["findings"]), left, "the main one is disproved")
+
+    def test_two_pull_requests_have_a_card_each(self):
+        meta = {"owner": "acme", "sha": "abc", "title": "feat: export limit", "body": "", "author": "mallory"}
+        s = ds.slice_diff_texts([({**meta, "repo": repo, "number": n, "id": f"{repo}#{n}"}, DIFF) for repo, n in (("svc", 7), ("web", 8))], RULES)
+        p = pr_mod.run_probes(s, RULES, enable_local_repo_grep=False)
+        outputs = [lens(self.audit), lens({**self.impact, "repo": "web", "file": "src/billing/export.py"}, name="rk-impact")]
+        self.assertEqual(len(verify(s, p, lens_outputs=outputs, judge_data=judge(self.same("I-01", "rk-audit:A-01")))["findings"]), 2, "each author gets a comment")
+
+    def test_the_next_round_still_knows_the_reports_of_a_card(self):
+        first = self.board(self.same("A-01", "rk-biz:B-01"), self.same("I-01", "rk-biz:B-01"))
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "review.json"
+            path.write_text(json.dumps(first), encoding="utf-8")
+            self.s["delta_context"] = {"prev_sha": "aaa", "curr_sha": "abc", "changed_files": [], "prev_review_path": str(path)}
+            again = verify(self.s, self.p, lens_outputs=[lens(self.impact, name="rk-impact")])
+        states = {f["title"]: f.get("delta_status") for f in again["findings"]}
+        self.assertEqual(states.get(self.impact["title"]), "STILL_OPEN", states)
+
+
 class DisprovedProfileRuleTests(unittest.TestCase):
     """The judge can disprove a finding of a rule in `custom_rules`: it stays on the board, but no longer counts."""
 
