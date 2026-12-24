@@ -9,7 +9,7 @@ import time
 import unittest
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pipeline_support import PipelineTestCase, new_file
+from pipeline_support import FakeGitHub, PipelineTestCase, new_file
 
 from core import context_pack, diff_slicer, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 
@@ -52,6 +52,41 @@ def shown(patch: str) -> List[Tuple[int, str]]:
         elif line.startswith(" "):
             number += 1
     return out
+
+
+class ClonesTests(PipelineTestCase):
+    """A lens also reads the code around the change. Without a place it searches the disk for it, and a clone can show another branch."""
+
+    def clones(self, sha: str = "", repos: Sequence[str] = ()) -> Any:
+        rules = {**RULES, "repos": [{"name": name} for name in repos]}
+        return build([new_file("src/a.py", "x = 1")], rules=rules, meta={"sha": sha}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
+
+    def test_the_pack_says_where_the_code_is_and_which_commit_is_the_change(self) -> None:
+        shop = self.make_repo("work/shop", {"src/a.py": "x = 0\n"})
+        self.commit(shop, {"src/a.py": "x = 1\n"})
+        row = {"repo": "shop", "path": str(shop.resolve()), "pr": "shop#5"}
+        for commit in self.git(shop, "rev-list", "HEAD").split():
+            self.assertEqual(self.clones(commit), [{**row, "commit": commit}], "also when it is checked out: somebody can work in the folder")
+        self.assertEqual(self.clones("a" * 40), [{**row, "commit_not_here": "a" * 40}])
+
+    def test_the_other_repositories_of_the_profile_come_after_it(self) -> None:
+        shop, web = (self.make_repo(f"work/{name}", {"a.txt": "a\n"}) for name in ("shop", "shop-web"))
+        self.assertEqual(
+            self.clones(repos=["shop-web", "shop", "shop-mail"]),
+            [{"repo": "shop", "path": str(shop.resolve()), "pr": "shop#5"}, {"repo": "shop-web", "path": str(web.resolve())}],
+        )
+
+    def test_a_clone_that_does_not_have_the_change_is_a_warning(self) -> None:
+        shop, gh = self.make_repo("work/shop", {"src/a.py": "x = 0\n"}), FakeGitHub()
+        url = gh.add_pr("acme/shop", 5, [{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-x = 0\n+x = 1"}])
+        for commit, fetch in (("a" * 40, [f"git -C {shop.resolve()} fetch origin pull/5/head"]), (self.git(shop, "rev-parse", "HEAD").strip(), [])):
+            gh.prs[("acme/shop", 5)]["meta"]["sha"] = commit
+            with self.subTest(commit), gh.installed():
+                receipt, _ = self.prepare(prs=[url], workspace_root=self.tmp / "work", no_investigate=True, sca="off")
+                self.assertEqual([part for w in receipt.get("warnings", []) for part in w.split("`") if part.startswith("git ")], fetch)
+
+    def test_a_repository_without_a_clone_is_not_there(self) -> None:
+        self.assertIsNone(self.clones("a" * 40, repos=["shop", "shop-mail"]))
 
 
 class TeamRulesTests(PipelineTestCase):

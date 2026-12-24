@@ -11,6 +11,7 @@ token-budgeted JSON pack designed for clean-context specialist LLM lenses:
   - Language & lens routing hints (so irrelevant language standards are never loaded,
     and Judge / Biz / Impact passes are skipped automatically when not triggered)
   - Filtered `project_conventions[]` (golden house patterns matching touched langs/layers)
+  - Where the code of each repository is, for a lens that reads around the change
   - Deterministic probe summary with null/empty keys pruned
   - The limits that the documents state. The documents themselves are in `spec-pack.json` (`core.spec_pack`)
 
@@ -232,6 +233,32 @@ def detect_languages_and_ssot(
             docs += [str(clone / name) for name in auto_names if (clone / name).is_file()]
 
     return {"languages": sorted(langs), "recommended_ssot_docs": docs, "ssot_docs_not_found": not_found, "ssot_docs_not_searched": not_searched}
+
+
+def _has_commit(clone: Path, commit: str) -> bool:
+    try:
+        return rk.git_run(clone, "cat-file", "-e", f"{commit}^{{commit}}", check=False, timeout=10).returncode == 0
+    except rk.ReviewKitError:  # there is no git here, or it does not answer
+        return False
+
+
+def _list_clones(prs: Sequence[Dict[str, Any]], rules: Dict[str, Any], workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
+    """Where the code around the change is on this machine: the repositories of the change, then the others of the profile.
+
+    The files in a clone can be those of another branch. So `commit` is the change, and `commit_not_here` says that the clone does not have it.
+    """
+    changed = [p for p in prs if p.get("repo")]
+    others = [r for r in rules.get("repos") or [] if isinstance(r, dict) and r.get("name") and r["name"] not in {p["repo"] for p in changed}]
+    rows: List[Dict[str, Any]] = []
+    for pr in [*changed, *({"repo": r["name"]} for r in others)]:
+        path = rk.resolve_repo_local_path(rules, str(pr["repo"]), workspace_root=workspace_root)
+        if path is None:
+            continue
+        row = {"repo": pr["repo"], "path": str(path.resolve()), "pr": pr.get("id")}
+        if pr.get("sha") and not pr.get("uncommitted"):
+            row["commit" if _has_commit(path, pr["sha"]) else "commit_not_here"] = pr["sha"]
+        rows.append(rk.prune_empty(row))
+    return rows
 
 
 def _recommend_routing(
@@ -696,7 +723,8 @@ def build_llm_pack(
     ]
 
     workspace = (slice_data.get("given") or {}).get("workspace")  # what `rk prepare` was given for this review
-    lang_info = detect_languages_and_ssot(slice_data, rules=rules, workspace_root=Path(workspace) if workspace else None)
+    workspace_root = Path(workspace) if workspace else None
+    lang_info = detect_languages_and_ssot(slice_data, rules=rules, workspace_root=workspace_root)
     security_surface = compute_security_surface(slice_data, probe_data, security_data)
     routing = _recommend_routing(
         slice_data,
@@ -757,6 +785,7 @@ def build_llm_pack(
         "stats": slice_data.get("stats", {}),
         "signals": {key: value for name, names in (slice_data.get("signals") or {}).items() for key, value in _first(name, names, MAX_SIGNALS).items()},
         "prs": compact_prs,
+        **_first("clones", _list_clones(prs, rules, workspace_root), 40),
         **({"spec": spec_pack.limits(spec_data)} if spec_data else {}),
         "reading_tour_outline": tour_outline,
         "static_findings": static_findings,

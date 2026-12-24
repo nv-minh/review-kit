@@ -38,7 +38,7 @@ A document often describes more than this change, for example every screen of a 
 4. **Data Sources (`data_sources[]`):**
    - One row for every file, table, bucket, queue or external API that the changed code reads or writes, with what the spec says that this step uses. `MATCH`: the spec names the same one. `DRIFT`: the spec names another one for this step. `UNVERIFIABLE`: the spec names none.
    - `names_not_in_diff` has the files and tables that the spec names and no new line has. Find the step of the code that each sentence is about: when that step uses another source, its row is a `DRIFT`.
-5. **Documents:** Every document with `compare: true` needs an answer: its place in the `source_ref` of a row, or its `title` in `not_about_this_change`. Look up its `names` in it before you say that it is about something else: `rk find "$RUN" --in "<title>" <name> <name>`.
+5. **Documents:** Every document with `compare: true` needs an answer: a row for one of its requirements, its place in the `source_ref` of a row, or its `title` in `not_about_this_change`. Look up its `names` in it before you say that it is about something else: `rk find "$RUN" --in "<title>" <name> <name>`.
 6. **Emit `BIZ` Findings (`findings[]`):**
    - For every `MISSING`, `DRIFT`, `PARTIAL`, or `SCOPE_CREEP` defect, emit a grounded finding (`rule_id: "BIZ-..."`, `category: "BIZ"`, `req_ids: ["REQ-01"]`, exact diff `file`/`line`, polite English `draft_comment` citing the spec source).
    - One defect is one finding, also when it breaks several requirements or rules: name all of them in `req_ids`, and name the finding in the `finding_ids` of each of their rows.

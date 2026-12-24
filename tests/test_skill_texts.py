@@ -45,6 +45,14 @@ class SkillTextTests(unittest.TestCase):
             if re.search(r"^Read .*`\$RUN/|^\d\. (?:Read )?`\$RUN/", text, re.MULTILINE):
                 self.assertNotIn("`$RUN/spec-contract.json`", text, f"{skill}: it has all documents once more, and nobody can read it as a whole")
 
+    def test_a_lens_that_reads_the_code_knows_where_it_is(self) -> None:
+        """The orchestrator gives it two paths and nothing else. A lens that does not know the clone searches the disk, or reads another branch."""
+        for name in ("rk-audit", "rk-impact", "rk-judge", "rk-sec", "rk-lens"):
+            self.assertRegex(TEXTS[name], r"`clones` in (?:the pack|`llm-pack\.json`) has", name)
+            self.assertRegex(TEXTS[name], r"`git -C <path> (?:grep .*|show )<commit>", name)
+        code = (rk.KIT_ROOT / PACKS["llm-pack"]).read_text(encoding="utf-8")
+        self.assertTrue(all(f'"{field}"' in code for field in ("clones", "path", "commit", "commit_not_here")))
+
     def test_every_command_in_a_skill_exists(self) -> None:
         for skill, text in TEXTS.items():
             for command in re.findall(r"(?:^|`)\s*rk ([a-z]+)", text, re.MULTILINE):

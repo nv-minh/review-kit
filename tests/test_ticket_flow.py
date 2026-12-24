@@ -907,9 +907,15 @@ class LocalReviewTests(TicketTestCase):
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})
         self.git(repo, "checkout", "-q", "-b", "feature/PAY-7-limit")
         self.commit(repo, {"a.py": "A = 1\n"}, "Limit payments")
+        head = self.git(repo, "rev-parse", "HEAD").strip()
         self.git(repo, "checkout", "-q", "-b", "feature/PAY-9-refunds", "main")
+        clone = {"repo": "shop", "path": str(repo.resolve()), "pr": "shop#local"}
         self.prepare(git_range="main..feature/PAY-7-limit", repo_path=repo, profile="acme", sca="off")
         self.assertEqual(self.artifact("slice.json")["prs"][0]["jira_keys"], ["PAY-7"])
+        self.assertEqual(self.artifact("llm-pack.json")["clones"], [{**clone, "commit": head}])
+        (repo / "a.py").write_text("A = 2\n", encoding="utf-8")
+        self.prepare(git_range="main", repo_path=repo, profile="acme", sca="off")
+        self.assertEqual(self.artifact("llm-pack.json")["clones"], [clone], "no commit has this change, so a lens reads the files")
 
     def test_a_commit_that_only_the_other_branch_has_is_not_part_of_the_change(self) -> None:
         repo = self.make_repo("shop", {"a.py": "A = 0\n"})

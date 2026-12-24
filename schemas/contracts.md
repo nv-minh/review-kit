@@ -16,7 +16,7 @@ for full backward compatibility.
 | `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow, uses in other repositories (`cross_repo_consumers`) and the repositories that nobody searched for them (`consumers_not_searched`) |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
-| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack that every lens reads (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec` with the limits that the documents state, `recommended_ssot_docs`) |
+| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack that every lens reads (`prod_diffs`, `test_index`, `routing`, `security_surface`, `clones`, `spec` with the limits that the documents state, `recommended_ssot_docs`) |
 | `review-kit.spec-pack.v1` | *(new in v3.7)* | `rk pack` | What the documents say, for the lenses that compare the change with them: requirements, the passages closest to the change, and a list of all documents |
 | `review-kit.candidates.v1` | *(new in v3.7)* | `rk candidates` | What `rk-judge` checks: `candidates[]`, each with the `finding_id` that its verdict uses, and `others[]`, one line for each less severe finding |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
@@ -140,6 +140,15 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | `from` in all these lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. A document with `names_the_code` in the background counts nevertheless. |
 
 A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all", `service` or the name of the product, is not enough. A document of the pull request counts double when `rk` compares how close two texts are to the change.
+
+## Where a lens finds the code around the change
+
+`clones[]` in `llm-pack.json` has a row for each repository of the review and of the profile that is on this machine: `repo` and `path`, and `pr` for the repositories of the change. The files in a clone can be those of another branch, so a row of the change also has one of these:
+
+- `commit` is the head of the pull request, or the end of the `--git-range`. `git show <commit>:<file>` reads it.
+- `commit_not_here` is that commit when the clone does not have it. `rk` does not fetch it, because it only reads in your repositories. `rk prepare` prints the command.
+
+There is neither for `--staged` and for a range without an end, because that change is no commit. A lens then reads the files in the folder.
 
 ## What the lenses get of the documents
 

@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import json
+import shlex
 import sys
 import time
 from pathlib import Path
@@ -385,6 +386,10 @@ def run_prepare_pipeline(
     if pack.get("ssot_docs_not_found"):
         names = ", ".join(f"`{doc}`" for doc in pack["ssot_docs_not_found"])
         warnings_list.append(f"`ssot` in the profile names {names}, but there is no such file: the lenses review without these rules")
+    for clone in pack.get("clones") or []:
+        if clone.get("commit_not_here"):
+            fetch = f"git -C {shlex.quote(clone['path'])} fetch origin pull/{clone['pr'].rpartition('#')[2]}/head"
+            warnings_list.append(f"the clone of `{clone['repo']}` does not have the commit of the pull request, so the lenses read other code around the change. Run `{fetch}`, and then this command again")
     for e in (inv_data or {}).get("discovery_log") or []:
         if e.get("status") == "stale":
             warnings_list.append(f"{e['target']} could not be read again ({e['note']}); using the copy saved by an earlier run")
