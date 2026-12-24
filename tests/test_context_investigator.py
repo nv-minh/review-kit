@@ -14,6 +14,7 @@ from pipeline_support import FakeTwg, PipelineTestCase, write_workbook
 
 from core import context_investigator as ci, rk_common as rk, spec_ingest  # noqa: E402  (pipeline_support puts the repo on sys.path)
 from core.document_text import page_to_markdown  # noqa: E402
+from packs.trackers import github_issues  # noqa: E402
 
 SITE = "acme.atlassian.net"
 FIGMA_KEY = "AbCdEf1234567890AbCdEf"
@@ -1022,6 +1023,20 @@ class ClosestFirstTests(InvestigationTestCase):
         inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
         self.assertEqual({t["normalized_node_id"] for t in inv["figma_targets"]}, {"1:3", "1:5"})
         self.assertEqual((unread(inv), sorted(unread_around(inv))), ({}, ["Old list", "Old row"]), "and it is no gap in the spec")
+
+    def test_an_issue_that_is_struck_out_comes_last(self) -> None:
+        asked: List[int] = []
+
+        def fetch(_owner: str, _repo: str, number: int) -> Tuple[Dict[str, Any], None]:
+            asked.append(number)
+            return {"title": f"Issue {number}", "body": "~~See #73~~\n\nSee #74" if number == 72 else "text"}, None
+
+        issues = github_issues.extract_github_issue_refs({"prs": [{"owner": "acme", "repo": "shop", "number": 5, "body": "~~Fixes #71~~\n\nFixes #72\n\n~~#75~~"}]})
+        self.twg.add_issue("PAY-7", "Orders", "https://github.com/acme/shop/issues/75 https://github.com/acme/shop/issues/76")
+        for most, unread_ones in ((9, {}), (4, {"acme/shop#71, acme/shop#73": "only mentioned, and over the limit max_github_issues=4"})):
+            asked.clear()
+            inv = self.investigate(jira_keys=["PAY-7"], github_issues=issues, limits={"max_github_issues": most}, options={"gh_issue_fetcher": fetch, "refresh": True})
+            self.assertEqual((asked, unread(inv), unread_around(inv)), ([72, 74, 75, 76, 71, 73][:most], {}, unread_ones))
 
     def test_what_the_ticket_strikes_out_does_not_come_first_in_a_given_file(self) -> None:
         write_workbook(self.tmp / "screens.xlsx", {"Designs": [["List", design_url("1-3"), page_url(43)], ["Old row", design_url("1-4"), page_url(44)]]})

@@ -64,7 +64,7 @@ def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]
     """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
 
     `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
-    `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read. So is an issue that somebody has struck out.
+    `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read. So is one that is `struck_out` everywhere.
     How many of them are fetched is up to `discovery_limits.max_github_issues`; the investigator names the others.
     In a commit message only `Fixes #70` and links count: a bare `#45` there is the pull request that the commit came with.
     """
@@ -136,7 +136,7 @@ def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
     for e in ordered:
-        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] < MENTIONED})
+        out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] < MENTIONED, "struck_out": e["_priority"] == STRUCK_OUT})
     return out
 
 

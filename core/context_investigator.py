@@ -659,6 +659,7 @@ class _Investigation:
         self.issues_tried: Set[str] = set()
         self.places_for_issues, self.places_for_trees = rk.Places(self.max_issues), rk.Places(self.max_trees)
         self.issues_around: Dict[str, Dict[str, Any]] = {}  # the ones that a document of the change links
+        self.issues_struck_out: Dict[str, Dict[str, Any]] = {}  # in the text of the pull request or of its issue
         self.fetch_issue: Optional[Callable[[str, str, int], Tuple[Optional[Dict[str, Any]], Optional[str]]]] = None
         self.tickets: Dict[str, List[Dict[str, Any]]] = {"primary_issues": [], "parent_epics": [], "linked_issues": []}
         self.places_for_tickets = rk.Places(self.max_jira)
@@ -1009,13 +1010,17 @@ class _Investigation:
             refs = [r for r in refs if r.get("closing", True)]
             fetcher = lambda *_ref: (None, self.offline_note)  # noqa: E731
         self.fetch_issue = fetcher
-        self._read_issue_batch(refs)
+        self._read_issue_batch([ref for ref in refs if not ref.get("struck_out")])
         named = gh_tracker.extract_github_issue_refs({"prs": [issue for issue in self.github_issues if issue["is_spec"]]})
-        self._read_issue_batch([{**ref, "is_spec": False} for ref in named])
+        self._read_issue_batch([{**ref, "is_spec": False} for ref in named if not ref["struck_out"]])
+        self.issues_struck_out = {ref["key"].lower(): ref for ref in [*refs, *named] if ref.get("struck_out")}
 
     def read_linked_issues(self) -> int:
         """The issues that a document of the change links, as far as those of the pull request leave room for them. How many are new."""
         return self._read_issue_batch([self.issues_around[key] for key in self._in_order("github_issue", self.issues_around)])
+
+    def read_struck_out_issues(self) -> None:
+        self._read_issue_batch(list(self.issues_struck_out.values()))
 
     def _read_issue_batch(self, refs: Sequence[Dict[str, Any]]) -> int:
         refs = [ref for ref in refs if ref["key"].lower() not in self.issues_tried]
@@ -1893,6 +1898,7 @@ def investigate_context(
             pass  # each of them may link others
 
     read_what_is_new(OF_THE_CHANGE)  # first, so that the limits hit the documents around it
+    inv.read_struck_out_issues()
     read_what_is_new(0)
     reader.add_saved_designs()
     read_what_is_new(0)
