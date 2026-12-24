@@ -1650,14 +1650,16 @@ def _questions_about_files(
     """What to ask the author when a document names a file for this change, and the review does not say that the new code has another one.
 
     `rk-biz` can see both and still write `MATCH`, because a second document agrees with the code. Only the author knows which document is right.
+    A page around the change that names nothing of the new code is about something else, and so are its files.
     """
     named = (spec_data or {}).get("names_not_in_diff") or []
     if not named or not results.of_business_lens:
         return []
     sources = [str(row.get("source") or "") for row in results.data_sources]
-    names = spec_ingest.files_for_the_change(slice_data, named, sources)
+    elsewhere = [str(d["src"])[:-1] for d in (spec_data or {}).get("documents") or [] if not rk.is_of_the_change(d)]
+    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if not any(rk.mentions_key(str(n.get("source_ref") or ""), address) for address in elsewhere)]
     tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
-    differences = [row for table in tables for row in table if not str(row.get("status") or "").strip().upper().startswith(MATCHED)]
+    differences = [row for table in tables for row in table if not _status(row).startswith(MATCHED) and id(row) not in results.not_checked]
     words = {word.strip(".-").lower() for text in _texts([sources, differences, *said]) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
     open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
     if not open_names:
@@ -1732,6 +1734,7 @@ class _LensResults:
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
         self.not_about_this_change: List[Dict[str, Any]] = [row for output in lens_outputs for row in output.get("not_about_this_change") or []]
+        self.not_checked: Set[int] = set()  # the `id()` of the rows that no lens wrote
         self.warnings: List[str] = []
         self.of_business_lens = [output for n, output in enumerate(lens_outputs, 1) if "biz" in _lens_names(_lens_name(output, n))]
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
@@ -1833,6 +1836,7 @@ class _LensResults:
                         "note": f"Priority: {req.get('priority', 'MUST')}" if why is None else why,
                     }
                 )
+                self.not_checked |= {id(self.spec_coverage[-1])} if why is None else set()
         if not self.field_mapping_checks and not self.of_business_lens:
             for fm in spec_data.get("field_mappings", []):
                 self.field_mapping_checks.append(

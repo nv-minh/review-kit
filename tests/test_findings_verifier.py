@@ -1124,12 +1124,12 @@ class AnotherFileQuestionTests(unittest.TestCase):
     NAME = {"name": "export.csv", "kind": "file", "text": "| `export.csv` | export tab |", "source_ref": "confluence:9#L4", "from": "background"}
     ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "MATCH", "spec_expected": "The export reads the converted file.", "note": "Another page names `export.csv` for the export."}
 
-    def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, **output):
+    def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, spec=None, **output):
         """The questions about a pull request with the title "feat: export limit"."""
         s, p = make_slice(diff)
         rows = [{**self.ROW, **(row or {})}]
         board = verify(
-            s, p, spec_data={"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": [{**self.NAME, **n} for n in names or ({},)]},
+            s, p, spec_data={"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": [{**self.NAME, **n} for n in names or ({},)], **(spec or {})},
             lens_outputs=[lens(*found, name=lens_name, **{"data_sources": rows, **output})], brief_data=brief,
         )
         return board["ticket_brief"]["reviewer_questions"]
@@ -1165,6 +1165,25 @@ class AnotherFileQuestionTests(unittest.TestCase):
         for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。", "It has to read export.csv."):
             with self.subTest(why):
                 self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[{**about_it, "why": why}])])
+
+    def test_a_page_about_something_else_asks_nothing(self):
+        """A search finds pages that share only a word with the change, and their files are of another feature."""
+        def document(n, src, **more):
+            return {"source": n, "title": f"Page {n}", "src": f"confluence:{src}#", "text": ["L4 `export.csv`"], "parts": [], **more}
+
+        found = {"from": "background"}
+        spec = {"sources": [{"type": "confluence", "title": f"Page {n}", "ref": str(n), "status": "parsed"} for n in range(3)],
+                "documents": [document(0, 7), document(1, 8, **found, names_the_code=True), document(2, 90, **found)]}
+        names = [{"name": f"{name}_export.csv", "source_ref": f"confluence:{src}#L4"} for name, src in (("own", 7), ("near", 8), ("far", 90))]
+        self.assertEqual([q["topic"] for q in self.asked(*names, spec=spec)], ["own_export.csv, near_export.csv"])
+        self.assertEqual(self.asked(names[2], spec=spec), [])
+
+    def test_a_requirement_that_nobody_checked_is_no_answer(self):
+        spec = {"requirements": [{"id": f"REQ-{n}", "title": "Source", "statement": text, "source_ref": f"confluence:9#L{n}"} for n, text in ((1, "The export reads `export.csv`."), (2, "The export has a header."))]}
+        checked = [{"req_id": "REQ-2", "status": "MATCH"}]
+        self.assertEqual([q["topic"] for q in self.asked(spec=spec, spec_coverage=checked)], ["export.csv"])
+        self.assertEqual(self.asked(spec=spec, spec_coverage=[*checked, {"req_id": "REQ-1", "status": "PARTIAL"}]), [], "the lens has a row about it")
+        self.assertEqual(self.asked(spec=spec, spec_coverage=checked, not_about_this_change=[{"why": "Another export.", "requirements": ["REQ-1"]}]), [])
 
     def test_a_row_that_calls_the_change_right_is_no_answer(self):
         for status in ("MATCH", "match", "MATCH (see note)", "COVERED", "PASS"):
