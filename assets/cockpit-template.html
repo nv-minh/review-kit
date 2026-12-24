@@ -1185,7 +1185,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     // Many names would hide the few that matter: the others stand behind their number.
     const groupOf = (source) => (source.from === "background" && !source.names_the_code ? "side.around" : source.not_about ? "side.not_about" : /^over the limit /.test(source.note) ? "side.over" : "");
     const nameOf = (source) => {  // the beginning of a title, or the end of an address
-      const title = source.title === source.ref ? "" : source.title, signs = [...String(title || source.ref)];
+      const title = source.title === source.ref ? "" : source.title, signs = [...String(title || source.ref || "")];
       return signs.length <= 60 ? signs.join("") : title ? `${signs.slice(0, 59).join("")}…` : `…${signs.slice(-59).join("")}`;
     };
     const named = (some) => some.map((source, i) => {

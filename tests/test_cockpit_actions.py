@@ -456,6 +456,7 @@ class OverviewTests(CockpitTestCase):
         home = self.play([], board={**self.board, "spec_sources": documents})[0]["home"]
         self.assertIn(f"{words[:59]}…, …{path[-59:]}", home, "a title is known by its beginning, and a file by the end of its path")
         self.assertIn(path, home, "the tooltip has all of it")
+        self.assertNotIn("undefined", self.play([], board={**self.board, "spec_sources": [{"type": "file", "status": "unavailable"}]})[0]["home"])
 
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
