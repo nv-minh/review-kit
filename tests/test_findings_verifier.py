@@ -1838,6 +1838,10 @@ class VerdictTests(unittest.TestCase):
         said = verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0]
         self.assertIn(f"Refunds (HTTP 403); Order list > Empty Order list > Empty O…, {link}1, {link}2 (over the limit", said, "a title that two designs have names none of them")
         self.assertIn(f"page 900 (HTTP 403); {link}0, ", rk.spec_warnings(spec)[0], "an agent needs the address")
+        why = "the answer that was saved is an error: The layer was not found. " + "It may have been deleted. " * 9
+        spec["unavailable_sources"] = [{**designs[1], "reason": why}]
+        self.assertIn("Shop (the answer that was saved is an error: The layer was not found. It may have been deleted. It may ha…)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
+        self.assertIn(why.strip(), rk.spec_warnings(spec)[0])
 
     def test_a_written_board_without_findings_says_so(self):
         board = {"summary": {"severity_counts": {"HIGH": 0, "LOW": 0}}, "verdict": {"status": "LOOKS_GOOD"}}
