@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, List, NamedTuple, Optional, Sequence
 
 from core import rk_common as rk
+from core.document_places import Documents, Place
 from core.document_text import split_place
 
 MOST_LINES = 8  # for each name
@@ -28,7 +29,6 @@ MOST_OF_A_HEADING = 80
 _WORD_RE = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+|[^\W\d_A-Za-z]+")
 PARTED = r"[\W_]{0,3}"  # what can stand between the words of a name
 _LATIN = r"a-z0-9\u00c0-\u024f\u1e00-\u1eff"  # with the letters of Vietnamese; `A-Z` begin the next word of `orderId`
-_RANGE_RE = re.compile(r"((?:.+?!)?)[LR](\d+)(?:\s?[-–~]\s?(?:.+?!)?[LR]?(\d+))?")  # `L12`, `L12-L15`, or `Order list!R5` in a workbook
 
 
 class Hit(NamedTuple):
@@ -75,17 +75,18 @@ def _heading_above(document: Dict[str, Any], at: int) -> str:
     return rk.shorten(heading.strip("#*| "), MOST_OF_A_HEADING)
 
 
-def find_name(documents: Sequence[Dict[str, Any]], name: str, most: int, only: str = "") -> List[str]:
+def find_name(documents: Documents, name: str, most: int, only: str = "") -> List[str]:
     """The lines with a name, the closest to the change first. `only` says which documents these are, when they are not all."""
     pattern = _pattern_of(name)
     hits: List[Hit] = []
-    for document in documents:
+    for document in documents.documents:
         for at, line in enumerate(document["text"]):
             found = pattern.search(split_place(document["src"], line)[1])
             if found:
                 hits.append(Hit(_part_of(document, at).get("rank", math.inf), document, at, found))
     if not hits:
-        return [f"`{name}`: no document {f'called `{only}` ' if only else ''}has it"]
+        named = [documents.documents[n]["src"][:-1] for n in documents.only_names(name)]
+        return [f"`{name}`: no line has it. It is the document `{named[0]}`." if named else f"`{name}`: no document {f'called `{only}` ' if only else ''}has it"]
     hits.sort(key=lambda hit: hit.rank)
     others = Counter(hit.document["src"] for hit in hits[most:])
     count = len({hit.document["src"] for hit in hits})
@@ -94,33 +95,25 @@ def find_name(documents: Sequence[Dict[str, Any]], name: str, most: int, only: s
     return [*lines, f"(+{left} line{'s' * (left > 1)}: {', '.join(f'{n} in {src}' for src, n in others.most_common())})"] if left else lines
 
 
-def find_place(documents: Sequence[Dict[str, Any]], place: str, around: int) -> Optional[List[str]]:
-    """The lines around a place such as `confluence:900#L24` or `#L24-L30`. None when the text does not begin like the address of a document."""
-    if place.startswith("pr:"):
-        return [f"`{place}`: the description of a pull request is in `prs` of `llm-pack.json`"]
-    src = max((d["src"] for d in documents if re.match(rf"{re.escape(d['src'][:-1])}(?!\w)", place)), key=len, default="")
-    if not src:
+def find_place(documents: Documents, text: str, around: int) -> Optional[List[str]]:
+    """The lines around the places that a text names, such as `confluence:900#L24, L30`. None when it names no place, and is something to search for."""
+    if text.startswith("pr:"):
+        return [f"`{text}`: the description of a pull request is in `prs` of `llm-pack.json`"]
+    mentions, with_address = documents.mentions(text, by_title=True), documents.with_address(text)
+    if not with_address and not any(mention.places for mention in mentions):
         return None
-    named = [d for d in documents if d["src"] == src]  # several designs in one file of Figma, with different layers
     shown: List[str] = []
-    for document in named:
-        lines = _lines_at(document, place[len(src):])
+    without: List[str] = []
+    for n in dict.fromkeys([mention.document for mention in mentions] or with_address):
+        document, here = documents.documents[n], [mention for mention in mentions if mention.document == n]
+        places = {place: documents.lines_at(place) for mention in here for place in mention.places or [Place(n)] * (not mention.has_more)}
+        lines = sorted({at for found in places.values() if found for at in range(max(0, found[0] - around), min(len(document["text"]), found[-1] + around + 1))})
         if lines:
-            shown += [f"`{place}`: {document['title']}", *document["text"][max(0, lines[0] - around) : lines[-1] + around + 1]]
-    return shown or [f"`{place}`: {', '.join(d['title'] for d in named)} {'has' if len(named) == 1 else 'have'} no such place"]
-
-
-def _lines_at(document: Dict[str, Any], wanted: str) -> List[int]:
-    """The lines of a document that stand at a place, or in a range of places. For an empty line it is the next one, and without a place the first one."""
-    places = [split_place(document["src"], line)[0] for line in document["text"]]
-    exact = [n for n, place in enumerate(places) if place == wanted or not wanted and n == 0]
-    asked = _RANGE_RE.fullmatch(wanted)
-    if exact or not asked:
-        return exact
-    first, last = int(asked[2]), int(asked[3] or asked[2])
-    there = ((n, _RANGE_RE.fullmatch(place)) for n, place in enumerate(places))
-    behind = [(n, int(row[2])) for n, row in there if row and row[1] == asked[1] and int(row[2]) >= first]
-    return [n for n, number in behind if number <= max(last, behind[0][1])]
+            missing = [f"({document['title']} has no line {place.first}{f' in {place.part}' if place.part else ''})" for place, found in places.items() if not found]
+            shown += [f"`{text}`: {document['title']}", *(document["text"][at] for at in lines), *missing]
+        else:
+            without.append(document["title"])
+    return [*shown, *([f"`{text}`: {', '.join(without)} {'has' if len(without) == 1 else 'have'} no such place"] if without else ())]
 
 
 def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
@@ -135,11 +128,11 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
     args = parse_args(argv)
-    documents = rk.load_json_object(args.run / "spec-contract.json", "spec contract").get("documents") or []
-    if args.document:
-        documents = [d for d in documents if args.document.lower() in f"{d['title']} {d['src']}".lower()]
-        if not documents:
-            raise rk.ReviewKitError(f"no document is called `{args.document}`")
+    spec = rk.load_json_object(args.run / "spec-contract.json", "spec contract")
+    wanted = [d for d in spec.get("documents") or [] if (args.document or "").lower() in f"{d['title']} {d['src']}".lower()]
+    if args.document and not wanted:
+        raise rk.ReviewKitError(f"no document is called `{args.document}`")
+    documents = Documents(wanted, spec.get("sources") or [])
     answers = [find_place(documents, name, args.around) or find_name(documents, name, args.most, args.document or "") for name in args.names]
     print("\n\n".join(rk.TAG_CHARS_RE.sub("", "\n".join(lines)) for lines in answers))
     return 0

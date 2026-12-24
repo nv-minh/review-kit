@@ -132,6 +132,15 @@ class FindTests(PipelineTestCase):
         self.write("run/spec-contract.json", json.dumps({"schema": "review-kit.spec.v1", "documents": documents}))
         self.assertEqual(self.find("figma:Shop: Mails:1:2", "--around", "0"), ["`figma:Shop: Mails:1:2`: Shop: Mails (1:1)", "1:2 [text] Total 1"])
 
+    def test_a_long_line_and_the_title_of_a_page(self) -> None:
+        documents = [
+            {"source": 0, "title": "Shop (1:1)", "src": "figma:Shop:", "text": ["1:1 [frame] Screen", "1:2 [text] A long text", "1:2 goes on in the next row", "1:3 [text] Total"], "parts": []},
+            {"source": 1, "title": "Refund (900)", "src": "confluence:900#", "text": ["L1 # Refund", "L3 At most 100 rows."], "parts": []},
+        ]
+        self.write("run/spec-contract.json", json.dumps({"schema": "review-kit.spec.v1", "documents": documents}))
+        self.assertEqual(self.find("figma:Shop:1:2", "--around", "0")[1:], ["1:2 [text] A long text", "1:2 goes on in the next row"], "both rows have this place")
+        self.assertEqual(self.find("Refund#L3", "--around", "0"), ["`Refund#L3`: Refund (900)", "L3 At most 100 rows."])
+
     def test_a_range_begins_at_its_first_line(self) -> None:
         self.compile(orders="# Orders\n\n" + "".join(f"Line {n}.\n\n" for n in range(1, 20)))
         for place in ("md:orders.md#L9-L13", "md:orders.md#L9-13", "md:orders.md#L9–L13"):
@@ -144,6 +153,37 @@ class FindTests(PipelineTestCase):
         for place in ("xlsx:Screens.xlsx:Order list!R4-R5", "xlsx:Screens.xlsx:Order list!R4-Order list!R5"):
             with self.subTest(place):
                 self.assertEqual(self.find(place, "--around", "0")[1:], ["Order list!R4 | 3 | Order list 3 |", "Order list!R5 | 4 | Order list 4 |"])
+
+    def test_a_place_is_found_however_it_is_written(self) -> None:
+        """An AI copies a place from a finding with all that stands around it. What is not found counts as wrong."""
+        self.read(
+            self.write("refund.md", "# Refund\n\n- AC1: At most 100 rows.\n\n## Fields\n\nThe buyer sees the total.\n"),
+            write_workbook(self.tmp / "Screens.xlsx", {name: [["No", "Item"], ["1", f"First of {name}"], ["2", f"Second of {name}"]] for name in ("Order list", "Orders")}),
+        )
+        third, seventh, second = "L3 - AC1: At most 100 rows.", "L7 The buyer sees the total.", "Order list!R2 | 1 | First of Order list |"
+        for place, lines in {
+            **dict.fromkeys(("md:refund.md#L3 (AC1)", "md:refund.md#l3", "md:refund.md:3", "refund.md#L3", "`md:refund.md#L3`", "MD:refund.md#L3"), [third]),
+            **dict.fromkeys(("md:refund.md#L3, md:refund.md#L7", "md:refund.md#L3; md:refund.md#L7", "md:refund.md#L3,L7"), [third, seventh]),
+            "md:refund.md#L7-L3": [third, "L5 ## Fields", seventh],
+            **dict.fromkeys(("xlsx:Screens.xlsx:'Order list'!R2", "xlsx:Screens.xlsx:Order list!A2", "xlsx:Order list!R2"), [second]),
+            "xlsx:Screens.xlsx:Order list": ["Order list!R1 | No | Item |"],
+        }.items():
+            with self.subTest(place):
+                title, *shown = self.find(place, "--around", "0")
+                self.assertEqual(title, f"`{place}`: {'Screens.xlsx' if 'xlsx' in place else 'refund.md'}")
+                self.assertEqual(shown, lines)
+        self.assertEqual(self.find("md:refund.md#L3, L5", "--around", "2")[1:], ["L1 # Refund", third, "L5 ## Fields", seventh], "each line once")
+        self.assertEqual(self.find("md:refund.md#L3; xlsx:Screens.xlsx:Order list!R2", "--around", "0"), [f"`md:refund.md#L3; xlsx:Screens.xlsx:Order list!R2`: {title}" if title else line for title, line in (("refund.md", ""), ("", third), ("Screens.xlsx", ""), ("", second))])
+
+    def test_one_of_several_places_that_is_not_there_is_named(self) -> None:
+        self.compile(orders="# Orders\n\nThe `order_id` is the key.\n", mails="# Mails\n\nThe buyer gets a mail.\n")
+        self.assertEqual(self.find("md:orders.md#L3, L900", "--around", "0"), ["`md:orders.md#L3, L900`: orders.md", "L3 The `order_id` is the key.", "(orders.md has no line 900)"])
+        self.assertEqual(self.find("md:orders.md#L3, md:mails.md#the-key", "--around", "0")[2:], ["`md:orders.md#L3, md:mails.md#the-key`: mails.md has no such place"])
+
+    def test_the_title_of_a_document_is_known(self) -> None:
+        self.compile(orders="# Orders\n\nThe `order_id` is the key.\n", mails="# Mails\n\nSee orders.md for the key.\n")
+        self.assertEqual(self.find("mails.md"), ["`mails.md`: no line has it. It is the document `md:mails.md`."])
+        self.assertEqual(self.find("orders.md"), ["`orders.md`: 1 line in 1 document", "md:mails.md#L3 [Mails] See orders.md for the key."])
 
     def test_an_address_shows_that_the_document_is_there(self) -> None:
         self.compile(orders="# Orders\n\nThe `order_id` is the key.\n")

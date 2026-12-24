@@ -164,7 +164,7 @@ There is neither for `--staged` and for a range without an end, because that cha
   - `unavailable_sources[]`: the first 30 documents that nobody read, by reason. `unavailable_count` counts all of them.
 - `spec-texts/`: each document as a whole, one file for each. The second line says how to cite it, and every other line begins with its place.
 
-`rk find <run> <name>` searches all documents for a name of the code, and shows the lines that are closest to the change, each with its place. Every lens can use it.
+`rk find <run> <name>` searches all documents for a name of the code, and shows the lines that are closest to the change, each with its place. Every lens can use it. For a place it shows what stands there. `core/document_places.py` reads how a text points at a document: by its address, its link, its title, `(900)` or the name of a file, each with lines, sheets, cells or layers behind it, and several with a comma. What can mean two documents means none.
 
 Without `--out`, `rk pack` prints all in one, with the spec pack under `spec`.
 
