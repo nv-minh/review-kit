@@ -47,7 +47,8 @@ from core import rk_common as rk
 from core.diff_slicer import GENERIC_SIGNAL_STOPWORDS
 from core.doc_links import DOCUMENT_FILE_RE, find_links, find_places, link_titles, read_link, site_host, with_site
 from core.document_text import (
-    DAMAGED, NO_WORDS, Unreadable, beside_documents, count_pictures, counted, cut_into_parts, decode, has_a_name, join_runs, links_without_address, numbered_lines, office_xml,
+    DAMAGED, NO_WORDS, Unreadable, beside_documents, comments_of, count_pictures, counted, cut_into_parts, decode, has_a_name, is_an_export, is_longer, join_runs,
+    links_without_address, numbered_lines, office_xml,
     page_to_markdown, pages_in, read_file, read_run, sheet_line, split_line, still_valid, struck_out, ticket_to_markdown, tickets_in, unescape, what_a_page_lacks, why_unreadable, without_data,
 )
 from core.number_format import KNOWN_FORMATS, shown_number
@@ -2025,11 +2026,13 @@ def parse_json_file(acc: SpecAccumulator, path: Path, name: str) -> None:
         ingest_investigation_data(acc, data)
         return
 
-    # 3. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export)
-    if _ingest_json_data(acc, data, ref=str(path)):
+    # 3. Jira / Confluence JSON (twg CLI, Atlassian MCP, or REST export). At an address, it is a copy of what the kit asked for.
+    if ("://" in acc._url or is_an_export(data)) and _ingest_json_data(acc, data, ref=str(path)):
         rest = beside_documents(data)
         if rest:
             _parse_text(acc, path, json.dumps(rest, ensure_ascii=False, indent=1), f"the rest of {name}")
+        if is_longer(data, len(tickets_in(data)) + len(pages_in(data))) and "://" not in acc._url:
+            acc.add_unavailable("file", str(path), "the list in it is longer: export all of it, and pass that with `--doc`", title=f"the rest of {name}")
         return
 
     # Something else, such as the description of an API. It is a text too; one without line ends gets some.
@@ -2069,7 +2072,7 @@ def _ingest_confluence_obj(acc: SpecAccumulator, page: Dict[str, Any]) -> None:
         harvest_jira_keys=False,
     )
     acc.mark_read(f"confluence:{pid}")
-    why = page.get("comments_missed", "" if "comments" in page else "the answer that was saved does not have them")
+    why = page.get("comments_missed", "" if comments_of(page) or "comments" in page else "the answer that was saved does not have them")
     if why:
         acc.comments_missed.setdefault(str(why), []).append(title)
 

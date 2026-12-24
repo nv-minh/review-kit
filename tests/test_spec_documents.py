@@ -642,6 +642,10 @@ class SpecFolderTests(DocumentTestCase):
         """What is listed about files and links. The ticket itself is listed too, because nobody asks Jira here."""
         return [row for row in contract["unavailable_sources"] if row["type"] != "jira"]
 
+    def test_a_list_of_errors_in_the_folder_is_no_ticket(self) -> None:
+        contract = self.discover({"specs/PAY-7/errors.json": [{"key": "ERR-1001", "description": "Too late", "httpStatus": 409}]})
+        self.assertEqual(self.found(contract), [("PAY-7/errors.json", None)])
+
     def test_the_ticket_is_no_gap_when_a_file_is_about_it(self) -> None:
         for files, ssot, listed in (
             ({"specs/PAY-7.md": "one"}, {}, []), ({"specs/PAY-7/notes.md": "one"}, {}, []), ({"specs/PAY-7.pdf": b"%PDF-1.7"}, {}, []), ({"specs/orders.md": "# Orders\n\nTicket: PAY-7"}, {}, ["background"]),

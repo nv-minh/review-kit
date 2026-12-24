@@ -14,7 +14,7 @@ from html import unescape
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from core.document_text import Unreadable, counted, decode, numbered_lines, pages_in, rich_text, spoken_in, struck_out, tickets_in
+from core.document_text import CUT, Unreadable, counted, decode, is_cut, numbered_lines, pages_in, rich_text, spoken_in, struck_out, tickets_in
 
 MOST_WORDS = 300  # characters of a reason that are shown
 
@@ -39,7 +39,7 @@ def what_it_lacks(answer: Any, tool: str = "twg") -> str:
     missing = [part.get(name) for name in ("partial", "skipped", "failures") for part in about]
     warnings = [part.get("warnings") for part in about]
     if not any(missing):
-        return f"{tool} warns: {_said(warnings)}" if any(warnings) else ""
+        return f"{tool} warns: {_said(warnings)}" if any(warnings) else CUT if any(map(is_cut, about)) else ""
     said = _said([*missing, *warnings])
     return f"{tool} returned partial results" + (f": {said}" if said else "")
 

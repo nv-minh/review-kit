@@ -632,6 +632,16 @@ class ReadPagesTests(InvestigationTestCase):
                 inv = self.investigate(explicit_urls=[page_url(41)])
                 self.assertEqual(unread_around(inv), {f"pages below {page_url(41)}": "the search is not complete: the answer has no list of pages"})
 
+    def test_a_short_answer_that_goes_on_says_so(self) -> None:
+        self.add_page(41, "Checkout")
+        self.add_page(42, "SCR-012 rules", found_by='"SCR-012"')
+        self.twg.left_out = {"tree --target 41": {"_links": {"next": "/x"}}, "search": {"hasMore": True}}
+        inv = self.investigate(explicit_urls=[page_url(41)], screen_ids=["SCR-012"])
+        self.assertEqual((read_pages(inv), unread(inv)), (["41", "42"], {}))
+        self.assertEqual(unread_around(inv), {
+            f"pages below {page_url(41)}": "the search is not complete: the answer says that there are more", "pages about SCR-012": "there may be more than the first 1 hits of the search",
+        })
+
     def test_a_list_of_the_pages_below_that_failed_is_said(self) -> None:
         self.add_page(41, "Checkout")
         answer = self.twg.run

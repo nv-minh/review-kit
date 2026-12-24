@@ -412,26 +412,70 @@ def rich_text(value: Any) -> str:
 
 
 KEPT = "Markdown of this kit"  # the format of a page that was read before; a tag in its text is a word of the page
+CUT = "the rest of it: the answer says that it is cut"
 LOST_IN_MARKDOWN = "what Markdown has no form for, such as status marks and macros"
 
 
+def _said_of(answer: Any) -> Dict[str, Any]:
+    """What an answer says of itself: `hasMore`, `has_more` and `HasMore` are the same."""
+    return {re.sub("[^a-z]", "", str(name).lower()): value for name, value in answer.items()} if isinstance(answer, dict) else {}
+
+
+def is_cut(answer: Any) -> bool:
+    """Whether an answer says that it is only the beginning of a text."""
+    said = _said_of(answer)
+    return bool(said.get("truncated") or said.get("istruncated"))
+
+
+def goes_on(answer: Any) -> bool:
+    """Whether an answer with a list says that the list is longer."""
+    said = _said_of(answer)
+    names = ("next", "nextpage", "nextcursor", "nextpagetoken", "hasmore", "hasnextpage")
+    inside = [said[name] for name in ("data", "links", "pageinfo", "meta") if isinstance(said.get(name), dict)]
+    return is_cut(answer) or any(said.get(name) for name in names) or said.get("islast") is False or any(map(goes_on, inside))
+
+
+def _total_of(answer: Any) -> int:
+    """How many rows there are, as far as an answer with some of them says it."""
+    said = _said_of(answer)
+    return next((int(value) for value in (str(said.get(name)) for name in ("total", "totalsize", "totalcount")) if value.isdecimal()), 0)
+
+
+def is_longer(answer: Any, count: int) -> bool:
+    """Whether the list in an answer has more than these rows, as far as the answer says so."""
+    return _total_of(answer) > count or goes_on(answer)
+
+
 def _missing_in(answer: Dict[str, Any], *more: str) -> List[str]:
-    """What is not in the text of an answer: known from the one who asked for it, and `more`."""
+    """What is not in the text of an answer: known from the one who asked for it, what the answer says itself, and `more`."""
     known = answer.get("missing")
-    return list(dict.fromkeys(str(what) for what in [*(known if isinstance(known, list) else [known]), *more] if what))
+    cut = CUT if is_cut(answer) or is_cut(answer.get("body")) else ""
+    return list(dict.fromkeys(str(what) for what in [*(known if isinstance(known, list) else [known]), cut, *more] if what))
 
 
 def what_a_page_lacks(page: Dict[str, Any]) -> List[str]:
     """What a tool did not return of a page."""
     body = _body(page)
     lossy = isinstance(body, dict) and body.get("lossyConversion")
-    return _missing_in(page, LOST_IN_MARKDOWN if lossy else "", _spoken(page.get("comments"))[1])
+    return _missing_in(page, LOST_IN_MARKDOWN if lossy else "", counted(len(_files_of(page)), "attachment"), *(_spoken(said)[1] for said in comments_of(page)))
 
 
 def page_to_markdown(page: Dict[str, Any]) -> str:
-    """The text of a Confluence page or of one of its comments, as `twg`, an MCP or the REST API returned it, with the comments below it."""
+    """The text of a Confluence page, as `twg`, an MCP or the REST API returned it, with the comments below it."""
     if page.get("format") == KEPT:
         return str(page["markdown"])
+    text, spoken = _text_in(page), [row for said in comments_of(page) for row in _spoken(said)[0]]
+    metadata = page.get("metadata")
+    labels = _field_text(_rows_in(page.get("labels") or (metadata.get("labels") if isinstance(metadata, dict) else None)))
+    status = _field_text(page.get("status"))
+    about = [f"- Labels: {labels}" if labels else "", f"- Status: {status}" if status not in ("", "current") else ""]
+    parts = [("Fields", list(filter(None, about))), ("Attachments", [f"- {name}" for name in _files_of(page)]), ("Comments", spoken)]
+    parts.append(("Also in the answer", _not_yet_in("\n".join([str(page.get("title") or ""), text, *(row for _, rows in parts for row in rows)]), page)))
+    return "\n\n".join([text, *(part for title, rows in parts if rows for part in (f"## {title}", "\n".join(rows)))])
+
+
+def _text_in(page: Dict[str, Any]) -> str:
+    """The text of a page or of a comment, whatever its form is."""
     body = _body(page)
     form = ""
     if isinstance(body, dict):
@@ -442,9 +486,7 @@ def page_to_markdown(page: Dict[str, Any]) -> str:
             forms = [(name, body.get(name)) for name in ("storage", "atlas_doc_format", "view", "export_view")]
             values = [(name, value.get("value")) for name, value in [*forms, (form, body)] if isinstance(value, dict)]
             form, body = next((row for row in values if row[1]), (form, body))
-    text = html_to_markdown(body) if form in _FORMS_OF_HTML and isinstance(body, str) and "<" in body else rich_text(body)
-    spoken, _ = _spoken(page.get("comments"))
-    return "\n\n".join([text, *(["## Comments", "\n".join(spoken)] if spoken else [])])
+    return html_to_markdown(body) if form in _FORMS_OF_HTML and isinstance(body, str) and "<" in body else rich_text(body)
 
 
 def _body(page: Dict[str, Any]) -> Any:
@@ -454,37 +496,57 @@ def _body(page: Dict[str, Any]) -> Any:
     return next(filter(None, bodies), bodies[0] if bodies else None)
 
 
+def comments_of(page: Dict[str, Any]) -> List[Any]:
+    """The comments on a page. Those on some words of it can be in a list of their own."""
+    return [page[name] for name in ("comments", "footerComments", "inlineComments", "footer_comments", "inline_comments") if page.get(name) is not None]
+
+
 def _comments_in(said: Any) -> Tuple[List[Dict[str, Any]], Dict[str, Any]]:
-    """The comments in an answer, and what is said about their list."""
-    about: Dict[str, Any] = {}
-    while isinstance(said, dict):
-        about.update(said)
-        said = next((said[name] for name in ("comments", "results", "items", "data") if isinstance(said.get(name), (list, dict))), None)
-    return dicts_in(said), about
+    """The comments in an answer, whatever is around them, and what is said about their list."""
+    if isinstance(said, str):
+        return [{"body": said}] if said.strip() else [], {}
+    if isinstance(said, dict):
+        body = _body(said) or said.get("comment") or (said.get("message") if said.get("author") else None)
+        if body and (isinstance(body, str) or "comments" not in body):
+            return [{**said, "body": body}], {}
+    about = {name: value for name, value in said.items() if not isinstance(value, (dict, list))} if isinstance(said, dict) else {}
+    comments: List[Dict[str, Any]] = []
+    for row in said.values() if isinstance(said, dict) else said if isinstance(said, list) else ():
+        if isinstance(said, list) or isinstance(row, (dict, list)):
+            found, more = _comments_in(row)
+            comments += found
+            about.update(more)
+    return comments, about
 
 
 def spoken_in(answer: Any) -> List[str]:
     return _spoken(answer)[0]
 
 
-def _spoken(said: Any) -> Tuple[List[str], str]:
+def _spoken(said: Any, is_reply: bool = False) -> Tuple[List[str], str]:
     """The comments in an answer, each as an item of a list with its replies behind it, and which ones are not in the answer."""
     if isinstance(said, int):
         return [], counted(said, "comment")
     comments, about = _comments_in(said)
     rows: List[str] = []
-    for comment, is_reply in ((c, n > 0 or bool(c.get("parentId"))) for top in comments for n, c in enumerate([top, *_comments_in(top.get("replies"))[0]])):
-        words = page_to_markdown({**comment, "comments": None}).strip()
+    lacks: List[str] = []
+    for comment in comments:
+        words = _text_in(comment).strip()
         place = " ".join(str(comment.get("inlineOriginalSelection") or "").split())
         readers = comment["visibility"].get("value") if isinstance(comment.get("visibility"), dict) else ""
-        marks = [f'about "{place}"' if place else "", "in reply" if is_reply else "", "resolved" if str(comment.get("resolutionStatus")).lower() == "resolved" else ""]
+        marks = [f'about "{place}"' if place else "", "in reply" if is_reply or comment.get("parentId") else "", "resolved" if str(comment.get("resolutionStatus")).lower() == "resolved" else ""]
         marks += [f"only for {readers}" if readers else "", "internal" if comment.get("jsdPublic") is False else ""]
         if words:
             rows.append(f"- [{', '.join(filter(None, [_person(comment.get('author') or comment.get('authorName')) or 'comment', *marks]))}] {words}")
-    more = about["total"] - len(comments) if isinstance(about.get("total"), int) else 0
-    links = about.get("_links")
-    goes_on = about.get("nextCursor") or about.get("isLast") is False or (isinstance(links, dict) and links.get("next"))
-    return rows, counted(more, "comment") if more > 0 else f"the comments after the first {len(comments)}" if goes_on else ""
+        replies, what = _spoken([comment.get(name) for name in ("replies", "children", "comments")], is_reply=True)
+        rows += replies
+        lacks.append(what)
+    more = _total_of(about) - len(comments)
+    if more > 0:
+        lacks.insert(0, ("1 reply" if more == 1 else f"{more} replies") if is_reply else counted(more, "comment"))
+    elif goes_on(about):
+        lacks.insert(0, "some replies" if is_reply else f"the comments after the first {len(comments)}")
+    return rows, ", ".join(dict.fromkeys(filter(None, lacks)))
 
 
 # ---------------------------------------------------------------------------
@@ -492,16 +554,20 @@ def _spoken(said: Any) -> Tuple[List[str], str]:
 # ---------------------------------------------------------------------------
 
 # Fields that say who works on a ticket and when, or that are shown in a place of their own.
-_NOT_ABOUT_THE_WORK = frozenset(
-    "id key self url weburl link type expand names schema renderedfields changelog operations transitions editmeta data errors warnings "
-    "summary description comment comments subtasks parent issuelinks attachment attachments customfields remotelinks remote_links "
+_IN_A_PLACE_OF_ITS_OWN = frozenset("fields renderedfields data summary description comment comments subtasks parent issuelinks attachment attachments customfields remotelinks remote_links".split())
+_NOT_ABOUT_THE_WORK = _IN_A_PLACE_OF_ITS_OWN | frozenset(
+    "id key self url weburl link type expand names schema changelog operations transitions editmeta errors warnings missing format truncated istruncated is_truncated "
     "assignee creator reporter created updated duedate resolutiondate lastviewed statuscategory statuscategorychangedate project issuetype issuerestriction "
     "votes watches worklog worklogs workratio progress aggregateprogress timetracking timespent timeestimate timeoriginalestimate "
     "aggregatetimespent aggregatetimeestimate aggregatetimeoriginalestimate security rank sprint development thumbnail".split()
 )
+# What else a program says: how a status is meant, who changed a page and when, where it is, and how long somebody has for an answer.
+_OF_A_PROGRAM = (_NOT_ABOUT_THE_WORK - _IN_A_PLACE_OF_ITS_OWN) | frozenset(
+    "status priority resolution author version history space container _links _expandable lastmodified friendlylastmodified when friendlywhen size mediatype iconurl avatarurls avatarid "
+    "haslink showfield hasepiclinkfielddependency noneditablereason currentstatus helptext completedcycles ongoingcycle friendly".split()
+)
 _TICKET_KEY_RE = re.compile(r"[A-Z][A-Z0-9_]+-\d+$")
 _COUNT_RE = re.compile(r"comments?_?(?:count|total)", re.IGNORECASE)
-_TIME_RE = re.compile(r"\d{4}-\d\d-\d\dT\S+")
 _NO_WORDS_RE = re.compile(r"""\d+\|\S*|\{(?!.*"type"\s*:\s*"doc").*\}""", re.DOTALL)  # a rank, and data of a plugin
 
 
@@ -518,19 +584,21 @@ def ticket_to_markdown(issue: Dict[str, Any]) -> Tuple[str, List[str]]:
     """
     fields = fields_of(issue)
     names: Dict[str, Any] = issue["names"] if isinstance(issue.get("names"), dict) else {}
-    blocks = [f"# {issue.get('key') or ''}: {fields.get('summary') or ''}", rich_text(fields.get("description")).strip()]
+    rendered = issue.get("renderedFields")
+    description = fields.get("description") or (rendered.get("description") if isinstance(rendered, dict) else None)
+    blocks = [f"# {issue.get('key') or ''}: {fields.get('summary') or ''}", rich_text(description).strip()]
     lines: List[str] = []
-    for name, value, words in _ticket_fields(fields, names):
+    for name, value, words in _ticket_fields({**issue, **fields}, names):
         if "\n" in words or isinstance(value, dict) and value.get("type") == "doc":
             blocks += [f"## {name}", words]
         elif words:
             lines.append(f"- {name}: {words}")
     lists = [("Fields", lines), ("Tickets around it", _tickets_around(issue)), ("Links", _remote_links(issue, fields))]
-
-    files = [str(f.get("filename") or f.get("name") or f.get("title") or "a file") for f in dicts_in(fields.get("attachment") or fields.get("attachments") or issue.get("attachments"))]
+    files = _files_of(fields) or _files_of(issue)
     lists.append(("Attachments", [f"- {name}" for name in files]))
     spoken, unheard = _comments_on(issue)
     lists.append(("Jira Comments", spoken))
+    lists.append(("Also in the answer", _not_yet_in("\n".join([*blocks, *(row for _, rows in lists for row in rows)]), issue, names)))
     for title, rows in lists:
         blocks += [f"## {title}", "\n".join(rows)] if rows else []
     return "\n\n".join(filter(None, blocks)), _missing_in(issue, counted(len(files), "attachment"), unheard or "")
@@ -586,7 +654,32 @@ def pages_in(answer: Any) -> List[Dict[str, Any]]:
 
 
 def has_a_name(page: Dict[str, Any]) -> bool:
-    return bool(page.get("title") and (page.get("pageId") or page.get("id")))
+    return isinstance(page.get("title"), str) and bool(page["title"]) and isinstance(page.get("pageId") or page.get("id"), (str, int))
+
+
+# What only the answers of Atlassian have, and what else a page or a ticket has that somebody wrote down by hand.
+_OF_A_PAGE = frozenset("pageid contentid spaceid spacekey space ancestors markdown".split())
+_OF_A_TICKET = frozenset("fields summary issuetype renderedfields customfields assignee reporter issuelinks subtasks".split())
+_OF_A_NOTE = frozenset("id title body text content html url link comments".split())
+_ADDRESS_RE = re.compile(r"/browse/|/rest/api/|/wiki/|/spaces/|\.atlassian\.net\b")
+
+
+def _is_of_atlassian(document: Dict[str, Any], names: Container[str]) -> bool:
+    body = document.get("body")
+    addresses = [document.get(name) for name in ("url", "self", "webUrl", "link", "_links")]
+    return (
+        any(str(name).lower() in names for name, value in document.items() if value not in (None, ""))
+        or isinstance(body, dict) and any(name in body for name in (*_NAMES_OF_A_FORMAT, *_FORMS_OF_HTML, "atlas_doc_format", "outputFile"))
+        or bool(_ADDRESS_RE.search(json.dumps(addresses, ensure_ascii=False)))
+    )
+
+
+def is_an_export(data: Any) -> bool:
+    """Whether a file has tickets of Jira or pages of Confluence. Many another file has a `key` with a `description`, or a `title` with a `body`."""
+    tickets, pages = tickets_in(data), [page for page in pages_in(data) if has_a_name(page)]
+    if any(_is_of_atlassian(ticket, _OF_A_TICKET) for ticket in tickets) or any(_is_of_atlassian(page, _OF_A_PAGE) for page in pages):
+        return True
+    return bool(pages) and not tickets and all({str(name).lower() for name in page} <= _OF_A_NOTE for page in pages) and beside_documents(data) is None
 
 
 def _has_words(value: Any) -> bool:
@@ -616,34 +709,109 @@ def dicts_in(value: Any) -> List[Dict[str, Any]]:
     return [row for row in value if isinstance(row, dict)] if isinstance(value, list) else []
 
 
+def _rows_in(value: Any) -> List[Any]:
+    """The rows of a list, whether it stands alone or in an object such as `{"results": […]}`."""
+    if isinstance(value, dict):
+        value = next((rows for rows in value.values() if isinstance(rows, list)), None)
+    return value if isinstance(value, list) else []
+
+
+def _files_of(answer: Dict[str, Any]) -> List[str]:
+    """The names of the files at a ticket or a page."""
+    children = answer.get("children")
+    places = (answer.get("attachment"), answer.get("attachments"), children.get("attachment") if isinstance(children, dict) else None)
+    return [str(file.get("filename") or file.get("name") or file.get("title") or "a file") for place in places for file in dicts_in(_rows_in(place))]
+
+
 def _person(value: Any) -> str:
     return str((value.get("displayName") or value.get("name") if isinstance(value, dict) else value) or "")
+
+
+def _is_person(value: Any) -> bool:
+    return isinstance(value, dict) and ("displayName" in value or "accountId" in value)
+
+
+# ---------------------------------------------------------------------------
+# What a reader does not expect. Its words are in the text all the same
+# ---------------------------------------------------------------------------
+
+_CODE_OF_A_PAGE_RE = re.compile(r"<(script|style)\b.*?</\1\s*>", re.IGNORECASE | re.DOTALL)
+_BETWEEN_WORDS_RE = re.compile(r"<[^<>]*>|\n")
+
+
+def _letters(text: str) -> str:
+    return "".join(re.findall(r"[^\W_]+", text)).casefold()
+
+
+def _not_yet_in(text: str, answer: Any, names: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What people wrote in an answer and its text does not have, as items of a list, each with the name that it has there.
+
+    `names` are those that people see, for fields such as `customfield_1`. Every form that is known here is read before. This is for the others, so that no words get lost because nobody thought of a form.
+    """
+    said, at = _letters(text), 0
+    rows: Dict[str, None] = {}
+
+    def is_said(words: str) -> bool:
+        nonlocal at
+        wanted = _letters(html.unescape(words).strip().removeprefix("Re: "))
+        found = said.find(wanted, at)
+        found = said.find(wanted) if found < 0 else found
+        at = max(found, 0)
+        return found >= 0
+
+    def look(value: Any, name: str) -> None:
+        if isinstance(value, dict) and not _is_person(value):
+            for key, row in value.items():
+                shown = str((names or {}).get(key) or key)
+                if not {str(key).lower(), shown.lower()} & _OF_A_PROGRAM:
+                    look(row, shown)
+        elif isinstance(value, list):
+            for row in value:
+                look(row, name)
+        elif isinstance(value, str) and _has_words(value):
+            if value.lstrip().startswith(("{", "[")):
+                with contextlib.suppress(ValueError):
+                    look(json.loads(value), name)
+                    return
+            parts = [part.strip() for part in _BETWEEN_WORDS_RE.split(_CODE_OF_A_PAGE_RE.sub("", value)) if _has_words(part)]
+            new = [part for part in parts if not is_said(part)]
+            if new:
+                words = html.unescape(" ".join(new)) if len(new) < len(parts) else html_to_markdown(value) if "</" in value else value
+                rows[f"- {name}: " + words.strip().replace("\n", "\n  ")] = None
+
+    look(answer, "")
+    return list(rows)
 
 
 def _ticket_fields(fields: Dict[str, Any], names: Dict[str, Any]) -> Iterator[Tuple[str, Any, str]]:
     """The fields that may say something about the work, each with its words, long texts first."""
     own = fields.get("customFields")
     more = own.items() if isinstance(own, dict) else [(str(row.get("name") or row.get("id") or ""), row.get("value")) for row in dicts_in(own)]
-    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value, key in names) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK]
-    rows = [*known, *((name, value, True) for name, value in more)]
-    named = [(name, value, _field_text(value, has_name)) for name, value, has_name in rows if name.lower() not in _NOT_ABOUT_THE_WORK]
+    known = [(str(names.get(key) or (key if key.startswith("customfield") else key.capitalize())), value) for key, value in fields.items() if key.lower() not in _NOT_ABOUT_THE_WORK and not _COUNT_RE.fullmatch(key)]
+    named = [(name, value, _field_text(value)) for name, value in (*known, *more) if name.lower() not in _NOT_ABOUT_THE_WORK]
     order = {"Environment": -1, "Labels": 1, "Components": 2, "Priority": 3, "Status": 4}  # what a team added itself comes before the rest
     return iter(sorted(named, key=lambda row: order.get(row[0], 0)))
 
 
-def _field_text(value: Any, has_name: bool = False) -> str:
-    """The words in a field. Empty for a person and what a plugin keeps for itself, and for a number or a time when a team gave the field no name."""
+def _field_text(value: Any) -> str:
+    """The value of a field as people read it. Empty for a person, and for what a plugin keeps for itself."""
     if isinstance(value, list):
-        return ", ".join(filter(None, (_field_text(row, has_name) for row in value)))
+        rows = [text for text in map(_field_text, value) if text]
+        return "\n".join(f"- {row}" for row in rows) if len(rows) > 1 and any(re.search(r"\w: ", row) for row in rows) else ", ".join(rows)
     if isinstance(value, dict):
         if value.get("type") == "doc":
             return rich_text(value).strip()
-        option = value.get("value") or value.get("name")
-        return ", ".join(filter(None, (_field_text(option), _field_text(value.get("child"))))) if "displayName" not in value else ""
-    if value is None or not has_name and (not isinstance(value, str) or _TIME_RE.fullmatch(value.strip())):
-        return ""
+        option = next((value[name] for name in ("value", "name") if value.get(name) not in (None, "")), None)
+        if _is_person(value) or option is not None:
+            return "" if _is_person(value) else ", ".join(filter(None, (_field_text(option), _field_text(value.get("child")))))
+        if value.get("url") and value.get("title"):
+            return _link(str(value["title"]), str(value["url"]))
+        parts = [(name, _field_text(row)) for name, row in value.items() if name.lower() not in _OF_A_PROGRAM]
+        if len(parts) == 1 and parts[0][0] == "fields":
+            return parts[0][1]
+        return "; ".join(f"{name}: " + ("\n" if text.startswith("- ") else "") + text for name, text in parts if text)
     if not isinstance(value, str):
-        return str(value).lower() if isinstance(value, bool) else f"{value:.15g}"
+        return "" if value is None else str(value).lower() if isinstance(value, bool) else f"{value:.15g}" if isinstance(value, float) else str(value)
     return "" if _NO_WORDS_RE.fullmatch(value.strip()) else rich_text(value).strip()
 
 

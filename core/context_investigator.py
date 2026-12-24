@@ -41,7 +41,7 @@ if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from core import rk_common as rk
 from core.doc_links import find_links, link_titles, read_link, site_host, with_site
-from core.document_text import dicts_in, fields_of, figma_text, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
+from core.document_text import dicts_in, fields_of, figma_text, goes_on, related_tickets, still_valid, ticket_to_markdown, unheard_in, why_unreadable
 from core.tool_answers import (
     MOST_WORDS, NO_LAYER, ONLY_NAMES, how_much, is_unknown, joined, pages_below_in, read_comments, read_design, read_page, read_rows, read_tickets, rows_in, threads, words_in, words_of,
 )
@@ -1202,8 +1202,8 @@ class _Investigation:
             self.log_query(2, "mcp_handoff.cql", query, 0, [], f"twg unavailable; emitted CQL MCP handoff ({search.label})")
             self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"nobody searched for them: {self.no_twg}", not self.offline)))
             return
-        if error or len(rows) >= search.most:
-            self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {search.most} hits of the search", False)))
+        if error or len(rows) >= search.most or goes_on(data):
+            self._miss_hits(search, *(_why_incomplete(data, error) if error else Incomplete(f"there may be more than the first {len(rows)} hits of the search", False)))
         tool = "twg.rovo.search" if search.kind == "rovo" else "twg.confluence.cql"
         self.log_query(2, tool, search.query, len(rows), selected, error or search.label)
 
@@ -1279,7 +1279,7 @@ class _Investigation:
 
         for parent, (data, error) in zip(parents, _in_parallel(fetch_tree, parents)):
             below = pages_below_in(data)
-            error = error or ("the answer has no list of pages" if below is None else None)
+            error = error or ("the answer has no list of pages" if below is None else "the answer says that there are more" if goes_on(data) else None)
             added: List[str] = []
             for child in below or []:
                 child_id = str(child.get("id") or "").strip()

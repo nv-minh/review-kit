@@ -160,24 +160,27 @@ class TicketTests(unittest.TestCase):
             "# PAY-7: Preview", "", "One mail.", "",
             "## Environment", "", "Only in Japan\nand on phones", "",
             "## Acceptance criteria", "", "- Every order has a receipt", "",
-            "## Fields", "", "- Team: Backend, Orders", f"- Design: {PAGE}", "- Version: 1.10", "- Labels: export, mail", "- Components: Preview", "- Priority: High", "- Status: Open", "",
+            "## Fields", "", "- Team: Backend, Orders", "- customfield_4: 3", f"- Design: {PAGE}", "- Version: 1.10", "- customfield_7: 2026-01-01T09:00:00.000+0900", "- Labels: export, mail", "- Components: Preview", "- Priority: High", "- Status: Open", "",
             "## Tickets around it", "", "- parent PAY-1: Orders", "- sub-task PAY-20: The mail (Done)", "- blocks PAY-8: The bank", "- is blocked by PAY-9", "",
             "## Attachments", "", "- flow.pdf", "- rows.xlsx", "",
             "## Jira Comments", "", "- [Ann] Not the old file",
         )))
         self.assertEqual(missing, ["2 attachments", "2 comments"])
 
-    def test_a_number_a_day_or_a_yes_counts_when_the_field_has_a_name(self) -> None:
+    def test_a_number_a_day_or_a_yes_is_the_value_of_a_field_too(self) -> None:
         fields = {"customfield_1": 500.0, "customfield_2": "2026-12-30T09:00:00.000+0900", "customfield_3": True, "customfield_4": 0.5, "customfield_5": 1234567, "customfield_6": {"displayName": "Ann"}, "customfield_7": [1, 2]}
         names = {"customfield_1": "Most rows", "customfield_2": "Goes live", "customfield_3": "Needs a migration", "customfield_4": "Share", "customfield_5": "Orders", "customfield_6": "Approver", "customfield_7": "Plants"}
         expected = ["- Most rows: 500", "- Goes live: 2026-12-30T09:00:00.000+0900", "- Needs a migration: true", "- Share: 0.5", "- Orders: 1234567", "- Plants: 1, 2"]
         for issue in ({"fields": fields, "names": names}, {"fields": {"customFields": {names[key]: value for key, value in fields.items()}}}):
             self.assertEqual([line for line in dt.ticket_to_markdown({"key": "PAY-7", **issue})[0].splitlines() if line.startswith("- ")], expected)
-        self.assertEqual(dt.ticket_to_markdown({"key": "PAY-7", "fields": {**fields, "votes_cast": 3}}), ("# PAY-7: ", []), "a number without a name says nothing")
+        without_names = [f"- {key}{line[line.index(': '):]}" for key, line in zip([key for key in fields if key != "customfield_6"], expected)]
+        self.assertEqual(dt.ticket_to_markdown({"key": "PAY-7", "fields": {**fields, "team_size": 3}})[0].splitlines()[4:], [*without_names, "- Team_size: 3"])
 
     def test_what_a_plugin_keeps_in_a_field_is_no_text(self) -> None:
         document = json.dumps(block("doc", par("Every order has a receipt")))
-        for value, line in ((document, "- Rules: Every order has a receipt"), ('{"cachedValue": {"errors": []}}', None), ("{pullrequest={state=OPEN}}", None), ("0|i0001f:", None), ({"hasLink": False}, None), ("{one} mail", "- Rules: {one} mail")):
+        for value, line in ((document, "- Rules: Every order has a receipt"), ('{"cachedValue": {"errors": []}}', None), ("{pullrequest={state=OPEN}}", None), ("0|i0001f:", None), ({"hasLink": False}, None),
+            ({"hasEpicLinkFieldDependency": False, "showField": False, "nonEditableReason": {"reason": "PLUGIN_LICENSE_ERROR", "message": "The Parent Link is only available to some"}}, None),
+            ("{one} mail", "- Rules: {one} mail")):
             with self.subTest(value):
                 text, _ = dt.ticket_to_markdown({"key": "PAY-7", "names": {"customfield_1": "Rules"}, "fields": {"customfield_1": value}})
                 self.assertEqual([row for row in text.splitlines() if row.startswith("- ")], [line] if line else [])
