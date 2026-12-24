@@ -54,7 +54,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - **The overview asks the author about a file that only the design names,** such as `preview.csv` for a pull request about the preview, when nothing else in the review mentions it. Two documents can name two files for one step, and a lens can then see no difference. The document has to be one of the change, or to have a name of its code.
 - Sentences with a limit, such as "up to 2 GB", reach the lenses, also when they are no requirement or when their requirement did not fit. How long people work on the ticket comes last.
 - The page says next to a document when it was read in part, when some of its requirements had no place ("15 of 45 requirements kept"), and when no result of the AI names it.
-- The documents that the AI calls not about this change, those over a limit, and those that only stand around the change are a number each on the page. A click opens the list, with the reason of the AI.
+- The documents that the AI calls not about this change, those over a limit, and those that only stand around the change are a number each on the page. A click opens the list, with the reason of the AI. A name that is too long is cut, and the tooltip has all of it.
 - `rk verify --out` prints the path, the verdict and the number of findings.
 - The Cockpit lists the data sources and the largest inputs next to the requirements.
 - `rk export --format markdown` says what the change does, whether the description of the pull request is right, what to ask the author, where the code differs from the spec, and which documents nobody read. Each finding has its ID, and a severe one its reason.
@@ -74,7 +74,7 @@ The AI reads the documents of a pull request, and not only an extract of them. E
 - Only a cut in a document of the pull request itself is a warning in the terminal.
 - The other lines of a problem stand next to its place, and in the comment for the author. Before, they stood only at the end of the reason, such as `(also on line 44)`.
 - The questions for the author are in the order of their priority. Those about a missing limit or another file no longer stand below questions about small findings.
-- The first thing to check names each reason once why documents were not read. It has their titles, and not their addresses. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
+- The first thing to check names each reason once why documents were not read. It has their titles, and not their addresses. A design has the words of its link as its name, there and in the list next to it. Before, it named three documents, and many designs over a limit could hide the page that nobody may open.
 - In `ticket_key_pattern` and `screen_id_patterns` of a profile, `\w` and `\b` know ASCII letters only, so that a name can stand next to a Japanese word. And `\b` is also between a name and an underscore.
 
 ### Fixed

@@ -956,7 +956,9 @@ class ClosestFirstTests(InvestigationTestCase):
         over = "over the limit max_figma_nodes=3"
         self.assertEqual((unread(inv), unread_around(inv)), ({}, {"List": over, "Empty list": over, "Mail": over}), "the designs of other screens are no gaps")
         contract = self.compile(inv, self.tmp / "screens.xlsx")
-        self.assertEqual([u["title"] for u in rk.unread_specs(contract)], ["Row SCR-012", "Details", "Error"], "also when the file that links them is read once more")
+        names = ["Row SCR-012", "Details", "Error"]
+        self.assertEqual([u["title"] for u in rk.unread_specs(contract)], names, "also when the file that links them is read once more")
+        self.assertEqual([row["title"] for row in contract["discovery_lineage"] if row["source_type"] == "figma"], names, "the page has both lists")
         self.assertEqual(unread_around(contract), {"List": over, "Empty list": over, "Mail": over})
         inv = self.investigate(jira_keys=["PAY-7"], options={"doc_paths": [self.tmp / "screens.xlsx"]}, limits={"max_figma_nodes": 2})
         contract = self.compile(inv, self.tmp / "screens.xlsx")

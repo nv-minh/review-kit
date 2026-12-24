@@ -1842,6 +1842,10 @@ class VerdictTests(unittest.TestCase):
         spec["unavailable_sources"] = [{**designs[1], "reason": why}]
         self.assertIn("Shop (the answer that was saved is an error: The layer was not found. It may have been deleted. It may ha…)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
         self.assertIn(why.strip(), rk.spec_warnings(spec)[0])
+        path = "/srv/" + "docs/" * 20 + "rules.md"
+        spec["unavailable_sources"] = [{"type": "file", "ref": path, "reason": "there is no such file"}]
+        self.assertIn(f": …{path[-59:]} (there is no such file)", verify(s, p, spec_data=spec, lens_outputs=[lens()])["verdict"]["human_must_check"][0])
+        self.assertIn(f": {path} (there is no such file)", rk.spec_warnings(spec)[0])
 
     def test_a_written_board_without_findings_says_so(self):
         board = {"summary": {"severity_counts": {"HIGH": 0, "LOW": 0}}, "verdict": {"status": "LOOKS_GOOD"}}

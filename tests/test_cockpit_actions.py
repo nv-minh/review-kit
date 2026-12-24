@@ -449,6 +449,14 @@ class OverviewTests(CockpitTestCase):
                 named = ["browse/PAY-7", "wiki/Preview", "wiki/Mail", "wiki/Bounce", "wiki/Epic0", "wiki/Epic1", "wiki/Epic2", "wiki/9", "wiki/Wiki0", "wiki/Wiki1"]
                 self.assertEqual([url for url in page["links"] if "acme.example" in url], [f"https://acme.example/{path}" for path in named], "each one opens, also in a list that is closed at first")
 
+    def test_a_long_name_of_a_document_is_cut(self) -> None:
+        """One name with five lines hides the others."""
+        path, words = "/srv/" + "docs/" * 20 + "rules.md", "Cart 🛒 " * 20
+        documents = [{"type": "figma", "title": words, "ref": "https://www.figma.com/design/A/Shop", "status": "unavailable"}, {"type": "file", "title": path, "ref": path, "status": "unavailable"}]
+        home = self.play([], board={**self.board, "spec_sources": documents})[0]["home"]
+        self.assertIn(f"{words[:59]}…, …{path[-59:]}", home, "a title is known by its beginning, and a file by the end of its path")
+        self.assertIn(path, home, "the tooltip has all of it")
+
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
         result = self.play([], board={**self.board, "ticket_brief": {"reviewer_questions": [asked, nothing]}})[0]

@@ -1184,9 +1184,13 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     }
     // Many names would hide the few that matter: the others stand behind their number.
     const groupOf = (source) => (source.from === "background" && !source.names_the_code ? "side.around" : source.not_about ? "side.not_about" : /^over the limit /.test(source.note) ? "side.over" : "");
+    const nameOf = (source) => {  // the beginning of a title, or the end of an address
+      const title = source.title === source.ref ? "" : source.title, signs = [...String(title || source.ref)];
+      return signs.length <= 60 ? signs.join("") : title ? `${signs.slice(0, 59).join("")}…` : `…${signs.slice(-59).join("")}`;
+    };
     const named = (some) => some.map((source, i) => {
-      const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
-      return [i > 0 && ", ", link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
+      const name = nameOf(source), whole = source.title || source.ref, missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
+      return [i > 0 && ", ", link(name, source.url || source.ref, [name !== whole && whole, source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
     });
     const documents = (isRead) => ["", "side.not_about", "side.over", "side.around"].map((group) => {
       const some = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead && groupOf(source) === group), reasons = [...new Set(some.map((source) => source.not_about))];

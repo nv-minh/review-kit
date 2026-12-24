@@ -440,6 +440,12 @@ def shorten(text: Any, limit: int) -> str:
     return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
 
 
+def shorten_address(address: Any, limit: int) -> str:
+    """`address` without its beginning when it is too long: its end says which document it is."""
+    said = str(address or "")
+    return said if len(said) <= limit else "…" + said[len(said) - limit + 1 :]
+
+
 def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """The documents of the change itself that nobody could read. What only a document around it links is no gap in its spec."""
     return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
@@ -459,11 +465,13 @@ def by_reason(unread: Iterable[Tuple[str, Any]]) -> List[Tuple[str, List[str]]]:
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, by_title: bool = False) -> str:
     """The specs of the change itself that nobody read, by the reason and on one line. Empty when there are none.
 
-    `by_title` is for people: they get an address only where two documents have the same title, or none, and only the beginning of a long reason.
+    `by_title` is for people: they get an address only where two documents have the same title, or none. And what is long is cut, also a reason.
     """
     unread = unread_specs(spec_data)
     titles = [shorten(" ".join(str(u.get("title") or "").split()), 40) for u in unread]
-    names = [title if by_title and title and titles.count(title) == 1 else str(u.get("ref")) for u, title in zip(unread, titles)]
+    names = [str(u.get("ref")) for u in unread]
+    if by_title:
+        names = [title if title and titles.count(title) == 1 else shorten_address(name, 60) for title, name in zip(titles, names)]
     told = by_reason((name, u.get("reason")) for u, name in zip(unread, names))
     more = sum(len(refs) for _, refs in told[5:])
     said = [f"{', '.join(first_of(refs, 3))} ({shorten(reason, 100) if by_title else reason})" for reason, refs in told[:5]]

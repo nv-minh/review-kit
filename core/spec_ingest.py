@@ -1163,11 +1163,12 @@ class SpecAccumulator:
         return [{**row, **({"rank": rank[n]} if n in rank else {})} for n, row in enumerate(rows)]
 
     def _how_found(self) -> List[Dict[str, Any]]:
-        """How each document was found, with the address and the state that it has in the lists of read and unread ones."""
+        """How each document was found, with the name, the address and the state that it has in the lists of read and unread ones."""
         rows = []
         for row in self.discovery_lineage:
             name = self._name_of(row["source_type"], row["ref"])
-            now = {"ref": self.unread[name]["ref"]} if name in self.unread else {"status": "parsed"} if name in self._read else {}
+            unread = self.unread.get(name)
+            now = {"ref": unread["ref"], "title": unread.get("title") or row["title"]} if unread else {"status": "parsed"} if name in self._read else {}
             rows.append({**row, **now})
         return rows
 
