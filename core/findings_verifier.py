@@ -31,7 +31,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
+from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple, Union
 
 if str(Path(__file__).resolve().parent.parent) not in sys.path:
     sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -2373,6 +2373,16 @@ def written_board(board: Dict[str, Any], path: Path) -> str:
     return f"review board JSON written: {path} (verdict={board['verdict']['status']}, {counts or 'no findings'})"
 
 
+def read_lenses(paths: Sequence[Union[str, Path]]) -> List[Dict[str, Any]]:
+    """The results of the lenses. A model wrote them."""
+    lenses = [rk.load_json_object(path, "lens JSON") for path in paths]
+    for path, lens in zip(paths, lenses):
+        errors = rk.validate_lens_output(lens)
+        if errors:
+            raise rk.ReviewKitError(f"invalid lens output ({path}): " + "; ".join(errors))
+    return lenses
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     from core import exporters
 
@@ -2390,14 +2400,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     judge_data = load_json_opt(args.judge, "judge")
     brief_data = load_json_opt(args.brief, "brief")
     rules = rk.rules_of_run(args, slice_data)
-    lens_files = rk.expand_files(args.lens)
-    lenses = [rk.load_json_object(path, "lens JSON") for path in lens_files]
+    lenses = read_lenses(rk.expand_files(args.lens))
     # These files can come from a model.
     for label, path, data, validate in (
         ("spec contract", spec_path, spec_data, rk.validate_spec_contract),
         ("judge verdicts", args.judge, judge_data, rk.validate_judge_verdicts),
         ("ticket brief", args.brief, brief_data, rk.validate_ticket_brief),
-        *(("lens output", path, data, rk.validate_lens_output) for path, data in zip(lens_files, lenses)),
     ):
         errors = validate(data) if data is not None else []
         if errors:

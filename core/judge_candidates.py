@@ -34,7 +34,7 @@ def pick(run: Path) -> Dict[str, Any]:
         rk.load_json_object(path, name) if path.is_file() else {} for name in ("llm-pack", "probe", "quality", "security") for path in [run / f"{name}.json"]
     )
     tier = str((pack.get("routing") or {}).get("tier") or "standard")
-    lenses = [rk.load_json_object(path, "lens JSON") for path in sorted(run.glob("lens-*.json"))]
+    lenses = fv.read_lenses(sorted(run.glob("lens-*.json")))
     found = [{**f, "severity": str(f.get("severity") or "MEDIUM").upper(), "category": rk.infer_finding_category(f)} for f in fv.all_candidates(probe, quality, security, lenses)]
     found.sort(key=lambda f: rk.SEVERITY_RANK.get(f["severity"], len(rk.SEVERITY_RANK)))
     named = [(fv._finding_name(f["origin"], str(f["source"]), f.get("id")).strip("`"), f) for f in found]
