@@ -334,15 +334,7 @@ def _recommend_routing(
 
     # 6. Judge (run when candidate findings meet threshold OR any MEDIUM+ SECURITY candidate exists)
     judge_threshold = "MEDIUM+" if tier == "deep" else "HIGH+ (or MEDIUM+ SECURITY)"
-    static_qualifying = sum(
-        1
-        for f in all_static
-        if (
-            f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH", "MEDIUM")
-            if (tier == "deep" or rk.infer_finding_category(f) == "SECURITY")
-            else f.get("severity") in ("BLOCKER", "CRITICAL", "HIGH")
-        )
-    )
+    static_qualifying = sum(rk.needs_judge(f, tier) for f in all_static)
     return {
         "tier": tier,
         "perspective": perspective,

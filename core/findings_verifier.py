@@ -1992,6 +1992,23 @@ def _security_posture(
     }
 
 
+def all_candidates(
+    probe_data: Optional[Dict[str, Any]],
+    quality_data: Optional[Dict[str, Any]],
+    security_data: Optional[Dict[str, Any]],
+    lens_outputs: Sequence[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """What the scanners and the lenses report. `origin` and `source` are assigned here and can never be supplied by the JSON of a lens."""
+    sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
+    sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
+    return [
+        {**item, "origin": origin, "source": source}
+        for data, origin, source in sources
+        for item in (data or {}).get("findings") or []
+        if isinstance(item, dict)
+    ]
+
+
 def verify_and_assemble(
     *,
     slice_data: Dict[str, Any],
@@ -2013,15 +2030,7 @@ def verify_and_assemble(
     """Execute the 5-gate verification firewall and assemble `review-kit.board.v1`."""
     from core import delta_tracker as dt_mod
 
-    # `origin` and `source` are assigned here and can never be supplied by the JSON of a lens.
-    sources = [(probe_data, "tool", "probe"), (quality_data, "tool", "quality"), (security_data, "tool", "security")]
-    sources += [(output, "llm", _lens_name(output, n)) for n, output in enumerate(lens_outputs, 1)]
-    candidates = [
-        {**item, "origin": origin, "source": source}
-        for data, origin, source in sources
-        for item in (data or {}).get("findings") or []
-        if isinstance(item, dict)
-    ]
+    candidates = all_candidates(probe_data, quality_data, security_data, lens_outputs)
     dismissed, _ = _load_dismissed_counts(dismissed_path)
     firewall = _Firewall(
         slice_data,

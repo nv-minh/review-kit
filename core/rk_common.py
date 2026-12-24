@@ -1297,6 +1297,12 @@ def infer_finding_category(finding: Dict[str, Any]) -> str:
     return "CORRECTNESS"
 
 
+def needs_judge(finding: Dict[str, Any], tier: str) -> bool:
+    """Whether a finding is severe enough that `rk-judge` checks it: from HIGH, and from MEDIUM on the deep tier or about security."""
+    least = "MEDIUM" if tier == "deep" or infer_finding_category(finding) == "SECURITY" else "HIGH"
+    return SEVERITY_RANK.get(str(finding.get("severity")), len(SEVERITY_RANK)) <= SEVERITY_RANK[least]
+
+
 def coerce_line(value: Any, default: int = 1) -> int:
     """Parse a finding line from untrusted JSON (`42`, `"42-44"`, `"L42"`, `[42, 44]`, `None`) into a positive int."""
     if isinstance(value, (list, tuple)):
