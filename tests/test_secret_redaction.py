@@ -33,6 +33,50 @@ class LedgerRedactionTests(unittest.TestCase):
     def test_every_token_shape_the_scanner_knows_has_a_sample_here(self) -> None:
         self.assertEqual({label for label, _ in secret_patterns.SECRET_PATTERNS}, set(SAMPLES))
 
+    def test_a_rule_about_passwords_is_no_password(self) -> None:
+        """Documents say this about passwords, and a lens has to read it. A password has at least eight signs in a row that one can type."""
+        for rule in (
+            "password: 8〜64文字（英大文字A-Z、数字0-9必須）", "- Password：最低8文字、A-Z・0-9必須", "password: 8–64ký_tự", "password: 8〜64文字（A-Za-z0-9のみ）", "- password: 8〜64文字、A-Z,a-z,0-9を含む", "password: A-Z,a-z,0-9,!@#を含む",
+            "password: required|min:8|max:64", "password: string,min=8,max=64", "password: min8,max64,alphanumeric", '{"password": "string,min=8,max=64"}', "passwordRule: [A-Za-z0-9]", "access_token: string,required,maxLength=2048",
+            "refresh_token: HttpOnly;Secure;SameSite=Strict", "refresh_token: HttpOnly+Secure", "token: JWT/RS256/15min", "password: users.passwordHash", "authToken: sessionStorage/authToken", "password: パスワードpassword（A1不可）",
+            "password: gte=8,lte=64", "token: Secure;Path=/;Max-Age=3600", "token: expires_in=3600", "token: AuthService、期限15分", "password: Aa1!Aa1!Aa1!x", "api_key: 550e8400-e29b-41d4-a716-446655440000", "The API uses the bearer authorization_code flow", "Authorization: Bearer access-token-of-the-login",
+        ):
+            with self.subTest(rule):
+                self.assertEqual(secret_patterns.redact(rule), rule)
+        for line, secret in (("password: Tr0ub4dor&3（初期値）", "Tr0ub4dor&3"), ("password: Tr0ub4dor&3", "Tr0ub4dor&3"), ("password: Abcd123!", "Abcd123!")):
+            self.assertNotIn(secret, secret_patterns.redact(line))
+
+    def test_words_that_look_like_a_rule_do_not_hide_a_password(self) -> None:
+        for secret in ("Winter.2026", "Correct-Horse", "tiger-lily9", "aB3|xY7;kL9", "Summer#2026!Sun", "min:8|Tr0ub4dor&3", "Zx9,Qw3;Er5Ty7", "A-Zebra#2026", "Lily+shop+winter+Tokyo", "tiger=dragon=orange=admin2341", "hello;staple;login1782", "Monday,pay,summer,42", "Winter.Tokyo", "Max+Moritz+1985", "Max1985;Moritz", "Stringer;Maxwell7;Minton"):
+            for line in (f"password: {secret}", f'password = "{secret}"', f"password: {secret}（初期値）", f"password: '初期値{secret}'"):
+                with self.subTest(line):
+                    self.assertNotIn(secret, secret_patterns.redact(line))
+
+    def test_only_the_password_is_scrubbed_and_not_the_sentence(self) -> None:
+        for line, expected in (
+            ("password: Tr0ub4dor&3（初期値。初回に変更必須）", "password: Tr0u***（初期値。初回に変更必須）"), ("初期password: 'Tr0ub4dor&3、変更可'", "初期password: 'Tr0u***、変更可'"),
+            ("password: abc12345、必須", "password: abc1***、必須"), ("password: pass1234（初期値）", "password: pass***（初期値）"), ("password: fLoNYZNTxqRB、必須", "password: fLoN***、必須"), ("token: order_name、8桁以上", "token: order_name、8桁以上"),
+            ('{"db_password": "Tr0ub4dor&3", "admin_password": "Xk9vP2mLq8", "rows": 500}', '{"db_password": "Tr0u***", "admin_password": "Xk9v***", "rows": 500}'),
+            (f'{{"password": "Tr0ub4dor&3", "api_key": "{BODY[:32]}"}}', f'{{"password": "Tr0u***", "api_key": "{BODY[:4]}***"}}'),
+        ):
+            with self.subTest(line):
+                self.assertEqual(secret_patterns.redact(line), expected)
+
+    def test_a_credential_between_japanese_words_is_scrubbed(self) -> None:
+        """Japanese has no spaces between words, so `トークンは` stands directly before a token."""
+        for label, tokens in SAMPLES.items():
+            for token in tokens:
+                with self.subTest(label=label, token=token[:8]):
+                    out = secret_patterns.redact(f"トークンは{token}です")
+                    self.assertNotIn(token.split("\n")[1] if "\n" in token else token[-12:], out)
+                    self.assertTrue(out.startswith("トークンは") and out.endswith("です"), out)
+        for line, secret in (
+            ("DBのpassword: Tr0ub4dor&3", "Tr0ub4dor&3"), ("初期password: 'Tr0ub4dor&3、変更可'", "Tr0ub4dor&3"), ("接続先はpostgres://app:Tr0ub4dor3@db/xです", "Tr0ub4dor3"), ("URLはhttps://app:Tr0ub4dor3@acme.ioです", "Tr0ub4dor3"),
+            (f"本番のapi_key: '{BODY[:32]}'", BODY[:32]), (f"api_key: {BODY[:32]}です", BODY[:32]), (f"ヘッダーはBearer {BODY[:32]}です", BODY[:32]),
+        ):
+            with self.subTest(line):
+                self.assertNotIn(secret, secret_patterns.redact(line))
+
     def test_every_token_shape_is_scrubbed_from_the_ledger(self) -> None:
         for label, tokens in SAMPLES.items():
             for token in tokens:

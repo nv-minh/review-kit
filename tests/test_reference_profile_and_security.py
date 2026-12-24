@@ -47,8 +47,9 @@ class ReferenceProfileAndSecurityTests(unittest.TestCase):
         )
         pack = context_pack.build_llm_pack(slice_data=sliced, rules=self.example)
         self.assertEqual(pack["languages"], ["ts"])
-        self.assertTrue(any("frontend-conventions.md" in d for d in pack["recommended_ssot_docs"]))
-        self.assertFalse(any("go-standards.md" in d for d in pack["recommended_ssot_docs"]))
+        documents = [*pack["recommended_ssot_docs"], *pack.get("ssot_docs_not_found", [])]  # the example has no such files
+        self.assertTrue(any("frontend-conventions.md" in d for d in documents))
+        self.assertFalse(any("go-standards.md" in d for d in documents))
         self.assertIn("rk-brief", pack["routing"]["active_lenses"])
         self.assertNotIn("rk-impact", pack["routing"]["active_lenses"])
 

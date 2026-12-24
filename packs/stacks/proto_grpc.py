@@ -68,7 +68,7 @@ def run_impact_probes(ctx: ProbeContext) -> None:
                             filename=fname,
                             line=int(a["line"]),
                             pr_id=pr_id,
-                            title=f"Unreleased protobuf pseudo-version pin (`{full_ver[:36]}`)",
+                            title=f"Unreleased protobuf pseudo-version pin (`{full_ver}`)",
                             why="`go.mod` pins an unreleased protobuf commit, which can break consumer CI until repinned to a released git tag.",
                             action="Confirm the protobuf PR merge order and repin `go.mod` to the released tag before merging.",
                             snippet=snip,

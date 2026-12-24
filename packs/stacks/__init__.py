@@ -89,33 +89,6 @@ def read_only_grep(
     return []
 
 
-def batch_read_only_grep(
-    root: Path,
-    symbols: Sequence[str],
-    *,
-    max_hits_per_sym: int = 5,
-) -> Dict[str, List[str]]:
-    """Batch multiple fixed-string symbols into one `git grep` subprocess per target repo."""
-    valid = [s for s in dict.fromkeys(symbols) if len(s) >= 4]
-    out: Dict[str, List[str]] = {s: [] for s in valid}
-    if not valid or not root.is_dir() or not (root / ".git").exists():
-        return out
-    cmd = ["git", "-C", str(root.resolve()), "grep", "-n", "-I", "-F"]
-    for s in valid:
-        cmd.extend(["-e", s])
-    proc = rk.run_cmd(cmd, check=False, timeout=30)
-    if proc.returncode not in (0, 1):
-        return out
-    for raw_ln in proc.stdout.splitlines():
-        ln = raw_ln.strip()
-        if not ln:
-            continue
-        for s in valid:
-            if s in ln and len(out[s]) < max_hits_per_sym:
-                out[s].append(ln)
-    return out
-
-
 class ProbeContext:
     """Shared execution context passed to stack packs and project-specific probe plugins."""
 
@@ -134,6 +107,7 @@ class ProbeContext:
         self.enable_local_repo_grep = enable_local_repo_grep
         self._id_prefix = id_prefix
         self._seq = 0
+        self.runs_project_probe = False  # set while a file of `custom_probes` adds its findings
 
         self.findings: List[Dict[str, Any]] = []
         self.logic_files: List[Dict[str, Any]] = list(
@@ -149,6 +123,7 @@ class ProbeContext:
         self.sql_stub_pairs: List[Dict[str, Any]] = []
         self.platform_checks: List[Dict[str, Any]] = []
         self.cross_repo_consumers: List[Dict[str, Any]] = []
+        self.consumers_not_searched: List[Dict[str, Any]] = []
         self.changed_symbols: List[Tuple[str, str, str, str]] = []  # (kind, sym, repo, file)
         self.observed_proto_pins: List[Dict[str, Any]] = []
         self.extra_signals: Dict[str, Any] = {}
@@ -196,6 +171,41 @@ class ProbeContext:
             return []
         return read_only_grep(root, symbol, max_hits=max_hits, globs=globs)
 
+    def search_repo(self, repo_name: str, names: Sequence[str]) -> Tuple[Dict[str, List[str]], Dict[str, List[str]]]:
+        """The lines of a local clone for each of `names`; and the names that nobody could look up, for each reason.
+
+        No line at all reads as "nobody uses it", so the two are never mixed up.
+        """
+        found: Dict[str, List[str]] = {name: [] for name in names if len(name) >= 4}
+        lines, why_not = self._lines_with(repo_name, list(found))
+        if why_not:
+            return {}, {why_not: list(names)}
+        for line in lines:
+            for name in found:
+                if name in line:
+                    found[name].append(rk.shorten(line.strip(), 200))
+        short = [name for name in names if name not in found]
+        return found, {"a name of less than four characters is not searched for": short} if short else {}
+
+    def _lines_with(self, repo_name: str, names: Sequence[str]) -> Tuple[List[str], str]:
+        """What `git grep` prints for `names` in a local clone, or why it could not look."""
+        path = self.resolve_repo_path(repo_name)
+        if not self.enable_local_repo_grep:
+            return [], "the search in local clones is switched off"
+        if path is None:
+            return [], "there is no clone of it on this machine"
+        if not (path / ".git").exists():
+            return [], "it is not a git clone"
+        if not names:
+            return [], ""
+        try:
+            proc = rk.run_cmd(["git", "-C", str(path), "grep", "-n", "-I", "-F", *(part for name in names for part in ("-e", name))], check=False, timeout=30)
+        except rk.ReviewKitError as exc:
+            return [], f"the search failed: {exc}"
+        if proc.returncode not in (0, 1):  # 1: no line has any of them
+            return [], f"the search failed: {rk.shorten(proc.stderr.strip(), 200)}"
+        return proc.stdout.splitlines(), ""
+
     def resolve_repo_path(self, repo_name: str) -> Optional[Path]:
         return pl.resolve_repo_local_path(self.profile, repo_name, workspace_root=self.workspace_root)
 
@@ -224,8 +234,12 @@ class ProbeContext:
         owasp: str = "",
         scanner: str = "",
         exploit_scenario: str = "",
-        custom_rule: bool = False,
+        custom_rule: Optional[bool] = None,
     ) -> None:
+        """Report a problem. `custom_rule` says whether the judge may disprove it.
+
+        By default that is so for a finding of a project probe, unless it seems to be about security or business.
+        """
         if self.is_rule_disabled(rule_id):
             return
         if str(severity).upper() not in rk.SEVERITY_ORDER:
@@ -258,6 +272,10 @@ class ProbeContext:
             rec["scanner"] = scanner
         if exploit_scenario:
             rec["exploit_scenario"] = exploit_scenario
+        if custom_rule is None and self.runs_project_probe:
+            # The texts of a probe name files. The rule is not about security because a file is in `internal/auth/`.
+            texts = {name: PATH_RE.sub(_other_than_a_file, text) for name, text in (("title", title), ("why", why), ("action", action))}
+            custom_rule = not _seems_protected({**texts, "id": rule_id, "pass_name": pass_name, "cwe": cwe, "owasp": owasp})
         if custom_rule:
             rec["custom_rule"] = True
         rec["category"] = category or rk.infer_finding_category(rec)
@@ -424,16 +442,26 @@ SECURITY_WORDS_RE = re.compile(
 )
 
 
-def _may_be_disproved(rule: Dict[str, Any]) -> bool:
-    """Whether the judge may disprove what a rule of the profile finds.
+PATH_RE = re.compile(r"(?<![A-Za-z0-9_./@+-])[A-Za-z0-9_.@+-]*/[A-Za-z0-9_./@+-]*[A-Za-z0-9_]")
 
-    A rule can say it with its `category`. Without one, a rule that seems to be about security or business stays locked.
-    """
-    if str(rule.get("category") or "").upper() in rk.FINDING_CATEGORIES:
-        return True
+
+def _other_than_a_file(path: "re.Match[str]") -> str:
+    """Nothing for `internal/auth/session.go`, but "authn/authz" and the Go name `middleware/auth.RequireUser` stay."""
+    return " " if rk.is_source_file(path.group()) else path.group()
+
+
+def _seems_protected(rule: Dict[str, Any]) -> bool:
+    """Whether a rule of the profile seems to be about security or business: by its CWE, its id, its pass or its words."""
     guess = rk.infer_finding_category({"rule_id": rule.get("id"), "pass_name": rule.get("pass_name")})
     texts = " ".join(str(rule.get(field) or "") for field in ("id", "title", "why", "action"))
-    return not (guess in ("SECURITY", "BIZ") or rule.get("cwe") or rule.get("owasp") or SECURITY_WORDS_RE.search(texts))
+    return bool(rule.get("cwe") or rule.get("owasp") or guess in ("SECURITY", "BIZ") or SECURITY_WORDS_RE.search(texts))
+
+
+def _may_be_disproved(rule: Dict[str, Any]) -> bool:
+    """Whether the judge may disprove what a rule in `custom_rules` finds. Its `category` says it, unless it has a CWE."""
+    if str(rule.get("category") or "").upper() in rk.FINDING_CATEGORIES:
+        return not (rule.get("cwe") or rule.get("owasp"))
+    return not _seems_protected(rule)
 
 
 def _add_custom_finding(
@@ -670,8 +698,11 @@ def run_project_probe_plugins(ctx: ProbeContext, *, track: str = "impact") -> No
                 raise ValueError("it defines neither `run_project_probes` nor `run_project_quality_probes`")
             run = by_track[track]
             if run:
+                ctx.runs_project_probe = True
                 run(ctx)
         except Exception as exc:
             lines = [frame.lineno for frame in traceback.extract_tb(exc.__traceback__) if frame.filename == str(path)]
             line = lines[-1] if lines else getattr(exc, "lineno", None)
             raise rk.ReviewKitError(f"custom probe {path}{f':{line}' if line else ''} failed: {type(exc).__name__}: {exc}") from exc
+        finally:
+            ctx.runs_project_probe = False

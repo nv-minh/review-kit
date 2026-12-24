@@ -96,6 +96,11 @@ def check_fail_on_gate(board: Dict[str, Any], fail_on: str) -> Tuple[bool, int]:
     return bool(hits), len(hits)
 
 
+def _more(rows: Sequence[Any], shown: int) -> List[str]:
+    """The last line of a list that has more rows than it shows."""
+    return [f"- _+{len(rows) - shown} more in the Cockpit_"] if len(rows) > shown else []
+
+
 def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     """Render a concise GitHub-Flavored Markdown review summary."""
     brand = (board.get("project_brand") or {}).get("name") or "Review Kit"
@@ -136,7 +141,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
 
     secp = board.get("security_posture") or {}
     if secp and (secp.get("total_security_findings") or secp.get("triggers")):
-        cwes = ", ".join(f"`{k}`×{v}" for k, v in list((secp.get("cwe_counts") or {}).items())[:5])
+        cwes = ", ".join(rk.first_of([f"`{k}`×{v}" for k, v in (secp.get("cwe_counts") or {}).items()], 5))
         sc_ran = ", ".join(
             str(s.get("scanner"))
             for s in (secp.get("scanners") or [])
@@ -160,8 +165,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
     hmc = verdict.get("human_must_check") or []
     if hmc:
         lines.extend(["", "### Human Must-Check"])
-        for item in hmc[:5]:
-            lines.append(f"- [ ] {item}")
+        lines += [*(f"- [ ] {item}" for item in hmc[:5]), *_more(hmc, 5)]
 
     lines.extend(["", f"### Verified Findings ({len(findings)})"])
     if not findings:
@@ -193,6 +197,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
             lines.append(
                 f"- ~~`[{r.get('severity', 'MEDIUM')}]` `{r.get('repo', '')}/{r.get('file', '')}:{r.get('line', 1)}` — {title}~~ ({r.get('resolution_hint', 'resolved')})"
             )
+        lines += _more(resolved, 15)
 
     tour = board.get("reading_tour") or []
     if tour:
@@ -202,6 +207,7 @@ def export_markdown(board: Dict[str, Any], *, max_findings: int = 30) -> str:
                 f"{st.get('stop_no', '?')}. **[{st.get('layer_id', '')}] {st.get('title', '')}** "
                 f"(`{st.get('real_loc', 0)} LOC`, highest: `{st.get('highest_severity', 'CLEAN')}`)"
             )
+        lines += _more(tour, 8)
 
     lines.append("")
     return "\n".join(lines)

@@ -17,7 +17,7 @@ import re
 from pathlib import Path
 from typing import Dict, Iterator, List, NamedTuple, Optional, Sequence, Tuple
 
-from core import regex_guard
+from core import regex_guard, rk_common as rk
 from packs.stacks import ProbeContext, is_comment_line
 from packs.stacks.statements import Line, Statement, StringExpression, language_of, new_side, statements, strings
 
@@ -400,22 +400,16 @@ def _check_migration(ctx: ProbeContext, fentry: Dict, hunks: List[Dict], data_re
     plane = str(data_repo.get("plane") or "data") if data_repo else "data"
 
     if drop:
-        hits: List[str] = []
-        if data_cloned and data_repo_dir is not None:
-            for tbl in tables_touched[:4]:
-                hits.extend(ctx.read_only_grep(data_repo_dir, tbl, max_hits=4))
-        if data_repo_name:
-            note = (
-                f"{data_repo_name} references found: {', '.join(hits[:3])}"
-                if hits
-                else (
-                    f"{data_repo_name} is not cloned locally; downstream impact is UNCONFIRMED."
-                    if not data_cloned
-                    else f"Checked local {data_repo_name}; verify column-level downstream refs."
-                )
-            )
-        else:
+        found, not_searched = ctx.search_repo(data_repo_name, tables_touched) if data_repo_name else ({}, {})
+        hits = list(dict.fromkeys(hit for lines in found.values() for hit in lines))
+        if not data_repo_name:
             note = "Verify expand-contract rollout compatibility with running application instances."
+        elif hits:
+            note = f"{data_repo_name} references found: {', '.join(rk.first_of(hits, 3))}"
+        elif not_searched:
+            note = f"{data_repo_name} was not searched ({'; '.join(not_searched)}); downstream impact is UNCONFIRMED."
+        else:
+            note = f"Checked local {data_repo_name}; verify column-level downstream refs."
 
         ctx.add_finding(
             severity="HIGH",
@@ -435,7 +429,7 @@ def _check_migration(ctx: ProbeContext, fentry: Dict, hunks: List[Dict], data_re
                 if data_repo_name
                 else "Verify backward-compatible expand-contract rollout and confirm no running queries depend on the removed/altered column or table."
             ),
-            evidence_tier="T4" if (data_cloned or not data_repo_name) else "T2",
+            evidence_tier="T2" if not_searched and not hits else "T4",
             snippet=ctx.slice_hunk_snippet(drop.hunk, drop.line),
             draft_comment=(
                 f"This migration alters/drops an existing column or table. Have we checked rollout compatibility and whether any {data_repo_name} views/consumers depend on it?"
@@ -448,7 +442,7 @@ def _check_migration(ctx: ProbeContext, fentry: Dict, hunks: List[Dict], data_re
                 {
                     "plane": plane,
                     "repo": data_repo_name,
-                    "status": "impacted" if hits else ("unconfirmed" if not data_cloned else "check_needed"),
+                    "status": "impacted" if hits else ("unconfirmed" if not_searched else "check_needed"),
                     "trigger_file": fname,
                     "detail": note,
                 }
@@ -573,7 +567,8 @@ def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[T
     for h, queries in queries_by_hunk:
         for ln, write in _unsafe_writes(queries):
             first.setdefault(write, (ln, h))
-    for write, (ln, h) in list(first.items())[:MAX_WRITE_FINDINGS]:
+    others = rk.also_in_lines([ln for ln, _ in list(first.values())[MAX_WRITE_FINDINGS:]])
+    for n, (write, (ln, h)) in enumerate(list(first.items())[:MAX_WRITE_FINDINGS], 1):
         ctx.add_finding(
             severity="HIGH",
             pass_name="Data Safety",
@@ -586,7 +581,7 @@ def _check_unsafe_write(ctx: ProbeContext, fentry: Dict, queries_by_hunk: List[T
             line=ln,
             pr_id=str(fentry.get("pr_id", "")),
             title=f"`{write[:80]}` has no visible `WHERE` clause",
-            why="Executing `UPDATE` or `DELETE` without a `WHERE` predicate mutates or wipes every row in the table.",
+            why="Executing `UPDATE` or `DELETE` without a `WHERE` predicate mutates or wipes every row in the table." + (others if n == MAX_WRITE_FINDINGS else ""),
             action="Add an explicit `WHERE` filter (or confirm an intentional full-table migration with a review note).",
             evidence_tier="T4",
             snippet=ctx.slice_hunk_snippet(h, ln),

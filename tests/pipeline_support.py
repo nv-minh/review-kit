@@ -10,15 +10,17 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import zipfile
+from html import escape
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterator, List, Optional, Sequence, Tuple, Union
 from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
     sys.path.insert(0, str(KIT_ROOT))
 
-from core import pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
+from core import document_text, pipeline_runner, rk_common as rk, sca_checker  # noqa: E402
 
 
 def new_file(path: str, text: str) -> str:
@@ -28,6 +30,92 @@ def new_file(path: str, text: str) -> str:
         f"diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n"
         f"@@ -0,0 +1,{len(lines)} @@\n" + "".join(f"+{ln}\n" for ln in lines)
     )
+
+
+def write_workbook(
+    path: Path,
+    sheets: Dict[str, Sequence[Sequence[str]]],
+    *,
+    comments: Optional[Dict[str, Dict[str, str]]] = None,
+    shapes: Optional[Dict[str, Dict[int, str]]] = None,
+    allowed: Optional[Dict[str, Dict[str, str]]] = None,
+    links: Optional[Dict[str, Dict[str, str]]] = None,
+    looks: Optional[Dict[str, Dict[str, str]]] = None,
+    pictures: int = 0,
+    first_year: int = 1900,
+) -> Path:
+    """Save an `.xlsx`. By the name of a sheet: its rows, comments and links by cell, texts in shapes by row, and lists of allowed values by range.
+
+    `looks` are the cells whose text is struck out (`strike`), and those with a number: its format, or the number of a format that every Excel knows.
+    A value that begins with `<r>` is a text in several runs.
+    """
+    main, office = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    drawing, words = "http://schemas.openxmlformats.org/drawingml/2006/spreadsheetDrawing", "http://schemas.openxmlformats.org/drawingml/2006/main"
+
+    def relations(targets: Dict[str, str]) -> str:
+        rows = "".join(f'<Relationship Id="{key}" Type="{office}/{key.rstrip("0123456789")}" Target="{target}"/>' for key, target in targets.items())
+        return f'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">{rows}</Relationships>'
+
+    styles = ["", "strike", *sorted({look for by_cell in (looks or {}).values() for look in by_cell.values()} - {"strike"})]
+
+    def cell(place: str, value: str, look: str) -> str:
+        if look in ("", "strike"):
+            text = value if value.startswith("<r>") else f"<t>{escape(value)}</t>"
+            return f'<c r="{place}" s="{styles.index(look)}" t="inlineStr"><is>{text}</is></c>'
+        return f'<c r="{place}" s="{styles.index(look)}"><v>{value}</v></c>'
+
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as file:
+        formats = "".join(f'<numFmt numFmtId="{200 + n}" formatCode="{escape(look, {chr(34): "&quot;"})}"/>' for n, look in enumerate(styles))
+        numbers = [look if look.isdigit() else "0" if look in ("", "strike") else str(200 + n) for n, look in enumerate(styles)]
+        used = "".join(f'<xf numFmtId="{number}" fontId="{int(look == "strike")}"/>' for number, look in zip(numbers, styles))
+        file.writestr("xl/styles.xml", f'<styleSheet xmlns="{main}"><numFmts>{formats}</numFmts><fonts><font><strike val="0"/></font><font><strike/></font></fonts><cellXfs>{used}</cellXfs></styleSheet>')
+        listed = "".join(f'<sheet name="{name}" sheetId="{n}" r:id="worksheet{n}"/>' for n, name in enumerate(sheets, 1))
+        file.writestr("xl/workbook.xml", f'<workbook xmlns="{main}" xmlns:r="{office}"><workbookPr date1904="{int(first_year == 1904)}"/><sheets>{listed}</sheets></workbook>')
+        file.writestr("xl/_rels/workbook.xml.rels", relations({f"worksheet{n}": f"worksheets/sheet{n}.xml" for n in range(1, len(sheets) + 1)}))
+        for n, (name, rows) in enumerate(sheets.items(), 1):
+            look = (looks or {}).get(name, {})
+            cells = [[cell(f"{chr(65 + c)}{r}", value, look.get(f"{chr(65 + c)}{r}", "")) for c, value in enumerate(row) if value] for r, row in enumerate(rows, 1)]
+            data = "".join(f'<row r="{r}">{"".join(row)}</row>' for r, row in enumerate(cells, 1))
+            lists = "".join(f'<dataValidation type="list" sqref="{place}"><formula1>{escape(values)}</formula1></dataValidation>' for place, values in (allowed or {}).get(name, {}).items())
+            linked = (links or {}).get(name, {})
+            cells_with_links = "".join(f'<hyperlink ref="{place}" r:id="hyperlink{at}"/>' for at, place in enumerate(linked, 1))
+            file.writestr(
+                f"xl/worksheets/sheet{n}.xml",
+                f'<worksheet xmlns="{main}" xmlns:r="{office}"><sheetData>{data}</sheetData><dataValidations>{lists}</dataValidations><hyperlinks>{cells_with_links}</hyperlinks></worksheet>',
+            )
+            targets = {f"hyperlink{at}": escape(url) for at, url in enumerate(linked.values(), 1)}
+            file.writestr(f"xl/worksheets/_rels/sheet{n}.xml.rels", relations({"comments": f"../comments{n}.xml", "drawing": f"../drawings/drawing{n}.xml", **targets}))
+            said = "".join(f'<comment ref="{place}"><text><r><t>{escape(text)}</t></r></text></comment>' for place, text in (comments or {}).get(name, {}).items())
+            file.writestr(f"xl/comments{n}.xml", f'<comments xmlns="{main}"><commentList>{said}</commentList></comments>')
+            boxes = "".join(
+                f"<x:twoCellAnchor><x:from><x:col>1</x:col><x:row>{row - 1}</x:row></x:from><x:sp><x:txBody>"
+                + "".join(f"<a:p><a:r><a:t>{escape(line)}</a:t></a:r></a:p>" for line in text.split("\n"))
+                + "</x:txBody></x:sp></x:twoCellAnchor>"
+                for row, text in (shapes or {}).get(name, {}).items()
+            )
+            file.writestr(f"xl/drawings/drawing{n}.xml", f'<x:wsDr xmlns:x="{drawing}" xmlns:a="{words}">{boxes}</x:wsDr>')
+        for n in range(1, pictures + 1):
+            file.writestr(f"xl/media/image{n}.png", b"\x89PNG")
+    return path
+
+
+def with_other_words(path: Path, *changes: Tuple[str, str]) -> Path:
+    """The same Word or Excel file as another program writes it: in each part, the first text of a pair is the second one."""
+    with zipfile.ZipFile(path) as file:
+        parts = {name: file.read(name) for name in file.namelist()}
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as file:
+        for name, data in parts.items():
+            for old, new in changes:
+                data = data.replace(old.encode(), new.encode())
+            file.writestr(name, data)
+    return path
+
+
+# The names of a file that was saved as "Strict Open XML".
+STRICT = tuple(
+    (f"http://schemas.openxmlformats.org/{kind}/2006/{name}", f"http://purl.oclc.org/ooxml/{kind}/{name}")
+    for kind, name in (("spreadsheetml", "main"), ("wordprocessingml", "main"), ("officeDocument", "relationships"), ("drawingml", "main"), ("drawingml", "spreadsheetDrawing"))
+)
 
 
 def comment(author: str, association: str, body: str) -> Dict[str, str]:
@@ -56,10 +144,16 @@ class FakeGitHub:
         body: str = "",
         head: str = "feature",
         comments: Sequence[Dict[str, str]] = (),
+        reviews: Sequence[Dict[str, str]] = (),
+        commits: Sequence[str] = (),
+        linked: Sequence[Tuple[str, int]] = (),
         changed_files: Optional[int] = None,
         full_diff: Optional[str] = None,
     ) -> str:
-        """Register a pull request and return its URL. Each file needs `filename` and `patch`."""
+        """Register a pull request and return its URL. Each file needs `filename` and `patch`.
+
+        `reviews` are comments on lines of the change, `commits` the messages, and `linked` the issues in the sidebar.
+        """
         url = f"https://github.com/{slug}/pull/{number}"
         rows = []
         for f in files:
@@ -90,6 +184,9 @@ class FakeGitHub:
             },
             "files": rows,
             "comments": list(comments),
+            "reviews": list(reviews),
+            "commits": list(commits),
+            "linked": [{"owner": slug.split("/")[0], "repo": slug.split("/")[1], "number": number} for slug, number in linked],
             "full_diff": full_diff,
         }
         return url
@@ -118,12 +215,19 @@ class FakeGitHub:
                 out.append(f if left >= 0 else {**f, "patch": "", "additions": 0, "deletions": 0, "changes": 0})
         return out[(page - 1) * size : page * size] if page else out
 
-    def api(self, path: str, *_args: Any, **_kwargs: Any) -> Any:
+    def _page(self, rows: List[Any], path: str, paginate: bool) -> List[Any]:
+        """The oldest ones first, and a single page of them unless the caller asks for all pages."""
+        return rows if paginate else rows[: int(path.rpartition("per_page=")[2] or 30)]
+
+    def api(self, path: str, *_args: Any, paginate: bool = False, input_obj: Optional[Dict[str, Any]] = None, **_kwargs: Any) -> Any:
         self.calls.append(path)
         endpoint = path.split("?", 1)[0]
         error = self.errors.get(path) or self.errors.get(endpoint)
         if error:
             raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: {error}")
+        if path == "graphql":
+            asked = (input_obj or {})["variables"]
+            return self.prs[(f"{asked['owner']}/{asked['repo']}", asked["number"])]["linked"]
         parts = endpoint.strip("/").split("/")  # repos/<owner>/<repo>/<kind>/<number>[/<sub>]
         if len(parts) < 5:
             raise rk.ReviewKitError(f"HTTP 401: Requires authentication ({path})")
@@ -131,13 +235,15 @@ class FakeGitHub:
         sub = parts[5] if len(parts) > 5 else ""
         if kind == "pulls":
             pr = self.prs[(slug, number)]
-            return self._file_list(pr["files"], path) if sub == "files" else {"": pr["meta"]}.get(sub, [])
+            if sub == "files":
+                return self._file_list(pr["files"], path)
+            return self._page(pr[{"commits": "commits", "comments": "reviews"}[sub]], path, paginate) if sub in ("commits", "comments") else [] if sub else pr["meta"]
         if (slug, number) in self.prs:  # GitHub answers for a pull request on the issues endpoint too
             pr = self.prs[(slug, number)]
-            return pr["comments"] if sub == "comments" else {**pr["meta"], "pull_request": True}
+            return self._page(pr["comments"], path, paginate) if sub == "comments" else {**pr["meta"], "pull_request": True}
         if (slug, number) not in self.issues:
             raise rk.ReviewKitError(f"command failed (exit 1): gh api -X GET {path}\ngh: Not Found (HTTP 404)")
-        return self.issue_comments[(slug, number)] if sub == "comments" else dict(self.issues[(slug, number)])
+        return self._page(self.issue_comments[(slug, number)], path, paginate) if sub == "comments" else dict(self.issues[(slug, number)])
 
     def pr_diff_full(self, owner: str, repo: str, number: int, timeout: int = 120) -> str:
         diff = self.prs[(f"{owner}/{repo}", number)]["full_diff"]
@@ -158,31 +264,54 @@ class FakeTwg:
     def __init__(self) -> None:
         self.issues: Dict[str, Dict[str, Any]] = {}
         self.pages: Dict[str, Dict[str, Any]] = {}
+        self.formats = ["html", "md"]  # the forms of a page that this version knows
+        self.comments: Dict[str, List[Dict[str, Any]]] = {}  # page id -> what people wrote on it
+        self.comments_error = ""
         self.children: Dict[str, List[Dict[str, Any]]] = {}  # page id -> the pages below it
         self.found: Dict[str, List[Dict[str, Any]]] = {}  # part of a search query -> what the search answers
+        self.left_out: Dict[str, Dict[str, Any]] = {}  # part of a command -> what its answer says about the parts that are missing
         self.error = ""
         self.calls: List[List[str]] = []
 
     def add_issue(self, key: str, summary: str, description: str, **fields: Any) -> None:
         self.issues[key] = {"key": key, "fields": {"summary": summary, "description": description, **fields}}
 
-    def add_page(self, page_id: str, title: str, markdown: str) -> None:
-        self.pages[page_id] = {"pageId": page_id, "title": title, "markdown": markdown}
+    def add_page(self, page_id: str, title: str, markdown: str, html: str = "") -> None:
+        """`html` is for a page that says more in that form."""
+        self.pages[page_id] = {"pageId": page_id, "title": title, "markdown": markdown, **({"html": html} if html else {})}
 
     def run(self, args: Sequence[str], **_kwargs: Any) -> Tuple[Optional[Any], Optional[str]]:
         self.calls.append(list(args))
         if self.error:
             return None, self.error
+        exit_code, answer = self._answer(args)
+        if isinstance(answer, str):
+            return rk.read_twg_answer(exit_code, "", answer)
+        about = {name: value for part, said in self.left_out.items() if part in " ".join(args) for name, value in said.items()}
+        return rk.read_twg_answer(exit_code, json.dumps({**answer, **about}))
+
+    def _answer(self, args: Sequence[str]) -> Tuple[int, Union[Dict[str, Any], str]]:
+        """The exit code, and the answer or the words of the error."""
         if args[:3] == ["jira", "workitem", "get"]:
             keys = args[3 : args.index("--site")]
-            rows = [self.issues.get(k) or {"key": k, "error": {"message": "Issue does not exist"}} for k in keys]
-            return {"data": rows}, None if all(k in self.issues for k in keys) else "twg returned partial results"
+            rows = [self.issues.get(k.upper()) or {"key": k, "error": {"message": f"{k} does not exist"}} for k in keys]
+            return 0 if all(k.upper() in self.issues for k in keys) else 3, {"data": rows}
         if args[:3] == ["confluence", "content", "get"]:
-            page = self.pages.get(args[3])
-            return ({"data": page}, None) if page else (None, f"twg exited 1: page {args[3]} not found")
+            page, form = dict(self.pages.get(args[3]) or {}), args[args.index("--format") + 1]
+            if form not in self.formats or not page:
+                return (1, f"page {args[3]} not found") if form in self.formats else (2, f"unknown format {form}")
+            html = page.pop("html", "")
+            return 0, {"data": {**page, "markdown": None, "body": {"value": html}} if html and form == "html" else page}
+        if args[:4] == ["confluence", "content", "comments", "list"]:
+            rows, most = self.comments.get(args[args.index("--id") + 1], []), int(args[args.index("--limit") + 1])
+            more = {"nextCursor": "x"} if len(rows) > most else {}
+            return (2, self.comments_error) if self.comments_error else (0, {"data": {"results": rows[:most], **more}})
         if args[:2] == ["confluence", "tree"]:
-            return {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}, None
-        return {"data": [row for part, rows in self.found.items() if part in self.query(args) for row in rows]}, None
+            return 0, {"data": {"descendants": self.children.get(args[args.index("--target") + 1], [])}}
+        return 0, {"data": self.hits(self.query(args), int(args[args.index("--limit") + 1]))}
+
+    def hits(self, query: str, most: int) -> List[Dict[str, Any]]:
+        return [row for part, rows in self.found.items() if part in query for row in rows][:most]
 
     @staticmethod
     def query(args: Sequence[str]) -> str:
@@ -195,6 +324,72 @@ class FakeTwg:
     def installed(self) -> Iterator["FakeTwg"]:
         with mock.patch.object(rk, "twg_run_json", self.run), only_binaries({"twg": "/fake/twg"}):
             yield self
+
+
+class FakeMcp:
+    """An agent that looks up what the kit asks for with its MCP of Atlassian and of Figma, and saves the answers. The site is that of `twg`."""
+
+    def __init__(self, twg: FakeTwg, designs: Sequence[Dict[str, Any]] = (), is_old: bool = False) -> None:
+        self.twg = twg
+        self.designs = {rk.parse_figma_url(design["figma_url"])["normalized_node_id"]: design for design in designs}  # in the form of the kit
+        self.is_old = is_old  # The servers of Atlassian before 2026 have other tools. And this agent saves an answer in the blocks of the protocol.
+
+    def can_answer(self, request: Dict[str, Any]) -> bool:
+        return not self.is_old or "older_server" in request or request["capability"] == "figma"
+
+    def save_answers(self, requests: Sequence[Dict[str, Any]]) -> int:
+        """Save an answer for every request that has none yet. Return how many these were."""
+        new = [request for request in requests if self.can_answer(request) and not Path(request["save_as"]).is_file()]
+        for request in new:
+            call = request.get("older_server", request) if self.is_old else request
+            look_up = self.show if request["capability"] == "figma" else self.answer
+            answer = look_up(call["tool"].rpartition("__")[2], call["arguments"])
+            text = answer if isinstance(answer, str) else json.dumps(answer)
+            Path(request["save_as"]).write_text(json.dumps([{"type": "text", "text": text}]) if self.is_old else text, encoding="utf-8")
+        return len(new)
+
+    def show(self, tool: str, given: Dict[str, Any]) -> Any:
+        """What the MCP of Figma answers: the code of a design with its annotations, or only an outline of it. Its comments are an answer of their own."""
+        design = self.designs[given["nodeId"].replace("-", ":")]
+        if tool == "get_comments":
+            said = [c for c in design["comments"] if not c.get("kind")]
+            return {"comments": [{"message": c["message"], "user": {"handle": c["author"]}, "client_meta": {"node_id": c["node"]}} for c in said]}
+        layers = [("text", row["node"], row["label"]) for row in design["items"]] + [("frame", row["node"], row["note"].split("`")[1]) for row in design["states"]]
+        if tool == "get_metadata":
+            rows = "\n".join(f'  <{kind} id="{node}" name="{name}" x="0" y="0" width="1" height="1" />' for kind, node, name in layers)
+            return f'<frame id="1:1" name="Orders" x="0" y="0" width="1" height="1">\n{rows}\n</frame>\nIMPORTANT: After you call this tool, you MUST call get_design_context.'
+        code = {"text": '<p className="flex" data-node-id="{}">{}</p>', "frame": '<div className="flex" data-node-id="{}" data-name="{}" />'}
+        notes = {c["node"]: f'data-node-id="{c["node"]}" data-annotations="{c["message"]}"' for c in design["comments"] if c.get("kind")}
+        rows = "\n".join("      " + code[kind].format(node, name).replace(f'data-node-id="{node}"', notes.get(node, f'data-node-id="{node}"')) for kind, node, name in layers)
+        return f'export default function Orders() {{\n  return (\n    <div className="flex" data-node-id="1:1">\n{rows}\n    </div>\n  );\n}}'
+
+    def answer(self, tool: str, given: Dict[str, Any]) -> Dict[str, Any]:
+        if "cql" in given:
+            return {"results": self.twg.hits(given["cql"], given["limit"])}
+        wanted = str(given.get("issueIdOrKey") or given.get("contentId") or given.get("pageId"))
+        found = dict((self.twg.issues if "issueIdOrKey" in given else self.twg.pages).get(wanted) or {})
+        if not found:
+            return {"content": [{"type": "text", "text": f"{wanted} does not exist or you do not have permission to see it."}], "isError": True}
+        if "issueIdOrKey" in given:
+            comments = found.pop("comments", [])
+            said = {"comments": comments, "startAt": 0, "total": len(comments), "isLast": True}
+            in_fields = said if "comment" in given.get("fields", ()) else {"total": len(comments)}
+            return said if tool == "listJiraIssueComments" else {**found, "fields": {**found["fields"], "comment": in_fields}}
+        html = found.get("html") or ((found.get("body") or {}).get("storage") or {}).get("value")
+        text = html or found["markdown"]
+        return {"id": wanted, "title": found["title"], "body": text if self.is_old else {"format": "html" if html else "markdown", "value": text}}
+
+
+def a_reader_that_fails(name: str, number: str) -> Any:
+    """A reader of tickets or pages in which nobody expected the document with this number."""
+    real = getattr(document_text, name)
+
+    def read(document: Dict[str, Any]) -> Any:
+        if str(document.get("key") or document.get("id")).rpartition("-")[2] == number:
+            raise ValueError("nobody expected that")
+        return real(document)
+
+    return mock.patch(f"core.spec_ingest.{name}", read)
 
 
 def only_binaries(found: Dict[str, str]) -> Any:

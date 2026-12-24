@@ -283,6 +283,15 @@ class RulePrecisionTests(unittest.TestCase):
         proto_grpc.run_impact_probes(ctx)
         self.assertEqual([symbol[:2] for symbol in ctx.changed_symbols], [("rpc", "GetUser"), ("rpc", "FetchUser")])
 
+    def test_a_pin_of_an_unreleased_commit_is_named_whole(self) -> None:
+        """Whoever looks the commit up needs all of it."""
+        version = "v1.133.1-0.20260102030405-0123456789ab"
+        meta, diff = {"repo": "api", "number": 1, "id": "api#1", "title": "t"}, new_file_diff("go.mod", [f"require example.com/acme/protobuf {version}"])
+        profile = {**RULES, "stacks_config": {"proto_grpc": {"proto_module": "example.com/acme/protobuf"}}}
+        ctx = ProbeContext(slice_data=diff_slicer.slice_diff_texts([(meta, diff)], RULES), profile=profile, enable_local_repo_grep=False)
+        proto_grpc.run_impact_probes(ctx)
+        self.assertEqual([f["title"] for f in ctx.findings], [f"Unreleased protobuf pseudo-version pin (`{version}`)"])
+
     def test_every_foreign_host_in_a_lockfile_is_named_the_worst_first(self) -> None:
         urls = ["https://codeload.github.com/a/a/tar.gz/1", "https://evil.example.net/b.tgz", "https://evil.example.net/c.tgz", "http://203.0.113.9/d.tgz"]
         lines = [f'"resolved": "{url}"' for url in urls]
@@ -290,6 +299,12 @@ class RulePrecisionTests(unittest.TestCase):
             rows(new_file_diff("package-lock.json", lines), "SEC-LOCKFILE-TAMPER"),
             [("CRITICAL", "SEC-LOCKFILE-TAMPER", 2), ("CRITICAL", "SEC-LOCKFILE-TAMPER", 4), ("HIGH", "SEC-LOCKFILE-TAMPER", 1)],
         )
+
+    def test_hosts_over_the_limit_are_counted(self) -> None:
+        for count, left_out in ((5, ""), (7, " This file has more of them, in the lines 6, 7.")):
+            findings, _ = run_diff(new_file_diff("package-lock.json", [f'"resolved": "https://evil{n}.example.net/b.tgz"' for n in range(count)]))
+            reasons = [f["why"].partition("`http://` tarballs.")[2] for f in findings if f["rule_id"] == "SEC-LOCKFILE-TAMPER"]
+            self.assertEqual(reasons, ["", "", "", "", left_out])
 
     def test_a_firebase_web_key_is_a_note_because_it_is_public_by_design(self) -> None:
         config = ["const cfg = {", f"  apiKey: '{GOOGLE_KEY}',", "  authDomain: 'x.firebaseapp.com',", "};"]

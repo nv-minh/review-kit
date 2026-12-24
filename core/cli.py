@@ -419,7 +419,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         sys.stderr.write("interrupted\n")
         return 130
     except Exception as exc:  # noqa: BLE001 - last-resort boundary: never show a raw traceback to CLI users
-        if os.environ.get("REVIEW_KIT_DEBUG", "").strip() not in ("", "0"):
+        if rk.is_debugging():
             raise
         sys.stderr.write(
             f"internal error: {type(exc).__name__}: {exc}\n"

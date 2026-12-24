@@ -21,7 +21,7 @@ import tempfile
 import unicodedata
 import urllib.request
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tuple, Union
 from urllib.parse import parse_qs, unquote
 
 try:
@@ -32,6 +32,7 @@ except ImportError:
 from core import profile_loader as pl
 from core import regex_guard
 from core import secret_patterns
+from core.tool_answers import what_it_lacks
 
 KIT_ROOT = pl.KIT_ROOT
 
@@ -83,8 +84,23 @@ PR_URL_RE = re.compile(
     r"https?://github\.com/([^/\s]+)/([^/\s]+)/pull/(\d+)"
 )
 PR_SHORT_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)#(\d+)$")
-JIRA_KEY_RE = re.compile(r"\b([A-Z]{2,10}-\d+)\b")
-DEFAULT_SCREEN_ID_RE = re.compile(
+TEMPLATE_TICKET_PATTERN = r"\b([A-Z]{2,10}-\d+)\b"  # a profile that has this one says nothing about the keys of its project
+# Names of tickets and screens have ASCII letters only, and they end where these end: in `詳細はPAY-7を参照` nobody writes a space. So `\b` and `\w` must not know others.
+# Beside an underscore there is an edge, too: `SCR-012_orders` and `list_SCR-012` have a name and a word, while `get_sc_12` is one word.
+_EDGE = r"(?:\b|(?<=[A-Za-z0-9])(?=_)|(?<=_)(?=(?-i:[A-Z])))"
+
+
+@functools.lru_cache(maxsize=512)
+def _pattern_of_names(pattern: str, flags: int = 0) -> "re.Pattern[str]":
+    """A pattern for names, also one from a profile. Its `\\b` is the edge of a name."""
+    return re.compile(re.sub(r"\\(.)", lambda escaped: _EDGE if escaped[1] == "b" else escaped[0], pattern), flags | re.ASCII)
+
+
+JIRA_KEY_RE = _pattern_of_names(
+    # The key of a project may have digits: `P2P-34` is a ticket. In `FE2-3-1`, a screen, more numbers follow. And `MAX_LEN-1` is code.
+    r"(?a:(?<![A-Z]_)\b([A-Z]{2,10}-\d+|[A-Z]\d{0,8}[A-Z][A-Z0-9]{0,8}-\d+(?!-\d+(?![A-Za-z0-9])))\b)"
+)
+DEFAULT_SCREEN_ID_RE = _pattern_of_names(
     # A separator is mandatory between digit groups: `\d+(?:[-_]?\d+)*` is exponential on a long digit run.
     r"\b(SCR[-_]?\d+(?:[-_]\d+)*|SC[-_]?\d+(?:[-_]\d+)*|UI[-_]?\d+(?:[-_]\d+)*|FE\d+(?:-\d+)+(?:_\d+)?)\b",
     re.IGNORECASE,
@@ -127,6 +143,20 @@ def load_rules(
     if errs:
         raise ReviewKitError("invalid profile:\n- " + "\n- ".join(errs))
     return prof
+
+
+def is_debugging() -> bool:
+    """Whether somebody wants to see where an error in this kit comes from, instead of a line about it."""
+    return os.environ.get("REVIEW_KIT_DEBUG", "").strip() not in ("", "0")
+
+
+def limit(rules: Dict[str, Any], name: str, default: int) -> int:
+    """A number of `discovery_limits` in the profile. Without one, and with `null`, the default holds."""
+    value = (rules.get("discovery_limits") or {}).get(name)
+    try:
+        return int(default if value is None else value)
+    except (TypeError, ValueError):
+        raise ReviewKitError(f"`discovery_limits.{name}` in the profile must be a number: {value!r}") from None
 
 
 def get_state_dir() -> Path:
@@ -189,29 +219,103 @@ def pr_url(owner: str, repo: str, number: int) -> str:
     return f"https://github.com/{owner}/{repo}/pull/{number}"
 
 
-NON_TICKET_PREFIXES = {
+COMMON_NAMES = {"API", "AWS", "CASE", "CSS", "GCP", "GRPC", "HTML", "IAM", "ID", "JSON", "K8S", "SKU", "SQL", "TEST", "XML", "YAML"}  # some projects have such a key
+NON_TICKET_PREFIXES = COMMON_NAMES | {
     "AC", "REQ", "BIZ", "NFR", "FR", "UI", "UTF", "ISO", "SHA", "MD", "HTTP",
-    "HTTPS", "TLS", "SSL", "ERR", "RULE", "STOP", "STEP", "STAGE", "TEST",
-    "CASE", "RFC", "CVE", "CWE", "PR", "ID", "SQL", "API", "GRPC", "CSS",
-    "HTML", "JSON", "YAML", "XML", "GCP", "AWS", "IAM", "K8S", "SKU",
+    "HTTPS", "TLS", "SSL", "ERR", "RULE", "STOP", "STEP", "STAGE", "RFC", "CVE", "CWE", "PR",
 }
+# Where a ticket stands in a title, `fix(web): [PAY-7] …`, and in the last part of a branch.
+_LEADING_KEY_RE = re.compile(r"(?:\w{1,30}(?:\([^()\n]{0,80}\))?!?:)?[^\w\n]{0,10}" + JIRA_KEY_RE.pattern)
+
+
+def _ticket_pattern(profile: Optional[Dict[str, Any]]) -> str:
+    """The form of a ticket key that a project has set for itself."""
+    pattern = str(((profile or {}).get("signals") or {}).get("ticket_key_pattern") or "")
+    return "" if pattern == TEMPLATE_TICKET_PATTERN else pattern
+
+
+def _is_a_name(key: str, names: Set[str], profile: Optional[Dict[str, Any]]) -> bool:
+    """Whether the first part of `API-12` is one of these names. When the pattern of the project has it, it is a ticket."""
+    prefix = key.split("-", 1)[0].upper()
+    return prefix in names and prefix not in _ticket_pattern(profile).upper()
+
+
+def _names_in(text: str, rx: "re.Pattern[str]") -> Iterator[str]:
+    """What the pattern of a project finds: its first group, or all of it when digits follow that group. In `(PAY|ORD)-\\d+` the group is only half of the name."""
+    for match in rx.finditer(text):
+        group = next((n for n in range(1, rx.groups + 1) if match[n]), 0)
+        yield match[0] if re.search(r"\d", text[match.end(group) : match.end()]) else match[group]
 
 
 def extract_jira_keys(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
-    pat = str(((profile or {}).get("signals") or {}).get("ticket_key_pattern") or "")
-    rx = _compile_regex(pat) if pat else JIRA_KEY_RE
-    seen: List[str] = []
-    for text in texts:
-        if not text:
-            continue
-        for match in rx.findall(text):
-            val = match if isinstance(match, str) else match[0]
-            prefix = val.split("-", 1)[0].upper() if "-" in val else ""
-            if prefix in NON_TICKET_PREFIXES:
-                continue
-            if val and val not in seen:
-                seen.append(val)
-    return seen
+    pattern = _ticket_pattern(profile)
+    rx = _pattern_of_names(pattern) if pattern else JIRA_KEY_RE
+    found = (key for text in texts if text for key in _names_in(text, rx))
+    return list(dict.fromkeys(key for key in found if key and not _is_a_name(key, NON_TICKET_PREFIXES, profile)))
+
+
+def may_be_no_ticket(key: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether what looks like a ticket may as well be a screen, `SCR-12`, or another name, `API-12`."""
+    screens = [] if key.split("-", 1)[0] in _ticket_pattern(profile) else extract_screen_ids(key, profile=profile)
+    return key.upper() in screens or _is_a_name(key, COMMON_NAMES, profile)
+
+
+def pr_texts(pr: Dict[str, Any]) -> List[Tuple[str, str]]:
+    """All that people wrote about a pull request, and where. The tickets, issues, screens and links in any of it are looked up."""
+    rows = [(where, pr.get(where)) for where in ("title", "head", "body")]
+    rows += [("comment", said.get("body")) for name in ("comments", "review_comments") for said in pr.get(name) or [] if isinstance(said, dict)]
+    rows += [("commit", message) for message in pr.get("commit_messages") or []]
+    return [(where, str(text)) for where, text in rows if text]
+
+
+def _names_where_a_ticket_stands(pr: Dict[str, Any]) -> List[str]:
+    """What the title and the last part of the branch begin with, when it has the form of a ticket."""
+    places = (str(pr.get("title") or ""), str(pr.get("head") or "").rpartition("/")[2])
+    return [match[1] for match in map(_LEADING_KEY_RE.match, places) if match]
+
+
+def _has_tickets(profile: Optional[Dict[str, Any]]) -> bool:
+    """Whether a project says that it has tickets."""
+    jira = ((profile or {}).get("trackers") or {}).get("atlassian") or {}
+    return bool(_ticket_pattern(profile) or jira.get("enabled") or jira.get("site"))
+
+
+def is_surely_a_ticket(pr: Dict[str, Any], key: str, profile: Optional[Dict[str, Any]] = None) -> bool:
+    """Whether a pull request names a ticket with this key, when nobody can ask Jira. `[PAY-7] Orders` does, `Support GPT-4` may not, unless the project says that it has tickets."""
+    return not may_be_no_ticket(key, profile) and (_has_tickets(profile) or key in _names_where_a_ticket_stands(pr))
+
+
+def possible_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """What may be the ticket when neither the title nor the branch has a real one: `feature/pay-7-orders`. `upgrade/node-20` looks the same, and `lodash-4.17` is a version."""
+    title, branch = str(pr.get("title") or ""), str(pr.get("head") or "")
+    if not _has_tickets(profile) or not all(may_be_no_ticket(key, profile) for key in extract_jira_keys(title, branch, profile=profile)):
+        return []
+    name = re.sub(r"\d+(?:\.\d+)+", "", branch).upper()
+    return [key for key in extract_jira_keys(name, name.replace("_", " "), profile=profile) if not may_be_no_ticket(key, profile)]
+
+
+def own_ticket_keys(pr: Dict[str, Any], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The tickets that a pull request is for: those in its title or branch. Without one there, its description says it, then a comment, then a commit.
+
+    What may be no ticket comes last: with `SCR-12` in the title, the ticket may well be in the description.
+    """
+    texts = pr_texts(pr)
+    doubtful = [name for name in _names_where_a_ticket_stands(pr) if _is_a_name(name, COMMON_NAMES, profile)]
+    for place in (("title", "head"), ("body",), ("comment",), ("commit",)):
+        keys = extract_jira_keys(*(text for where, text in texts if where in place), profile=profile)
+        sure = [key for key in keys if not may_be_no_ticket(key, profile)]
+        doubtful = doubtful or [key for key in keys if key not in sure]
+        if sure:
+            return list(dict.fromkeys([*sure, *doubtful]))
+    return list(dict.fromkeys(doubtful))
+
+
+def given_ticket_keys(given: Iterable[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
+    """The tickets that a person names on the command line: a key, also one typed in small letters, a link or a text with some. What has another form is taken as it is."""
+    keys: List[str] = []
+    for text in map(str.strip, given):
+        keys += extract_jira_keys(text, profile=profile) or [text.upper() if re.fullmatch(r"[A-Za-z]\w*-\d+", text, re.ASCII) else text]
+    return list(dict.fromkeys(filter(None, keys)))
 
 
 def mentions_key(text: str, key: str) -> bool:
@@ -243,6 +347,15 @@ def load_json_object(path: Union[str, Path], label: str) -> Dict[str, Any]:
     return data
 
 
+def of_the_run(name: str, slice_path: Optional[str], slice_data: Optional[Dict[str, Any]]) -> Optional[str]:
+    """What an earlier step wrote next to the slice, for a step that is run again without being told about it.
+
+    Only in a run folder of `rk prepare`, whose files belong together: its slice says what the review was `given`.
+    """
+    path = Path(slice_path or "").expanduser().parent / name
+    return str(path) if "given" in (slice_data or {}) and path.is_file() else None
+
+
 def expand_files(names: Iterable[str]) -> List[str]:
     """The files that the user names, with each pattern such as `lens-*.json` replaced by what matches it.
 
@@ -252,11 +365,37 @@ def expand_files(names: Iterable[str]) -> List[str]:
     return [path for paths in found for path in paths]
 
 
+def first_of(texts: Sequence[str], most: int) -> List[str]:
+    """The first ones, and at the end how many more there are: a list that just stops looks complete."""
+    more = len(texts) - most
+    return [*texts[:most], *([f"+{more}"] if more > 0 else [])]
+
+
+def also_in_lines(numbers: Sequence[int]) -> str:
+    """What the last finding of a rule says about those over its limit."""
+    return f" This file has more of them, in the lines {', '.join(first_of([str(n) for n in numbers], 20))}." if numbers else ""
+
+
+def estimated_tokens(text: str) -> int:
+    """About how many tokens a model needs to read `text`: one for nearly four letters, but one for each sign of Japanese, Chinese or Korean."""
+    signs = len(re.findall(r"[\u2e80-\uffff]", text))
+    return round((len(text) - signs) / 3.8 + signs)
+
+
+def shorten(text: Any, limit: int) -> str:
+    """`text`, with a sign at its end when it is cut."""
+    said = str(text or "")
+    return said if len(said) <= limit else said[: limit - 1].rstrip() + "…"
+
+
+def unread_specs(spec_data: Optional[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The documents of the change itself that nobody could read. What only a document around it links is no gap in its spec."""
+    return [u for u in (spec_data or {}).get("unavailable_sources") or [] if u.get("from") != "background"]
+
+
 def describe_unread_specs(spec_data: Optional[Dict[str, Any]], *, limit: int = 3) -> str:
-    """The linked specs nobody could read and why, on one line. Empty when there are none."""
-    unread = (spec_data or {}).get("unavailable_sources") or []
-    shown = [f"{u.get('ref')} ({u.get('reason')})" for u in unread[:limit]]
-    return "; ".join(shown) + (f"; and {len(unread) - limit} more" if len(unread) > limit else "")
+    """The specs of the change itself that nobody could read and why, on one line. Empty when there are none."""
+    return "; ".join(first_of([f"{u.get('ref')} ({u.get('reason')})" for u in unread_specs(spec_data)], limit))
 
 
 def spec_warnings(spec_data: Optional[Dict[str, Any]]) -> List[str]:
@@ -273,7 +412,7 @@ COMMENTS_JQ = "[.[] | {author: (.user.login // \"\"), association: (.author_asso
 # Unicode "tag" characters: people do not see them, but a language model reads them as text. Some flags end with them.
 TAG_CHARS_RE = re.compile("[\U000e0000-\U000e007f]+")
 _FLAG_RE = re.compile("\U0001f3f4[\U000e0030-\U000e0039\U000e0061-\U000e007a]{3,6}\U000e007f")
-_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--")
+_COMMENT_OR_FENCE_RE = re.compile(r"(?m)^ {0,3}(?:(?:[-*+]|\d{1,9}[.)]) +|> {0,4})*(?:(?P<fence>`{3,}|~{3,})|(?P<block><!--))|<!--|(?<!\\)(?P<code>`+)")
 _BLANK_LINE_RE = re.compile(r"\n[ \t]*\n")
 
 
@@ -298,6 +437,9 @@ def strip_html_comments(text: Any) -> str:
     out: List[str] = []
     shown = pos = 0
     end = blank = -1  # the next `-->` and the next blank line; the length of the text when there is none
+    ticks: Dict[int, List[int]] = {}  # where so many backticks stand, the first place last
+    for run in reversed(list(re.finditer("`+", src))):
+        ticks.setdefault(len(run[0]), []).append(run.start())
     while True:
         m = _COMMENT_OR_FENCE_RE.search(src, pos)
         if not m:
@@ -307,46 +449,53 @@ def strip_html_comments(text: Any) -> str:
             close = re.compile(rf"^[ >]*{m.group('fence')}", re.MULTILINE).search(src, pos)
             pos = close.end() if close else len(src)
             continue
-        if end < start + 2:  # `<!-->` is a whole comment
-            end = src.find("-->", start + 2)
-            end = end if end >= 0 else len(src)
         if blank < pos:
             blank_line = _BLANK_LINE_RE.search(src, pos)
             blank = blank_line.start() if blank_line else len(src)
+        if m.group("code"):
+            closing = ticks.get(len(m.group("code")), [])  # code ends at as many backticks, in the same paragraph
+            while closing and closing[-1] < pos:
+                closing.pop()
+            pos = closing[-1] + len(m.group("code")) if closing and closing[-1] < blank else pos
+            continue
+        if end < start + 2:  # `<!-->` is a whole comment
+            end = src.find("-->", start + 2)
+            end = end if end >= 0 else len(src)
         if not m.group("block") and (end == len(src) or blank < end):
             continue
         out.append(src[shown:start] + "\n" * src.count("\n", start, end))
         shown = pos = end + 3
 
 
-def trusted_comments(raw: Any, thread_author: str) -> List[Dict[str, str]]:
-    """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`.
+def trusted_comments(raw: Any, thread_author: str) -> Tuple[List[Dict[str, str]], int]:
+    """Keep the comments that may link a ticket or state a requirement, given rows fetched with `COMMENTS_JQ`, and count the others.
 
     Whatever a comment links to becomes the spec, and on a public repository anyone can comment.
-    So only people with access to the repository count, plus whoever wrote the PR or issue itself.
+    So only people with access to the repository count, plus whoever wrote the PR or issue itself. What a bot reports is not counted.
     """
     out: List[Dict[str, str]] = []
+    others = 0
     for c in raw if isinstance(raw, list) else []:
         if not isinstance(c, dict):
             continue
         author, body = str(c.get("author") or ""), strip_html_comments(c.get("body")).strip()
         if body and (c.get("association") in TRUSTED_ASSOCIATIONS or (author and author == thread_author)):
             out.append({"author": author, "body": body})
-    return out
+        elif body and not author.endswith("[bot]"):
+            others += 1
+    return out, others
 
 
 def extract_screen_ids(*texts: Optional[str], profile: Optional[Dict[str, Any]] = None) -> List[str]:
     """Extract screen IDs using profile `signals.screen_id_patterns` (or generic defaults)."""
     patterns = list(((profile or {}).get("signals") or {}).get("screen_id_patterns") or [])
-    regexes = [re.compile(p, re.IGNORECASE) for p in patterns] if patterns else [DEFAULT_SCREEN_ID_RE]
+    regexes = [_pattern_of_names(p, re.IGNORECASE) for p in patterns] or [DEFAULT_SCREEN_ID_RE]
     seen: List[str] = []
     for text in texts:
         if not text:
             continue
         for rx in regexes:
-            for match in rx.findall(text):
-                val = match if isinstance(match, str) else match[0]
-                norm = val.upper()
+            for norm in map(str.upper, _names_in(text, rx)):
                 if norm and norm not in seen:
                     seen.append(norm)
     return seen
@@ -564,7 +713,7 @@ def detect_transports(
             "kind": "cli" if (twg_bin or acli_bin) else "mcp",
             "twg": twg_bin,
             "acli": acli_bin,
-            "mcp_hint": "mcp__atlassian__getConfluencePage / mcp__atlassian__getJiraIssue",
+            "mcp_hint": "mcp__atlassian__getConfluenceContent / mcp__atlassian__getJiraIssue",
         },
         "figma": {
             "active": figma_active,
@@ -719,29 +868,29 @@ def twg_run_json(
         )
     except Exception as exc:
         return None, f"twg execution failed: {exc}"
-    error: Optional[str] = None
-    if proc.returncode == 3:  # partial results; the usable part is on stdout
-        error = f"twg returned partial results: {' '.join(proc.stderr.split())[:300]}"
-    elif proc.returncode != 0:
-        return None, f"twg exited {proc.returncode}: {' '.join((proc.stderr or proc.stdout).split())[:300]}"
+    return read_twg_answer(proc.returncode, proc.stdout, proc.stderr)
 
-    out = proc.stdout.strip()
+
+def read_twg_answer(exit_code: int, out: str, err: str = "") -> Tuple[Optional[Any], Optional[str]]:
+    """The data in what `twg` printed, and why there is none or not all of it."""
+    out, err = out.strip(), " ".join(err.split())
+    if exit_code not in (0, 3):  # 3: partial results
+        return None, f"twg exited {exit_code}: {(err or ' '.join(out.split()))[:300]}"
     if not out:
         return None, "twg returned empty output"
-    if out.startswith("{") or out.startswith("["):
-        try:
-            return json.loads(out), error
-        except json.JSONDecodeError as exc:
-            return None, f"invalid twg JSON: {exc}"
-    m = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
-    if m:
-        p = Path(m.group(1))
-        if p.is_file():
-            try:
-                return json.loads(p.read_text(encoding="utf-8")), error
-            except Exception as exc:
-                return None, f"failed reading twg stdout file {p}: {exc}"
-    return None, f"could not locate JSON payload in twg output: {out[:160]}"
+    if not out.startswith(("{", "[")):  # a summary, with the name of the file that has the whole answer
+        named = re.search(r'^\s*stdout:\s*"([^"]+)"', out, re.MULTILINE)
+        if not named or not Path(named[1]).is_file():
+            return None, f"could not locate JSON payload in twg output: {out[:160]}"
+        out = Path(named[1]).read_text(encoding="utf-8", errors="replace")
+    try:
+        data = json.loads(out)
+    except ValueError as exc:
+        return None, f"invalid twg JSON: {exc}"
+    error = what_it_lacks(data)
+    if exit_code == 3:
+        error = (error or "twg returned partial results") + (f": {err[:300]}" if err else "")
+    return data, error or None
 
 
 def slice_hunk_snippet(hunk: Dict[str, Any], target_line: int, radius: int = 4) -> str:
@@ -804,8 +953,8 @@ HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 
 
 @functools.lru_cache(maxsize=512)
-def _compile_regex(pattern: str) -> re.Pattern:
-    return re.compile(pattern)
+def _compile_regex(pattern: str, flags: int = 0) -> re.Pattern:
+    return re.compile(pattern, flags)
 
 
 def read_diff_file(path: Path) -> str:
@@ -910,6 +1059,11 @@ def get_file_hunks(fentry: Dict[str, Any]) -> List[Dict[str, Any]]:
     if not patch:
         return []
     return parse_patch_hunks(str(patch))
+
+
+def new_lines(fentry: Dict[str, Any]) -> str:
+    """The lines that a change adds to a file."""
+    return "\n".join(str(line.get("text") or "") for hunk in get_file_hunks(fentry) for line in hunk.get("added") or [])
 
 
 def is_generated_file(filename: str, rules: Dict[str, Any]) -> bool:
@@ -1030,6 +1184,30 @@ def classify_file_layer(
     if re.search(r"\.(go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|ex|exs|lua|ps1|ts|js|mjs|cjs|mts|cts)$", filename):
         return by_id["L3"]
     return by_id["L7"]
+
+
+_CODE_FILE_RE = re.compile(
+    r"\.(?:go|py|sql|proto|tf|sh|bash|zsh|java|kt|rs|rb|cs|cpp|c|h|php|swift|scala|dart|exs?|lua|ps1|[cm]?[jt]s|[jt]sx|vue|svelte|css|scss|less)$"
+)
+_PROSE_FILE_RE = re.compile(r"\.(?:md|mdx|markdown|rst|adoc|feature)$", re.IGNORECASE)
+_DOCS_FOLDER_RE = re.compile(r"(?:^|/)docs?/")
+_TEST_NAME_RE = re.compile(r"(?:^|/)test_[^/]+$|(?:_test|\.test|Test)\.\w+$")
+_TEST_CODE_RE = re.compile(r"\.spec\.\w+$|(?:^|/)spec/")
+_TEST_DATA_RE = re.compile(
+    r"(?:^|/)(?:tests?|__tests__|e2e|(?:component|integration|contract)-test|pact|fixtures|testdata)/"
+    r"|(?:^|/)spec/(?:.*/)?(?:fixtures?|factories|cassettes|support|dummy|__snapshots__)/"
+)
+
+
+def is_test_file(filename: str) -> bool:
+    """A test, or data of a test. The layer of the tests also has all that is no code: documents, settings, templates.
+
+    The lenses get only the name of a test, so a file is none in doubt: a folder `spec` may have tests or the specification, and one below `docs` what a team wants to test.
+    """
+    is_code = bool(_CODE_FILE_RE.search(filename))
+    if _PROSE_FILE_RE.search(filename) or (_DOCS_FOLDER_RE.search(filename) and not (is_code and _TEST_NAME_RE.search(filename))):
+        return False
+    return bool(_TEST_NAME_RE.search(filename) or _TEST_DATA_RE.search(filename) or (is_code and _TEST_CODE_RE.search(filename)))
 
 
 def estimate_review_minutes(layer: Dict[str, Any], real_loc: int) -> float:
@@ -1194,7 +1372,7 @@ def name_the_same_package(a: Dict[str, Any], b: Dict[str, Any]) -> bool:
 
 
 # Words that say that something is wrong, but not what: two findings can share them and be different problems.
-_GENERAL_WORDS = frozenset(
+GENERAL_WORDS = frozenset(
     (
         "a an and any are as at be been being by can could do does for from has have id if in into is it its may might no not of on or should so that the "
         "this to was when where which will with without "
@@ -1216,8 +1394,31 @@ def same_subject(title_a: Any, title_b: Any) -> bool:
     names_a, names_b = ({(quoted or name).lower() for quoted, name in _CODE_NAME_RE.findall(t)} for t in titles)
     if names_a and names_b and not names_a & names_b:
         return False
-    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - _GENERAL_WORDS for t in titles)
+    words_a, words_b = (set(re.findall(r"[^\W\d]\w+", t.lower())) - GENERAL_WORDS for t in titles)
     return len(words_a & words_b) >= max(2, min(len(words_a), len(words_b)) / 2)
+
+
+def merged_part(finding: Dict[str, Any]) -> Dict[str, Any]:
+    """What a card keeps of a finding that was merged into it. The next round can need it as a finding again."""
+    texts = ("id", "rule_id", "scanner", "origin", "source", "pass_name", "severity", "category", "evidence_tier", "title", "why", "action")
+    return {**{k: str(finding.get(k) or "") for k in texts}, **{k: finding[k] for k in ("line", "confidence")}}
+
+
+_EXACT_RE = re.compile(rf"{_CODE_NAME_RE.pattern}|\d+(?:[.,]\d+)*")
+_NEGATIONS = frozenset("no not never without không chưa chẳng".split())
+
+
+def same_statement(title_a: Any, title_b: Any) -> bool:
+    """True when one title says all that the other one says, and hardly more. The findings share no rule, so this asks for more than `same_subject`.
+
+    One other word can make another problem: "deleted orders are counted" and "cancelled orders are counted".
+    The names of the code and the numbers have to be the same, in the same order; `match_column` is also `matchColumn`.
+    """
+    titles = (str(title_a or ""), str(title_b or ""))
+    exact_a, exact_b = ([m.group().strip("`").replace("_", "").lower() for m in _EXACT_RE.finditer(t)] for t in titles)
+    less, more = sorted((set(re.findall(r"\w+", _EXACT_RE.sub(" ", t).lower())) for t in titles), key=len)
+    added = more - less
+    return exact_a == exact_b and less <= more and not added & _NEGATIONS and len(added - GENERAL_WORDS) <= 2 and len({*less, *exact_a} - GENERAL_WORDS) >= 4
 
 
 def validate_spec_contract(payload: Dict[str, Any]) -> List[str]:
@@ -1259,6 +1460,20 @@ def plain_req_id(value: Any) -> str:
 
 # What a spec can state. When all of these are empty, there is nothing to compare the change with.
 SPEC_LISTS = ("requirements", "business_rules", "field_mappings", "ui_states", "names_not_in_diff")
+PROSE_OF_A_SPEC = 300  # characters; less than that, such as "It crashes when I click Pay.", is a title
+
+
+def has_spec(spec_data: Optional[Dict[str, Any]]) -> bool:
+    """Whether some document says what the change must do. What its author writes in the pull request is a claim, and not a spec.
+
+    A document that states no requirement which `rk spec` recognises is one too when it has some text, and is about this change.
+    """
+    spec = spec_data or {}
+    return (
+        any(not str(row.get("source_ref") or "").startswith("pr:") for name in SPEC_LISTS for row in spec.get(name) or [])
+        or any(s.get("status") == "parsed" and s.get("type") != "pr_body" for s in spec.get("sources") or [])
+        or any(sum(map(len, d.get("text") or [])) >= PROSE_OF_A_SPEC for d in spec.get("documents") or [] if d.get("names_the_code") or not d.get("from"))
+    )
 
 # What a lens can report besides findings, and what the lists contain.
 LENS_LISTS = {

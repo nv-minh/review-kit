@@ -261,6 +261,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "proof.tier": "Bằng chứng",
       "proof.rule": "Rule",
       "proof.source": "Nguồn",
+      "proof.merged": "Đã gộp",
       "proof.standard": "Chuẩn",
       "proof.id": "Mã",
       "proof.noise": "Hay báo sai",
@@ -287,6 +288,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "label.fix": "Hướng dẫn sửa",
       "optional": "Không bắt buộc",
       "must_check": "Bạn cần tự kiểm tra",
+      "must_check.more": "Cần tự kiểm tra thêm {0} mục",
       "copy_question": "Copy bản tiếng Anh",
       "copied": "Đã copy",
       "not_copied": "Trình duyệt chặn copy",
@@ -306,6 +308,9 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round.commits": "{0} commit mới, {1} → {2}",
       "side.sources": "Tài liệu đã đọc",
       "side.kept": "giữ {0}/{1} yêu cầu",
+      "side.partly": "một phần",
+      "side.not_named": "AI không nhắc tới",
+      "side.around": "{0} tài liệu xung quanh",
       "side.unread": "Không đọc được",
       "to_check": "{0} mục cần kiểm tra",
       "before": "Trước đây: {0}",
@@ -336,6 +341,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "tech.untouched": "Tầng không đổi",
       "impact": "Ảnh hưởng ngoài PR",
       "impact.consumers": "Nơi khác đang dùng",
+      "impact.not_searched": "Chưa tìm được nơi dùng",
       "impact.platform": "Repo khác cần xem",
       "impact.traces": "Lời gọi liên quan",
       "impact.stubs": "Stub và fixture",
@@ -376,7 +382,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI kiểm lại cách khai thác",
       "scores.triggers": "Lý do phải soi bảo mật",
       "filtered": "Finding không hiện",
-      "filtered.low": "{0} finding mức Low không có trên trang này.",
+      "filtered.low": "{0} finding mức Low không có trên trang này",
       "filtered.dropped": "Bị loại khi kiểm chứng",
       "filtered.resolved": "Đã hết từ vòng trước",
       "filtered.warnings": "Kết quả của AI cần xem lại",
@@ -482,6 +488,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "proof.tier": "Evidence",
       "proof.rule": "Rule",
       "proof.source": "Source",
+      "proof.merged": "Merged",
       "proof.standard": "Standard",
       "proof.id": "ID",
       "proof.noise": "Often wrong",
@@ -508,6 +515,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "label.fix": "How to fix it",
       "optional": "Optional",
       "must_check": "Check these yourself",
+      "must_check.more": "{0} more to check yourself",
       "copy_question": "Copy",
       "copied": "Copied",
       "not_copied": "The browser blocked it",
@@ -527,6 +535,9 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "round.commits": "{0} new commit(s), {1} → {2}",
       "side.sources": "Documents that were read",
       "side.kept": "{0} of {1} requirements kept",
+      "side.partly": "in part",
+      "side.not_named": "no result names it",
+      "side.around": "{0} around the change",
       "side.unread": "Could not be read",
       "to_check": "{0} to check",
       "before": "Before: {0}",
@@ -557,6 +568,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "tech.untouched": "Layers without changes",
       "impact": "Impact outside the pull request",
       "impact.consumers": "Used elsewhere",
+      "impact.not_searched": "Not searched for uses",
       "impact.platform": "Other repos to look at",
       "impact.traces": "Related calls",
       "impact.stubs": "Stubs and fixtures",
@@ -597,7 +609,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       "scores.judge": "AI check of the exploits",
       "scores.triggers": "Why security needs a look",
       "filtered": "Findings that are not shown",
-      "filtered.low": "{0} Low finding(s) are not on this page.",
+      "filtered.low": "{0} Low finding(s) are not on this page",
       "filtered.dropped": "Dropped when they were checked",
       "filtered.resolved": "Gone since the last round",
       "filtered.warnings": "Results of the AI to look at again",
@@ -661,6 +673,8 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   const colourOf = (f) => (f.disproved ? "ink-2" : f.severity);
   const base = (path) => String(path || "").split("/").pop();
   const list = (items) => (Array.isArray(items) ? items : []);
+  const others = (count) => (count > 0 ? [`+${count}`] : []);
+  const firstOf = (items, most) => [...list(items).slice(0, most), ...others(list(items).length - most)];
 
   // What the three lists hold. Every item has a `key`. The findings are in the groups of their list: what `rk-judge` disproved comes last.
   const GROUPS = [...SEVERITIES.map((severity) => ({ name: nameOf(severity), sev: severity, has: (f) => !f.disproved && f.severity === severity })), { name: t("disproved"), sev: "ink-2", has: (f) => f.disproved }];
@@ -959,6 +973,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
           [t("proof.tier"), f.evidence_tier],
           [t("proof.rule"), f.rule_id],
           [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
+          [t("proof.merged"), [...new Set(list(f.merged_from).filter((part) => part.title && part.title !== f.title).map((part) => `${part.title} (${part.scanner || part.source})`))].join("; ")],
           [t("proof.standard"), [f.cwe, f.owasp && `OWASP ${f.owasp}`].filter(Boolean).join(", ")],
           [t("proof.noise"), noise && ["noisy", "watch"].includes(noise.status) && t("noise", Math.round((noise.dismiss_rate || 0) * 100), noise.decided || 0)],
           [t("proof.id"), f.id],
@@ -1068,7 +1083,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
   function flowSection() {
     const biz = brief.biz_summary || {}, epic = brief.epic || {}, steps = list(biz.user_flow), rules = list(biz.key_business_rules), ruleOf = (rule) => [rule.rule || rule];
     return section(counted(t("flow"), [...steps, ...rules].filter(isDoubtful)),
-      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), list(brief.screens).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
+      facts([[t("flow.epic"), (epic.key || epic.title) && link([epic.key, epic.title].filter(Boolean).join(" "), epic.url)], [t("flow.screens"), firstOf(brief.screens, 12).join(", ")], [t("flow.actor"), steps.length + rules.length > 0 && biz.user_actor]]),
       claims(t("flow.steps"), steps, stepOf, "ol"),
       claims(t("flow.rules"), rules.filter((rule) => !isDoubtful(rule)), ruleOf),
       claims(t("flow.unconfirmed"), rules.filter(isDoubtful), ruleOf, "ul", "no_spec"),
@@ -1098,9 +1113,11 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const tipped = (rows) => list(rows).map((row) => ({ ...row, tip: !row.doubt && t("impact.outside") }));
     const variants = tipped(data.variant_matrix), known = list(impact.safety_facts), rollout = tipped(impact.rollout), factOf = (fact) => [fact.fact, reference(fact.proof)];
     const isOpen = (check) => isDoubtful(check) || !/^(pass|checked_additive)$/i.test(check.status || check.parity_status);
-    return section(counted(t("impact"), [...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
+    const gaps = list(impact.consumers_not_searched), linesOf = (use) => [...list(use.sample_hits), ...others(use.hit_count - list(use.sample_hits).length)].join(", ");
+    return section(counted(t("impact"), [...gaps, ...[...list(impact.platform_checks), ...list(impact.sql_stub_pairs), ...variants].filter(isOpen), ...known.filter(isDoubtful), ...rollout.filter((step) => step.one_way || isDoubtful(step))]),
       block(t("impact.platform"), bullets(list(impact.platform_checks).map((check) => `${check.repo}: ${outcome(check.status)}. ${check.detail || ""}`))),
-      block(t("impact.consumers"), bullets(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${list(use.sample_hits).join(", ")}`))),
+      block(t("impact.consumers"), bullets(firstOf(list(impact.cross_repo_consumers).map((use) => `${use.consumer_repo}: ${use.kind} ${code(use.symbol)}. ${linesOf(use)}`), 20))),
+      block(t("impact.not_searched"), bullets(gaps.map((gap) => `${gap.repo && `${gap.repo}: `}${list(gap.names).join(", ")}. ${gap.reason}`))),
       block(t("impact.traces"), bullets(list(impact.codebase_memory_traces).map((trace) => `${code(trace.symbol)} (${trace.direction || "callers"}): ${list(trace.paths).join(", ")}`))),
       block(t("impact.stubs"), bullets(list(impact.sql_stub_pairs).map((pair) => `${pair.sql_or_repo_file}: ${outcome(pair.parity_status)}. ${list(pair.stubs).join(", ")}`))),
       claims(t("impact.variants"), [...variants.filter(isOpen), ...variants.filter((row) => !isOpen(row))], (row) => [`${row.variant}${row.scope ? ` (${row.scope})` : ""}: ${outcome(row.status)}. ${row.check || ""}`]),
@@ -1119,9 +1136,9 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       block(t("scores.scanners"), facts([...list(security.scanners).map((scanner) => [scanner.scanner, outcome(scanner.status)]), [t("scores.lens"), ran(security.ai_sec_lens_ran)], [t("scores.judge"), ran(security.exploit_judge_ran)], [t("scores.triggers"), list(security.triggers).join(", ")]])));
   }
   function filteredSection() {
-    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``;
+    const where = (f) => `\`${base(f.file)}${f.line ? `:${f.line}` : ""}\``, low = data.low_omitted_count > 0 && t("filtered.low", data.low_omitted_count);
     return section(t("filtered"),
-      data.low_omitted_count > 0 && para(t("filtered.low", data.low_omitted_count)),
+      block(low, bullets(list(data.low_omitted).map((f) => `${f.title} ${where(f)}`))) || para(low),
       block(t("filtered.dropped"), bullets(list(data.suppressed_findings).map((f) => `${f.title} ${where(f)}: ${f.challenge_note || word("", f.drop_reason)}`))),
       block(t("filtered.resolved"), bullets(list(data.resolved_findings).map((f) => `${f.title} ${where(f)}`))),
       block(t("filtered.warnings"), bullets(list(data.warnings))));
@@ -1139,9 +1156,18 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
     const sources = new Map();
     for (const source of [...list(brief.context_lineage), ...list(data.spec_sources)]) {
       const key = source.url || source.ref || source.title;
-      sources.set(key, { ...source, ...sources.get(key) });
+      sources.set(key, { ...source, ...sources.get(key), status: source.status });  // `spec_sources` knows what was read in the end
     }
-    const documents = (isRead) => [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead).map((source, i) => [i > 0 && ", ", link(source.title || source.ref, source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), source.requirements_stated > source.requirements_kept && h("span", { className: "muted" }, ` (${t("side.kept", source.requirements_kept, source.requirements_stated)})`)]);
+    const documents = (isRead) => {
+      const all = [...sources.values()].filter((source) => /^parsed/.test(source.status) === isRead), isAround = (source) => source.from === "background" && !source.names_the_code, around = all.filter(isAround);
+      const named = all.filter((source) => !isAround(source)).map((source) => {
+        const missing = list(source.missing), notes = [source.requirements_stated > source.requirements_kept && t("side.kept", source.requirements_kept, source.requirements_stated), missing.length > 0 && t("side.partly"), source.not_named && t("side.not_named")].filter(Boolean);
+        return [link(source.title || source.ref, source.url || source.ref, [source.source_type || source.type, source.how_found || source.note].filter(Boolean).join(": ")), notes.length > 0 && h("span", { className: "muted", title: missing.join("\n") }, ` (${notes.join(", ")})`)];
+      });
+      // What only stands around the change is a number: many names would hide the few that matter.
+      const others = around.length > 0 && h("span", { className: "muted", title: around.map((source) => source.title || source.ref).join("\n") }, t("side.around", around.length));
+      return [...named, others].filter(Boolean).map((part, i) => [i > 0 && ", ", part]);
+    };
     const start = findings.length ? button("btn btn--pen", [t("see_findings", findings.length), h("kbd", {}, "j")], () => go("finding", findings[0].key)) : toRead ? button("btn btn--pen", t("see_files", toRead), () => go("file", files[0].key)) : null;
     return h("div", { className: "side" },
       h("p", {}, h("b", { className: "sev", sev: VERDICT_COLOUR[verdict.status] }, word("verdict", verdict.status)), h("br"), isSaid ? headline.replace(/^.*? — /, "") : headline),
@@ -1160,10 +1186,10 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       h("div", { className: "home__grid" },
         h("div", {},
           h("div", {}, h("h2", { tabIndex: -1 }, rich(brief.one_liner || data.title)), para(biz.problem_and_goal)),
-          block(t("must_check"), bullets(toCheck)),
+          block(t("must_check"), bullets(toCheck.slice(0, 5))),
           block(t("ask"), asked.map(ask))),
         side()),
-      h("div", { className: "more" }, flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
+      h("div", { className: "more" }, section(t("must_check.more", toCheck.length - 5), bullets(toCheck.slice(5))), flowSection(), figmaSection(), techSection(), impactSection(), scoreSection(), filteredSection(), keySection()));
   }
 
   /* ---- The panel that says what will be sent */

@@ -186,7 +186,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     if args.scan_pack:
         pack = ob.build_onboard_pack(target)
         out_text = json.dumps(pack, ensure_ascii=False, indent=2) + "\n"
-        est_tok = round(len(out_text) / 3.8)
+        est_tok = rk.estimated_tokens(out_text)
         if args.out and not args.dry_run:
             dest = Path(args.out).expanduser()
             dest.parent.mkdir(parents=True, exist_ok=True)

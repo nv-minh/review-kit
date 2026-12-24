@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import sys
 import tempfile
 import time
@@ -10,6 +11,7 @@ import unicodedata
 import unittest
 import zipfile
 from pathlib import Path
+from unittest import mock
 
 KIT_ROOT = Path(__file__).resolve().parent.parent
 if str(KIT_ROOT) not in sys.path:
@@ -17,6 +19,7 @@ if str(KIT_ROOT) not in sys.path:
 
 from core import context_pack as cp  # noqa: E402
 from core import spec_ingest as si  # noqa: E402
+from core.document_text import adf_to_markdown  # noqa: E402
 from core import rk_common as rk  # noqa: E402
 
 RULES = rk.load_rules(profile="default")
@@ -77,6 +80,10 @@ class FormatSupportTests(unittest.TestCase):
             self.assertEqual([r["id"] for r in ingest(f"## Acceptance criteria\n{text}\n")["requirements"]], ["REQ-01"], text)
         for text in ("AC1-3 are part of another change.", "AC 1\u20133 are done.", "AC1, AC2 and AC3 are done.", "AC3000 is a device.", "FRANCE1: a name", "AC 1200 units: a number"):
             self.assertEqual(ingest(text)["requirements"], [], text)
+
+    def test_an_id_next_to_a_japanese_word_is_an_id(self):
+        p = ingest("## 受入条件\n\n- 条件AC-1を満たすこと\n- 条件AC-2を満たすこと\n")
+        self.assertEqual([r["id"] for r in p["requirements"]], ["AC-1", "AC-2"])
 
     def test_scenarios_in_a_code_block_are_extracted(self):
         p = ingest("""## Acceptance criteria
@@ -173,7 +180,7 @@ Feature: Checkout
                 },
             ],
         }
-        md = si.adf_to_markdown(adf)
+        md = adf_to_markdown(adf)
         self.assertIn("- [ ] Export rejects totals above the limit", md)
         self.assertIn("- [x] Audit row is written on export", md)
 
@@ -193,7 +200,7 @@ Feature: Checkout
             },
         }
         acc = si.SpecAccumulator(spec_id="t")
-        self.assertTrue(si._ingest_jira_obj(acc, issue, "jira:PROJ-9"))
+        si._ingest_jira_obj(acc, issue, "jira:PROJ-9")
         self.assertEqual(len(acc.requirements), 1)
 
     def test_confluence_storage_html_yields_requirements(self):
@@ -205,9 +212,18 @@ Feature: Checkout
         )
         acc = si.SpecAccumulator(spec_id="t")
         page = {"pageId": "123", "title": "Export", "body": {"storage": {"value": html}}}
-        self.assertTrue(si._ingest_confluence_obj(acc, page, "Export"))
+        si._ingest_confluence_obj(acc, page)
         self.assertEqual(len(acc.requirements), 2)
         self.assertEqual(acc.sources[-1]["status"], "parsed")
+
+    def test_a_bold_header_names_the_same_column(self):
+        rows = "|---|---|---|---|---|---|\n| 1 | Order number | I | yes | orders | order_no |"
+        plain, bold = (
+            ingest(f"| {' | '.join(mark + name + mark for name in ('No', 'Item', 'IO', 'Required', 'Table', 'Column'))} |\n{rows}")["field_mappings"]
+            for mark in ("", "**")
+        )
+        self.assertEqual([(m["io"], m["db_path"]) for m in plain], [("I", "orders.order_no")])
+        self.assertEqual(bold, plain)
 
     def test_confluence_storage_task_list(self):
         html = (
@@ -216,7 +232,7 @@ Feature: Checkout
             "</ac:task-list>"
         )
         acc = si.SpecAccumulator(spec_id="t")
-        si._ingest_confluence_obj(acc, {"pageId": "9", "title": "T", "body": html}, "T")
+        si._ingest_confluence_obj(acc, {"pageId": "9", "title": "T", "body": html})
         self.assertEqual(len(acc.requirements), 1)
 
 
@@ -434,7 +450,7 @@ class NothingIsLostTests(unittest.TestCase):
             {"type": "tableRow", "content": [cell("tableHeader", h) for h in ("Requirement", "Values")]},
             {"type": "tableRow", "content": [cell("tableCell", c) for c in ("Export format", "csv|pdf")]},
         ]}
-        self.assertEqual(statements(ingest(si.adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
+        self.assertEqual(statements(ingest(adf_to_markdown(table))), ["Export format — Values: csv|pdf"])
 
     def test_a_long_text_is_read_quickly(self):
         steps, scenario = "Given a cart\n" * 5000, "Scenario: a\nWhen b\n"
@@ -444,6 +460,7 @@ class NothingIsLostTests(unittest.TestCase):
             "a large background": f"```gherkin\nBackground:\n{steps}{scenario * 3000}```\n",
             "criteria": "AC1:\n- a\n\n" * 6000,
             "code blocks": "```\nGiven a\nWhen b\n```\n" * 3000,
+            "spaces after a label": "Note:" + " " * 40000 + "x",
         }.items():
             with self.subTest(text=name):
                 start = time.process_time()
@@ -461,7 +478,7 @@ class NothingIsLostTests(unittest.TestCase):
 
         later = [text("The design is not final."), text("Out of scope:"), {"type": "bulletList", "content": [item("Payment by check")]}]
         doc = {"type": "doc", "content": [heading, {"type": "bulletList", "content": [item("Payment by card works", nested)]}, *later]}
-        p = ingest(si.adf_to_markdown(doc))
+        p = ingest(adf_to_markdown(doc))
         self.assertEqual(texts(p), ["Payment by card works", "Declined cards show a retry button", "Expired cards are removed"])
 
     def test_comments_in_a_template_are_not_requirements(self):
@@ -610,6 +627,35 @@ class NamesNotInDiffTests(unittest.TestCase):
             ("preview.csv", "To load a preview, the service opens preview.csv."), ("raw.csv", "Files: raw.csv, preview.csv."),
         ])
 
+    def test_what_a_file_is_for_matters_more_than_where_it_is(self):
+        patch = '@@ -0,0 +1,2 @@\n+func LoadPreview(order_id, export_id, file_id string) {\n+\treturn open(order_id, export_id, file_id, "full.csv")'
+        design = "Stored as `gs://exports/{order_id}/{export_id}/{file_id}/preview.csv`.\n\n| File | Used by |\n|---|---|\n| `preview.csv` | preview tab |\n"
+        [preview] = self.listed(design, patch=patch)
+        self.assertEqual((preview["text"], preview["source_ref"]), ("| `preview.csv` | preview tab |", "inline:1#L5"))
+        self.assertEqual(preview["more"], [{"text": "Stored as `gs://exports/{order_id}/{export_id}/{file_id}/preview.csv`.", "source_ref": "inline:1#L1"}])
+
+    def test_a_sentence_in_another_language_counts_more_than_a_path(self):
+        design = "保存先は `gs://exports/{id}/preview.csv` とする。\n\n`preview.csv` はプレビュータブが使う。\n"
+        [preview] = self.listed(design)
+        self.assertEqual([preview["text"], *(m["text"] for m in preview["more"])], ["`preview.csv` はプレビュータブが使う。", "保存先は `gs://exports/{id}/preview.csv` とする。"])
+
+    def test_a_name_comes_with_up_to_three_sentences(self):
+        """Which one tells most about a file is a guess, above all in another language than the code."""
+        parts = [f"Part {n} has `preview.csv`." for n in range(1, 6)]
+        design = "\n\n".join([*parts, parts[0], "To load a preview, the service opens `preview.csv`. The job writes `preview.csv`."])
+        [preview] = cp._digest_spec(ingest(design, slice_data={"prs": [], "logic_files": [{"filename": "svc/order_preview.go", "patch": self.PATCH}]}))["names_not_in_diff"]
+        self.assertEqual([preview["text"], *(m["text"] for m in preview["more"])], ["To load a preview, the service opens `preview.csv`.", *parts[:2]])
+        self.assertEqual([m["src"] for m in preview["more"]], ["inline:1#L1", "inline:1#L3"])
+
+    def test_a_name_that_the_code_builds_is_in_the_diff(self):
+        design = "The job writes `users_error.csv`, `users.csv` and `terror.csv`."
+        for code in ('fmt.Sprintf("%s_error.csv", name)', 'f"{name}_error.csv"', 'name + "_error.csv"', "`${name}_error.csv`"):
+            with self.subTest(code):
+                self.assertEqual([n["name"] for n in self.listed(design, patch=f"@@ -0,0 +1,1 @@\n+open({code})")], ["users.csv", "terror.csv"])
+        for code in ('f"{name}.csv"', '"error.csv"'):
+            with self.subTest(code):
+                self.assertEqual(len(self.listed(design, patch=f"@@ -0,0 +1,1 @@\n+open({code})")), 3)
+
     def test_a_sentence_may_start_with_a_name(self):
         for text in ("The customer sends `full.csv`. `preview.csv` has 100 rows. `full.csv` stays.", "All is kept. `preview.csv` has 100 rows."):
             self.assertEqual(self.listed(text)[0]["text"], "`preview.csv` has 100 rows.")
@@ -621,6 +667,20 @@ class NamesNotInDiffTests(unittest.TestCase):
 
     def test_the_description_of_the_pull_request_is_not_the_design(self):
         self.assertEqual(self.names("The preview is fast", body="Reads preview.csv"), [])
+
+    def test_a_file_is_not_for_a_change_because_of_a_word_that_every_code_has(self):
+        for title, path, context, names, wanted in (
+            ("Remind of an invoice", "src/invoice/invoice.service.ts", "export class InvoiceService {", "export service_list class invoice", ["invoice.csv"]),
+            ("Fix login", "cmd/main.go", "func main() {", "main func_list login", ["login.csv"]),
+            ("Fix login", "app/api/user_service.py", "class UserService:", "api_keys users user", ["user.csv"]),
+            ("Add new button", "web/src/pages/index.tsx", "export default function Page() {", "export report_new index page web", []),
+            ("Export of all orders", "src/export/index.ts", "export class ExportJob {", "export class all jobs orders", ["export.csv", "orders.csv"]),
+            ("Check each order", "src/order.ts", "export class Order {", "check each order", ["order.csv"]),
+        ):
+            with self.subTest(title):
+                change = {"prs": [{"id": "svc#7", "title": title}], "logic_files": [{"filename": path, "patch": f'@@ -1,2 +1,3 @@ {context}\n+read("a.json")'}]}
+                rows = [{"kind": "file", "name": f"{name}.csv"} for name in names.split()]
+                self.assertEqual([n["name"] for n in si.files_for_the_change(change, rows, [])], wanted)
 
     def test_without_a_change_there_is_nothing_to_compare(self):
         self.assertEqual(ingest("The preview reads preview.csv")["names_not_in_diff"], [])
@@ -662,6 +722,30 @@ class LimitsInProseTests(unittest.TestCase):
             with self.subTest(text):
                 self.assertEqual(self.limits(text), [])
 
+    def test_how_long_the_work_takes_comes_last(self):
+        """It is no limit of the code. But "ETA: 3 days" can also be about a parcel, so it is not left out."""
+        change = {"prs": [{"id": "svc#7", "title": "Mail the report"}]}
+        plan = "- Report page: 5h (API: 3h, test: 2h)\n- Mail job : 3.5h\n- Label: 1,5 hours\n- ETA: 10h"
+        for text, lines in (
+            *((one, [one]) for one in ("ETA: 10h", "ETA: ~30 mins", "Estimate: 3 days", "Estimated time: 3 days, with the mail", "Total effort: 2 weeks", "見積：3日", "合計工数: 2日", "Ước tính: 4 giờ")),
+            (plan, ["Report page: 5h (API: 3h, test: 2h)", "Mail job : 3.5h", "ETA: 10h", "Label: 1,5 hours"]),
+        ):
+            with self.subTest(text):
+                first, *last = self.limits(f"{text}\n\nLogs stay 30 days.", slice_data=change)
+                self.assertEqual((first, sorted(last)), ("Logs stay 30 days.", sorted(lines)))
+
+    def test_a_limit_next_to_an_estimate_is_a_limit(self):
+        for text in (
+            "- Batch timeout: 30 minutes\n- Job time limit: 2h\n- Retention: 30 days", "The ETA is updated every 2 hours.", "An estimate expires after 30 days.", "The estimated delivery time of an order is at most 5 days.",
+            "見積書の有効期限は30日です。", "Estimated time of the batch: 2 hours", "Estimated upload: 2 GB per user", "バッチ処理の見積時間は2時間です。", "Thời gian chạy ước tính là 2 giờ.", "- Access token: 1h\n- Refresh token: 24h",
+            "- Exports: 30 days\n- Links: 7 days", "- Batch timeout: 1 minute\n- Job time limit: 2h",
+        ):
+            with self.subTest(text):
+                lines = [line.removeprefix("- ") for line in text.splitlines()]
+                self.assertEqual(self.limits(f"- ETA: 3 days\n{text}" if text[0] == "-" else f"ETA: 3 days\n\n{text}"), [*lines, "ETA: 3 days"])
+        self.assertEqual(self.limits("ETA: 10h. Links work for 7 days."), ["Links work for 7 days.", "ETA: 10h."])
+        self.assertEqual(self.limits("- Access token: 1h\n- Refresh token: 24h"), ["Access token: 1h", "Refresh token: 24h"], "nobody says what they add up to")
+
     def test_a_size_a_time_and_a_large_number_come_first(self):
         change = {"prs": [{"id": "svc#7", "title": "Load the preview of phase files"}]}
         small = [f"The preview of phase {n} files comes later." for n in range(2, 6)] + ["In 2026 files get a preview."]
@@ -683,6 +767,130 @@ class LimitsInProseTests(unittest.TestCase):
     def test_the_limit_that_is_closest_to_the_change_comes_first(self):
         change = {"prs": [{"id": "svc#7", "title": "Load the preview"}]}
         self.assertEqual(self.limits("Logs stay 30 days.\n\nThe preview has 100 rows.", slice_data=change), ["The preview has 100 rows.", "Logs stay 30 days."])
+
+
+class PagesAroundThePullRequestTests(unittest.TestCase):
+    """A page that nobody linked may be old or about something else. It may also be the only design there is."""
+
+    CHANGE = {
+        "prs": [{"id": "shop#5", "title": "Read the preview rows of the export"}],
+        "logic_files": [{"filename": "preview/query.go", "patch": '@@ -1,2 +1,3 @@ func QueryPreviewRows()\n package preview\n+const rowSource = "converted.csv"'}],
+    }
+    DESIGN = (
+        "## Files\n\n| File | Written by | Used by | Size |\n|---|---|---|---|\n"
+        "| `converted.csv` | export job | aggregation, merge | 2 GB or more |\n"
+        "| `preview.csv` | export job | preview tab | 1 MB, at most 1000 rows |\n"
+    )
+
+    def read(self, *pages, own=(), relevance=55):
+        """The contract of a pull request with some given documents, and pages with a relevance."""
+        with tempfile.TemporaryDirectory() as tmp:
+            listed = []
+            for n, text in enumerate(pages, 1):
+                path = Path(tmp) / f"{n}.json"
+                path.write_text(json.dumps({"id": str(n), "title": f"Page {n}", "markdown": text}), encoding="utf-8")
+                listed.append({"page_id": str(n), "relevance_score": relevance, "fetched": True, "cached_path": str(path)})
+            return si.ingest_specs(
+                spec_id="t", doc_paths=[], inline_texts=list(own), slice_data=self.CHANGE, rules=RULES, discover_external=False,
+                investigation_data={"confluence_pages": listed},
+            )
+
+    def test_the_names_and_limits_of_a_page_that_was_found_count(self):
+        for relevance, mark in ((55, {"from": "background"}), (85, {"from": "background"}), (100, {})):
+            with self.subTest(relevance=relevance):
+                p = self.read(self.DESIGN, relevance=relevance)
+                original, preview = (
+                    {"text": f"[Files] {row}", "source_ref": place, **mark}
+                    for row, place in zip(self.DESIGN.splitlines()[4:], ("confluence:1#L7", "confluence:1#L8"))
+                )
+                self.assertEqual(p["names_not_in_diff"], [{"name": "preview.csv", "kind": "file", **preview}])
+                self.assertEqual(p["limits_in_prose"], [preview, original])
+
+    def test_only_what_has_to_do_with_the_change_counts(self):
+        text = "The billing job writes `billing.csv` for the accounts.\n\nThe mail server keeps logs for 30 days.\n"
+        found, linked = self.read(text), self.read(text, relevance=100)
+        self.assertEqual((found["names_not_in_diff"], found["limits_in_prose"]), ([], []))
+        self.assertEqual((len(linked["names_not_in_diff"]), len(linked["limits_in_prose"])), (1, 1))
+
+    def test_a_page_about_the_code_counts_as_a_whole(self):
+        """A sentence in another language than the code has no word in common with it. The names of columns and functions are the same."""
+        code = '@@ -1,2 +1,4 @@ func SearchOrderPreview()\n package preview\n+const source = "converted.csv" // order_id, bucket_file_id'
+        change = {**self.CHANGE, "logic_files": [{"filename": "preview/query.go", "patch": code}]}
+        limit = "アップロードの上限は 2 GB とする。"
+        for names, wanted in (
+            ("`searchOrderPreview`、`order_id`、`bucketFileId`", [{"text": f"[Page 1] {limit}", "source_ref": "confluence:1#L5", "from": "background"}]),
+            ("`searchOrderPreview`、`order_id`、`user_id`", []),
+            ("GitHub、BigQuery、GraphQL", []),
+        ):
+            with self.subTest(names=names), mock.patch.object(self, "CHANGE", change):
+                self.assertEqual(self.read(f"{names} を使う。\n\n{limit}\n")["limits_in_prose"], wanted)
+
+    def test_a_short_japanese_word_says_what_a_change_is_about(self):
+        with mock.patch.object(self, "CHANGE", {"prs": [{"id": "shop#5", "title": "返金の一覧"}], "logic_files": []}):
+            p = self.read("返金は最大 500,000 件です。\n\n在庫は最大 2 GB です。\n")
+        self.assertEqual([n["text"] for n in p["limits_in_prose"]], ["[Page 1] 返金は最大 500,000 件です。"])
+
+    def test_what_the_ticket_says_too_is_not_from_a_found_page(self):
+        said = "# Page 1\n\nThe preview has at most 1000 rows."
+        (limit,) = self.read(said, own=[said])["limits_in_prose"]
+        self.assertEqual((limit["source_ref"], "from" in limit), ("inline:1#L3", False))
+
+    def test_the_title_says_more_about_a_change_than_its_code(self):
+        """The code of a large change has some words of almost every sentence."""
+        code = '@@ -0,0 +1,3 @@\n+func load() {\n+\tjob.saves(accounts, totals)\n+\topen("full.csv")'
+        change = {**self.CHANGE, "logic_files": [{"filename": "svc/query.go", "patch": code}]}
+        design = "The daily job saves accounts, invoices and totals for the auditors in `audit.csv`.\n\nThe preview reads `small.csv`.\n"
+        with mock.patch.object(self, "CHANGE", change):
+            for own, pages, names in (([design], (), ["small.csv", "audit.csv"]), ((), [design], ["small.csv"])):
+                with self.subTest(own=bool(own)):
+                    self.assertEqual([n["name"] for n in self.read(*pages, own=own)["names_not_in_diff"]], names)
+
+    def test_words_that_every_code_has_do_not_tell_what_a_change_is_about(self):
+        code = (
+            "@@ -10,2 +10,7 @@ export class InvoiceService {\n+  public async remind(id: string): Promise<void> {\n+    const message = new Message(invoice.status, total);\n"
+            "+    await this.repo.update(id, { date: new Date() });\n+    return message;\n+  }"
+        )
+        title = "SHOP-12 Add a new mail after all 100 reminders of an unpaid invoice (データの追加)"
+        change = {"prs": [{"id": "shop#5", "title": title}], "logic_files": [{"filename": "src/pages/invoice.service.ts", "patch": code}]}
+        about_it = "An unpaid invoice is sent again after 30 days."
+        page = (
+            "A new `stock_update.csv` arrives each 15 minutes.\n\nThe export service must return within 300 seconds.\n\nThe status page of a class reads `status.json`.\n\n"
+            "A public message has 4 KB.\n\nThe total of a shelf is at most 100,000 items.\n\nAfter 30 days, all logs are deleted.\n\nSHOP-3 stays open for 14 days.\n\n"
+            f"At most 100 users work at the same time.\n\nデータの追加は1日1回です。\n\n{about_it}\n"
+        )
+        with mock.patch.object(self, "CHANGE", change):
+            p = self.read(page)
+        self.assertEqual(([n["text"] for n in p["limits_in_prose"]], p["names_not_in_diff"]), ([f"[Page 1] {about_it}"], []))
+
+    def test_columns_that_every_table_has_do_not_make_a_page_a_design(self):
+        code = "@@ -0,0 +1,4 @@\n+CREATE TABLE refund (user_id BIGINT, created_at TIMESTAMP, updated_at TIMESTAMP,\n+  deleted_at TIMESTAMP, created_by BIGINT, updated_by BIGINT, amount_minor BIGINT);"
+        change = {"prs": [{"id": "shop#5", "title": "Store each refund"}], "logic_files": [{"filename": "db/0042.sql", "patch": code}]}
+        page = "| Column |\n|---|\n| `user_id` |\n| `created_at` |\n| `updated_at` |\n| `deleted_at` |\n| `created_by` |\n| `updated_by` |\n| `amount_minor` |\n\n在庫は `stock.csv` で、最大 2 GB です。\n"
+        with mock.patch.object(self, "CHANGE", change):
+            p = self.read(page)
+        self.assertEqual((p["limits_in_prose"], p["names_not_in_diff"]), ([], []))
+
+    def test_the_documents_of_the_pull_request_get_three_of_four_places(self):
+        def files(topic):
+            return "\n\n".join(f"The preview of part {n} reads `{topic}-{n}.csv` of up to {n} GB." for n in range(1, 21))
+
+        digest = cp._digest_spec(self.read(files("other"), own=[files("own")]))
+        self.assertEqual([n.get("from", "own") for n in digest["names_not_in_diff"]], [*["own"] * 3, "background"] * 3)
+        self.assertEqual([n.get("from", "own") for n in digest["limits_in_prose"]], [*["own"] * 3, "background"] * 2)
+        self.assertEqual(digest["omitted"], {"names_not_in_diff": 28, "limits_in_prose": 32})
+
+    def test_a_found_page_does_not_push_the_small_limits_of_the_ticket_out(self):
+        ticket = "A link works for 7 days.\n\nThe preview has 100 rows.\n\nThe mail names 3 files.\n"
+        page = "\n\n".join(f"The preview server {n} keeps {n} GB of rows." for n in range(1, 11))
+        digest = cp._digest_spec(self.read(page, own=[ticket]))
+        self.assertEqual([n.get("from", "own") for n in digest["limits_in_prose"]], [*["own"] * 3, *["background"] * 5])
+
+    def test_what_a_document_of_the_pull_request_names_too_is_no_background(self):
+        p = self.read("The preview rows of the export are in `preview.csv`.", own=["Nobody deletes `preview.csv`."])
+        self.assertEqual(p["names_not_in_diff"], [{
+            "name": "preview.csv", "kind": "file", "text": "Nobody deletes `preview.csv`.", "source_ref": "inline:1#L1",
+            "more": [{"text": "[Page 1] The preview rows of the export are in `preview.csv`.", "source_ref": "confluence:1#L3", "from": "background"}],
+        }])
 
 
 class PrBodyIsNotTheSpecTests(unittest.TestCase):
@@ -802,6 +1010,9 @@ class VisibleTextTests(unittest.TestCase):
             ("> <!-- a\n\nAC1: b", "> \n\n"),
             ("1. <!-- a\n\nAC1: b", "1. \n\n"),
             ("<!--> AC1", " AC1"),
+            ("`a <!-- b --> c", "`a  c"),
+            ("a <!-- `b --> c` d", "a  c` d"),
+            ("`a\n\n<!-- b -->`c", "`a\n\n`c"),
             ("total\U000e0041\U000e0042 1", "total 1"),
         ):
             self.assertEqual(rk.strip_html_comments(source), shown, source)
@@ -812,11 +1023,13 @@ class VisibleTextTests(unittest.TestCase):
             "~~~html\n<!-- a -->\n~~~\n\nAC1: b",
             "    <!-- a\n\nAC1: b",
             "Use `<!--` here.\n\nAC1: b",
+            "Use `<!--` to begin and `-->` to end.",
+            "Use ``a ` <!-- b --> c`` and `<!-- d -->`.",
         ):
             self.assertEqual(rk.strip_html_comments(source), source)
 
     def test_a_hostile_text_takes_no_time(self) -> None:
-        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000):
+        for source in ("<!--" * 16_000, "a <!--" * 11_000 + "\n\n-->", "```\n<!--" * 8_000, "\n<!--" * 13_000, "- " * 32_000, "- <!-- a\n\n" * 6_000, "a`" * 32_000, " ".join("`" * n for n in range(1, 900)), "`a``b" * 13_000):
             started = time.process_time()
             rk.strip_html_comments(source)
             self.assertLess(time.process_time() - started, 0.5, source[:12])

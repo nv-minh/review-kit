@@ -152,7 +152,8 @@ A rule whose regex contains a loop that can match one text in several ways, such
 
 A finding always counts when it is a `BLOCKER`, is about security or business, or has one of the `protected_rule_prefixes`.
 The `category` of a rule says what it is about: `SECURITY`, `BIZ`, `CORRECTNESS`, `IMPACT`, `QUALITY` or `TEST`.
-Without a `category`, a rule counts as one about security when it has a `cwe` or `owasp`, or when its texts use a word such as "permission" or "token".
+Without a `category`, a rule counts as one about security when its texts use a word such as "permission" or "token".
+A rule with a `cwe` or `owasp` is always about security.
 
 ## 5. Project Golden Patterns (`coding_conventions[]`)
 
@@ -233,7 +234,7 @@ For cross-file or multi-line structural invariants (like tenant authorization ch
 
 When the file is missing or ends with an error, the review stops with exit code 2, and the message names the file and the line.
 
-A finding of a probe always counts, also when `rk-judge` disproves it. When a check can be wrong, pass `custom_rule=True` to `ctx.add_finding`: its findings are then treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes).
+The findings of a probe are treated like those of [`custom_rules`](#4-zero-code-declarative-rules-custom_rules--4-modes): one that `rk-judge` disproves with a reason stays on the page and no longer counts, unless it is about security or business. In a probe, a word such as "permission" in the texts is enough for that, whatever the `category` says. The name of a source file does not count as such a word. To decide it yourself, pass `custom_rule` to `ctx.add_finding`: with `False`, the finding always counts.
 
 See [profiles/_template/probes.py.example](../profiles/_template/probes.py.example) and the multi-repo reference profile at [profiles/example-microservices/probes.py](../profiles/example-microservices/probes.py).
 
@@ -243,19 +244,39 @@ These are the defaults. A profile only needs the ones that it changes.
 
 | Key | Default | At most so many |
 |---|---|---|
-| `max_jira_issues` | 4 | Jira tickets: those of the pull request, then the epic, then linked tickets |
-| `max_github_issues` | 4 | GitHub issues |
-| `max_search_queries` | 6 | searches for pages |
-| `max_tree_expansions` | 2 | pages whose child pages are looked up |
-| `max_confluence_pages` | 8 | Confluence pages that are read |
-| `max_figma_nodes` | 6 | Figma designs |
-| `max_figma_design_context_nodes` | 2 | Figma designs of which the agent also gets the layout |
+| `max_jira_issues` | 10 | Jira tickets: those of the pull request, then the epic, then sub-tasks and the tickets that these name, then those that another document or a new line of the code links |
+| `max_github_issues` | 8 | GitHub issues: those that the pull request names, then the ones that its own issues name, then those that another document or a new line of the code links |
+| `max_search_queries` | 12 | searches for pages |
+| `max_tree_expansions` | 4 | pages whose child pages are looked up, two levels deep |
+| `max_confluence_pages` | 30 | Confluence pages that are read |
+| `max_figma_nodes` | 6 | Figma designs. One that somebody has saved does not count |
+| `max_figma_design_context_nodes` | 2 | Figma designs that the agent reads in full. Of the others it gets an outline |
+| `max_document_chars` | 80000 | characters of all documents together in `llm-pack.json`. Every lens reads them |
 | `max_total_spec_requirements` | 120 | requirements in `spec-contract.json` |
 | `max_reqs_per_primary_doc` | 45 | requirements of a page with a relevance of 80 to 99, or of a design that no document of the pull request links |
 | `max_reqs_per_background_doc` | 15 | requirements of an epic, a linked ticket, an issue that is only mentioned, or any other page |
 
-`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read.
+`min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read. A page with less is only read after all others, when another page links it or when it stands below one. Then the links of each page and the pages below it take turns, so a long list does not push out a short one.
+
+What is over a limit is not lost in silence: the page and `spec-contract.json` name each document with the limit that stopped it, so you know which one to raise.
 
 The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages and designs that the ticket or the description links, and the files of `--doc`.
-Together they get three of four places in `max_total_spec_requirements`, and more when the other documents need fewer.
-The [CLI Reference](cli-reference.md#tickets-and-documents) says which requirements stay when the places run out.
+Together they get three of four places in `max_total_spec_requirements` and in `max_document_chars`, and more when the other documents need fewer.
+The [CLI Reference](cli-reference.md#tickets-and-documents) says what stays when the places run out.
+
+## 10. Where Tickets, Documents and Team Rules Are (`trackers`, `signals`, `ssot`)
+
+| Key | Meaning |
+|---|---|
+| `trackers.atlassian.site` | Your Atlassian site, such as `acme` or `acme.atlassian.net`. The tickets and pages of a change are looked up there, unless the profile also has `"enabled": false`. Without a site, the page names the ticket as not read. |
+| `trackers.atlassian.space_key` | The Confluence space of the project, such as `PAY`. Pages about the screens and operations of a change are searched there. Without it, the whole site is searched. |
+| `trackers.atlassian.folders` | The numbers of the pages below which such pages are: `fe_prds`, `mapping_docs` and `screen_testcases` for a screen, `api_docs` for an operation. Then only these are searched. |
+| `signals.ticket_key_pattern` | A regex for the ticket keys of your project. Without one, `PAY-7` and `P2P-34` are tickets, and names such as `AC-1`, `UTF-8` or `API-12` are not. When your project has such a key, name it: `"\\b(API-\\d+)\\b"`. `\\w` and `\\b` know ASCII letters only, so the key may stand next to a Japanese word, and also next to an underscore, as in `PAY-7_orders`. |
+| `ssot.local_spec_dirs` | Folders with specs. The folders below them are searched too, except hidden ones, `node_modules`, and `vendor`, `dist` and `build` next to a file such as `package.json`. |
+| `ssot.external_sources` | A Markdown file with the links to the documents of each ticket: below a heading such as `## PAY-7`, in a table, or in a line that names the ticket. |
+| `ssot.always`, `ssot.by_language` | Documents with the rules of the team. The lenses open them. |
+| `ssot.auto_discover_repo_docs` | What such documents are called in a repository: `REVIEW.md`, `AGENTS.md`, `CLAUDE.md` and `CONTRIBUTING.md`. They are used when there is no document of `always` or `by_language`. |
+
+- Paths are relative to `workspace_root`. `rk prepare` prints a warning for a path that does not exist.
+- A file in `local_spec_dirs` belongs to the change when its path or its first 400 characters name the ticket. One that names it further down is background, like an epic.
+- The page says so when no file of such a folder names the ticket, or when nobody can look into a file, for example a PDF without the ticket in its name.

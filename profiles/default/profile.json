@@ -111,17 +111,18 @@
   },
   "disabled_rules": [],
   "discovery_limits": {
-    "max_jira_issues": 4,
-    "max_github_issues": 4,
-    "max_search_queries": 6,
-    "max_tree_expansions": 2,
-    "max_confluence_pages": 8,
+    "max_jira_issues": 10,
+    "max_github_issues": 8,
+    "max_search_queries": 12,
+    "max_tree_expansions": 4,
+    "max_confluence_pages": 30,
     "max_figma_nodes": 6,
     "max_figma_design_context_nodes": 2,
     "min_relevance_score": 45,
     "max_reqs_per_primary_doc": 45,
     "max_reqs_per_background_doc": 15,
-    "max_total_spec_requirements": 120
+    "max_total_spec_requirements": 120,
+    "max_document_chars": 80000
   },
   "severity_levels": [
     {

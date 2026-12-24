@@ -8,6 +8,7 @@ import io
 import json
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -322,7 +323,7 @@ class DisprovedProfileRuleTests(unittest.TestCase):
         for fields in (
             {"pass_name": "Business rules"}, {"title": "Check the permission first", "category": "SECURTY"},
             {"title": "Mutating handler without authz check"}, {"title": "Check the permission first"}, {"why": "A tenant could read the data of another one"},
-            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
+            {"pass_name": "Security"}, {"cwe": "CWE-862"}, {"cwe": "CWE-862", "category": "QUALITY"}, {"title": "Kiểm tra phân quyền"}, {"title": "認可チェックがない"},
         ):
             board = self.board(rule=fields, decision="DROP", challenge_note=self.REASON)
             self.assertNotIn("disproved", self.the_card(board), fields)
@@ -339,11 +340,12 @@ class DisprovedProfileRuleTests(unittest.TestCase):
             self.assertIn(board["verdict"]["status"], ("NEEDS_CHANGES", "DO_NOT_MERGE"), fields)
 
     def test_a_finding_of_a_rule_of_the_kit_stays_locked(self):
-        s, p = make_slice()
-        found = finding(id="Q-1", rule_id="QLT-ERR", category="QUALITY", severity="CRITICAL")
-        board = verify(s, p, quality_data={"findings": [found]}, judge_data=judge({"finding_id": "Q-1", "decision": "DROP", "challenge_note": self.REASON}))
-        self.assertNotIn("disproved", by_id(board, "Q-1"))
-        self.assertEqual(board["verdict"]["status"], "NEEDS_CHANGES")
+        s, p = make_slice(DIFF.replace("if total > LIMIT:", "except:"))
+        quality = pr_mod.run_quality_probes(s, RULES)
+        found = next(f for f in quality["findings"] if f["rule_id"] == "QUAL-PY-BARE-EXCEPT")
+        board = verify(s, p, quality_data=quality, judge_data=judge({"finding_id": found["id"], "lens": "quality.json", "decision": "DROP", "challenge_note": self.REASON}))
+        card = next(f for f in board["findings"] if f["rule_id"] == "QUAL-PY-BARE-EXCEPT")
+        self.assertEqual((card.get("disproved"), card["severity"]), (None, found["severity"]))
 
     def test_a_lens_cannot_say_that_its_finding_does_not_count(self):
         s, p = make_slice()
@@ -692,6 +694,70 @@ class DedupTraceTests(unittest.TestCase):
         self.assertNotEqual(merged[0]["title"], secrets[0]["title"])
 
 
+class OneProblemOfTwoLensesTests(unittest.TestCase):
+    """Every lens gives its finding a rule name of its own, so only the titles tell that two findings are one problem."""
+
+    AUDIT = "`matchColumn` is `ID` but the header of `rows.csv` is `id`, so that the export is always empty"
+    IMPACT = "`match_column` is `ID` but `rows.csv` of the pipeline has the header `id`, so that the export is always empty"
+    BIZ = "The design says `id` for the column in `rows.csv`; here `matchColumn` is `ID`"
+    LENS = {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "rk-sec"}
+
+    def board(self, *findings, **kw):
+        s, p = make_slice()
+        rules = {"A": {}, "B": {"category": "BIZ"}, "I": {"category": "IMPACT"}, "S": {"category": "SECURITY"}}
+        return verify(s, p, lens_outputs=[lens(finding(rule_id=f"RULE-{f['id']}", **{**rules[f["id"][0]], **f}), name=self.LENS[f["id"][0]]) for f in findings], **kw)
+
+    def test_one_problem_is_one_card(self):
+        audit, impact = {"id": "A-01", "title": self.AUDIT}, {"id": "I-01", "title": self.IMPACT, "severity": "LOW", "why": "The pipeline writes it.", "action": "Rename it."}
+        for order in ((audit, impact), (impact, audit)):
+            only, = self.board(*order)["findings"]
+            self.assertEqual((only["id"], only["severity"]), ("A-01", "HIGH"))
+            part, = only["merged_from"]
+            self.assertEqual([part[k] for k in ("id", "category", "severity", "why", "action")], ["I-01", "IMPACT", "LOW", "The pipeline writes it.", "Rename it."])
+        only, = self.board(audit, {**impact, "line": 44})["findings"]
+        self.assertTrue(only["why"].endswith("(cũng ở dòng 44)"), "lenses do not always choose the same line")
+
+    def test_titles_that_only_look_alike_are_two_problems(self):
+        """The second card would be hidden, so one other word is enough to keep it."""
+        for a, b, more in (
+            ("Preview reads the whole original.csv (up to 2 GB) inside one request", "Preview reads `original.csv`, not `preview.csv`", {}),
+            ("Đơn đã soft delete vẫn đọc được qua `GET /orders/:id` và nằm trong export", "Soft delete khiến đơn đã xoá được tính vào doanh thu của trang export", {}),
+            ("`orders.total` is rounded before the tax of the country is added", "`items.total` is rounded before the tax of the country is added", {}),
+            ("Deleted orders are still counted in the monthly revenue", "Cancelled orders are still counted in the monthly revenue", {}),
+            ("Đơn hàng đã xoá vẫn được tính vào tổng doanh thu", "Đơn hàng đã huỷ vẫn được tính vào tổng doanh thu", {}),
+            ("The start date of the export is not limited to the project", "The end date of the export is not limited to the project", {}),
+            ("`refund` ignores `currency` when `amount` is zero", "`refund` rounds `amount` before it converts `currency`", {}),
+            ("`limit` is read before `offset` is checked in the export", "`offset` is read before `limit` is checked in the export", {}),
+            ("Deleted orders are included in the monthly export total", "Deleted orders are not included in the monthly export total", {}),
+            ("Đơn hàng đã xoá được tính vào tổng doanh thu", "Đơn hàng đã xoá không được tính vào tổng doanh thu", {}),
+            ("The export stops after 100 rows of the customer orders", "The export stops after 30 rows of the customer orders", {}),
+            ("Deleted orders are still counted in the monthly revenue", "Deleted orders are still counted in the monthly revenue, and customers receive reminders twice", {}),
+            ("Missing test", "Missing test", {}),
+            ("Export has no limit", "Export has no limit for its size", {}),
+            (self.AUDIT, self.BIZ, {}),
+            (self.AUDIT, self.IMPACT, {"line": 48}),
+            (self.AUDIT, self.AUDIT, {"id": "A-02"}),
+            (self.AUDIT, self.AUDIT, {"id": "S-01"}),
+            (self.AUDIT, self.AUDIT, {"id": "B-01"}),
+        ):
+            with self.subTest(b, **more):
+                self.assertEqual(len(self.board({"id": "A-01", "title": a}, {"id": "I-01", "title": b, **more})["findings"]), 2)
+
+    def test_what_a_tool_reports_keeps_its_own_card(self):
+        tool = finding(id="P-1", rule_id="QLT-KEY", title=self.AUDIT)
+        self.assertEqual(len(self.board({"id": "I-01", "title": self.IMPACT}, quality_data={"findings": [tool]})["findings"]), 2)
+
+    def test_only_the_kit_says_what_was_merged(self):
+        only, = self.board({"id": "A-01", "merged_from": "A-02"})["findings"]
+        self.assertNotIn("merged_from", only)
+
+    def test_a_problem_of_the_code_costs_points_once(self):
+        board = self.board({"id": "A-01", "title": self.AUDIT}, {"id": "I-01", "title": self.IMPACT}, {"id": "B-01", "title": self.BIZ, "severity": "MEDIUM"})
+        self.assertEqual([f["id"] for f in board["findings"]], ["A-01", "B-01"])
+        scores = board["scorecards"]
+        self.assertEqual((scores["code_quality"]["score"], scores["business_accuracy"]["score"]), (100 - 11, 100 - 5 // 2))
+
+
 class MalformedLlmPayloadTests(unittest.TestCase):
     def setUp(self):
         self.s, self.p = make_slice()
@@ -794,6 +860,14 @@ class MalformedLlmPayloadTests(unittest.TestCase):
         self.assertIn("export only", md)
         self.assertIn("Why no test?", md)
 
+    def test_the_labels_of_a_design_are_its_own(self):
+        """A person can save a design without saying where it is."""
+        states = [{"screen": screen, "state_name": "label", "figma_node": node} for screen, node in (("Pay", "1:3"), ("Pay", ""), ("Refund", "1:9"))]
+        rest = {"file_name": "x", "status": "parsed", "reason": "", "screenshot_path": ""}
+        designs = [{**rest, "screen_hint": "Pay", "url": ""}, {**rest, "screen_hint": "All", "url": "https://www.figma.com/design/abc"}, {**rest, "screen_hint": "x", "url": "", "normalized_node_id": "1:9"}]
+        board = verify(self.s, self.p, spec_data={"figma_targets": designs, "ui_states": states})
+        self.assertEqual([row["labels_checked"] for row in board["ticket_brief"]["biz_summary"]["ui_figma_highlights"]], [2, 3, 1])
+
     def test_a_brief_part_of_another_type_is_left_out(self):
         for brief in (
             {"biz_summary": {"ui_figma_highlights": ["Settings screen", None, {"screen": "Export"}]}},
@@ -892,6 +966,33 @@ class RequiredAnswerTests(unittest.TestCase):
         for row in ({"status": "MATCH"}, {"status": "DRIFT"}, {"entry_point": "", "code_evidence": ""}):
             self.assertEqual(self.asked(row), [], row)
 
+    def test_the_draft_for_the_author_is_only_in_english(self):
+        """The lens writes in the language of the reviewer, and the draft becomes a comment on GitHub."""
+        (question,) = self.asked({"entry_point": "`GET /export` của khách", "work": "Đọc từng dòng.", "largest_input": "2 GB tổng dung lượng (schema.graphqls:8)"})
+        self.assertEqual(question["question_vi"], "Giới hạn thời gian là bao nhiêu? `GET /export của khách`, input lớn nhất: 2 GB tổng dung lượng (schema.graphqls:8).")
+        self.assertEqual(question["draft_en"], "What is the time limit? `GET /export`: Largest input: 2 GB (schema.graphqls:8).")
+        for row, expected in (
+            ({"entry_point": "Đọc file", "work": "Đọc từng dòng."}, "`src/billing/export.py:42`."),
+            ({"entry_point": "job mails", "work": "Reads each row – twice."}, "`job mails`: Reads each row – twice."),
+            ({"entry_point": "Job sao lưu dữ liệu", "work": "Xoay file theo trang"}, "`src/billing/export.py:42`."),
+            ({"entry_point": "GET /orders theo trang", "work": "Đọc từng dòng"}, "`GET /orders`."),
+            ({"entry_point": "LoadPreview của khách", "work": None}, "`LoadPreview`."),
+            ({"entry_point": "jobs/mail.py gửi mail", "work": None}, "`jobs/mail.py`."),
+            ({"work": None, "time_limit": "rất ngắn (CONV-01)"}, "`GET /export`."),
+            ({"work": None, "time_limit": "tối đa 25 s theo quy ước"}, "`GET /export`: Time limit: 25 s."),
+            ({"work": None, "largest_input": "3 file, mỗi file tối đa 2 GB (upload.ts:12)"}, "`GET /export`."),
+            ({"work": None, "time_limit": "1 request bị dừng sau 25 s (CONV-01)"}, "`GET /export`."),
+            ({"work": None, "largest_input": "1ファイル 2 GB (upload.ts:12)"}, "`GET /export`."),
+        ):
+            with self.subTest(row):
+                self.assertTrue(self.asked(row)[0]["draft_en"].endswith("? " + expected), self.asked(row)[0]["draft_en"])
+
+    def test_a_strange_name_of_an_entry_point_is_read_in_time(self):
+        start = time.process_time()
+        for name in ("x" + "_" * 5000 + "é", "aB" * 5000 + "é", "a." * 5000 + "é", "/" * 5000 + "é"):
+            self.assertEqual(self.asked({"entry_point": name, "work": None})[0]["draft_en"].rsplit("? ", 1)[1], "`src/billing/export.py:42`.")
+        self.assertLess(time.process_time() - start, 1)
+
     def test_entry_points_without_the_same_number_share_one_question(self):
         limit, largest = self.asked(
             {"largest_input": "2 GB"},
@@ -919,9 +1020,83 @@ class RequiredAnswerTests(unittest.TestCase):
         self.assertEqual(row("A-01", table="data_sources", decision="DROP", challenge_note=reason), ("DRIFT", [], None), "what differs from the spec stays")
 
     def test_the_questions_of_the_brief_stay(self):
-        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
-        board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
-        self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], ["Scope", "GET /export"])
+        small = {"topic": "Name", "question_vi": "Tên này có đúng không?", "priority": "LOW"}
+        first, middle = ["Scope", "GET /export", "Name"], ["GET /export", "Scope", "Name"]
+        for priority, topics in (("HIGH", first), ("high", first), ("MEDIUM", middle), ("", middle), ("P1", middle)):
+            with self.subTest(priority=priority):
+                brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [small, {"topic": "Scope", "question_vi": "Có gồm bản mobile không?", "priority": priority}]}
+                board = self.board(lens(name="audit", input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}]), brief_data=brief)
+                self.assertEqual([q["topic"] for q in board["ticket_brief"]["reviewer_questions"]], topics)
+
+
+class AnotherFileQuestionTests(unittest.TestCase):
+    """Two documents can name two files for one step. `rk-biz` chose one and wrote `MATCH`: then the author has to say which one is right."""
+
+    NAME = {"name": "export.csv", "kind": "file", "text": "| `export.csv` | export tab |", "source_ref": "confluence:9#L4", "from": "background"}
+    ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "MATCH", "spec_expected": "The export reads the converted file.", "note": "Another page names `export.csv` for the export."}
+
+    def asked(self, *names, row=None, lens_name="rk-biz", found=(), brief=None, diff=DIFF, **output):
+        """The questions about a pull request with the title "feat: export limit"."""
+        s, p = make_slice(diff)
+        rows = [{**self.ROW, **(row or {})}]
+        board = verify(
+            s, p, spec_data={"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": [{**self.NAME, **n} for n in names or ({},)]},
+            lens_outputs=[lens(*found, name=lens_name, **{"data_sources": rows, **output})], brief_data=brief,
+        )
+        return board["ticket_brief"]["reviewer_questions"]
+
+    def test_a_file_that_only_the_design_names_becomes_a_question(self):
+        (question,) = self.asked()
+        self.assertEqual((question["topic"], question["source_ref"]), ("export.csv", "confluence:9#L4"))
+        self.assertEqual(question["question_vi"], "Thay đổi này có phải dùng file mà tài liệu nêu không? Code mới không nhắc tới `export.csv`: “| `export.csv` | export tab |”")
+        self.assertEqual(question["draft_en"], "Should this change use the file that the design names? The new code does not mention `export.csv`: “| `export.csv` | export tab |”")
+
+    def test_the_most_important_question_comes_first(self):
+        """The first questions are what a person reads. When the change reads the wrong file, all others can wait."""
+        found = [finding(id=f"B-0{n}", rule_id=f"BIZ-{n}", category="BIZ", severity=severity, title=f"{severity} difference") for n, severity in enumerate(("HIGH", "MEDIUM", "LOW"), 1)]
+        topics = [q["topic"] for q in self.asked(found=found, input_limits=[{"entry_point": "GET /export", "status": "UNVERIFIABLE"}])]
+        self.assertEqual(topics, ["export.csv", "HIGH difference", "GET /export", "MEDIUM difference", "LOW difference"])
+
+    def test_several_files_share_one_question(self):
+        names = [{"name": f"{part}_export.csv", "text": f"Part {part}.", "source_ref": f"confluence:9#L{n}"} for n, part in enumerate(("first", "second", "third", "fourth"), 1)]
+        (question,) = self.asked(*names)
+        self.assertEqual(question["topic"], "first_export.csv, second_export.csv, third_export.csv, fourth_export.csv")
+        self.assertEqual(question["source_ref"], "confluence:9#L1, confluence:9#L2, confluence:9#L3, confluence:9#L4")
+        self.assertTrue(question["draft_en"].endswith("`first_export.csv`: “Part first.” `second_export.csv`: “Part second.” `third_export.csv`: “Part third.” `fourth_export.csv`"))
+
+    def test_nobody_is_asked_about_what_the_review_already_says(self):
+        self.assertEqual(self.asked(row={"source": "`Export.csv` (bucket)"}), [], "the change uses it")
+        self.assertEqual(self.asked(row={"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}), [], "the row is open")
+        about_it = finding(id="B-01", category="BIZ", title="The export reads the large file", why="The design says `export.csv`.")
+        self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[about_it])], "a finding is about it")
+        about_another = {**about_it, "why": "Nobody deletes `old_export.csv`."}
+        self.assertIn("export.csv", [q["topic"] for q in self.asked(found=[about_another])])
+        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"topic": "Source", "question_vi": "Sao không đọc `export.csv`?"}]}
+        self.assertEqual([q["topic"] for q in self.asked(brief=brief)], ["Source"])
+        for why in ("The design names two files:\nexport.csv\nconverted.csv", "Expected:\texport.csv", "設計ではexport.csvを読む。", "It has to read export.csv."):
+            with self.subTest(why):
+                self.assertNotIn("export.csv", [q["topic"] for q in self.asked(found=[{**about_it, "why": why}])])
+
+    def test_a_row_that_calls_the_change_right_is_no_answer(self):
+        for status in ("MATCH", "match", "MATCH (see note)", "COVERED", "PASS"):
+            with self.subTest(status):
+                self.assertEqual(len(self.asked(row={"status": status})), 1)
+
+    def test_many_names_and_a_long_review_are_compared_in_time(self):
+        names = [{"name": f"export_{n}.csv"} for n in range(400)]
+        rows = [{"req_id": f"REQ-{n}", "status": "PARTIAL", "requirement": "The export has the columns of the page and the totals of each month. " * 4} for n in range(400)]
+        start = time.process_time()
+        self.assertEqual(len(self.asked(*names, spec_coverage=rows)), 1)
+        self.assertLess(time.process_time() - start, 0.6)
+
+    def test_nobody_is_asked_about_what_has_nothing_to_do_with_the_change(self):
+        self.assertEqual(self.asked({"name": "audit.csv"}), [], "the title says nothing about an audit")
+        self.assertEqual(self.asked({"name": "all.csv"}, {"name": "file.csv"}), [], "words that every change has")
+        self.assertEqual(self.asked({"name": "export_rows", "kind": "table"}), [])
+        self.assertEqual(self.asked(row={"source": "orders"}), [], "the change reads and writes no file")
+        self.assertEqual(len(self.asked(row={"source": "bucket"}, diff=DIFF.replace("too big", "too big for all.csv"))), 1, "its code names one")
+        self.assertEqual(self.asked(row={"source": "bucket"}, diff=DIFF.replace("out = []", "out = open('all.csv')")), [], "only old code names one")
+        self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
 
 
 class LensResultTests(unittest.TestCase):
@@ -939,6 +1114,13 @@ class LensResultTests(unittest.TestCase):
         self.assertEqual(board["blast_radius"]["safety_facts"], [{"fact": "no other caller", "doubt": "guess"}])
         self.assertEqual((board["variant_matrix"], [row["case_label"] for row in board["business_truth_table"]]), ([{"variant": "f", "doubt": "guess"}], ["c"]))
         self.assertEqual(board["verdict"]["human_must_check"][:3], ["check A", "check B", "check C"])
+
+    def test_nothing_that_a_person_must_check_is_dropped(self):
+        checks = [f"check {n}" for n in range(8)]
+        board = verify(self.s, self.p, lens_outputs=[lens(human_must_check=checks)])
+        to_check = board["verdict"]["human_must_check"]
+        self.assertEqual([item for item in to_check if item in checks], checks)
+        self.assertIn(board["scorecards"]["business_accuracy"]["summary"], to_check[:5], "that no document says what the change should do")
 
     def test_the_board_has_its_own_names_for_the_fields_of_a_row(self):
         """`rk-biz` prescribes no names, and the page showed a row without a title for the ones that lenses like to use."""
@@ -1045,6 +1227,7 @@ class LensResultTests(unittest.TestCase):
         board = verify(self.s, self.p, lens_outputs=[lens(*lows, finding(id="M", severity="MEDIUM", rule_id="M"))])
         self.assertEqual([f["severity"] for f in board["findings"]], ["MEDIUM"] + ["LOW"] * RULES["low_cap"])
         self.assertEqual((board["low_omitted_count"], board["summary"]["severity_counts"]["LOW"]), (8 - RULES["low_cap"], 8))
+        self.assertEqual(board["low_omitted"], [{"title": f"t{n}", "repo": "svc", "file": "src/billing/export.py", "line": 42} for n in range(RULES["low_cap"], 8)])
 
     def test_findings_get_their_own_ids(self):
         pair = [finding(id="A-01", rule_id="R1", title="a"), finding(id="A-01", rule_id="R2", title="b"), finding(id="", rule_id="R3", title="c")]
@@ -1073,6 +1256,16 @@ class VerdictTests(unittest.TestCase):
                 got = self.verdict(*severities, lang=lang)
                 self.assertEqual((got["status"], got["highest_severity"]), (status, highest))
                 self.assertIn(text, got["headline"])
+
+    def test_the_headline_counts_only_what_is_there(self):
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        for lang, alone, with_a_critical in (("en", "Changes requested — 1 missing REQ(s)", "Changes requested — 1 CRITICAL, 1 missing REQ(s)"), ("vi", "Cần sửa — 1 REQ thiếu", "Cần sửa — 1 CRITICAL, 1 REQ thiếu")):
+            rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
+            for found, headline in (([], alone), ([finding(severity="CRITICAL", evidence_tier="T4")], with_a_critical)):
+                biz = lens(*found, name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MISSING"}])
+                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=[biz])["verdict"]
+                self.assertEqual((got["status"], got["headline"]), ("NEEDS_CHANGES", headline))
 
     def test_nothing_found_is_not_a_clean_result_when_something_was_not_checked(self):
         for lang, text in (("en", "not everything was checked — 3 files"), ("vi", "chưa kiểm tra hết — 3 files")):

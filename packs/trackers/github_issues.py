@@ -32,18 +32,19 @@ GH_ISSUE_URL_RE = re.compile(
 # `[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+` start-at-every-offset form was quadratic). A path such as `docs/guide#3`
 # inside a URL is skipped because it is preceded by `/`, `.` or `:`.
 GH_CLOSING_CROSS_RE = re.compile(
-    r"(?:\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket)[ \t]{0,5}:?[ \t]{0,5})?"
+    r"(?:\b(?P<kw>close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket)[ \t]{0,5}[:：]?[ \t]{0,5})?"
     r"(?<![A-Za-z0-9_./:@-])(?P<owner>" + _OWNER_PAT + r")/(?P<repo>" + _REPO_PAT + r")#(?P<num>\d{1,9})\b",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,  # in Japanese no space stands before and after a name
 )
+# A bare `#70` also stands in `**#70**` and in a table. In quotes, behind a colon or a slash it is a colour or a part of an address.
 GH_HASH_ISSUE_RE = re.compile(
-    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket|see|part of)[ \t]{0,5}:?[ \t]{0,5}#(\d{1,9})\b"
-    r"|(?:^|[\s(\[])#(\d{1,9})\b",
-    re.IGNORECASE,
+    r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?|ref(?:s)?|issue|ticket|see|part of)[ \t]{0,5}[:：]?[ \t]{0,5}#(\d{1,9})\b"
+    r"|(?:^|[\s(\[*|,]|[^\x00-\x7f])#(\d{1,9})\b",
+    re.IGNORECASE | re.ASCII,
 )
 # Keywords that mean "this PR closes/relates to that issue"; they outrank bare mentions when the cap is applied.
 GH_CLOSING_KEYWORDS = ("close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved")
-CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}:?[ \t]{{0,5}}$", re.IGNORECASE)
+CLOSES_WHAT_FOLLOWS_RE = re.compile(rf"\b(?:{'|'.join(GH_CLOSING_KEYWORDS)})[ \t]{{0,5}}[:：]?[ \t]{{0,5}}$", re.IGNORECASE | re.ASCII)
 # How clearly a pull request names an issue
 CLOSED, LINKED, MENTIONED = range(3)
 
@@ -55,20 +56,16 @@ def is_valid_issue_target(owner: str, repo: str) -> bool:
     return bool(GH_OWNER_RE.fullmatch(owner) and GH_REPO_RE.fullmatch(repo))
 
 
-MAX_ISSUE_COMMENTS = 15
 MAX_TEXT_SCAN = 200_000  # characters of any one PR title/body/comment that are scanned for references
 
 
-def extract_github_issue_refs(
-    slice_data: Dict[str, Any],
-    *,
-    max_issues: int = 25,
-) -> List[Dict[str, Any]]:
+def extract_github_issue_refs(slice_data: Dict[str, Any]) -> List[Dict[str, Any]]:
     """Extract unique GitHub issue references `(owner, repo, number)` from PR metadata, bodies, and comments.
 
     `closing` tells `Fixes #70` and issue links apart from a bare `#70`, which may not be about an issue at all.
     `is_spec` marks the issues that a pull request names most clearly: when it says `Fixes #70`, `#12` is only something to read.
     How many of them are fetched is up to `discovery_limits.max_github_issues`; the investigator names the others.
+    In a commit message only `Fixes #70` and links count: a bare `#45` there is the pull request that the commit came with.
     """
     pr_self_nums: Set[Tuple[str, str, int]] = set()
     for p in slice_data.get("prs", []):
@@ -108,24 +105,18 @@ def extract_github_issue_refs(
         named.clear()
         p_owner = str(p.get("owner") or "").strip()
         p_repo = str(p.get("repo") or "").strip()
-        texts = [
-            ("pr_title", str(p.get("title") or "")),
-            ("pr_body", str(p.get("body") or "")),
-            ("pr_head", str(p.get("head") or "")),
-        ]
-        for c in (p.get("comments") or [])[:10]:
-            texts.append(("pr_comment", str(c.get("body") or "")))
-
-        for src_label, txt in texts:
-            if not txt:
-                continue
+        for issue in p.get("linked_issues") or []:
+            _add(str(issue["owner"]), str(issue["repo"]), int(issue["number"]), "pr_sidebar", CLOSED)
+        for where, txt in rk.pr_texts(p):
+            src_label, in_commit = f"pr_{where}", where == "commit"
             txt = txt[:MAX_TEXT_SCAN]
             for m in GH_ISSUE_URL_RE.finditer(txt):
-                closes = CLOSES_WHAT_FOLLOWS_RE.search(txt[max(0, m.start() - 20) : m.start()])
+                closes = bool(CLOSES_WHAT_FOLLOWS_RE.search(txt[max(0, m.start() - 20) : m.start()]))
                 _add(m.group(1), m.group(2), int(m.group(3)), src_label, CLOSED if closes else LINKED)
             for m in GH_CLOSING_CROSS_RE.finditer(txt):
-                kw = str(m.group("kw") or "").lower()
-                _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, CLOSED if kw in GH_CLOSING_KEYWORDS else MENTIONED)
+                closes = str(m.group("kw") or "").lower() in GH_CLOSING_KEYWORDS
+                if closes or not in_commit:
+                    _add(m.group("owner"), m.group("repo"), int(m.group("num")), src_label, CLOSED if closes else MENTIONED)
             if p_owner and p_repo:
                 for m in GH_HASH_ISSUE_RE.finditer(txt):
                     raw_num = m.group(1) or m.group(2)
@@ -134,14 +125,15 @@ def extract_github_issue_refs(
                         kw_form = bool(m.group(1))
                         head = txt[m.start() : m.end()].lower().lstrip("([ \t\n")
                         closing = kw_form and head.startswith(GH_CLOSING_KEYWORDS)
-                        _add(p_owner, p_repo, int(raw_num), src_label, CLOSED if closing else MENTIONED)
+                        if closing or not in_commit:
+                            _add(p_owner, p_repo, int(raw_num), src_label, CLOSED if closing else MENTIONED)
         for key, how in named.items():
             if how == min(named.values()):
                 found[key]["is_spec"] = True
 
     ordered = sorted(found.values(), key=lambda e: (e["_priority"], e["_order"]))
     out: List[Dict[str, Any]] = []
-    for e in ordered[:max_issues]:
+    for e in ordered:
         out.append({**{k: v for k, v in e.items() if not k.startswith("_")}, "closing": e["_priority"] != MENTIONED})
     return out
 
@@ -149,6 +141,30 @@ def extract_github_issue_refs(
 def _reason(error: Any) -> str:
     """What the command said, without the `command failed (exit 1): gh api ...` line in front of it."""
     return " ".join(str(error or "failed to fetch GitHub issue").split("\n", 1)[-1].split())[:160]
+
+
+def fetch_rows(endpoint: str, jq: str) -> Tuple[List[Any], str]:
+    """All rows of a list on GitHub, the oldest first, or why GitHub does not show it."""
+    try:
+        return rk.gh_api_json(f"{endpoint}?per_page=100", jq, paginate=True) or [], ""
+    except rk.ReviewKitError as exc:
+        return [], _reason(exc)
+
+
+LINKED_ISSUES_QUERY = (
+    "query($owner:String!,$repo:String!,$number:Int!){repository(owner:$owner,name:$repo){pullRequest(number:$number){"
+    "closingIssuesReferences(first:100){nodes{number repository{name owner{login}}}}}}}"
+)
+LINKED_ISSUES_JQ = "[.data.repository.pullRequest.closingIssuesReferences.nodes[] | select(.) | {owner: .repository.owner.login, repo: .repository.name, number}]"
+
+
+def fetch_linked_issues(owner: str, repo: str, number: int) -> Tuple[List[Dict[str, Any]], str]:
+    """The issues that a pull request closes, also those that somebody only chose in the sidebar, or why GitHub does not name them."""
+    asked = {"query": LINKED_ISSUES_QUERY, "variables": {"owner": owner, "repo": repo, "number": number}}
+    try:
+        return rk.gh_api_json("graphql", LINKED_ISSUES_JQ, method="POST", input_obj=asked) or [], ""
+    except rk.ReviewKitError as exc:
+        return [], _reason(exc)
 
 
 def hydrate_github_issues(
@@ -178,17 +194,8 @@ def hydrate_github_issues(
                 # Skip PRs referenced via `#123` (we only hydrate Issues as specs)
                 return None, "referenced number is a pull request, not an issue"
             issue["body"] = rk.strip_html_comments(issue.get("body"))
-            try:
-                raw_c = rk.gh_api_json(
-                    f"/repos/{owner}/{repo}/issues/{number}/comments?per_page=100",
-                    rk.COMMENTS_JQ,
-                    timeout=20,
-                )
-            except rk.ReviewKitError as exc:
-                raw_c = []
-                issue["comments_error"] = _reason(exc)
-            # GitHub returns the oldest comments first; decisions are usually in the latest ones.
-            issue["comments"] = rk.trusted_comments(raw_c, str(issue.get("user") or ""))[-MAX_ISSUE_COMMENTS:]
+            said, issue["comments_error"] = fetch_rows(f"/repos/{owner}/{repo}/issues/{number}/comments", rk.COMMENTS_JQ)
+            issue["comments"], issue["comments_left_out"] = rk.trusted_comments(said, str(issue.get("user") or ""))
             return issue, None
         except rk.ReviewKitError as exc:
             return None, _reason(exc)
@@ -241,6 +248,7 @@ def hydrate_github_issues(
                     "labels": list(data.get("labels") or []),
                     "body": str(data.get("body") or ""),
                     "comments": list(data.get("comments") or []),
+                    "comments_left_out": int(data.get("comments_left_out") or 0),
                     "is_spec": bool(ref.get("is_spec", True)),
                     "cache_path": str(cache_path) if cache_path else "",
                 }

@@ -10,13 +10,13 @@ for full backward compatibility.
 | `review-kit.onboard-pack.v1` | *(new in v3.1)* | `rk init --scan-pack` | Zero-token workspace manifests, depth-2 tree, `style_signals` (linters + exemplars) & deterministic candidate edges |
 | `review-kit.prepare.v1` | *(new in v3.2)* | `rk prepare` | One-shot concurrent Stage 0 receipt (artifacts, timings, routing, pending MCP handoffs, optional CI gate) |
 | `review-kit.delta.v1` | *(new in v3.2)* | `rk slice --since-run` / `--auto-since` | Round 2+ incremental delta context (`prev_sha..curr_sha`, `delta_files`, `prior_open_findings`) |
-| `review-kit.slice.v1` | `mint-diff-slice.v1` | `rk slice` | Compact unified patches (`L0`–`L8`), Reading Tour, PR/issue/screen signals, optional `delta_context` |
+| `review-kit.slice.v1` | `mint-diff-slice.v1` | `rk slice` | Compact unified patches (`L0`–`L8`), Reading Tour, everything that people wrote about the PR, PR/issue/screen signals, optional `delta_context` |
 | `review-kit.investigation.v1` | `mint-context-investigation.v1` | `rk investigate` | Multi-hop GitHub Issues, Jira, Confluence, Drive, Figma discovery + MCP plans |
-| `review-kit.spec.v1` | `mint-spec-contract.v1` | `rk spec` | Normalized requirements (`REQ-*`), business rules, field mappings, UI states, data files and tables that only the documents name, limits in sentences |
-| `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow |
+| `review-kit.spec.v1` | `mint-spec-contract.v1` | `rk spec` | Texts of the documents, documents that nobody read, normalized requirements (`REQ-*`), business rules, field mappings, UI states, data files and tables that only the documents name, limits in sentences |
+| `review-kit.impact-probe.v1` | `mint-impact-probe.v1` | `rk probe` | Zero-token universal + security + stack + project probes, Impact Vector, Architecture Flow, uses in other repositories (`cross_repo_consumers`) and the repositories that nobody searched for them (`consumers_not_searched`) |
 | `review-kit.security.v1` | *(new in v3.4)* | `rk security` | Diff-scoped OSV.dev SCA findings, optional external SAST/Secrets/IaC scanner hits, normalized SARIF 2.1.0 ingestion & `scanner_status[]` |
 | `review-kit.lens.v1` | `mint-lens-output.v1` | `rk quality`, `rk-*` LLM lenses (`rk-sec`, ...) | Specialist findings (optional `cwe`, `owasp`, `scanner`, `exploit_scenario`, `corroborated_by`), RTM coverage, truth table, data sources, largest inputs, kinds of data, safety facts, rollout, tour patches |
-| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest`) |
+| `review-kit.llm-pack.v1` | `mint-llm-pack.v1` | `rk pack` | Token-budgeted LLM context pack (`prod_diffs`, `test_index`, `routing`, `security_surface`, `spec_digest` with the texts of the documents, `recommended_ssot_docs`) |
 | `review-kit.brief.v1` | `mint-ticket-brief.v1` | `rk-brief`, `rk verify` | Zero-context Ticket Onboarding Brief (Biz + Tech + Intent vs Diff + Questions) |
 | `review-kit.judge.v1` | `mint-judge-verdicts.v1` | `rk-judge` | Adversarial `KEEP` / `DROP` / `DOWNGRADE` verdicts per finding ID (`lens`-scoped; `new_severity`; cannot drop or re-grade tool-origin or protected findings; a disproved finding of a `custom_rules[]` rule stays, but does not count) |
 | `review-kit.board.v1` | `mint-review-board.v1` | `rk verify` | Verified Dual-Scorecard Review Cockpit payload (`project_brand`, findings, RTM, tour) |
@@ -100,22 +100,71 @@ A row of `spec_coverage[]` needs only the `req_id` of the spec: `rk verify` adds
 
 ## What the spec contract says about its documents
 
+Every document that was found is in exactly one of two lists: `sources[]` when somebody read it, or `unavailable_sources[]`.
+
 | Field of `review-kit.spec.v1` | Meaning |
 |---|---|
+| `documents[]` | The text of a document that was read, without credentials: `source` (its place in `sources[]`), `title`, `src`, `from`, `text`, `parts` |
+| `documents[].text[]` | One line of the document after its place: `L12` is line 12, and `R5` is row 5 of a table. `src` and the place together are a source that a finding can name. The first 400,000 characters of a document are here. |
+| `documents[].parts[]` | Where the text can be cut: `first` and `count` are lines of `text`, `above` are the headings that belong to them, and the part with `rank` 1 goes last. |
+| `sources[].missing[]` | What nobody could read of a document that was read, such as a picture, an attachment, or comments |
+| `unavailable_sources[]` | What was found and not read: `type`, `ref`, `reason`, `title`, `from`. A search that failed or was cut is a row too (`type: "search"`), and so is an address that the kit does not know (`type: "web"`), another pull request (`type: "github_pr"`), and a file that a document links by its place (`type: "file"`). |
 | `requirements[].rank` | The order in which requirements stay when there are too many. `1` goes last. |
 | `requirements[].source` | The place of its document in `sources[]`. The first one is `0`. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
-| `names_not_in_diff[]` | A data file or a table that a document of the pull request names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref` |
-| `limits_in_prose[]` | A sentence of these documents with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`. Sizes, short times and large numbers come first, and at most 120 stay. |
+| `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
+| `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times and large numbers come first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
+| `from` in all these lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. A document with `names_the_code` in the background counts nevertheless. |
 
-`llm-pack.json` holds the first 80 requirements, the first 12 names and the first 8 sentences in `spec_digest`. A sentence that one of these requirements states is not repeated. `spec_digest.omitted` counts the others, and `spec_digest.sources[]` says how many requirements of each document are in the pack.
+A document in the background counts when it has at least three names of the new code, such as `order_id` or `loadOrder`. Columns that every table has, such as `created_at`, are none of them. In other documents, only the sentences count that have a word of the title, or of the path or the function that the change is in. A word that says nothing, such as "all" or `service`, is not enough. Three of four places in both lists go to the documents of the pull request, as long as these have something to list.
+
+`llm-pack.json` holds in `spec_digest`:
+
+- the texts of the documents, up to 80,000 characters together (`max_document_chars` in the profile). Three of four places go to the documents of the pull request itself, and in each document the parts that are closest to the change stay. `... (+12 lines)` stands for lines that are left out, and `lines_left_out` counts them.
+- the first 80 requirements, the first 12 names and the first 8 sentences. A sentence that one of these requirements states is not repeated. `sources[]` says how many requirements of each document are in the pack.
+- the first 60 documents that nobody read, by reason. `unavailable_count` counts all of them.
+
+`spec_digest.omitted` counts what is left out of each list. Under `documents`, it counts the documents that are not whole.
+
+On the board, `spec_sources[]` has both lists. A document that was read has `not_named: true` when no result of `rk-biz` names it. A review in which a document of the pull request itself was not read is `APPROVE_WITH_NOTES` at most.
+
+## What `rk investigate` asks an agent
+
+Each entry of `mcp_handoff_queries[]` in `investigation.json` is one call of an MCP that `rk` cannot do itself.
+
+| Field | Meaning |
+|---|---|
+| `tool`, `arguments` | The call. `capability` is `atlassian` or `figma`. |
+| `older_server` | The same call for an Atlassian server of before 2026: `tool`, `arguments` |
+| `save_as` | The file for the answer. `rk` reads the answer as the tool gave it: JSON, Markdown, the code of a design, or the outline of one. |
+| `asked_before` | This file exists already, and what it says does not help. `unavailable_sources[]` has the reason. |
+| `hop`, `reason` | Why the document is needed |
+
+## What the slice says about each pull request
+
+| Field of `prs[]` | Meaning |
+|---|---|
+| `body`, `comments[]` | The description and the comments |
+| `review_comments[]`, `commit_messages[]`, `linked_issues[]` | Remarks next to the code, the text of the commits, and the issues linked in the sidebar. `rk` looks for tickets and links in them. |
+| `comments_left_out` | How many comments are by people without access to the repository. Nobody uses these. |
+| `not_read` | Which of these texts GitHub did not return, and why |
+
+`given` in the slice has the files of `--doc` and the folder of `--workspace`, so that a later `rk spec` or `rk pack` still knows them.
 
 ## A finding that the judge disproved
 
-A finding of a `custom_rules[]` rule has `custom_rule: true`, unless the rule has no `category` and seems to be about security or business. A probe can set it too. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
+A finding of a `custom_rules[]` rule or of a file in `custom_probes[]` has `custom_rule: true`, unless it seems to be about security or business. The `category` of a rule in `custom_rules[]` decides that, unless the rule has a `cwe` or `owasp`. A probe can set `custom_rule` itself. When the judge answers `DROP` with a `challenge_note`, `rk verify` writes `disproved: true` on it.
 Such a finding stays in `findings[]`, last in the list, with the note. It does not count in `scorecards`, in `verdict`, and by severity and category in `summary`; `summary.disproved_count` says how many there are. `--fail-on` still sees it.
 This is not possible for a `BLOCKER`, a finding about security or business, or a rule with a protected prefix.
+
+## One card for several findings
+
+Findings about one problem share one entry of `findings[]`. Its `merged_from[]` holds what the others said: `id`, `rule_id`, `scanner`, `origin`, `source`, `pass_name`, `severity`, `category`, `evidence_tier`, `title`, `why`, `action`, `line` and `confidence`. In the next round, `rk verify` compares each of them by itself with the new findings. What was merged is not taken for fixed when only the other finding is gone.
+
+Two lenses give one problem two rule names. Their findings share a card when they are at most five lines apart in one file, and one title says all that the other says, with the same names and numbers. In doubt both stay, and a finding about security or business is never merged by its title.
+
+`low_omitted_count` counts the `LOW` findings over the limit, and `low_omitted[]` names up to 20 of them: `title`, `repo`, `file`, `line`.
 
 ## What an AI says about the change, and where it comes from
 

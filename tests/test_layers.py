@@ -46,7 +46,25 @@ NEST_BACKEND = {
 }
 
 
+# A test is code. Other files are data of a test, except where a team writes down what it wants.
+TESTS = (
+    "tests/test_orders.py", "svc/orders_test.go", "src/orders.spec.ts", "src/__tests__/orders.tsx", "OrdersTest.java", "spec/orders_spec.rb", "spec/orders.rb", "spec/factories/orders.rb", "docs/examples/test_orders.py",
+    "tests/data/orders.csv", "testdata/orders.json", "fixtures/orders.txt", "e2e/orders.yaml", "pact/shop.json", "contract-test/shop.py", "test_orders.json", "svc/orders_test.yaml", "src/orders.test.json",
+    "spec/fixtures/orders.yml", "spec/cassettes/bank/refund.yml", "spec/orders/support/page.html", "spec/dummy/config/database.yml", "spec/orders/__snapshots__/page.txt", "app/spec/fixture/orders.csv",
+)
+NO_TESTS = (
+    "docs/spec/limits.csv", "docs/spec/orders.yaml", "docs/spec/api/orders.json", "docs/spec/page.html", "docs/spec/orders.xlsx", "docs/spec/schema.sql", "doc/tests/cases.csv", "docs/test_cases.csv", "docs/fixtures/orders.txt",
+    "spec/orders.txt", "spec/limits.csv", "spec/api/orders.yaml", "svc/spec/orders.docx", "api/orders.spec.yaml", "orders.spec.json", "tests/plan.md", "svc/orders.py", "src/contest/orders.py", "support/orders.txt", "config.yaml",
+)
+
+
 class LayerTests(unittest.TestCase):
+    def test_a_document_is_no_test(self) -> None:
+        for names, is_test in ((TESTS, True), (NO_TESTS, False)):
+            for name in names:
+                with self.subTest(name):
+                    self.assertIs(rk.is_test_file(name), is_test)
+
     def test_layer_follows_the_path(self) -> None:
         for filename, layer in LAYERS.items():
             with self.subTest(filename):

@@ -128,6 +128,21 @@ class SourceTests(unittest.TestCase):
         steps = steps_of(flow(*({"action": "a", "source_ref": ref} for ref in refs), spec=spec))
         self.assertEqual({step["source_ref"]: step.get("doubt") for step in steps}, refs)
 
+    def test_each_line_of_a_document_is_a_source(self) -> None:
+        documents = [
+            {"src": "confluence:7#", "text": ["L1 A part can be refunded.", "L3 Never more than the total."]},
+            {"src": "xlsx:Rules, 2026.xlsx:", "text": ["Sheet (1)!R4 Hurry! R9 says that a manager decides"]},
+            {"src": "figma:Refund:", "text": ["12:480 [TEXT] Amount"]},
+            {"src": "pr:app#1#", "text": ["L1 It is faster."]},
+        ]
+        refs = {
+            **dict.fromkeys(("confluence:7#L3", "confluence:7#L1-L3", "confluence:7#L1, L3", "confluence:7", "confluence:7 (the limit)", "AC2, confluence:7#L3")),
+            **dict.fromkeys(("xlsx:Rules, 2026.xlsx:Sheet (1)!R4", "figma:Refund:12:480")),
+            "pr:app#1#L1": "no_spec", "confluence:70#L3": "not_found",
+        }
+        board = verify({"biz_summary": {"key_business_rules": [{"rule": ref, "source_ref": ref} for ref in refs]}}, spec={**SPEC, "documents": documents})
+        self.assertEqual({rule["rule"]: rule.get("doubt") for rule in board["ticket_brief"]["biz_summary"]["key_business_rules"]}, refs)
+
     def test_one_invented_source_among_others_is_enough(self) -> None:
         board = flow({"action": "a", "source_ref": "REQ-01, REQ-9"})
         self.assertEqual(steps_of(board)[0]["doubt"], "not_found")
@@ -186,6 +201,24 @@ class SourceTests(unittest.TestCase):
         self.assertEqual(scope({"biz_summary": {"in_scope": []}}), [])  # `rk-brief` found nothing about the scope
         self.assertEqual(scope(None), ["Refund a part", "Limit", "Says the author"])
         self.assertEqual(scope(None, spec=None), [])
+
+    def test_the_first_ones_of_a_list_do_not_look_like_all_of_it(self) -> None:
+        rules = [{"rule_name": f"Rule {n}", "expected_outcome": "yes", "source_ref": f"confluence:7#L{n}"} for n in range(1, 10)]
+        requirements = [{**SPEC["requirements"][0], "id": f"REQ-{n}", "title": f"Part {n}"} for n in range(1, 8)]
+        sliced = diff_slicer.slice_diff_texts([(pr(1, body="It is faster. " * 30), DIFF)], RULES)
+        sliced["signals"].update(db_tables=[f"t{n}" for n in range(9)], services=["Orders"], screen_ids=[f"S-{n}" for n in range(14)])
+
+        def brief(**spec: object) -> dict:
+            return fv.build_baseline_ticket_brief(slice_data=sliced, probe_data={}, spec_data={**SPEC, "requirements": requirements, **spec}, findings=[], perspective="self", rules=RULES)
+
+        shown = brief(business_rules=rules)
+        self.assertEqual([(r["rule"], r["source_ref"]) for r in shown["biz_summary"]["key_business_rules"][-2:]], [("Rule 6: yes", "confluence:7#L6"), ("+3", "confluence:7#L7")])
+        self.assertEqual([r["rule"] for r in brief(business_rules=[])["biz_summary"]["key_business_rules"][-2:]], ["Part 5", "+2"])
+        self.assertEqual(shown["biz_summary"]["in_scope"][-2:], ["Part 5", "+2"])
+        surfaces = {surface["kind"]: surface["detail"] for surface in shown["tech_summary"]["key_surfaces"]}
+        self.assertEqual((surfaces["DB Tables"], surfaces["Backend Service"]), ("`t0`, `t1`, `t2`, `t3`, `t4`, `t5`, +3", "`Orders`"))
+        self.assertLessEqual({f"S-{n}" for n in range(14)}, set(shown["screens"]))
+        self.assertTrue(shown["tech_summary"]["author_intent_vs_diff"]["pr_claimed"].endswith("…"))
 
 
 class ImpactTests(unittest.TestCase):

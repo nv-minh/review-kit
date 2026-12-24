@@ -6,7 +6,7 @@ user-invocable: false
 
 # rk-biz
 
-Run in a **strictly isolated clean context** whenever `llm-pack.spec_digest` has parsed requirements, rules, field mappings, or UI/Figma states. Skip completely on `NO_SPEC`.
+Run in a **strictly isolated clean context** whenever `llm-pack.spec_digest` has requirements, rules, field mappings, UI/Figma states, or a document that is only prose. Skip completely on `NO_SPEC`.
 
 ## Input
 

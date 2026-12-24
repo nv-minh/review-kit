@@ -344,6 +344,13 @@ class OverviewTests(CockpitTestCase):
         advice = "API hoàn tiền không kiểm tra quyền: thử bằng tài khoản của khách"  # names the finding, and says what to do
         self.assertIn(advice, self.play([], board={**self.full, "verdict": {**self.full["verdict"], "human_must_check": [advice]}})[0]["home"])
 
+    def test_a_long_list_begins_with_a_few(self) -> None:
+        checks, screens = [f"Check {n}." for n in range(1, 9)], [f"S-{n}" for n in range(1, 16)]
+        page = self.play([], board={**self.board, "verdict": {**self.board["verdict"], "human_must_check": checks}, "ticket_brief": {"screens": screens}})[0]
+        self.assertIn("Bạn cần tự kiểm tra" + "".join(checks[:5]), page["home"])
+        self.assertIn("Cần tự kiểm tra thêm 3 mục" + "".join(checks[5:]), page["home"])
+        self.assertIn("S-12, +3", page["home"])
+
     def test_the_reason_of_the_verdict_is_whole(self) -> None:
         def home(status: str, headline: str) -> str:
             return self.play([], board={**self.board, "verdict": {**self.board["verdict"], "status": status, "headline": headline}})[0]["home"]
@@ -364,6 +371,28 @@ class OverviewTests(CockpitTestCase):
                 home = self.play([], board={**self.board, "project_brand": {"ui_lang": language}, "spec_sources": read, "ticket_brief": {"context_lineage": lineage}})[0]["home"]
                 self.assertIn(said, home)
                 self.assertEqual((home.count("PAY-7"), home.count("Design")), (1, 1))
+
+    def test_the_documents_of_the_change_have_names_and_the_others_a_number(self) -> None:
+        def around(title: str, status: str) -> dict:
+            return {"type": "confluence", "title": title, "ref": f"https://acme.example/wiki/{title}", "status": status, "from": "background"}
+
+        own = [
+            {"type": "jira", "title": "Ticket", "ref": "specs/twg-jira-PAY-7.json", "url": "https://acme.example/browse/PAY-7", "status": "parsed", "missing": ["3 pictures"]},
+            {"type": "confluence", "title": "Design", "ref": "https://acme.example/wiki/9", "status": "unavailable", "note": "HTTP 403"},
+        ]
+        own += [{**around("Preview", "parsed"), "names_the_code": True, "not_named": True}]  # only a search found it, and it is the design
+        others = [around(f"Epic{n}", "parsed") for n in range(3)] + [around(f"Wiki{n}", "unavailable") for n in range(20)]
+        lineage = [{"title": "Design", "ref": "https://acme.example/wiki/9", "status": "parsed"}]  # the list of documents knows better
+        for language, read, unread in (
+            ("vi", "Ticket (một phần), Preview (AI không nhắc tới), 3 tài liệu xung quanh", "Design, 20 tài liệu xung quanh"),
+            ("en", "Ticket (in part), Preview (no result names it), 3 around the change", "Design, 20 around the change"),
+        ):
+            with self.subTest(language):
+                board = {**self.board, "project_brand": {"ui_lang": language}, "spec_sources": own + others, "ticket_brief": {"context_lineage": lineage}}
+                page = self.play([], board=board)[0]
+                self.assertIn(read, page["home"])
+                self.assertIn(unread, page["home"])
+                self.assertEqual([url for url in page["links"] if "acme.example" in url], ["https://acme.example/browse/PAY-7", "https://acme.example/wiki/Preview", "https://acme.example/wiki/9"])
 
     def test_a_question_in_plain_text_is_shown(self) -> None:
         asked, nothing = {"topic": "Why is the amount check gone?", "question_vi": ""}, {"topic": "", "question_vi": ""}
@@ -531,6 +560,13 @@ class SourceTests(CockpitTestCase):
     def test_data_that_needs_a_look_comes_first(self) -> None:
         home = self.home(variants=[{"variant": "App", "status": "pass", "check": "ok"}, {"variant": "Old rows", "status": "impacted", "check": "NULL"}])
         self.check_order(home, "Old rows: bị ảnh hưởng. NULL", "App: đạt. ok")
+
+    def test_where_nobody_looked_for_uses_is_said(self) -> None:
+        use = {"consumer_repo": "web (local clone)", "kind": "graphql", "symbol": "listOrders", "hit_count": 9, "sample_hits": ["src/a.ts:1:a", "src/b.ts:4:b"]}
+        home = self.home(cross_repo_consumers=[use], consumers_not_searched=[{"repo": "app", "names": ["listOrders", "+3"], "reason": "there is no clone of it"}])
+        self.assertIn("src/b.ts:4:b, +7", home)
+        self.check_order(home, "Ảnh hưởng ngoài PR 1 mục cần kiểm tra", "Chưa tìm được nơi dùng", "app: listOrders, +3. there is no clone of it")
+        self.assertIn("+80", self.home(cross_repo_consumers=[use] * 100))
 
     def test_a_board_without_sources_has_no_marks(self) -> None:
         old, baseline = (self.play([], board=board)[0]["home"] for board in (self.old, self.board))

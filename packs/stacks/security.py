@@ -1167,7 +1167,8 @@ def _check_lockfile_tampering(ctx: ProbeContext) -> None:
             if reason:
                 problems.setdefault(reason, (severity, ln, txt))
         ranked = sorted(problems.items(), key=lambda p: rk.SEVERITY_RANK[p[1][0]])
-        for reason, (severity, ln, txt) in ranked[:MAX_LOCKFILE_FINDINGS]:
+        others = rk.also_in_lines([ln for _, (_, ln, _) in ranked[MAX_LOCKFILE_FINDINGS:]])
+        for n, (reason, (severity, ln, txt)) in enumerate(ranked[:MAX_LOCKFILE_FINDINGS], 1):
             ctx.add_finding(
                 severity=severity,
                 pass_name="Security (Supply Chain)",
@@ -1183,7 +1184,7 @@ def _check_lockfile_tampering(ctx: ProbeContext) -> None:
                 line=ln,
                 pr_id=pr_id,
                 title=f"Potential lockfile tampering: {reason}",
-                why="Lockfiles are often skipped during visual review, making them a prime target for redirecting packages to rogue registries or MITM `http://` tarballs.",
+                why="Lockfiles are often skipped during visual review, making them a prime target for redirecting packages to rogue registries or MITM `http://` tarballs." + (others if n == MAX_LOCKFILE_FINDINGS else ""),
                 action="Verify the dependency resolution source, regenerate the lockfile against the official/approved registry (or add your private registry to `profile.security.allowed_registries`), and check integrity hashes.",
                 exploit_scenario="A tampered lockfile silently installs a trojanized package archive from an attacker-controlled host during CI/dev install.",
                 evidence_tier="T4",
