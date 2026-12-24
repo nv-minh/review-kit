@@ -48,6 +48,7 @@ _DATA_RE = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{60,}(?:(?:\\[nr]|\s)+[A-
 _ESCAPED_RE = re.compile(r"\\([\\_.\-\[\]()*#&`|])")
 _ESCAPED_IN_TABLE_RE = re.compile(r"\\([\\_.\-\[\]()*#&`])")
 _CODE_OR_WORD_RE = re.compile(r"`[^`\n]+`|(?:\\`|[^\s`])+")
+_ESCAPED_NAME_RE = re.compile(r"(?<=\w)\\_(?=\w)")
 _TYPED_BACKSLASH_RE = re.compile(r"(?<!\\)(?:\\\\)*\\[A-Za-z0-9]")
 # Words that are struck out, behind a code block that may look like them. A blank line ends them, as in every tool that shows Markdown.
 _STRUCK_RE = re.compile(r"^[ \t]*(`{3,}|~{3,}).*?(?:^[ \t]*\1|\Z)|(?<!~)~~(?![~\s])((?:(?!~~|\n[ \t]*\n).)+)(?<!\s)~~(?!~) ?", re.MULTILINE | re.DOTALL)
@@ -149,7 +150,17 @@ def _without_escapes_in(line: str) -> str:
     return _CODE_OR_WORD_RE.sub(read, line) if not re.match(r"\s*\\#+\s", line) else line[:line.index("#")] + _without_escapes_in(line[line.index("#"):])
 
 
-def without_escapes(text: str) -> str:
+def _with_plain_names(line: str) -> str:
+    """`file\\_format` in a page is `file_format`: people write Markdown somewhere else and paste it. Any other backslash is one that somebody typed."""
+
+    def read(word: "re.Match[str]") -> str:
+        plain = _ESCAPED_NAME_RE.sub("_", word[0])
+        return word[0] if word[0].startswith("`") or "\\" in plain.replace("\\|", "") else plain
+
+    return _CODE_OR_WORD_RE.sub(read, line)
+
+
+def without_escapes(text: str, read: Callable[[str], str] = _without_escapes_in) -> str:
     """Markdown without the backslashes that a converter wrote: `file\\_format` is `file_format`. Only what is read as Markdown may have them, and only once.
 
     In code they are a part of the text. So they are in a word such as `^\\d+\\.\\d$`, because a converter writes two of them before a letter.
@@ -162,7 +173,7 @@ def without_escapes(text: str) -> str:
         mark = _FENCE_RE.match(line)
         if mark and mark[1].startswith(fence):
             fence = "" if fence else mark[1]
-        lines.append(line if fence else _without_escapes_in(line))
+        lines.append(line if fence else read(line))
     return "".join(lines)
 
 
@@ -1022,7 +1033,7 @@ def html_to_markdown(markup: str) -> str:
     builder = _TreeBuilder()
     builder.feed("".join(_without_cdata(markup)))
     builder.close()
-    return re.sub(r"\n{3,}", "\n\n", _blocks_in(builder.root)).strip()
+    return without_escapes(re.sub(r"\n{3,}", "\n\n", _blocks_in(builder.root)).strip(), _with_plain_names)
 
 
 def _blocks_in(tag: _Tag, between: str = "\n\n") -> str:
