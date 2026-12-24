@@ -30,6 +30,8 @@ class SpecAnswers:
 
     def __init__(self, spec_data: Optional[Dict[str, Any]], outputs: Sequence[Dict[str, Any]], is_en: bool = False) -> None:
         spec = spec_data or {}
+        self.lens_ran = bool(outputs)
+        self._own = {name: [row for row in spec.get(name) or [] if not row.get("from")] for name in ("sources", "documents")}
         self._documents = Documents([d for d in spec.get("documents") or [] if "source" in d], spec.get("sources") or [])
         self._fields = spec.get("field_mappings") or []
         self._requirements = _Ids(spec.get("requirements") or [])
@@ -70,6 +72,10 @@ class SpecAnswers:
     def is_about_the_change(self, place: Any) -> bool:
         """Whether a place is in no document that only stands around the change."""
         return all(rk.is_of_the_change(self._documents.documents[n]) for n in self._documents_in(place))
+
+    def has_own_spec(self) -> bool:
+        """Whether a document of the change itself says what it must do. Somebody linked or gave it for this change, so a lens cannot set all of them aside."""
+        return rk.has_spec(self._own)
 
     def tickets_aside(self) -> List[str]:
         """The titles of the tickets of the change that the lens calls not about it."""

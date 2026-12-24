@@ -768,6 +768,8 @@ class BoardTests(TicketTestCase):
             with self.subTest(name):
                 self.assertEqual((verdict(name)["status"], "`Jira PAY-7: Refund list`" in verdict(name)["headline"]), ("APPROVE_WITH_NOTES", True))
         self.assertEqual(verdict("Refund mail (901)")["status"], "LOOKS_GOOD")
+        nothing_else = self.board(not_about_this_change=[{"why": "It is about the mail.", "documents": ["PAY-7"]}])["verdict"]["headline"]
+        self.assertEqual(("`Jira PAY-7: Refund list`" in nothing_else, "chưa được đối chiếu" in nothing_else), (True, False), "said once")
 
     def test_the_fields_that_no_result_names_are_counted(self) -> None:
         """A workbook has hundreds of fields, so they do not get a row each. But who reads the page has to know that nobody compared them."""

@@ -1404,12 +1404,60 @@ class LensResultTests(unittest.TestCase):
         nowhere = lens(name="rk-biz", spec_coverage=[{"req_id": "MINE", "requirement": "r", "status": "OUT_OF_SCOPE"}])
         self.assertEqual(verify(self.s, self.p, spec_data=spec, lens_outputs=[nowhere])["spec_coverage"][0]["status"], "UNVERIFIABLE", "nobody can tell who asks for it")
 
-    def test_documents_that_are_all_about_something_else_are_no_spec(self):
+    def test_a_spec_of_the_change_stays_open_until_something_is_compared_with_it(self):
+        """`rk-biz` can be wrong when it calls all of it not about this change. What only stands around the change may well be about something else."""
+        stated = {
+            "prose": {}, "a field": {"field_mappings": [{"id": "MAP-01", "screen_item": "Total", "db_path": "orders.total", "source_ref": "confluence:900#L1"}]},
+            "a requirement": {"requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source": 0, "source_ref": "confluence:900#L1"}]},
+        }
+        aside = {"not_about_this_change": [{"why": "Another screen.", "documents": ["Refund (900)"], "requirements": ["REQ-01"]}]}
+        met = {"business_truth_table": [{"case": "Many rows", "status": "MATCH", "source_ref": "confluence:900#L1"}]}
+        is_open, is_clean, is_no_spec = ("APPROVE_WITH_NOTES", "PENDING_AUDIT", None), ("LOOKS_GOOD", "PASS", 100), ("LOOKS_GOOD", "NO_SPEC", None)
+        nowhere, not_known = ({"business_truth_table": [{**met["business_truth_table"][0], **more}]} for more in ({"source_ref": "The spec"}, {"status": "UNVERIFIABLE"}))
+        for mark, said, by_kind in (
+            ({}, {}, [is_open] * 3), ({}, aside, [is_open] * 3), ({}, met, [is_clean, is_clean, is_open]), ({}, {**met, **aside}, [is_clean] * 3), ({}, nowhere, [is_open] * 3), ({}, not_known, [is_open] * 3),
+            ({"from": "background"}, {}, [is_open] * 3), ({"from": "background"}, aside, [is_no_spec] * 3), ({"from": "background"}, {**met, **aside}, [is_clean] * 3),
+            ({"from": "background"}, {"not_about_this_change": [{"why": "Another screen.", "requirements": ["REQ-01"]}]}, [is_open, is_open, is_no_spec]),
+        ):
+            for (kind, rows), expected in zip(stated.items(), by_kind):
+                document = {"source": 0, "title": "Refund (900)", "src": "confluence:900#", "text": ["L1 " + "It shows the refunds. " * 20], "parts": [], **mark, **({"names_the_code": True} if mark else {})}
+                source = {"type": "confluence", "title": "Refund (900)", "ref": "x", "status": "parsed" if rows else "parsed_empty", **mark}
+                spec = {"sources": [source], "documents": [document], **rows}
+                with self.subTest(kind, mark=mark, said=list(said)):
+                    board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", **said)])
+                    verdict, card = board["verdict"], board["scorecards"]["business_accuracy"]
+                    self.assertEqual((verdict["status"], card["status"], card["score"]), expected, (verdict["headline"], card["summary"]))
+                    self.assertEqual(("chưa được đối chiếu với tài liệu" in verdict["headline"], "rk-biz" in card["summary"], "1 mục khớp" in card["summary"]), (expected is is_open, expected is is_open, expected is is_clean))
+                    self.assertTrue(expected is not is_no_spec or "không phần nào" in card["summary"], card["summary"])
+                    is_a_row = any(row["status"] == "UNVERIFIABLE" for row in board["spec_coverage"])
+                    self.assertEqual(card["summary"] in verdict["human_must_check"], expected is not is_clean and not is_a_row, "an open row says it already")
+
+    def test_documents_around_the_change_are_no_spec_when_the_lens_sets_all_aside(self):
+        """Each by its title, or by all that it states. One that no result names was maybe not compared."""
+        sources = [{"type": "confluence", "title": f"Page {n}", "ref": "x", "status": "parsed", "from": "background"} for n in range(2)]
+        documents = [{"source": n, "title": f"Page {n}", "src": f"confluence:90{n}#", "text": ["L1 " + "It shows the refunds. " * 20], "parts": [], "from": "background", "names_the_code": True} for n in range(2)]
+        spec = {"sources": sources, "documents": documents, "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source": 0, "source_ref": "confluence:900#L1"}]}
+        for requirements, titles, expected in ((["REQ-01"], ["Page 1"], "NO_SPEC"), ([], ["Page 0", "Page 1"], "PENDING_AUDIT"), (["REQ-01"], [], "PENDING_AUDIT"), ([], ["Page 1"], "PENDING_AUDIT")):
+            with self.subTest(requirements=requirements, titles=titles):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name="rk-biz", not_about_this_change=[{"why": "Another screen.", "requirements": requirements, "documents": titles}])])
+                card = board["scorecards"]["business_accuracy"]
+                self.assertEqual((card["status"], "không phần nào" in card["summary"]), (expected, expected == "NO_SPEC"), card["summary"])
+
+    def test_what_the_author_asks_for_waits_only_for_a_lens_that_ran(self):
+        """The description is no spec, so `rk-biz` does not run for it."""
+        spec = {"sources": [{"type": "pr_body", "title": "PR svc#7", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-01", "title": "t", "statement": "s", "source_ref": "pr:svc#7#L1"}]}
+        for name, expected in (("rk-audit", ("LOOKS_GOOD", "NO_SPEC")), ("rk-biz", ("APPROVE_WITH_NOTES", "PENDING_AUDIT"))):
+            with self.subTest(name):
+                board = verify(self.s, self.p, spec_data=spec, lens_outputs=[lens(name=name)])
+                self.assertEqual((board["verdict"]["status"], board["scorecards"]["business_accuracy"]["status"]), expected)
+
+    def test_documents_that_are_all_about_something_else_are_named(self):
         _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01", "REQ-02", "REQ-03", "REQ-10"]}])
         card = board["scorecards"]["business_accuracy"]
-        self.assertEqual((card["status"], card["score"], card["total_reqs"], card["out_of_scope_reqs"]), ("NO_SPEC", None, 0, 4))
-        self.assertIn("không yêu cầu nào", card["summary"])
-        self.assertNotIn("rk-biz", card["summary"], "it did run")
+        self.assertEqual((card["status"], card["score"], card["total_reqs"], card["out_of_scope_reqs"]), ("PENDING_AUDIT", None, 0, 4))
+        self.assertIn("không phần nào", card["summary"])
+        _, board = self.coverage(not_about_this_change=[{"why": "They are about the order list.", "requirements": ["REQ-01"]}])
+        self.assertIn("(3 REQ), nhưng `rk-biz` chưa đối chiếu được yêu cầu nào", board["scorecards"]["business_accuracy"]["summary"])
 
     def test_fields_wait_for_the_business_lens_only_when_it_did_not_run(self):
         spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [], "field_mappings": [{"screen_item": "Total", "db_path": "orders.total"}]}
@@ -1579,17 +1627,18 @@ class VerdictTests(unittest.TestCase):
 
     def test_a_clean_result_says_what_was_checked(self):
         s, p = make_slice()
-        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": []}
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}], "requirements": [{"id": "REQ-1", "title": "t", "statement": "s"}]}
         met = lens(name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}])
-        for outputs, words in (
-            ([met], ("code quality & business checks — ready to approve", "chất lượng & nghiệp vụ — sẵn sàng duyệt")),
-            ([lens()], ("code quality — ready to approve; the business side was not checked", "chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ")),
-            ([], ("static checks found nothing; no AI lens has looked at the code", "Sạch probe tĩnh; chưa có AI lens nào đọc code")),
+        for outputs, given, status, words in (
+            ([met], spec, "LOOKS_GOOD", ("code quality & business checks — ready to approve", "chất lượng & nghiệp vụ — sẵn sàng duyệt")),
+            ([lens()], None, "LOOKS_GOOD", ("code quality — ready to approve; the business side was not checked", "chất lượng — sẵn sàng duyệt; chưa đối chiếu nghiệp vụ")),
+            ([lens()], spec, "APPROVE_WITH_NOTES", ("not everything was checked — the change was not compared with its documents", "chưa kiểm tra hết — thay đổi chưa được đối chiếu với tài liệu")),
+            ([], spec, "LOOKS_GOOD", ("static checks found nothing; no AI lens has looked at the code", "Sạch probe tĩnh; chưa có AI lens nào đọc code")),
         ):
             for lang, text in zip(("en", "vi"), words):
                 rules = {**RULES, "brand": {**RULES["brand"], "ui_lang": lang}}
-                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=spec, lens_outputs=outputs)["verdict"]
-                self.assertEqual(got["status"], "LOOKS_GOOD")
+                got = fv.verify_and_assemble(slice_data=s, probe_data=p, rules=rules, spec_data=given, lens_outputs=outputs)["verdict"]
+                self.assertEqual(got["status"], status)
                 self.assertIn(text, got["headline"])
 
     def test_an_open_point_of_the_spec_check_is_not_a_clean_result(self):

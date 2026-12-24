@@ -402,7 +402,7 @@ def _business_card(
     spec_coverage: Sequence[Dict[str, Any]],
     business_truth_table: Sequence[Dict[str, Any]],
     field_mapping_checks: Sequence[Dict[str, Any]],
-    lens_ran: bool = False,
+    answers: SpecAnswers,
 ) -> Dict[str, Any]:
     """How much of an independent spec the change meets. What nobody could verify does not lower the score, and what is about something else does not count."""
     biz_findings = [f for f in findings if "BIZ" in _categories(f)]
@@ -415,6 +415,7 @@ def _business_card(
     drift, partial, scope_creep, unverified = (count[s] for s in ("DRIFT", "PARTIAL", "SCOPE_CREEP", "UNVERIFIABLE"))
     checks = [*business_truth_table, *field_mapping_checks]
     checks_failed = sum(_status(row) in COST_OF_A_CHECK for row in checks)
+    checks_met = 0 if rows else sum(_status(row) in MATCHED and answers.names_a_document(row.get("source_ref")) for row in checks)  # of a spec in prose
     total = len(rows) if spec_coverage else len((spec_data or {}).get("requirements", []))
 
     def card(status: str, summary: str, grade: str = "N/A", score: Optional[int] = None) -> Dict[str, Any]:
@@ -435,16 +436,21 @@ def _business_card(
             "failed_checks": checks_failed,
         }
 
-    if unverified == len(rows) and not biz_findings and not checks_failed:
-        if outside and not rows:
-            return card("NO_SPEC", f"Đã đọc {len(documents)} tài liệu, không yêu cầu nào trong đó nói về thay đổi này.")
-        if spec_coverage or rk.has_spec(spec_data):
+    if unverified == len(rows) and not (biz_findings or checks_failed or checks_met):
+        is_aside = not rows and bool(outside or answers.aside) and not answers.not_named()
+        if rows and answers.lens_ran or answers.has_own_spec() or rk.has_spec(spec_data) and not is_aside:
             stated = f" ({total} REQ)" if total else ""
-            said = "nhưng `rk-biz` chưa đối chiếu được yêu cầu nào với code." if lens_ran else "chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`."
+            if is_aside:
+                said = "nhưng `rk-biz` cho rằng không phần nào trong đó nói về thay đổi này."
+            elif answers.lens_ran:
+                said = "nhưng `rk-biz` chưa đối chiếu được yêu cầu nào với code."
+            else:
+                said = "chưa có yêu cầu nào được đối chiếu với code — chạy `rk-biz`."
             return card("PENDING_AUDIT", f"Đã đọc {len(documents)} tài liệu{stated}, {said}")
         # The PR description is the author's own claim, not an independent spec: it never earns a score by itself.
         total = 0
-        return card("NO_SPEC", "Chưa có tài liệu nào nói thay đổi này phải làm gì.")
+        nothing = f"Đã đọc {len(documents)} tài liệu, không phần nào trong đó nói về thay đổi này." if is_aside else "Chưa có tài liệu nào nói thay đổi này phải làm gì."
+        return card("NO_SPEC", nothing)
 
     compared = len(rows) - scope_creep - unverified
     # When nothing was compared, only the findings below can lower the score.
@@ -458,6 +464,7 @@ def _business_card(
         "FAIL" if grade in ("D", "F") else "WARN" if left_open else "PASS",
         f"Grade {grade} ({score}/100)"
         + (f" · {matched}/{total} REQ khớp" if total else "")
+        + (f" · {checks_met} mục khớp với spec" if checks_met else "")
         + (f" · {drift} DRIFT" if drift else "")
         + (f" · {missing} MISSING" if missing else "")
         + (f" · {scope_creep} scope creep" if scope_creep else "")
@@ -475,7 +482,7 @@ def compute_scorecards(
     spec_coverage: List[Dict[str, Any]],
     business_truth_table: List[Dict[str, Any]],
     field_mapping_checks: List[Dict[str, Any]],
-    biz_lens_ran: bool = False,
+    answers: Optional[SpecAnswers] = None,
 ) -> Dict[str, Any]:
     """Compute Dual Scorecards: Code Quality (0..100, A..F), Business Accuracy (0..100, A..F or N/A),
     and separate Merge/Release Hygiene so branch/proto hygiene never unfairly drags Code Quality down."""
@@ -573,7 +580,7 @@ def compute_scorecards(
             "summary": cq_summary,
             "dimensions": dimensions,
         },
-        "business_accuracy": _business_card(findings, spec_data, spec_coverage, business_truth_table, field_mapping_checks, biz_lens_ran),
+        "business_accuracy": _business_card(findings, spec_data, spec_coverage, business_truth_table, field_mapping_checks, answers or SpecAnswers(spec_data, [])),
         "merge_hygiene": {
             "status": h_status,
             "count": len(hygiene_findings),
@@ -1869,7 +1876,6 @@ def _decide_verdict(
     biz_card: Dict[str, Any],
     *,
     biz_blocked: bool,
-    biz_ran: bool,
     prod_loc: int,
     lenses_ran: bool,
     unchecked: Sequence[str],
@@ -1919,7 +1925,7 @@ def _decide_verdict(
             f"Không thấy lỗi, nhưng chưa kiểm tra hết — {'; '.join(rk.first_of(unchecked, 2))}",
         )
     open_points = sum(biz_card.get(name, 0) for name in ("drift_reqs", "partial_reqs", "unverified_reqs", "scope_creep_count", "failed_checks"))
-    if open_points and (biz_ran or biz_card.get("score") is not None):
+    if open_points and biz_card.get("score") is not None:
         return say(
             "APPROVE_WITH_NOTES",
             f"Nothing found, but {open_points} point(s) of the spec check are open",
@@ -2104,14 +2110,16 @@ def verify_and_assemble(
     if spec_data:
         results.add_spec(spec_data, answers, is_en)
     scorecards = compute_scorecards(
-        counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources], bool(results.of_business_lens)
+        counted, spec_data, results.spec_coverage, results.business_truth_table, [*results.field_mapping_checks, *results.data_sources], answers
     )
     biz_card = scorecards["business_accuracy"]
-    if biz_card["status"] == "NO_SPEC" and not biz_card["out_of_scope_reqs"]:
+    if biz_card["status"] == "NO_SPEC" and not (biz_card["out_of_scope_reqs"] or answers.aside):
         biz_card["summary"] = _why_no_spec(slice_data, spec_data, is_en)
     gaps = len(rk.unread_specs(spec_data))
     unchecked = [f"{gaps} linked document(s) could not be read" if is_en else f"{gaps} tài liệu được liên kết chưa đọc được"] if gaps else []
     unchecked += [f"rk-biz calls `{title}` not about this change" if is_en else f"rk-biz cho rằng `{title}` không thuộc thay đổi này" for title in answers.tickets_aside()]
+    if lens_outputs and biz_card["status"] == "PENDING_AUDIT" and not answers.tickets_aside():
+        unchecked.append("the change was not compared with its documents" if is_en else "thay đổi chưa được đối chiếu với tài liệu")
 
     stats = slice_data.get("stats", {})
     counts = {s: sum(1 for f in counted if f["severity"] == s) for s in rk.SEVERITY_ORDER}
@@ -2122,7 +2130,6 @@ def verify_and_assemble(
         or any(f["category"] == "BIZ" and f["severity"] in ("BLOCKER", "CRITICAL") for f in counted),
         prod_loc=int(stats.get("prod_loc", stats.get("real_loc", 0))),
         lenses_ran=bool(lens_outputs),
-        biz_ran=bool(results.of_business_lens),
         unchecked=unchecked + [str(x) for x in (security_data or {}).get("unchecked") or []],
         is_en=is_en,
     )
@@ -2136,7 +2143,7 @@ def verify_and_assemble(
         item = f"[{f['severity']} · {f['category']} · {f['confidence']}%] {f['title']} — `{f['file']}:{f['line']}`"
         if item not in must_check:
             must_check.append(item)
-    if not results.spec_coverage and biz_card["score"] is None and biz_card["summary"] not in must_check:
+    if biz_card["score"] is None and not biz_card["unverified_reqs"] and biz_card["summary"] not in must_check:
         must_check.insert(4, biz_card["summary"])  # the page and the summary begin with five of them
     if not must_check:
         must_check.append(

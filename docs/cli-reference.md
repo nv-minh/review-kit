@@ -102,7 +102,7 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 |---|---|
 | `DO_NOT_MERGE` | A BLOCKER finding |
 | `NEEDS_CHANGES` | A CRITICAL finding, two or more HIGH findings, or a missing requirement |
-| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
+| `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
 A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disproved counts for none of these. It stays on the page, and `--fail-on` still stops on it. See [Profiles](profiles.md#4-zero-code-declarative-rules-custom_rules--4-modes).

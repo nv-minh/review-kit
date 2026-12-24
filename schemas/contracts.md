@@ -116,6 +116,7 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 
 - `rk verify` adds a row with the status `OUT_OF_SCOPE` for each of these requirements, with the reason as its `note`. They are not part of the business score, and no open point.
 - What a ticket of the change asks cannot be set aside. Such a requirement stays `UNVERIFIABLE`, with the reason, also when the lens writes the row itself. When the lens sets the whole ticket aside, the verdict is `APPROVE_WITH_NOTES` at most.
+- The same holds when nothing at all was compared with the documents, because `rk-biz` did not run, answered nothing about them, or set all of them aside. Only documents in the background may all be about something else: then the review has no spec (`NO_SPEC`).
 - Only the whole name of a document sets it aside. `Refund (900), section Mails` is a part of one: its fields are still counted.
 - A requirement that is in no row and in no list becomes `UNVERIFIABLE`: nobody checked it.
 - Fields are only counted. When no result compares some fields of the documents, the last row of `field_mapping_checks[]` says how many, and names 25 of them, the closest to the change first. A row compares the fields that it names by id, by column (`refunds.total`), by their lines (`confluence:900#L7-L9`), or by a name that only one column has.
@@ -125,6 +126,7 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 
 - It starts with the requirements about the change: `MATCH` counts 1, `UNTESTED` 0.7, `PARTIAL` 0.5, the others 0. `UNVERIFIABLE` and `SCOPE_CREEP` are left out.
 - Each defect lowers it once. A finding and the rows that name it in `finding_ids` are one defect, which costs as much as the worst of them: 22 for a requirement that is `MISSING`, 18 for `DRIFT`, 8 for `SCOPE_CREEP`, 10 for a row of another table, and for the finding half of what its severity costs in the code. A row without a finding is a defect of its own.
+- A spec without a requirement, such as a ticket in prose, gets a score from the rows of the other tables that name a place in it. Otherwise it waits for the comparison (`PENDING_AUDIT`).
 
 ## What the spec contract says about its documents
 
