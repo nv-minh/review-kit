@@ -258,6 +258,8 @@ These are the defaults. A profile only needs the ones that it changes.
 
 `min_relevance_score` (45) is the relevance, from 0 to 100, that a page needs to be read. A page with less is only read after all others, when another page links it or when it stands below one. Then the links of each page and the pages below it take turns, so a long list does not push out a short one.
 
+The places go first to what the pull request, its ticket or its issue links itself, and to what you name on the command line. Then comes what is closest to the change. What the documents only link for other screens comes last, and is no gap in the spec when there is no place for it.
+
 What is over a limit is not lost in silence: the page and `spec-contract.json` name each document with the limit that stopped it, so you know which one to raise.
 
 The documents of the pull request itself have a relevance of 100 and no limit of their own: its ticket or issue, the pages and designs that the ticket or the description links, and the files of `--doc`.

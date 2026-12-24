@@ -348,6 +348,11 @@ def mentions_key(text: str, key: str) -> bool:
     return key in (text or "") and re.search(key_pattern(key), text) is not None
 
 
+def is_part_of(name: str, whole: str) -> bool:
+    """Screens have numbers with parts: `SCR-12_3` and `SCR-12-3` are parts of `SCR-12`. A whole is a part of itself."""
+    return f"{name}-".startswith((f"{whole}-", f"{whole}_"))
+
+
 def texts_in(value: Any) -> Iterator[str]:
     """All texts in nested rows."""
     if isinstance(value, str):

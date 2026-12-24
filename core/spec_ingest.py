@@ -621,7 +621,7 @@ class SpecAccumulator:
         self._files: Dict[Path, Tuple[str, ...]] = {}  # the folders and the name of each local file that is known here
         self._explicit_ids: Set[str] = set()
         self._read: Set[str] = set()  # what they are, for the documents that were read
-        self._of_other_screens: Set[str] = set()  # and for the designs that no document links for the screen of the change
+        self._of_other_screens: Set[str] = set()  # and for the pages and designs that are only linked for other screens than that of the change
         self.about: Dict[str, bool] = {}  # the tickets that a file is about, and whether it has the name of the ticket
         self._pr_body_counts: Dict[str, int] = {}
         self.stated = 0  # everything the documents state, also what another document said before
@@ -821,10 +821,11 @@ class SpecAccumulator:
         by_name = f"what it links only by a name: {', '.join(rk.first_of(list(only_names), 10))}" if only_names else ""
         self.note_missing(by_name, counted(len(left_out), "more line"))
 
-    def mentions(self) -> Iterator[Mention]:
-        """What the documents say where they link others."""
+    def mentions(self, of_the_ticket: bool = False) -> Iterator[Mention]:
+        """What the documents say where they link others, or only what the ticket says that somebody saved as a file."""
         for document in self._documents.values():
-            yield from mentions_in(document.text.lines)
+            if document.source.get("ticket") or not of_the_ticket:
+                yield from mentions_in(document.text.lines)
 
     def note_missing(self, *what: str) -> None:
         """Say that the document that is read now has something which its text here has not."""
@@ -2474,6 +2475,7 @@ def read_local_documents(
     """
     acc = SpecAccumulator("local", slice_data={"prs": list(prs)}, site=site, rules=rules)
     acc.add_tickets(*tickets)
+    acc.own_tickets = own_tickets
     there = [doc for doc in docs if doc.is_file()]
     for doc in there:
         parse_file(acc, doc)
