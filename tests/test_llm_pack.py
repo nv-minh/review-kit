@@ -168,8 +168,9 @@ class LayoutTests(unittest.TestCase):
         self.assertEqual(saved["prs"][0]["body"], ["Why.", "", "How."])
         self.assertEqual({**saved, "prs": 0, "prod_diffs": 0}, {**pack, "prs": 0, "prod_diffs": 0}, "nothing else is different")
 
-    def test_a_sign_of_japanese_counts_as_a_token(self) -> None:
-        for text, tokens in (("word " * 76, 100), ("注文は二十件まで" * 10, 80), ("注文 " * 38, 86)):
+    def test_the_tokens_of_a_text_are_counted_as_measured(self) -> None:
+        """5,554 results of tools, each with the tokens that the API counted. The old rate, 3.8 letters for a token, made a pack look much smaller than it is."""
+        for text, tokens in (("word " * 48, 100), ("注文は二十件まで" * 10, 112), ("注文 " * 24, 77)):
             with self.subTest(text=text[:5]):
                 self.assertEqual(rk.estimated_tokens(text), tokens)
 

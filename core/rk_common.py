@@ -411,9 +411,12 @@ def also_in_lines(numbers: Sequence[int]) -> str:
 
 
 def estimated_tokens(text: str) -> int:
-    """About how many tokens a model needs to read `text`: one for nearly four letters, but one for each sign of Japanese, Chinese or Korean."""
+    """About how many tokens a model needs to read `text`: five for twelve letters, but seven for five signs of Japanese, Chinese or Korean.
+
+    That is what 5,554 results of tools cost by the usage that the API reported in December 2026. Most of them are within 15% of it.
+    """
     signs = len(re.findall(r"[\u2e80-\uffff]", text))
-    return round((len(text) - signs) / 3.8 + signs)
+    return round((len(text) - signs) / 2.4 + 1.4 * signs)
 
 
 def prune_empty(obj: Any) -> Any:

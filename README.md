@@ -182,6 +182,7 @@ Each document as a whole is in `spec-texts/` next to it, and `rk find` searches 
 
 > The benchmark figures below were measured once on two internal PRs and are not reproducible from this repository.
 > At that time `llm-pack.json` also held the requirements, and there was no `spec-pack.json`. Treat them as an illustration, not a guarantee.
+> Their tokens, here and in the picture, are the size divided by 3.8. The models of 2026 need about 1.6 times as many, before and after. `rk prepare` counts with the newer rate.
 
 | Benchmark *(two internal PRs, one-off)* | Before (`raw slice + specs`) | After (`llm-pack.json`) | Improvement |
 |---|---:|---:|---:|
