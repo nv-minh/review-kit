@@ -199,6 +199,14 @@ class CodeTests(CockpitTestCase):
             self.assertIn("**CRITICAL** (judge: MEDIUM) |", table)
 
 
+    def test_a_finding_that_was_joined_to_another_one_is_found_by_its_id(self) -> None:
+        """A text of a lens says "the same as A-07", and the page has A-07 only inside another finding."""
+        first, second, third = self.board["findings"]
+        joined = [{"id": "A-07", "title": "In other words", "source": "rk-audit", "file": second["file"]}, {"title": "Of an older board", "source": "rk-sec"}]
+        (found,) = self.play([("search", "a-07"), ("key", "j")], board={**self.board, "findings": [first, {**second, "merged_from": joined}, third]})
+        self.assertEqual(found["rows"], ["Second"])
+        self.assertIn("A-07 In other words (rk-audit); Of an older board (rk-sec)", found["note"])
+
     def test_a_defect_in_two_files_opens_both(self) -> None:
         first, second, _ = self.board["findings"]
         board = {**self.board, "findings": [first, {**second, "also_in": ["svc/b.py:11"]}]}

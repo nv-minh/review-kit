@@ -290,6 +290,17 @@ class OneDefectTests(unittest.TestCase):
     def same(self, fid, main, **verdict):
         return {"finding_id": fid, "lens": {"A": "rk-audit", "B": "rk-biz", "I": "rk-impact", "S": "security.json"}[fid[0]], "decision": "KEEP", "duplicate_of": main, **verdict}
 
+    def test_the_card_has_the_proof_of_the_main_finding(self):
+        """The judge proves the main finding, and says of the other one only that it is the same."""
+        for more in ({}, {"category": "QUALITY", "rule_id": "QUAL-LIMIT"}):  # the card is B-01, which is protected, or A-01, the main one
+            (card,) = self.board(
+                {"finding_id": "A-01", "lens": "rk-audit", "decision": "KEEP", "challenge_note": "Line 42 never reads the setting."},
+                self.same("B-01", "rk-audit:A-01", challenge_note="Same defect as A-01."),
+                self.same("I-01", "rk-audit:A-01"),
+                biz=more,
+            )["findings"]
+            self.assertEqual((card["id"], card["challenge_note"]), ("A-01" if more else "B-01", "Line 42 never reads the setting."))
+
     def test_the_judge_rates_the_card_as_the_worse_of_its_findings(self):
         lower = {"decision": "DOWNGRADE", "new_severity": "LOW"}
         for of_the_others, rated in (({}, None), (lower, "MEDIUM")):

@@ -919,7 +919,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
       items: findings,
       groups: () => GROUPS.map(({ name, sev, has }) => ({
         name, sev,
-        rows: findings.filter((f) => has(f) && matches(f.id, f.title, f.file, ...list(f.also_in), f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
+        rows: findings.filter((f) => has(f) && matches(f.id, ...list(f.merged_from).map((part) => part.id), f.title, f.file, ...list(f.also_in), f.repo, f.rule_id, f.cwe, f.owasp, f.scanner, f.source, f.why, f.category, word("category", f.category), f.delta_status && word("delta", f.delta_status))).map(findingRow),
       })),
     },
     check: {
@@ -991,7 +991,7 @@ h3 .claim__change { margin: 0 0 0 8px; font-weight: 400; color: var(--ink-2); }
           [t("proof.tier"), f.evidence_tier],
           [t("proof.rule"), f.rule_id],
           [t("proof.source"), [f.pass_name, ...(f.corroborated_by || [f.scanner || f.source])].filter(Boolean).join(", ")],
-          [t("proof.merged"), [...new Set(list(f.merged_from).filter((part) => part.title && part.title !== f.title).map((part) => `${part.title} (${part.scanner || part.source})`))].join("; ")],
+          [t("proof.merged"), [...new Set(list(f.merged_from).filter((part) => part.title && part.title !== f.title).map((part) => `${part.id ? `${part.id} ` : ""}${part.title} (${part.scanner || part.source})`))].join("; ")],
           [t("proof.standard"), [f.cwe, f.owasp && `OWASP ${f.owasp}`].filter(Boolean).join(", ")],
           [t("proof.noise"), noise && ["noisy", "watch"].includes(noise.status) && t("noise", Math.round((noise.dismiss_rate || 0) * 100), noise.decided || 0)],
           [t("proof.id"), f.id],

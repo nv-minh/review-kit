@@ -1461,8 +1461,11 @@ class _Firewall:
                 names = [_finding_name(x["origin"], str(x["source"]), str(x["id"])) for x in (f, main)]
                 self.warnings.append(f"Both {names[0]} and {names[1]} stay: the judge calls them one defect, but they are protected and in two files.")
                 continue
+            proof = card.get("challenge_note")  # what the judge says of the other one is only that it is the same
             card, other = sorted((card, other), key=lambda x: (x["category"] != "SECURITY", not self._is_locked(x)))
             _merge_into(card, other)
+            if proof:
+                card["challenge_note"] = proof
             card["confidence"] = max(card["confidence"], other["confidence"])
             self._card_of.update({at: card for at, home in self._card_of.items() if home is other})
             gone.add(id(other))
