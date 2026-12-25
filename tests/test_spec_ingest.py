@@ -628,6 +628,45 @@ class NamesNotInDiffTests(unittest.TestCase):
         self.assertEqual((preview["text"], preview["source_ref"]), ("| `preview.csv` | preview tab |", "inline:1#L5"))
         self.assertEqual(preview["more"], [{"text": "Stored as `gs://exports/{order_id}/{export_id}/{file_id}/preview.csv`.", "source_ref": "inline:1#L1"}])
 
+    def test_a_sentence_comes_before_a_block_of_code(self):
+        """A diagram has many names of the code around the file, and does not say what the file is for. The author got a piece of one as the question."""
+        names = ("order_id", "export_id", "owner_id", "bucket_id")
+        patch = "@@ -0,0 +1 @@\n+func LoadPreview(" + ", ".join(names) + ' string) { return open("full.csv") }'
+        columns = "\n".join(f'    bigint {name} "the number of the {name}"' for name in names)
+        row = "\n| File | Used by |\n|---|---|\n| `preview.csv` | first tab |\n"
+        for what, block in (
+            ("a long diagram", f'```mermaid\nerDiagram\n  exports {{\n{columns}\n    bigint file_id "preview.csv"\n{columns}\n  }}\n```\n'),
+            ("a short diagram", "```mermaid\nflowchart LR\n  job[export_id] --> file[preview.csv: order_id, bucket_id]\n```\n"),
+            ("JSON", '~~~json\n{"order_id": 1, "export_id": 7, "files": ["full.csv", "preview.csv"]}\n~~~\n'),
+            ("folders", "````\nbucket_id/\n```\n  export_id/\n    preview.csv\n````\n"),
+        ):
+            for design in (block + row, row + "\n" + block):
+                with self.subTest(what, first=design[:1]):
+                    [preview] = self.listed(design, patch=patch)
+                    self.assertEqual((preview["text"], len(preview["more"])), ("| `preview.csv` | first tab |", 1))
+            with self.subTest(what, alone=True):
+                self.assertIn("preview.csv", self.listed(block, patch=patch)[0]["text"], "a piece is better than nothing")
+
+    def test_a_long_sentence_about_the_change_comes_before_a_short_remark(self):
+        long = "When a person opens the preview of an export, the page takes the first rows from `preview.csv`, " + "and it asks again every ten seconds until the job has written them, " * 4
+        for design in (f"{long}\n\nNobody deletes `preview.csv` before 30 days.\n", f"- `preview.csv`\n\n{long}\n", f"### preview.csv\n\n{long}\n"):
+            with self.subTest(design[:20]):
+                self.assertIn("When a person opens the preview", self.listed(design)[0]["text"])
+
+    def test_a_name_alone_is_no_sentence(self):
+        for design in ("### preview.csv\n\n最初の行だけを持つ `preview.csv` は画面が使う。\n", "- `preview.csv`\n\n| ファイル | 用途 |\n|---|---|\n| `preview.csv` | 最初の画面 |\n"):
+            with self.subTest(design[:20]):
+                self.assertRegex(self.listed(design)[0]["text"], "画面")
+
+    def test_the_order_of_the_names_counts_every_sentence(self):
+        """An example in a block of code has many names of the change around it. That does not make it more important than a file with a sentence of its own."""
+        names = ("order_id", "export_id", "owner_id", "bucket_id")
+        patch = "@@ -0,0 +1 @@\n+func LoadPreview(" + ", ".join(names) + ' string) { return open("full.csv") }'
+        columns = "\n".join(f'    "{name}": "the number of the {name}",' for name in names)
+        block = "```json\n{\n" + columns + '\n    "file": "%s",\n' + columns + "\n}\n```\n"
+        design = f"{block % 'sample.csv'}\nThe preview of an export reads `preview.csv`.\n\n{block.replace('the number', 'the preview') % 'preview.csv'}"
+        self.assertEqual([(n["name"], n["text"][:20]) for n in self.listed(design, patch=patch)][0], ("preview.csv", "The preview of an ex"))
+
     def test_a_sentence_in_another_language_counts_more_than_a_path(self):
         design = "保存先は `gs://exports/{id}/preview.csv` とする。\n\n`preview.csv` はプレビュータブが使う。\n"
         [preview] = self.listed(design)
@@ -889,6 +928,15 @@ class PagesAroundThePullRequestTests(unittest.TestCase):
         page = "\n\n".join(f"The preview server {n} keeps {n} GB of rows." for n in range(1, 11))
         rows = spec_pack.limits(self.read(page, own=[ticket]))["limits_in_prose"]
         self.assertEqual([n.get("from", "own") for n in rows], [*["background", "own"] * 3, *["background"] * 6])
+
+    def test_a_page_about_the_code_comes_before_one_that_shares_a_word(self):
+        """The first place tells whether the author is asked about a file. A page about something else must not take that from the design."""
+        code = '@@ -1,2 +1,4 @@ func SearchOrderPreview()\n package preview\n+const source = "converted.csv" // order_id, bucket_file_id'
+        change = {**self.CHANGE, "logic_files": [{"filename": "preview/query.go", "patch": code}]}
+        design = "`searchOrderPreview` finds the `order_id` and its `bucket_file_id`.\n\nThe tab with the first rows, which is fast also for a large order, takes `preview.csv`.\n"
+        with mock.patch.object(self, "CHANGE", change):
+            (named,) = self.read("The preview of the preview rows: `preview.csv`.\n", design)["names_not_in_diff"]
+        self.assertEqual([named["source_ref"], *(more["source_ref"] for more in named["more"])], ["confluence:2#L5", "confluence:1#L3"])
 
     def test_what_a_document_of_the_pull_request_names_too_is_no_background(self):
         p = self.read("The preview rows of the export are in `preview.csv`.", own=["Nobody deletes `preview.csv`."])

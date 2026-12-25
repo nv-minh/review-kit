@@ -438,6 +438,7 @@ class _Passage(NamedTuple):
     heading: str  # the one above it
     document: str
     is_own: bool  # of a document of the pull request itself
+    is_code: bool = False  # or a diagram, an example or a tree of folders
 
     def sentence_at(self, at: int) -> str:
         return (f"[{self.heading}] " if self.heading else "") + _sentence_at(self.text, at)
@@ -486,20 +487,27 @@ class _Comparison:
         return passage.is_own or self.is_design(passage.document) or not self._change.subject.isdisjoint(self._telling_words(sentence))
 
     def names_not_in_diff(self) -> List[Dict[str, Any]]:
-        """The data files, and then the tables, that the new code does not name. The closest to the change come first."""
-        mentions: Dict[Tuple[str, str], List[Tuple[Tuple[bool, float, bool], str, Dict[str, Any]]]] = {}
+        """The data files, and then the tables, that the new code does not name. The closest to the change come first.
+
+        Of the sentences about a name, the first one is what a person reads. It is from a document of the pull request, or else from a page about
+        its code. A diagram has more names of the code than any sentence, and does not say what a file is for. Neither does a name alone.
+        """
+        mentions: Dict[Tuple[str, str], List[Tuple[Tuple[bool, bool, bool, float, bool, bool], str, Dict[str, Any]]]] = {}
         for p in self._passages if self._change else ():
             for kind, name, at in _data_names(p.text):
                 sentence = p.sentence_at(at)
                 if self._change.has(kind, name) or not self._counts(p, sentence):
                     continue
                 said = PATH_RE.sub(" ", sentence)  # a path says where a file is, not what it is for
-                rank = (not p.is_own, -self.closeness(DATA_FILE_RE.sub(" ", said)), name not in said)
+                about_it = DATA_FILE_RE.sub(" ", said)
+                is_name_alone = not _words(about_it.replace(f"[{p.heading}]", " ", 1))
+                rank = (not p.is_own, not self.is_design(p.document), p.is_code, -self.closeness(about_it), is_name_alone, name not in said)
                 mentions.setdefault((kind, name.lower()), []).append((rank, name, p.row(sentence)))
         rows = []
         for (kind, _), found in mentions.items():
             found.sort(key=lambda mention: mention[0])
-            (is_background, distance, _), name, _ = found[0]
+            (is_background, *_), name, _ = found[0]
+            distance = min(rank[3] for rank, _, _ in found if rank[0] == is_background)
             sentences: Dict[str, Dict[str, Any]] = {}
             for _, _, row in found:
                 sentences.setdefault(row["text"], row)
@@ -876,9 +884,9 @@ class SpecAccumulator:
                 self._of_other_screens.add(self._name_of(str(row.get("type")), str(row.get("ref"))))
             self.add_unavailable(str(row.get("type")), str(row.get("ref")), str(row.get("reason")), title=str(row.get("title") or ""), background=around)
 
-    def add_passage(self, text: str, source_ref: str, heading: str = "") -> None:
+    def add_passage(self, text: str, source_ref: str, heading: str = "", is_code: bool = False) -> None:
         """Remember a part of a document for its names and limits, also when it states no requirement."""
-        self._passages.append(_Passage(text, source_ref, heading, self._url, self._limit is None))
+        self._passages.append(_Passage(text, source_ref, heading, self._url, self._limit is None, is_code))
 
     def add_parsed_source(self, src_type: str, title: str, ref: str, note: str, *, before: int) -> None:
         """Record a document that was read. `before` is the value of `stated` from before reading it."""
@@ -1803,22 +1811,26 @@ def _spec_lines(text: str) -> Tuple[List[str], Dict[int, Tuple[str, str]]]:
     return lines, scenarios
 
 
-def _blocks(text: str) -> Iterator[Tuple[int, str, str]]:
-    """The headings, paragraphs, list items, table rows and code blocks of a text: the first line, the heading above it and the words."""
+def _blocks(text: str) -> Iterator[Tuple[int, str, str, bool]]:
+    """The headings, paragraphs, list items, table rows and code blocks of a text: the first line, the heading above it, the words, and whether it is code."""
     lines = [*map(str.strip, text.splitlines()), ""]
-    heading, first = "", 0
+    heading, first, fence = "", 0, ""
     block: List[str] = []
     for i, line in enumerate(lines):
-        title, fence = _heading_at(lines, i), FENCE_RE.match(line)
-        if block and (not line or title or fence or NEW_BLOCK_RE.match(line)):
-            yield first, heading, " ".join(block)
+        title, mark = _heading_at(lines, i), FENCE_RE.match(line)
+        if block and (not line or title or mark or NEW_BLOCK_RE.match(line)):
+            yield first, heading, " ".join(block), bool(fence)
             block = []
         if title:
-            yield i + 1, "", title[1]
+            yield i + 1, "", title[1], bool(fence)
             heading = title[1]
-        elif line and not fence:
+        elif line and not mark:
             first = first if block else i + 1
             block.append(line if block else LIST_ITEM_RE.sub("", line))
+        if fence and line.startswith(fence) and not line.strip(fence[0]):
+            fence = ""
+        elif mark and not fence:
+            fence = mark[1] or mark[2]
 
 
 def _table_cells(line: str) -> List[str]:
@@ -1923,8 +1935,8 @@ def parse_markdown_text(
     if src_type != "pr_body":
         acc.add_lines(f"{source_prefix}#", numbered_lines(text))
         acc.note_missing(counted(count_pictures(text), "picture"))
-        for number, above, words in _blocks(valid):
-            acc.add_passage(words, f"{source_prefix}#L{number}", above)
+        for number, above, words, is_code in _blocks(valid):
+            acc.add_passage(words, f"{source_prefix}#L{number}", above, is_code)
 
     before = acc.stated
     lines, scenarios = _spec_lines(valid)
@@ -2244,8 +2256,8 @@ def _ingest_contract(acc: SpecAccumulator, path: Path, name: str, data: Dict[str
                 acc.add_copy(copy_of, kind, title, ref)
             else:
                 acc.add_lines(src, lines, headers={lines[at][0] for part in document.get("parts") or [] for at in part.get("above", ())})
-                for place, words, above in _passages_in(acc._text.lines) if kind != "figma" else ():
-                    acc.add_passage(words, src + place, above)
+                for place, words, above, is_code in _passages_in(acc._text.lines) if kind != "figma" else ():
+                    acc.add_passage(words, src + place, above, is_code)
                 note = "; ".join(filter(None, [str(source.get("note") or ""), "from a merged contract"]))
                 added = acc.add_source(kind, title, ref, str(source.get("status") or "parsed"), note)
                 added.update({key: source[key] for key in ("ticket", "requirements_kept", "requirements_stated") if source.get(key)})
@@ -2255,17 +2267,17 @@ def _ingest_contract(acc: SpecAccumulator, path: Path, name: str, data: Dict[str
     acc.add_gaps(data.get("unavailable_sources") or [])
 
 
-def _passages_in(lines: Sequence[Tuple[str, str]]) -> Iterator[Tuple[str, str, str]]:
-    """The passages of a document of which only the lines are there: the place of each, the words, and the heading above it."""
+def _passages_in(lines: Sequence[Tuple[str, str]]) -> Iterator[Tuple[str, str, str, bool]]:
+    """The passages of a document of which only the lines are there: the place of each, the words, the heading above it, and whether it is code."""
     if not all(re.fullmatch(r"L\d+", place) for place, _ in lines):
-        yield from ((place, _row_text(_table_cells(still_valid(words))), place.rpartition("!")[0]) for place, words in lines)
+        yield from ((place, _row_text(_table_cells(still_valid(words))), place.rpartition("!")[0], False) for place, words in lines)
         return
     spaced: List[Tuple[str, str]] = []  # with an empty line where the document had some, because that ends a paragraph
     for place, words in lines:
         spaced += [(place, "")] if spaced and int(place[1:]) > int(spaced[-1][0][1:]) + 1 else []
         spaced.append((place, words))
-    for number, above, words in _blocks(still_valid("\n".join(words for _, words in spaced))):
-        yield spaced[number - 1][0], words, above
+    for number, above, words, is_code in _blocks(still_valid("\n".join(words for _, words in spaced))):
+        yield spaced[number - 1][0], words, above, is_code
 
 
 def _ingest_jira_obj(acc: SpecAccumulator, issue: Dict[str, Any], ref: str) -> None:
