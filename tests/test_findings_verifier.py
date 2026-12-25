@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import io
+import itertools
 import json
 import re
 import sys
@@ -423,6 +424,27 @@ class OneDefectTests(unittest.TestCase):
         for said in ({"decision": "DROP"}, {"confidence": 20}):
             board = self.board({"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 50}, self.same("A-01", "rk-impact:I-01", **said))
             self.assertEqual(sorted(f["id"] for f in board["findings"]), ["A-01", "B-01"], "nobody speaks against the defect, only the place of the other report is wrong")
+
+    def test_a_defect_is_as_sure_as_the_surer_of_its_reports(self):
+        """In one review `rk-biz` was 45 sure and `rk-impact` 60 of the same defect. The first report was dropped, and each row that named it became a defect of its own."""
+        for main, fid in (("rk-biz:B-01", "I-01"), ("rk-impact:I-01", "B-01")):
+            for doubt in ({"confidence": 45}, {"confidence": 5}):
+                with self.subTest(main=main, doubt=doubt), mock.patch.dict(self.impact, confidence=60):
+                    board = self.board(self.same(fid, main), biz=doubt)
+                    self.assertEqual({f["id"]: (f["confidence"], [part["id"] for part in f.get("merged_from") or []]) for f in board["findings"]}, {"A-01": (95, []), "B-01": (60, ["I-01"])})
+                    self.assertEqual((board["spec_coverage"][0]["finding_ids"], board["suppressed_findings"]), (["B-01"], []))
+        gone = {"finding_id": "rk-impact:I-01", "decision": "DROP", "challenge_note": "The job is gone."}
+        for what, verdicts, impact, left in (
+            ("nobody is sure", [self.same("I-01", "rk-biz:B-01")], {"confidence": 49}, []),
+            ("the judge is not sure either", [{"finding_id": "rk-impact:I-01", "decision": "KEEP", "confidence": 30}, self.same("B-01", "rk-impact:I-01")], {"confidence": 90}, []),
+            ("the judge disproved it", [gone, self.same("B-01", "rk-impact:I-01")], {"confidence": 90}, []),
+            ("only the place of the main one is wrong", [self.same("B-01", "rk-impact:I-01")], {"confidence": 90, "file": "src/billing/unknown.py"}, ["B-01"]),
+            ("only the place of the other one is wrong", [self.same("I-01", "rk-biz:B-01")], {"confidence": 90, "file": "src/billing/unknown.py"}, ["B-01"]),
+            ("each only names the other", [self.same("I-01", "rk-biz:B-01"), self.same("B-01", "rk-impact:I-01")], {"confidence": 90}, ["B-01"]),
+            ("nobody says that they are one", [], {"confidence": 90}, ["I-01"]),
+        ):
+            with self.subTest(what), mock.patch.dict(self.impact, **impact):
+                self.assertEqual([f["id"] for f in self.board(*verdicts, biz={"confidence": 45})["findings"] if f["id"] != "A-01"], left)
 
     def test_a_report_at_a_wrong_place_does_not_break_the_row(self):
         """The judge names a finding that cannot be shown. The others of the row still are one defect."""
@@ -1326,11 +1348,11 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(topics, ["export.csv", "HIGH difference", "GET /export", "MEDIUM difference", "LOW difference"])
 
     def test_several_files_share_one_question(self):
-        names = [{"name": f"{part}_export.csv", "text": f"Part {part}.", "source_ref": f"confluence:9#L{n}"} for n, part in enumerate(("first", "second", "third", "fourth"), 1)]
+        names = [{"name": name, "text": f"Part {n}.", "source_ref": f"confluence:9#L{n}"} for n, name in enumerate(("export.csv", "export_limit.csv", "billing_export.csv", "limit.csv"), 1)]
         (question,) = self.asked(*names)
-        self.assertEqual(question["topic"], "first_export.csv, second_export.csv, third_export.csv, fourth_export.csv")
+        self.assertEqual(question["topic"], "export.csv, export_limit.csv, billing_export.csv, limit.csv")
         self.assertEqual(question["source_ref"], "confluence:9#L1, confluence:9#L2, confluence:9#L3, confluence:9#L4")
-        self.assertTrue(question["draft_en"].endswith("`first_export.csv`: “Part first.” `second_export.csv`: “Part second.” `third_export.csv`: “Part third.” `fourth_export.csv`"))
+        self.assertTrue(question["draft_en"].endswith("`export.csv`: “Part 1.” `export_limit.csv`: “Part 2.” `billing_export.csv`: “Part 3.” `limit.csv`"))
 
     def test_nobody_is_asked_about_what_the_author_already_reads(self):
         self.assertEqual(self.asked(row={"source": "`Export.csv` (bucket)"}), [], "the change uses it")
@@ -1348,6 +1370,19 @@ class AnotherFileQuestionTests(unittest.TestCase):
                     self.assertEqual(self.topics(found=[{**about_it, "draft_comment": "Is this right?", field: text}]), ["Scope"], "a finding asks for the correction")
         self.assertEqual(self.topics(found=[{**about_it, "draft_comment": "", "action": "Read `export.csv`."}]), ["Scope"], "without a draft, this is the comment")
         self.assertIn("export.csv", self.topics(found=[{**about_it, "draft_comment": "Nobody deletes `old_export.csv`."}]), "this is another file")
+
+    def test_the_brief_can_ask_it_too(self):
+        """In one review its question about the file was the fourth, and MEDIUM. The brief does not know that this one is the first to read."""
+        wanted = [{"priority": "HIGH", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}, {"priority": "LOW", "topic": "Source", "question_vi": "Đọc `converted.csv` hay `export.csv`?"}, {"topic": "Size", "question_vi": "File `converted.csv` lớn cỡ nào?"}]
+        for row in ({}, {"status": "DRIFT", "spec_expected": "The export reads `export.csv`."}, {"source": "export.csv", "access": "not read", "status": "DRIFT", "spec_expected": ""}):
+            with self.subTest(row):
+                asked = self.asked(row=row, brief={"schema": "review-kit.brief.v1", "reviewer_questions": wanted})
+                self.assertEqual([(q["topic"], q.get("priority")) for q in asked], [("Source", "HIGH"), ("Scope", "HIGH"), ("Size", None)])
+        asked = self.asked(row={"source": "orders"}, brief={"schema": "review-kit.brief.v1", "reviewer_questions": wanted})
+        self.assertEqual([(q["topic"], q.get("priority")) for q in asked], [("Scope", "HIGH"), ("Size", None), ("Source", "LOW")], "the change uses no file")
+        about_the_log = {"priority": "LOW", "topic": "Log", "question_vi": "Ai đọc `log.csv`?"}
+        asked = self.asked(row={"spec_expected": "The export reads `converted.csv` and writes `log.csv`."}, brief={"schema": "review-kit.brief.v1", "reviewer_questions": [about_the_log]})
+        self.assertEqual([(q["topic"], q.get("priority")) for q in asked], [("export.csv", "HIGH"), ("Log", "LOW")], "nothing differs in a `MATCH`")
 
     def test_what_the_author_does_not_read_is_no_answer(self):
         """In one review the row was a `DRIFT` because of a column, and its note put the other file aside. Nobody asked the author, and the next commit read that file."""
@@ -1390,16 +1425,16 @@ class AnotherFileQuestionTests(unittest.TestCase):
         for access in ("not read", "Not used", "never read", "NOT_READ", "does not read", "doesn't read", "unread", "unused", "không đọc", "chưa ghi", "none", "n/a", "-", "", None):
             for status in ("MATCH", "UNVERIFIABLE"):
                 with self.subTest(access, status=status):
-                    self.assertEqual(self.topics(row={"source": "`export.csv` (bucket)", "access": access, "status": status}), ["export.csv", "Scope"])
+                    self.assertEqual(self.topics(data_sources=[self.ROW, {**self.ROW, "source": "`export.csv` (bucket)", "access": access, "status": status}]), ["export.csv", "Scope"])
         for status in ("MISSING", "GAP"):
             with self.subTest(status):
-                self.assertEqual(self.topics(row={"source": "`export.csv` (bucket)", "status": status}), ["export.csv", "Scope"], "the change should read it")
+                self.assertEqual(self.topics(data_sources=[self.ROW, {**self.ROW, "source": "`export.csv` (bucket)", "status": status}]), ["export.csv", "Scope"], "the change should read it")
 
     def test_a_row_can_be_about_several_files(self):
         for source in ("{export_no}/converted.csv, {export_no}/export.csv", "`export.csv` and `converted.csv` (bucket)", "{kind}.csv (converted.csv, export.csv)"):
             with self.subTest(source):
                 self.assertEqual(self.topics(row={"source": source}), ["Scope"])
-        for source in ("converted.csv (not `export.csv`)", "converted.csv instead of export.csv", "converted.csv thay cho export.csv", "not export.csv, but converted.csv"):
+        for source in ("converted.csv (not `export.csv`)", "converted.csv instead of export.csv", "converted.csv thay cho export.csv"):
             with self.subTest(source):
                 self.assertEqual(self.topics(row={"source": source}), ["export.csv", "Scope"])
         about_a_column = finding(id="B-01", category="BIZ", severity="HIGH", title="The export asks for a column that the file does not have", draft_comment="Is `total` the name of this column?")
@@ -1408,40 +1443,25 @@ class AnotherFileQuestionTests(unittest.TestCase):
                 row = {"source": source, "status": "DRIFT", "finding_ids": ["B-01"]}
                 self.assertEqual(self.topics(found=[about_a_column], row=row), ["export.csv", "Scope"], "a DRIFT is about two sources, and the code uses the first one")
 
-    def test_a_file_of_another_feature_can_be_put_aside(self):
-        """A design lists the files of all exports. "Refunds" is no word of this change, so a lens may well be right about that one."""
-        def spec(name):
-            return {
-                "requirements": [{"id": "AC2", "title": "Refunds", "statement": f"The export of refunds writes `{name}`.", "source_ref": "confluence:9#L4"}],
-                "sources": [{"type": "confluence", "title": "Exports", "ref": "confluence:9", "status": "parsed"}],
-                "documents": [{"source": 0, "title": "Exports", "src": "confluence:9#", "text": [f"L4 The export of refunds writes `{name}`."], "parts": []}],
-            }
-
-        aside = {"not_about_this_change": [{"why": "This change is only the export of orders.", "requirements": ["AC2"]}]}
-        for name, still_asked in (("refunds_export.csv", []), ("export.csv", ["export.csv"]), ("export_limit.csv", ["export_limit.csv"])):
+    def test_a_name_with_a_word_of_its_own_is_for_something_else(self):
+        """Three reviews asked such a question first of all, and each was wrong: a report of the job behind the service, the example of a name with a date, and the workbook of a design."""
+        for name in (
+            "refunds_export.csv", "export_summary.csv", "export_yyyymmdd.csv", "export_20261225.csv", "export-2.csv", "2-3.Export.xlsx", "ExportB2B.xlsx", "eu_export.csv", "export_old.csv", "mail.csv",
+        ):
             with self.subTest(name):
-                self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name)), [name, "Scope"])
-                for answer in (aside, {"spec_coverage": [{"req_id": "AC2", "status": "OUT_OF_SCOPE"}]}):
-                    self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name), **answer), [*still_asked, "Scope"])
-                    self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name), row={"source": "orders"}, **answer), ["Scope"], "the code has nothing to do with files either")
+                self.assertEqual(self.topics([{"name": name}]), ["Scope"])
+        for name in ("export.csv", "Export.CSV", "export_limit.csv", "billing-export.csv", "ExportLimit.tsv", "export_file.csv", "export.csv.gz"):
+            with self.subTest(name):
+                self.assertEqual(self.topics([{"name": name}]), [name, "Scope"])
 
-    def test_a_change_can_work_with_files_and_name_none(self):
-        """In one review only a test and the words of a lens named a file. Without the two, nobody would have asked the author."""
-        def asked(new="", old="total = r.amount * r.qty", source="orders.object_id"):
-            return [(q["topic"], q["priority"]) for q in self.asked(row={"source": source}, diff=DIFF.replace(old, new or old))]
-
-        for line in ("rows = CsvReader(r)", "found = files.find(r.id)", "total = 1  # of the converted file", "total = 1  # 請求書ファイル", "data = bucket.get(r.key)", "id = r.gcsObjectId", "rows = open('all.json')"):
-            with self.subTest(line):
-                self.assertEqual(asked(line), [("export.csv", "HIGH")])
-        self.assertEqual(asked("billing/csv_export.py", old="billing/export.py"), [("export.csv", "HIGH")], "the path says it")
-        self.assertEqual(asked(source="converted.csv (bucket)"), [("export.csv", "HIGH")], "the lens knows what the change reads")
-
-    def test_a_change_without_files_is_asked_last(self):
-        """The design names a file and the code reads a table: that can be the defect. More often, the file is for another part of the feature."""
-        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"priority": "MEDIUM", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
-        for what, diff in (("a table", DIFF), ("json is in most code", DIFF.replace("r.amount * r.qty", "json.dumps(r.profile)")), ("only old code names one", DIFF.replace("out = []", "out = open('all.csv')"))):
-            with self.subTest(what):
-                self.assertEqual([(q["topic"], q["priority"]) for q in self.asked(row={"source": "orders"}, diff=diff, brief=brief)], [("Scope", "MEDIUM"), ("export.csv", "LOW")])
+    def test_a_change_that_uses_no_file_is_not_asked(self):
+        """`rk-biz` has a row for each source of the change. Without a file among them, the one of the design belongs to another step, such as the job that this change starts."""
+        rows = [{**self.ROW, "source": "orders.options"}, {**self.ROW, "source": "job export-orders (its request)", "access": "write", "note": "The job writes `converted.csv`, and not this change."}]
+        for diff in (DIFF, DIFF.replace("r.amount * r.qty", "files.upload(r.csv)"), DIFF.replace("r.amount * r.qty", "open('all.csv')"), DIFF.replace("billing/export.py", "billing/csv_files.py")):
+            with self.subTest(diff[-160:]):
+                self.assertEqual(self.topics(diff=diff, data_sources=rows), ["Scope"])
+        self.assertEqual(self.topics(data_sources=[{**self.ROW, "access": "not read"}]), ["Scope"], "the row says that the change leaves the file alone")
+        self.assertEqual(self.topics(data_sources=[*rows, self.ROW]), ["export.csv", "Scope"])
 
     def test_a_page_about_something_else_asks_nothing(self):
         """A search finds pages that share only a word with the change, and their files are of another feature."""
@@ -1451,8 +1471,8 @@ class AnotherFileQuestionTests(unittest.TestCase):
         found = {"from": "background"}
         spec = {"sources": [{"type": "confluence", "title": f"Page {n}", "ref": str(n), "status": "parsed"} for n in range(3)],
                 "documents": [document(0, 7), document(1, 8, **found, names_the_code=True), document(2, 90, **found)]}
-        names = [{"name": f"{name}_export.csv", "source_ref": f"confluence:{src}#L4"} for name, src in (("own", 7), ("near", 8), ("far", 90))]
-        self.assertEqual([q["topic"] for q in self.asked(*names, spec=spec)], ["own_export.csv, near_export.csv"])
+        names = [{"name": name, "source_ref": f"confluence:{src}#L4"} for name, src in (("export.csv", 7), ("export_limit.csv", 8), ("billing_export.csv", 90))]
+        self.assertEqual([q["topic"] for q in self.asked(*names, spec=spec)], ["export.csv, export_limit.csv"])
         self.assertEqual(self.asked(names[2], spec=spec), [])
 
     def test_a_requirement_that_nobody_checked_is_no_answer(self):
@@ -1465,7 +1485,7 @@ class AnotherFileQuestionTests(unittest.TestCase):
                 self.assertEqual(len(self.asked(row={"status": status})), 1)
 
     def test_many_names_and_a_long_review_are_compared_in_time(self):
-        names = [{"name": f"export_{n}.csv"} for n in range(400)]
+        names = [{"name": f"{'_'.join(words)}.csv"} for words in itertools.islice(itertools.product(("export", "limit", "billing"), repeat=6), 400)]
         rows = [{"req_id": f"REQ-{n}", "status": "PARTIAL", "requirement": "The export has the columns of the page and the totals of each month. " * 4} for n in range(400)]
         start = time.process_time()
         self.assertEqual(len(self.asked(*names, spec_coverage=rows)), 1)
@@ -1475,7 +1495,7 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(self.asked({"name": "audit.csv"}), [], "the title says nothing about an audit")
         self.assertEqual(self.asked({"name": "all.csv"}, {"name": "file.csv"}), [], "words that every change has")
         self.assertEqual(self.asked({"name": "export_rows", "kind": "table"}), [])
-        self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
+        self.assertEqual(self.asked(data_sources=[]), [], "nobody compared the sources with the spec")
 
 
 class AnotherSourceTests(unittest.TestCase):
@@ -1486,11 +1506,13 @@ class AnotherSourceTests(unittest.TestCase):
 
     ROW = {"source": "converted.csv (bucket)", "access": "read", "status": "DRIFT", "spec_expected": "The export reads `export.csv`.", "source_ref": "confluence:9#L4", "finding_ids": ["B-01"]}
     BRIEF = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"priority": "HIGH", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+    TABLES = [{"name": name, "kind": "table", "text": f"The report reads the table `{name}`.", "source_ref": "confluence:9#L4"} for name in ("orders", "shop.order_snapshots")]
+    SPEC = {"schema": "review-kit.spec.v1", "sources": [], "requirements": [], "names_not_in_diff": TABLES}
 
     def board(self, *rows, severity="LOW", brief=BRIEF, title="Another file", comment="The design says `export.csv`. Could we read that one?", **kw):
         found = finding(id="B-01", category="BIZ", rule_id="BIZ-SOURCE", severity=severity, confidence=60, title=title, draft_comment=comment)
         output = lens(found, name="rk-biz", data_sources=[{**self.ROW, **row} for row in rows or ({},)])
-        return verify(*make_slice(), lens_outputs=[output], brief_data=brief, **kw)
+        return verify(*make_slice(), lens_outputs=[output], brief_data=brief, **{"spec_data": self.SPEC, **kw})
 
     def questions(self, *rows, **kw):
         return self.board(*rows, **kw)["ticket_brief"]["reviewer_questions"]
@@ -1517,6 +1539,26 @@ class AnotherSourceTests(unittest.TestCase):
         question, _ = self.questions({}, {"source": "`orders`", "spec_expected": "It reads `order_snapshots`.", "source_ref": "confluence:9#L7"}, {"source": "users", "status": "MATCH"})
         self.assertEqual((question["topic"], question["source_ref"]), ("converted.csv (bucket), orders", "confluence:9#L4, confluence:9#L7"))
         self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: “The export reads `export.csv`.” `orders`: “It reads `order_snapshots`.”"), question["draft_en"])
+
+    def test_each_subject_has_a_question_of_its_own(self):
+        """In one review, the first question was about deleted rows and about another file at the same time, because a row had no finding any more."""
+        spec = {**self.SPEC, "names_not_in_diff": [*self.TABLES, {"name": "export.csv", "kind": "file", "text": "`export.csv` is for the export.", "source_ref": "confluence:9#L4"}]}
+        deleted = {"source": "customers", "spec_expected": "The customer, also when it is deleted.", "source_ref": "confluence:9#L7"}
+        for its_file in ({"source": "converted.csv"}, {"source": "`export.csv` (orders.export_file_id)"}, {"source": "`export.csv`", "access": "not read", "spec_expected": "The export reads `export_file_id`."}):
+            with self.subTest(its_file):
+                rows = [{**row, "finding_ids": []} for row in (deleted, its_file)]
+                self.assertEqual([(q["topic"], q["priority"]) for q in self.questions(*rows, spec_data=spec)], [(its_file["source"].replace("`", ""), "HIGH"), ("Scope", "HIGH"), ("customers", "MEDIUM")])
+
+    def test_another_way_to_use_the_same_data_is_asked_only_without_a_finding(self):
+        """The finding is a comment for the author. Another file is more: one reviewer passed over the small finding about it."""
+        for source, said in (
+            ("customers", "The customer, also when it is deleted."), ("customers", "It joins `customer_id`, without a filter on `deleted_at`."), ("converted.csv (orders.file_id)", "The export reads the converted file `orders.file_id`."),
+            ("converted.csv (bucket)", "The export reads `converted.csv` without the deleted rows."),
+        ):
+            with self.subTest(said):
+                row = {"source": source, "spec_expected": said}
+                self.assertEqual([(q["topic"], q["priority"]) for q in self.questions({**row, "finding_ids": []})], [("Scope", "HIGH"), (source, "MEDIUM")])
+                self.assertEqual([q["topic"] for q in self.questions(row, comment="Should deleted ones count?")], ["Scope"])
 
     def test_nobody_is_asked_twice(self):
         self.assertEqual([q["topic"] for q in self.questions(severity="HIGH")], ["Scope"], "the finding asks for the correction")
@@ -1558,7 +1600,7 @@ class AnotherSourceTests(unittest.TestCase):
         question, _ = self.questions({"spec_expected": "Tab export phải đọc `export.csv`."})
         self.assertIn("“Tab export phải đọc `export.csv`.”", question["question_vi"])
         self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`: `export.csv`"), question["draft_en"])
-        question, _ = self.questions({"spec_expected": "Tab export phải đọc file khác."})
+        _, question = self.questions({"spec_expected": "Tab export phải đọc file khác.", "finding_ids": []})
         self.assertTrue(question["draft_en"].endswith("Is that intended? `converted.csv (bucket)`"), question["draft_en"])
 
 
@@ -1970,6 +2012,14 @@ class VerdictTests(unittest.TestCase):
         board = {"summary": {"severity_counts": {"HIGH": 0, "LOW": 0}}, "verdict": {"status": "LOOKS_GOOD"}}
         self.assertEqual(fv.written_board(board, Path("review.json")), "review board JSON written: review.json (verdict=LOOKS_GOOD, no findings)")
 
+    def test_a_written_board_names_what_nobody_was_sure_of(self):
+        """The one who started the lens can ask it for a better proof. Nothing else is said of a finding that is gone."""
+        s, p = make_slice()
+        found = [finding(id="B-01", confidence=45), finding(id="B-02", title="Other", file="src/billing/unknown.py", confidence=20), finding(id="B-03", title="Third", line=41, confidence=80)]
+        for outputs, said in (([lens(*found, name="rk-biz"), lens({**found[0], "id": "S/1"}, name="rk-sec")], "\ndropped, because nobody is sure enough of them: `rk-biz:B-01`, `rk-sec:S/1`"), ([lens(found[2])], "")):
+            board = verify(s, p, lens_outputs=outputs)
+            self.assertEqual(fv.written_board(board, Path("review.json")).partition(")")[2], said)
+
     def test_a_large_change_that_no_lens_read_names_what_to_read(self):
         s, p = make_slice()
         s["stats"]["prod_loc"] = 500
@@ -2082,6 +2132,39 @@ class ScorecardTests(unittest.TestCase):
         for nothing in ("none", "N/A", "-"):
             rows = [{"status": "DRIFT", "finding_ids": [nothing]} for _ in range(3)]
             self.assertEqual(score([], *rows, findings=()), 70, nothing)
+
+    def test_a_finding_that_was_dropped_does_not_cost_more_than_one_on_the_board(self):
+        """Its rows still say that they are about one defect."""
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}]}
+        coverage = [{"req_id": f"REQ-{n}", "requirement": "r", "status": "MATCH"} for n in range(20)] + [{"req_id": "REQ-20", "requirement": "r", "status": "DRIFT", "finding_ids": ["B-01"]}]
+        case, source = {"rule": "Deleted", "status": "DRIFT", "finding_ids": ["B-01"]}, {"source": "customers", "access": "read", "status": "DRIFT", "spec_expected": "Also deleted ones.", "finding_ids": ["B-01"]}
+
+        def score(confidence, **more):
+            found = finding(id="B-01", severity="MEDIUM", category="BIZ", rule_id="BIZ-DELETED", confidence=confidence)
+            board = verify(s, p, spec_data=spec, lens_outputs=[lens(found, name="rk-biz", spec_coverage=coverage, business_truth_table=[case, case], data_sources=[source, {**source, "source": "orders"}], **more)])
+            return board["scorecards"]["business_accuracy"]["score"], [(r["finding_ids"], r.get("dropped_finding_ids")) for r in board["data_sources"]], [q["topic"] for q in board["ticket_brief"]["reviewer_questions"] if "customers" in q["topic"]]
+
+        self.assertEqual(score(80), (82, [(["B-01"], None)] * 2, []))
+        self.assertEqual(score(45), (82, [([], ["B-01"])] * 2, ["customers, orders"]), "one defect, and one question")
+
+    def test_the_score_follows_the_judge_and_the_best_grade_does_not(self):
+        """The judge may not change the severity of what is locked. The verdict still counts it as it is."""
+        s, p = make_slice()
+        spec = {"sources": [{"type": "markdown", "title": "spec.md", "ref": "x", "status": "parsed"}]}
+
+        def cards(severity, rated, **fields):
+            verdict = [{"finding_id": "A-01", "decision": "DOWNGRADE", "new_severity": rated, "verification_status": "PROVEN"}] if rated else []
+            board = verify(s, p, spec_data=spec, judge_data=judge(*verdict), lens_outputs=[lens(finding(severity=severity, **fields), name="rk-biz", spec_coverage=[{"req_id": "REQ-1", "requirement": "r", "status": "MATCH"}])])
+            return [(board["scorecards"][name]["score"], board["scorecards"][name]["grade"]) for name in ("business_accuracy", "code_quality")], board["verdict"]["status"]
+
+        about_the_business, about_security = {"category": "BIZ", "rule_id": "BIZ-LIMIT"}, {"category": "SECURITY", "rule_id": "SEC-LIMIT"}
+        self.assertEqual([cards("HIGH", rated, **about_the_business)[0][0] for rated in (None, "MEDIUM", "LOW")], [(95, "A"), (98, "A"), (99, "A")])
+        self.assertEqual([cards("HIGH", rated, **about_security)[0][1][0] for rated in (None, "MEDIUM", "LOW")], [89, 95, 98])
+        for severity, best, verdict in (("CRITICAL", "C", "NEEDS_CHANGES"), ("BLOCKER", "D", "DO_NOT_MERGE")):
+            with self.subTest(severity):
+                self.assertEqual(cards(severity, "LOW", **about_the_business), ([(99, best), (100, "A")], verdict))
+                self.assertEqual(cards(severity, "LOW", **about_security), ([(100, "A"), (98, best)], verdict))
 
     def test_a_defect_of_the_business_costs_also_on_a_card_about_security(self):
         part = {"id": "B-01", "category": "BIZ", "title": "Everybody can open the list"}

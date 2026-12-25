@@ -61,12 +61,14 @@ class SkillTextTests(unittest.TestCase):
                 self.assertIn(command, {*SUBCOMMANDS, "profile", "doctor"}, skill)
 
     def test_a_severity_means_the_same_everywhere(self) -> None:
-        """In one review a lens called a defect LOW because two documents disagree. So nobody saw it, and nobody asked the author."""
+        """In one review a lens called a defect LOW because two documents disagree. So nobody saw it, and nobody asked the author. In the next ones it was 40 sure, and did not know that this hides a finding."""
         texts = {**{name: TEXTS[name] for name in (*LENSES, "rk-judge")}, "docs": (rk.KIT_ROOT / "docs/cli-reference.md").read_text(encoding="utf-8")}
         scales = {name: re.findall(r"^`severity` says [^\n]+\n\n(?:- `[A-Z]+`: [^\n]+\n)+", text, re.MULTILINE) for name, text in texts.items()}
         self.assertEqual({name: len(found) for name, found in scales.items()}, dict.fromkeys(texts, 1))
         self.assertEqual(len({found[0] for found in scales.values()}), 1)
         self.assertEqual(re.findall(r"^- `([A-Z]+)`", scales["docs"][0], re.MULTILINE), list(rk.SEVERITY_ORDER))
+        limit = json.loads((rk.KIT_ROOT / "profiles/default/profile.json").read_text(encoding="utf-8"))["quality_thresholds"]["confidence_drop_threshold"]
+        self.assertIn(f"`rk verify` drops a finding below {limit}.", scales["docs"][0])
 
     def test_the_example_of_each_lens_is_a_file_that_the_kit_takes(self) -> None:
         """A lens without findings has to write a file too, and one agent asked what is in there."""

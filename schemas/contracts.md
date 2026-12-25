@@ -86,7 +86,9 @@ The other fields of a finding are optional.
 - `rk verify` prints a warning when the lens ran and its list is missing. An empty list is an answer: there is nothing to compare.
 - `status` is `MATCH`, `DRIFT` or `UNVERIFIABLE`. In `data_sources`, `DRIFT` says that the spec names another source for this step. In `input_limits`, it says that the largest input does not finish in time.
 - `access` is `read`, `write` or both. A row with another `access`, such as `not read`, does not say that the change uses the source.
-- A `note` is for the reviewer. The author does not read it, so it answers no question: `rk verify` still asks the author about the other source of a `DRIFT`, and about a file that only the documents name. It does not ask when the author reads that name in another question, or in a finding of at least `HIGH`.
+- A `note` is for the reviewer. The author does not read it, so it answers no question: `rk verify` still asks the author about the other source of a `DRIFT`, and about a file that only the documents name. This question is `HIGH` and comes first. It does not ask when the author reads that name in a finding of at least `HIGH`. A question of `rk-brief` with that name becomes the first one.
+- A `DRIFT` can also mean that the spec names the same source and another way to use it, such as a filter. Then the question is `MEDIUM`, and there is none when the row has a finding on the board. Rows with the same finding share one question.
+- On the board, `dropped_finding_ids` of a row names its findings that are not there.
 - A `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
 - When the judge drops all findings of a `DRIFT` row in `input_limits`, `rk verify` changes its status to `DISPROVED` and writes the note of the judge as `reason`.
 - `largest_input` and `time_limit` are empty when no document and no line of code states the number. `rk verify` then adds a question for the author to `ticket_brief.reviewer_questions[]`. Entry points that lack the same number share one question.
@@ -127,7 +129,8 @@ A document often describes more than one screen or operation. `rk-biz` writes a 
 ## How the business score is made
 
 - It starts with the requirements about the change: `MATCH` counts 1, `UNTESTED` 0.7, `PARTIAL` 0.5, the others 0. `UNVERIFIABLE` and `SCOPE_CREEP` are left out.
-- Each defect lowers it once. A finding and the rows that name it in `finding_ids` are one defect, which costs as much as the worst of them: 22 for a requirement that is `MISSING`, 18 for `DRIFT`, 8 for `SCOPE_CREEP`, 10 for a row of another table, and for the finding half of what its severity costs in the code. A row without a finding is a defect of its own.
+- Each defect lowers it once. A finding and the rows that name it in `finding_ids` are one defect, which costs as much as the worst of them: 22 for a requirement that is `MISSING`, 18 for `DRIFT`, 8 for `SCOPE_CREEP`, 10 for a row of another table, and for the finding half of what its severity costs in the code. Rows that name the same finding are one defect also when that finding was dropped. A row without a finding is a defect of its own.
+- A severity costs what the judge says, also when it may not change it. The best grade that a severe finding leaves does not change: C with a `CRITICAL` one, and D with a `BLOCKER`.
 - A spec without a requirement, such as a ticket in prose, gets a score from the rows of the other tables that name a place in it. Otherwise it waits for the comparison (`PENDING_AUDIT`).
 
 ## What the spec contract says about its documents
@@ -224,11 +227,12 @@ Only the judge can tell that two findings with other words, or in two files, are
 
 - They become one card with the worst severity of them. The headline, the counts and each score count the card once. A defect that `rk-biz` and another lens report lowers both scores.
 - A `DROP` or a low `confidence` with `duplicate_of` disproves nothing: the finding shares the fate of the one that it names, and of the last one in a row of duplicates. The order of the verdicts does not matter.
+- Two reports of one defect confirm each other. Its `confidence` is that of the surer one, so none of them is dropped for its own low `confidence`.
 - When no finding has the name in `duplicate_of`, the finding stays and `rk verify` prints a warning. `none`, `N/A` or `-` name nothing.
 - A protected finding stays the card itself. Two protected ones, or two of a scanner, share a card only when they are in one file, and `rk verify` prints a warning when it does not follow the judge.
 - Findings of two pull requests keep a card each, because each author gets a comment.
 
-The judge cannot lower the severity of a protected finding or one of a scanner. The severity that it suggests is in `judge_severity`, and the page shows it next to the other one.
+The judge cannot lower the severity of a protected finding or one of a scanner. The severity that it suggests is in `judge_severity`, and the page shows it next to the other one. The scores count the suggested one, and the verdict the other one.
 
 `low_omitted_count` counts the `LOW` findings over the limit, and `low_omitted[]` names up to 20 of them: `title`, `repo`, `file`, `line`.
 

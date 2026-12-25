@@ -30,11 +30,11 @@ Run **ONLY** when `rk candidates "$RUN"` finds a candidate (`HIGH+` on `quick` a
    - **Sanitizer / Middleware Check:** Does an upstream router middleware, ORM parameterization, host allowlist, path canonicalizer, or authz interceptor already neutralize the risk?
    - **Decision:** Proven exploitable path (or live leaked secret / vulnerable newly added dependency / Trojan Source) → **`KEEP`** (`PROVEN`); sanitized, unreachable, or theoretical DoS/rate-limit noise → **`DROP`** (`disproved_by_judge`) with concrete code proof (for locked tool-origin/protected findings the kit keeps the finding and flags it `NEEDS_HUMAN_CHECK` with your proof, see Field contract); depends on runtime deployment config or external gateway → **`DOWNGRADE`** (`NEEDS_HUMAN_CHECK`).
 
-6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. Keep the one with the best proof. The verdict of each other one, also of one in `others` and of a locked one (see Field contract), gets `"decision": "KEEP"` and in `duplicate_of` the name of that one. The page then shows the locked one.
+6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. The main one is the locked one (see Field contract), or else the one with the best proof. The verdict of each other one, also of one in `others`, gets `"decision": "KEEP"` and in `duplicate_of` the name of the main one.
 
 ### The scale of the lenses
 
-`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100). `rk verify` drops a finding below 50.
 
 - `BLOCKER`: data is lost or leaks, or the service stops.
 - `CRITICAL`: what the change is for does not work.
@@ -51,7 +51,7 @@ One verdict for each entry of `candidates`, and one for each duplicate in `other
   "schema": "review-kit.judge.v1",
   "verdicts": [
     {
-      "finding_id": "rk-audit:A-01",
+      "finding_id": "rk-biz:B-02",
       "decision": "KEEP|DROP|DOWNGRADE",
       "new_severity": "MEDIUM",
       "confidence": 88,
@@ -59,9 +59,9 @@ One verdict for each entry of `candidates`, and one for each duplicate in `other
       "challenge_note": "1-sentence concrete code/spec proof"
     },
     {
-      "finding_id": "rk-biz:B-02",
+      "finding_id": "rk-audit:A-01",
       "decision": "KEEP",
-      "duplicate_of": "rk-audit:A-01",
+      "duplicate_of": "rk-biz:B-02",
       "challenge_note": "Both are about the same missing check in line 42."
     }
   ]

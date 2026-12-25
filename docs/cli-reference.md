@@ -105,9 +105,9 @@ Without `twg`, the command line tool of Atlassian, and for a Figma design withou
 | `APPROVE_WITH_NOTES` | One HIGH finding or any MEDIUM finding. Also a review without findings in which something is open: a document of the pull request that nobody could read or that the change was not compared with, a lookup or scanner that was skipped or failed, a requirement that is unverified, only partly met or met differently, or 300 or more production lines that no AI lens has read |
 | `LOOKS_GOOD` | None of these. The headline names what was checked: code quality and the business side, code quality alone, or only the static rules |
 
-`rk-judge` may not lower the severity of a scanner finding or of a protected one, such as a business finding. The verdict counts such a finding as it is, and the headline says when the judge rates it lower.
+`rk-judge` may not lower the severity of a scanner finding or of a protected one, such as a business finding. The verdict and the limit of a grade count such a finding as it is, and the headline says when the judge rates it lower. The points of the scores follow the judge.
 
-`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100). `rk verify` drops a finding below 50.
 
 - `BLOCKER`: data is lost or leaks, or the service stops.
 - `CRITICAL`: what the change is for does not work.
@@ -121,9 +121,14 @@ A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disprove
 
 It also prints a warning when no result of `rk-biz` names a document of the pull request, and the page marks this document: maybe nobody compared the change with it.
 
-Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff` when its own name fits the change, such as `preview.csv` for a pull request about the preview. It does not ask when the author already reads this name, in another question or in a finding of at least `HIGH`, or when `rk-biz` has a row for the file as a source that the change uses. What a lens only notes answers nothing. A lens can set a file aside only when something else says so too: the name has a word of its own, such as `refunds_export.csv` for a pull request about the export of orders, or the change does not work with files.
+Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff`, before all other questions, when two things are true:
 
-A change works with files when its title, a path or a new line has a word such as `file`, `csv` or `bucket`, or when `rk-biz` names a data file as a source. Then this question is `HIGH` and comes first. For any other change it is `LOW` and comes last: the file is often for another part of the feature, but a change that should read it and does not is a defect.
+- The change uses another data file: `rk-biz` has a row for one in `data_sources`.
+- Every part of the name is about the change, such as `preview.csv` for a pull request about the preview. `refunds_preview.csv`, `preview_20261225.csv` and the document `3-1.Preview.xlsx` have a part that is about something else.
+
+It does not ask when the author already reads this name in a finding of at least `HIGH`, or when `rk-biz` has a row for the file as a source that the change uses. When `rk-brief` has a question with this name, that one comes first. What a lens only notes answers nothing.
+
+`rk verify` names each finding that it dropped because of a low `confidence`. The page has them too, below the findings that count. When the judge calls two findings one defect, it is as sure as the surer one.
 
 `rk probe --emit-review` sends its findings through the same gates as `rk verify`, but without a lens or a spec.
 
