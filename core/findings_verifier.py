@@ -1775,21 +1775,23 @@ def _questions_about_files(
     `rk-biz` can see both files and still write `MATCH`, because a second document agrees with the code. Or it says in a note why the first one is
     wrong, or calls that document not about this change. All that is what a lens thinks. Only the author knows which document is right.
     A page around the change that names nothing of the new code is about something else, and so are its files. A requirement that the lens puts
-    aside counts only for a file with a word of its own, such as `refunds_export.csv` in an export of orders.
+    aside counts only when something else says so too: a word of its own in the name, such as `refunds_export.csv` in an export of orders, or a
+    change that has nothing to do with files. When no lens does that, the question for such a change comes last: that it reads no file can be the defect.
     """
     named = (spec_data or {}).get("names_not_in_diff") or []
     if not named or not results.of_business_lens:
         return []
-    sources = [str(row.get("source") or "") for row in results.data_sources]
+    change = spec_ingest.Change(slice_data)
+    works_with_files = change.works_with_files or any(spec_ingest.DATA_FILE_RE.search(str(row.get("source") or "")) for row in results.data_sources)
     aside = _names_in([row for row in results.spec_coverage if row["status"] == OUT_OF_SCOPE])
-    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources, aside) if answers.is_about_the_change(n.get("source_ref"))]
-    known = for_the_author | _files_in_use(results.data_sources)
+    names = [n for n in spec_ingest.files_for_the_change(change, named, aside) if answers.is_about_the_change(n.get("source_ref"))]
+    known = for_the_author | _files_in_use(results.data_sources) | (set() if works_with_files else aside)
     open_names = [n for n in names if _plain_name(n["name"]) not in known]
     if not open_names:
         return []
     quotes = " ".join(f"`{n['name']}`" + (f": “{n.get('text')}”" if at < QUOTES_PER_QUESTION else "") for at, n in enumerate(open_names))
     return [{
-        "priority": "HIGH",
+        "priority": "HIGH" if works_with_files else "LOW",
         "topic": ", ".join(n["name"] for n in open_names),
         "question_vi": f"Thay đổi này có phải dùng file mà tài liệu nêu không? Code mới không nhắc tới {quotes}",
         "draft_en": f"Should this change use the file that the design names? The new code does not mention {quotes}",
