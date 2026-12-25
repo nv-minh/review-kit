@@ -61,7 +61,7 @@ class WhatIsAboutTheChangeTests(PipelineTestCase):
         shop = "The shop has a shop screen for each shop of the shop owner."
         first, *_ = self.parts(self.contract(pages=[shop, "The refund has a header."]))
         self.assertIn("The refund has a header.", first[1])
-        self.assertEqual([n["name"] for n in spec_ingest.files_for_the_change(CHANGE, [{"name": name, "kind": "file"} for name in ("shop_report.csv", "refund.csv")], ["orders.csv"])], ["refund.csv"])
+        self.assertEqual([n["name"] for n in spec_ingest.files_for_the_change(spec_ingest.Change(CHANGE), [{"name": name, "kind": "file"} for name in ("shop_report.csv", "refund.csv")])], ["refund.csv"])
 
     def test_a_name_of_the_code_is_a_whole_word(self) -> None:
         """A lens looks these names up, and finds no `ailServer`. Many pages name a product such as `BigQuery`, so a name of two words counts when the new code defines it."""

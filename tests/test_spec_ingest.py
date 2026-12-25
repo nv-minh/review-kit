@@ -713,7 +713,7 @@ class NamesNotInDiffTests(unittest.TestCase):
             with self.subTest(title):
                 change = {"prs": [{"id": "svc#7", "title": title}], "logic_files": [{"filename": path, "patch": f'@@ -1,2 +1,3 @@ {context}\n+read("a.json")'}]}
                 rows = [{"kind": "file", "name": f"{name}.csv"} for name in names.split()]
-                self.assertEqual([n["name"] for n in si.files_for_the_change(change, rows, [])], wanted)
+                self.assertEqual([n["name"] for n in si.files_for_the_change(si.Change(change), rows)], wanted)
 
     def test_without_a_change_there_is_nothing_to_compare(self):
         self.assertEqual(ingest("The preview reads preview.csv")["names_not_in_diff"], [])

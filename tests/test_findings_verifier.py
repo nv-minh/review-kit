@@ -1423,6 +1423,25 @@ class AnotherFileQuestionTests(unittest.TestCase):
                 self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name)), [name, "Scope"])
                 for answer in (aside, {"spec_coverage": [{"req_id": "AC2", "status": "OUT_OF_SCOPE"}]}):
                     self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name), **answer), [*still_asked, "Scope"])
+                    self.assertEqual(self.topics(names=[{"name": name}], spec=spec(name), row={"source": "orders"}, **answer), ["Scope"], "the code has nothing to do with files either")
+
+    def test_a_change_can_work_with_files_and_name_none(self):
+        """In one review only a test and the words of a lens named a file. Without the two, nobody would have asked the author."""
+        def asked(new="", old="total = r.amount * r.qty", source="orders.object_id"):
+            return [(q["topic"], q["priority"]) for q in self.asked(row={"source": source}, diff=DIFF.replace(old, new or old))]
+
+        for line in ("rows = CsvReader(r)", "found = files.find(r.id)", "total = 1  # of the converted file", "total = 1  # 請求書ファイル", "data = bucket.get(r.key)", "id = r.gcsObjectId", "rows = open('all.json')"):
+            with self.subTest(line):
+                self.assertEqual(asked(line), [("export.csv", "HIGH")])
+        self.assertEqual(asked("billing/csv_export.py", old="billing/export.py"), [("export.csv", "HIGH")], "the path says it")
+        self.assertEqual(asked(source="converted.csv (bucket)"), [("export.csv", "HIGH")], "the lens knows what the change reads")
+
+    def test_a_change_without_files_is_asked_last(self):
+        """The design names a file and the code reads a table: that can be the defect. More often, the file is for another part of the feature."""
+        brief = {"schema": "review-kit.brief.v1", "reviewer_questions": [{"priority": "MEDIUM", "topic": "Scope", "question_vi": "Có gồm bản mobile không?"}]}
+        for what, diff in (("a table", DIFF), ("json is in most code", DIFF.replace("r.amount * r.qty", "json.dumps(r.profile)")), ("only old code names one", DIFF.replace("out = []", "out = open('all.csv')"))):
+            with self.subTest(what):
+                self.assertEqual([(q["topic"], q["priority"]) for q in self.asked(row={"source": "orders"}, diff=diff, brief=brief)], [("Scope", "MEDIUM"), ("export.csv", "LOW")])
 
     def test_a_page_about_something_else_asks_nothing(self):
         """A search finds pages that share only a word with the change, and their files are of another feature."""
@@ -1456,9 +1475,6 @@ class AnotherFileQuestionTests(unittest.TestCase):
         self.assertEqual(self.asked({"name": "audit.csv"}), [], "the title says nothing about an audit")
         self.assertEqual(self.asked({"name": "all.csv"}, {"name": "file.csv"}), [], "words that every change has")
         self.assertEqual(self.asked({"name": "export_rows", "kind": "table"}), [])
-        self.assertEqual(self.asked(row={"source": "orders"}), [], "the change reads and writes no file")
-        self.assertEqual(len(self.asked(row={"source": "bucket"}, diff=DIFF.replace("too big", "too big for all.csv"))), 1, "its code names one")
-        self.assertEqual(self.asked(row={"source": "bucket"}, diff=DIFF.replace("out = []", "out = open('all.csv')")), [], "only old code names one")
         self.assertEqual(self.asked(lens_name="rk-audit"), [], "nobody compared the sources with the spec")
 
 

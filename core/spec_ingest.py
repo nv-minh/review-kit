@@ -154,6 +154,8 @@ KEYWORD_RE = re.compile(
 )
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
+# What code says that works with data files, also when it names none. Most code has `json`, `xml`, `txt` and `zip` for something else.
+FILE_WORDS = DATA_FILE_TYPES - frozenset("json xml txt zip gz".split()) | frozenset("file files ファイル bucket blob gcs upload download".split())
 DATA_FILE_RE = re.compile(
     rf"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{{0,100}}[A-Za-z0-9_-]\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])", re.IGNORECASE
 )
@@ -369,7 +371,7 @@ class Change:
         about = [rk.JIRA_KEY_RE.sub(" ", str(pr.get("title") or "")) for pr in (slice_data or {}).get("prs") or []]
         new_code: List[str] = []
         old_code: List[str] = []
-        self.names_data_files = False
+        new_lines: List[str] = []
         for changed in (slice_data or {}).get("logic_files") or []:
             hunks = rk.get_file_hunks(changed)
             path, functions = str(changed.get("filename") or ""), [str(hunk.get("context") or "") for hunk in hunks]
@@ -377,8 +379,11 @@ class Change:
             new_code += [path, *functions]
             for raw in (line for hunk in hunks for line in hunk.get("raw_lines", [])[1:]):
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
-                self.names_data_files |= raw[:1] == "+" and bool(DATA_FILE_RE.search(raw))
+                if raw[:1] == "+":
+                    new_lines.append(raw[1:])
         text = "\n".join(new_code)
+        said = "\n".join([*about, *new_lines])
+        self.works_with_files = bool(FILE_WORDS & _words(said) or DATA_FILE_RE.search(said))
         # The name of the product is in every path and on every page, so it does not say what this change is about.
         product = _words(" ".join(f"{pr.get('owner')} {pr.get('repo')}" for pr in (slice_data or {}).get("prs") or []))
         self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS - product if not word.isdigit()}
@@ -412,17 +417,11 @@ class Change:
         return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names)
 
 
-def files_for_the_change(
-    slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str], aside: Container[str] = ()
-) -> List[Dict[str, Any]]:
+def files_for_the_change(change: Change, names_not_in_diff: Sequence[Dict[str, Any]], aside: Container[str] = ()) -> List[Dict[str, Any]]:
     """The data files that seem to be for this change by their own name: `preview.csv`, when the title or a function says "preview".
 
-    There are none when the change has nothing to do with data files: no new line names one, and none of the `sources` that it reads or writes.
     One of `aside` is for something else when its name also has a word that is not about the change.
     """
-    change = Change(slice_data)
-    if not change.names_data_files and not any(map(DATA_FILE_RE.search, sources)):
-        return []
     subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
 
     def is_for_it(name: str) -> bool:
