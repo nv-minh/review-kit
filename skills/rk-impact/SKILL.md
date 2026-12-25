@@ -30,7 +30,7 @@ Emit valid `review-kit.lens.v1` (`lens: "impact"`) with grounded `findings[]` (e
 Every finding needs `id` (for example `I-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
 `rule_id` names the kind of defect, the same in every review: `IMPACT-OLD-CLIENT`.
 
-`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100). `rk verify` drops a finding below 50.
 
 - `BLOCKER`: data is lost or leaks, or the service stops.
 - `CRITICAL`: what the change is for does not work.

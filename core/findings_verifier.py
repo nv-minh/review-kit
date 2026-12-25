@@ -382,10 +382,11 @@ def _cost_of_the_defects(
     finding_of = {rk.plain_req_id(req_id): str(f.get("id")) for f in biz_findings for req_id in rk.as_str_list(f.get("req_ids"))}
     costs: Dict[str, int] = defaultdict(int)
     for f in biz_findings:
-        costs[str(f.get("id"))] = SEVERITY_PENALTY.get(f["severity"], 0) // 2
+        costs[str(f.get("id"))] = SEVERITY_PENALTY.get(_rated(f), 0) // 2
     for table, cost_of in ((coverage, COST_OF_A_ROW), (checks, COST_OF_A_CHECK)):
         for row in table:
             named = [*filter(known.__contains__, rk.as_str_list(row.get("finding_ids"))), finding_of.get(rk.plain_req_id(str(row.get("req_id") or "")))]
+            named += [f"dropped {fid}" for fid in row.get("dropped_finding_ids") or []]
             defect = next(filter(None, named), None) or f"row {id(row)}"
             costs[defect] = max(costs[defect], cost_of.get(_status(row), 0))
     return sum(costs.values())
@@ -526,7 +527,7 @@ def compute_scorecards(
     def _capped_penalty(bucket: List[Dict[str, Any]]) -> int:
         by_rule: Dict[str, List[int]] = defaultdict(list)
         for item in bucket:
-            by_rule[str(item.get("rule_id", item.get("id", "R")))].append(SEVERITY_PENALTY.get(item["severity"], 0))
+            by_rule[str(item.get("rule_id", item.get("id", "R")))].append(SEVERITY_PENALTY.get(_rated(item), 0))
         total = 0
         for weights in by_rule.values():
             weights.sort(reverse=True)
@@ -1197,17 +1198,21 @@ class _Firewall:
         f["severity"] = severity if severity in rk.SEVERITY_ORDER else "MEDIUM"
         if f.get("evidence_tier") not in rk.EVIDENCE_TIERS:
             f["evidence_tier"] = "T3"
-        confidence = rk.percent(f.pop("confidence", None))
-        if confidence is not None:
-            f["confidence"] = confidence
+        confidence = rk.percent(f.get("confidence"))
+        f["confidence"] = confidence if confidence is not None else 85 if f["evidence_tier"] in ("T4", "T5") else 75
+        f.setdefault("verification_status", "PROVEN" if f["confidence"] >= 85 else "LIKELY" if f["confidence"] >= 65 else "NEEDS_HUMAN_CHECK")
 
     def admit_all(self, candidates: Sequence[Dict[str, Any]], judged: _Judged) -> List[Dict[str, Any]]:
         """The findings for the board. Duplicates come after the others, because each has the fate of the finding that it repeats.
 
         Its own verdict says that the defect is reported twice, not that it is not there. So a `DROP` or a low confidence only
-        counts when the other finding is gone because of what the judge says about it.
+        counts when the other finding is gone because of what the judge says about it. And two reports confirm each other: the
+        defect is as sure as the surer one, so that the other is not dropped with all that belongs to it.
         """
         admitted: Dict[int, bool] = {}
+        repeated_by: Dict[int, List[int]] = defaultdict(list)
+        for at, main in judged.same_as.items():
+            repeated_by[main].append(at)
 
         def is_disproved(at: int) -> bool:
             verdict = judged.verdicts.get(at) or {}
@@ -1216,9 +1221,11 @@ class _Firewall:
             return not stays and (_is_drop(verdict) or confidence is not None and confidence < self.min_confidence)
 
         for at in sorted(range(len(candidates)), key=judged.same_as.__contains__):
-            verdict = judged.verdicts.get(at) or {}
+            verdict, same = judged.verdicts.get(at) or {}, [at, *repeated_by[at]]
             if at in judged.same_as and not is_disproved(judged.same_as[at]):
                 verdict = {**verdict, "confidence": None, **({"decision": "KEEP", "verification_status": None} if _is_drop(verdict) else {})}
+                same.append(judged.same_as[at])
+            candidates[at]["confidence"] = max(candidates[n]["confidence"] for n in same)
             admitted[at] = self.admit(candidates[at], verdict)
         return [f for at, f in enumerate(candidates) if admitted[at]]
 
@@ -1229,11 +1236,6 @@ class _Firewall:
             f["rule_id"] = _llm_rule_id(f)
         if f["category"] == "SECURITY":
             cwe_cat.enrich_security_finding(f)
-        f.setdefault("confidence", 85 if f["evidence_tier"] in ("T4", "T5") else 75)
-        f.setdefault(
-            "verification_status",
-            "PROVEN" if f["confidence"] >= 85 else ("LIKELY" if f["confidence"] >= 65 else "NEEDS_HUMAN_CHECK"),
-        )
         problem = self._excluded(f) or self._ground_in_diff(f) or self._dismissed_before(f) or self._judge(f, verdict)
         if not problem:
             return True
@@ -1242,6 +1244,8 @@ class _Firewall:
         self.suppressed.append(
             {
                 "id": f.get("id", ""),
+                "origin": f["origin"],
+                "source": f["source"],
                 "rule_id": f["rule_id"],
                 "category": rk.infer_finding_category(f),
                 "severity": f["severity"],
@@ -1730,73 +1734,102 @@ def _files_in_use(rows: Iterable[Dict[str, Any]]) -> Set[str]:
     return set(map(_plain_name, used))
 
 
-def _questions_about_sources(rows: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], asked: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
-    """What to ask the author about data that the code uses in another way than a document says.
+def _other_sources(row: Dict[str, Any], only_in_documents: Set[str]) -> Set[str]:
+    """The files and tables that a document names in a `DRIFT`, and that the change does not use. Empty when only the way to use the right source differs."""
+    if row["status"] != "DRIFT":
+        return set()
+    own, said = _names_in([row.get("source")]), _names_in([row.get("spec_expected")])
+    if NEGATION_RE.search(str(row.get("access") or "")):
+        own, said = set(), own | said
+    return {name for name in said if name in only_in_documents or name not in own and spec_ingest.DATA_FILE_RE.fullmatch(name)}
 
-    Two documents can disagree, and only the author knows which one is right. A HIGH finding of the row asks for the correction already, when
-    it names what the document names: a row can differ in two ways, and its finding can be about the other one.
+
+def _questions_about_sources(
+    rows: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], asked: Sequence[Dict[str, Any]], only_in_documents: Set[str]
+) -> List[Dict[str, Any]]:
+    """What to ask the author about data that the code uses in another way than a document says. Each defect has a question of its own.
+
+    When a document names another file or table, two documents can disagree, and only the author knows which one is right. A HIGH finding of the
+    row asks for the correction already, when it names that file: a row can differ in two ways, and its finding can be about the other one.
+    Any finding is enough about the way to use the right source, such as a filter.
     """
-    topics = {str(q.get("topic")) for q in asked}
-    open_rows = []
-    for row in rows:
+    by_defect: Dict[Any, List[Tuple[str, str, str, str, bool]]] = {}
+    for at, row in enumerate(rows):
         source, said, place = (str(row.get(name) or "").strip() for name in ("source", "spec_expected", "source_ref"))
         if row["status"] != "DRIFT" or not source:
             continue
-        names = [name for name in dict.fromkeys(NAME_IN_TEXT_RE.findall(said)) if name.lower() not in source.lower()]
-        its_own = [f for f in findings if f["id"] in row["finding_ids"]]
-        if names and _names_for_the_author(its_own, asked) & set(map(_plain_name, names)):
-            continue
-        if not names and any(_asks_for_a_correction(f) or f["title"][:90] in topics for f in its_own):
+        its_own, others = [f for f in findings if f["id"] in row["finding_ids"]], _other_sources(row, only_in_documents)
+        if others & _names_for_the_author(its_own, asked) if others else its_own:
             continue
         quote = f"“{said}”" if said else ""
+        names = [name for name in dict.fromkeys(NAME_IN_TEXT_RE.findall(said)) if name.lower() not in source.lower()]
         in_english = ", ".join(f"`{name}`" for name in names) if LATIN_LETTER_WITH_A_MARK_RE.search(said) else quote
-        open_rows.append((source.replace("`", ""), quote, in_english, place))
-    if not open_rows:
-        return []
-    sources, quotes, drafts, places = zip(*open_rows)
+        defect = next((fid for fid in (*row["finding_ids"], *row.get("dropped_finding_ids", ()))), at)
+        by_defect.setdefault(defect, []).append((source.replace("`", ""), quote, in_english, place, bool(others)))
 
-    def listed(texts: Sequence[str]) -> str:
+    def listed(sources: Sequence[str], texts: Sequence[str]) -> str:
         return " ".join(f"`{source}`" + (f": {text}" if text and at < QUOTES_PER_QUESTION else "") for at, (source, text) in enumerate(zip(sources, texts)))
 
-    return [{
-        "priority": "HIGH",
-        "topic": ", ".join(sources),
-        "question_vi": f"Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? {listed(quotes)}",
-        "draft_en": f"The design says something else about the data that this change uses. Is that intended? {listed(drafts)}",
-        "source_ref": ", ".join(filter(None, places)),
-    }]
+    questions = []
+    for open_rows in by_defect.values():
+        sources, quotes, drafts, places, is_another = zip(*open_rows)
+        questions.append({
+            "priority": "HIGH" if any(is_another) else "MEDIUM",
+            "topic": ", ".join(sources),
+            "question_vi": f"Tài liệu nói khác về dữ liệu mà thay đổi này dùng, có phải cố ý không? {listed(sources, quotes)}",
+            "draft_en": f"The design says something else about the data that this change uses. Is that intended? {listed(sources, drafts)}",
+            "source_ref": ", ".join(filter(None, places)),
+        })
+    return questions
 
 
-def _questions_about_files(
-    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, for_the_author: Set[str]
-) -> List[Dict[str, Any]]:
-    """What to ask the author when a document names a file for this change, and neither the new code nor a word for the author does.
+def _other_files(slice_data: Dict[str, Any], named: Sequence[Dict[str, Any]], rows: Sequence[Dict[str, Any]], answers: SpecAnswers) -> List[Dict[str, Any]]:
+    """The files that a document names for this change, which uses another one.
 
     `rk-biz` can see both files and still write `MATCH`, because a second document agrees with the code. Or it says in a note why the first one is
     wrong, or calls that document not about this change. All that is what a lens thinks. Only the author knows which document is right.
-    A page around the change that names nothing of the new code is about something else, and so are its files. A requirement that the lens puts
-    aside counts only when something else says so too: a word of its own in the name, such as `refunds_export.csv` in an export of orders, or a
-    change that has nothing to do with files. When no lens does that, the question for such a change comes last: that it reads no file can be the defect.
+    It is the first question that the author reads, so it needs two signs. The lens has a row for each source of the change: without a file among
+    them, the one of the document is for another step, such as the job that the change starts. And nothing in the name may be about something else.
+    The files on a page around the change that names nothing of the new code are for something else too.
     """
-    named = (spec_data or {}).get("names_not_in_diff") or []
-    if not named or not results.of_business_lens:
-        return []
-    change = spec_ingest.Change(slice_data)
-    works_with_files = change.works_with_files or any(spec_ingest.DATA_FILE_RE.search(str(row.get("source") or "")) for row in results.data_sources)
-    aside = _names_in([row for row in results.spec_coverage if row["status"] == OUT_OF_SCOPE])
-    names = [n for n in spec_ingest.files_for_the_change(change, named, aside) if answers.is_about_the_change(n.get("source_ref"))]
-    known = for_the_author | _files_in_use(results.data_sources) | (set() if works_with_files else aside)
-    open_names = [n for n in names if _plain_name(n["name"]) not in known]
+    in_use = _files_in_use(rows)
+    names = spec_ingest.files_for_the_change(spec_ingest.Change(slice_data), named) if in_use else []
+    return [n for n in names if _plain_name(n["name"]) not in in_use and answers.is_about_the_change(n.get("source_ref"))]
+
+
+def _questions_about_files(names: Sequence[Dict[str, Any]], for_the_author: Set[str]) -> List[Dict[str, Any]]:
+    """What to ask the author about the files that only a document names. The author reads the name of some of them already."""
+    open_names = [n for n in names if _plain_name(n["name"]) not in for_the_author]
     if not open_names:
         return []
     quotes = " ".join(f"`{n['name']}`" + (f": “{n.get('text')}”" if at < QUOTES_PER_QUESTION else "") for at, n in enumerate(open_names))
     return [{
-        "priority": "HIGH" if works_with_files else "LOW",
+        "priority": "HIGH",
         "topic": ", ".join(n["name"] for n in open_names),
         "question_vi": f"Thay đổi này có phải dùng file mà tài liệu nêu không? Code mới không nhắc tới {quotes}",
         "draft_en": f"Should this change use the file that the design names? The new code does not mention {quotes}",
         "source_ref": ", ".join(str(n.get("source_ref") or "") for n in open_names),
     }]
+
+
+def _with_questions_about_the_data(
+    asked: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers
+) -> List[Dict[str, Any]]:
+    """The questions for the author, first those about another file or table. When the change reads the wrong one, all others can wait.
+
+    The brief can have such a question too, and it does not know that this one is the most important.
+    """
+    named, rows = (spec_data or {}).get("names_not_in_diff") or [], results.data_sources
+    only_in_documents = {_plain_name(str(n.get("name") or "")) for n in named}
+    files = _other_files(slice_data, named, rows, answers)
+    others = {_plain_name(n["name"]) for n in files}.union(*(_other_sources(row, only_in_documents) for row in rows))
+    about_it: List[Dict[str, Any]] = []
+    about_the_rest: List[Dict[str, Any]] = []
+    for q in asked:
+        (about_it if others & _names_for_the_author((), [q]) else about_the_rest).append(q)
+    asked = [*({**q, "priority": "HIGH"} for q in about_it), *about_the_rest]
+    asked = [*_questions_about_sources(rows, findings, asked, only_in_documents), *asked]
+    return [*_questions_about_files(files, _names_for_the_author(findings, asked)), *asked]
 
 
 # What lenses call the fields of a row, and what the board calls them.
@@ -1861,7 +1894,8 @@ class _LensResults:
                 for row in output.get(table) or []:
                     named = rk.as_str_list(row.get("finding_ids"))
                     ids = [cards.get((name, fid), fid) for fid in named if fid not in dropped]
-                    shown = {**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids))}
+                    gone = [fid for fid in named if fid in dropped]
+                    shown = {**_row_for_board(table, row), "finding_ids": list(dict.fromkeys(ids)), **({"dropped_finding_ids": gone} if gone else {})}
                     shown["status"] = _read_status(row.get("status")) or "UNVERIFIABLE"
                     if not _read_status(row.get("status")):
                         unknown[f"`{row['status']}` in `{table}`" if row.get("status") else f"none in `{table}`"] = None
@@ -2288,9 +2322,7 @@ def verify_and_assemble(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
-    asked = list(brief["reviewer_questions"])
-    asked = [*_questions_about_sources(results.data_sources, findings, asked), *asked]
-    asked = [*_questions_about_files(slice_data, spec_data, results, answers, _names_for_the_author(findings, asked)), *asked]
+    asked = _with_questions_about_the_data(brief["reviewer_questions"], findings, slice_data, spec_data, results, answers)
     asked += _questions_about_limits(results.input_limits)  # they can name a file, and do not ask about it
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
@@ -2410,7 +2442,9 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
 def written_board(board: Dict[str, Any], path: Path) -> str:
     """What a command says about the board that it has written."""
     counts = ", ".join(f"{number} {severity}" for severity, number in board["summary"]["severity_counts"].items() if number)
-    return f"review board JSON written: {path} (verdict={board['verdict']['status']}, {counts or 'no findings'})"
+    unsure = [_finding_name(f["origin"], f["source"], f["id"]) for f in board.get("suppressed_findings") or [] if f["drop_reason"] == "low_confidence"]
+    dropped = f"\ndropped, because nobody is sure enough of them: {', '.join(unsure)}" if unsure else ""
+    return f"review board JSON written: {path} (verdict={board['verdict']['status']}, {counts or 'no findings'}){dropped}"
 
 
 def read_lenses(paths: Sequence[Union[str, Path]]) -> List[Dict[str, Any]]:

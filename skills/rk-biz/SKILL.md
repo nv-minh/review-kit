@@ -43,12 +43,13 @@ A document often describes more than this change, for example every screen of a 
 6. **Emit `BIZ` Findings (`findings[]`):**
    - For every `MISSING`, `DRIFT`, `PARTIAL`, or `SCOPE_CREEP` defect, emit a grounded finding (`rule_id: "BIZ-..."`, `category: "BIZ"`, `req_ids: ["REQ-01"]`, exact diff `file`/`line`, polite English `draft_comment` citing the spec source).
    - One defect is one finding, also when it breaks several requirements or rules: name all of them in `req_ids`, and name the finding in the `finding_ids` of each of their rows.
+   - When a second document agrees with the code, the `confidence` says how sure the difference is, and not which document is right. Only the author knows that.
 
 ## Output (`$RUN/lens-biz.json` — `review-kit.lens.v1`)
 
 Every finding needs `id` (for example `B-01`), `severity`, `pass_name`, `evidence_tier` (`T1` claimed … `T5` proven), `repo`, `file`, `title`, `why` and `action`; `rk verify` refuses the file when one of them is empty.
 
-`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100).
+`severity` says how bad it is when the finding is true. A doubt lowers only the `confidence` (0–100). `rk verify` drops a finding below 50.
 
 - `BLOCKER`: data is lost or leaks, or the service stops.
 - `CRITICAL`: what the change is for does not work.

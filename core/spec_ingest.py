@@ -154,8 +154,6 @@ KEYWORD_RE = re.compile(
 )
 # Names of data in a text or in code. `\w` would also match the words around them in "プレビューはpreview.csvを読む".
 DATA_FILE_TYPES = frozenset("csv tsv json jsonl ndjson parquet avro orc xls xlsx zip gz txt xml".split())
-# What code says that works with data files, also when it names none. Most code has `json`, `xml`, `txt` and `zip` for something else.
-FILE_WORDS = DATA_FILE_TYPES - frozenset("json xml txt zip gz".split()) | frozenset("file files ファイル bucket blob gcs upload download".split())
 DATA_FILE_RE = re.compile(
     rf"(?<![A-Za-z0-9_.-])[A-Za-z0-9_.-]{{0,100}}[A-Za-z0-9_-]\.(?:{'|'.join(sorted(DATA_FILE_TYPES))})(?![A-Za-z0-9(])", re.IGNORECASE
 )
@@ -307,8 +305,13 @@ HOW_TO_READ = {
 NOT_FETCHED = "nothing here can open it; save it as a file, and pass that with `--doc`"
 
 
+def _all_words(text: str) -> Set[str]:
+    """Also the short ones and the numbers: `B2B_orders` has the words "b", "2" and "orders"."""
+    return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text))}
+
+
 def _words(text: str) -> Set[str]:
-    return {w.lower() for w in WORD_RE.findall(unicodedata.normalize("NFKC", text)) if len(w) > 2 or ord(w[0]) > 0x3000}
+    return {w for w in _all_words(text) if len(w) > 2 or ord(w[0]) > 0x3000}
 
 
 def _flat(name: str) -> str:
@@ -371,7 +374,6 @@ class Change:
         about = [rk.JIRA_KEY_RE.sub(" ", str(pr.get("title") or "")) for pr in (slice_data or {}).get("prs") or []]
         new_code: List[str] = []
         old_code: List[str] = []
-        new_lines: List[str] = []
         for changed in (slice_data or {}).get("logic_files") or []:
             hunks = rk.get_file_hunks(changed)
             path, functions = str(changed.get("filename") or ""), [str(hunk.get("context") or "") for hunk in hunks]
@@ -379,11 +381,7 @@ class Change:
             new_code += [path, *functions]
             for raw in (line for hunk in hunks for line in hunk.get("raw_lines", [])[1:]):
                 (old_code if raw[:1] == "-" else new_code).append(raw[1:])
-                if raw[:1] == "+":
-                    new_lines.append(raw[1:])
         text = "\n".join(new_code)
-        said = "\n".join([*about, *new_lines])
-        self.works_with_files = bool(FILE_WORDS & _words(said) or DATA_FILE_RE.search(said))
         # The name of the product is in every path and on every page, so it does not say what this change is about.
         product = _words(" ".join(f"{pr.get('owner')} {pr.get('repo')}" for pr in (slice_data or {}).get("prs") or []))
         self.subject = {word for word in _words("\n".join(about)) - EMPTY_WORDS - product if not word.isdigit()}
@@ -417,16 +415,15 @@ class Change:
         return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names)
 
 
-def files_for_the_change(change: Change, names_not_in_diff: Sequence[Dict[str, Any]], aside: Container[str] = ()) -> List[Dict[str, Any]]:
-    """The data files that seem to be for this change by their own name: `preview.csv`, when the title or a function says "preview".
+def files_for_the_change(change: Change, names_not_in_diff: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """The data files that are for this change by their whole name: `preview.csv`, when the title, a path or a function says "preview".
 
-    One of `aside` is for something else when its name also has a word that is not about the change.
+    What else is in a name says that it is for something else: another feature (`refunds_preview.csv`), one day of many
+    (`preview_20261225.csv`), or a document whose name ends like this (`3-1.Preview.xlsx`).
     """
-    subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
-
     def is_for_it(name: str) -> bool:
-        words = _words(name) - rk.GENERAL_WORDS - DATA_FILE_TYPES
-        return bool(words & subject) and (words <= subject or name.lower() not in aside)
+        words = _all_words(name) - rk.GENERAL_WORDS - DATA_FILE_TYPES
+        return bool(words) and words <= change.subject
 
     return [n for n in names_not_in_diff if n.get("kind") == "file" and is_for_it(str(n.get("name") or ""))]
 
