@@ -412,16 +412,24 @@ class Change:
         return Counter(name for name in CODE_NAME_RE.findall(text) if _flat(name) in self._code_names)
 
 
-def files_for_the_change(slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str]) -> List[Dict[str, Any]]:
+def files_for_the_change(
+    slice_data: Dict[str, Any], names_not_in_diff: Sequence[Dict[str, Any]], sources: Sequence[str], aside: Container[str] = ()
+) -> List[Dict[str, Any]]:
     """The data files that seem to be for this change by their own name: `preview.csv`, when the title or a function says "preview".
 
     There are none when the change has nothing to do with data files: no new line names one, and none of the `sources` that it reads or writes.
+    One of `aside` is for something else when its name also has a word that is not about the change.
     """
     change = Change(slice_data)
     if not change.names_data_files and not any(map(DATA_FILE_RE.search, sources)):
         return []
     subject = change.subject - rk.GENERAL_WORDS - DATA_FILE_TYPES
-    return [n for n in names_not_in_diff if n.get("kind") == "file" and _words(str(n.get("name") or "")) & subject]
+
+    def is_for_it(name: str) -> bool:
+        words = _words(name) - rk.GENERAL_WORDS - DATA_FILE_TYPES
+        return bool(words & subject) and (words <= subject or name.lower() not in aside)
+
+    return [n for n in names_not_in_diff if n.get("kind") == "file" and is_for_it(str(n.get("name") or ""))]
 
 
 def _in_turns(groups: Sequence[Tuple[float, Sequence[Dict[str, Any]]]]) -> List[Dict[str, Any]]:

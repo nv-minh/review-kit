@@ -1636,6 +1636,9 @@ MAX_OMITTED_FINDINGS = 20
 FOREIGN_LETTER_RE = re.compile(r"[^\W\d_a-zA-Z]")
 LATIN_LETTER_WITH_A_MARK_RE = re.compile(r"[\u00c0-\u024f\u1e00-\u1eff]")  # Vietnamese, but not a Japanese document that somebody quotes
 NAME_IN_TEXT_RE = re.compile(r"(?<![\w.-])(?=[\w.-]*[A-Za-z])(?:\w[\w-]*(?:[._]\w[\w-]*)+|(?<=`)\w[\w-]*(?=`))", re.ASCII)  # `orders`, order_items or preview.csv
+# The `access` of a row that is in use is "read", "write" or "reference only; another service reads it later", but not "not read" or "n/a".
+USES_RE = re.compile(r"(?<![a-z])(?:read|writ|đọc|ghi)", re.IGNORECASE)
+NEGATION_RE = re.compile(r"(?<![\w-])(?:no|not|never|none|instead|without|không|chưa|thay)(?!\w)|n't", re.IGNORECASE)
 ANOTHER_SOURCE_NOTE = "At least MEDIUM: a document names another source than the code uses."
 # The part of an entry point that is the same in every language: "GET /orders", "gRPC OrderService.Export", "job nightly-mails" or "loadOrders".
 ENTRY_NAME_RE = re.compile(
@@ -1693,22 +1696,57 @@ def _questions_about_limits(rows: Sequence[Dict[str, Any]]) -> List[Dict[str, An
     return questions
 
 
-def _words_in(rows: Any) -> Set[str]:
-    return {word.strip(".-").lower() for text in rk.texts_in(rows) for word in re.findall(r"[A-Za-z0-9_.-]+", text)}
+def _plain_name(name: str) -> str:
+    """A name of data without what only some texts write: `{order_id}_preview.csv` is `preview.csv`, and `shop.orders` is `orders`."""
+    name = name.strip("._-").lower()
+    return name if spec_ingest.DATA_FILE_RE.fullmatch(name) else name.rpartition(".")[2]
+
+
+def _names_in(rows: Any) -> Set[str]:
+    return {_plain_name(name) for text in rk.texts_in(rows) for pattern in (NAME_IN_TEXT_RE, spec_ingest.DATA_FILE_RE) for name in pattern.findall(text)}
+
+
+def _asks_for_a_correction(f: Dict[str, Any]) -> bool:
+    return not f.get("disproved") and rk.SEVERITY_RANK[f["severity"]] <= rk.SEVERITY_RANK["HIGH"]
+
+
+def _names_for_the_author(findings: Iterable[Dict[str, Any]], asked: Sequence[Dict[str, Any]]) -> Set[str]:
+    """The names of data in the questions, and in the comments that ask for a correction.
+
+    What a lens writes into a row, a note or its reasons stays in the review. A lens that finds a document wrong says so there, and nobody asks the author.
+    """
+    questions = [(q.get("topic"), q.get("draft_en") or q.get("question_vi")) for q in asked]
+    return _names_in([questions, *((f["title"], rk.comment_text(f)) for f in findings if _asks_for_a_correction(f))])
+
+
+def _files_in_use(rows: Iterable[Dict[str, Any]]) -> Set[str]:
+    """What the change reads or writes, as the rows of `rk-biz` say: only the first file of "converted.csv (not preview.csv)", and of any `DRIFT`."""
+    used: List[str] = []
+    for row in rows:
+        access = str(row.get("access") or "").replace("_", " ")
+        if USES_RE.search(access) and not NEGATION_RE.search(access) and row["status"] not in ("MISSING", "GAP"):
+            files = spec_ingest.DATA_FILE_RE.findall(NEGATION_RE.split(str(row.get("source") or ""), maxsplit=1)[0])
+            used += files[:1] if row["status"] == "DRIFT" else files
+    return set(map(_plain_name, used))
 
 
 def _questions_about_sources(rows: Sequence[Dict[str, Any]], findings: Sequence[Dict[str, Any]], asked: Sequence[Dict[str, Any]]) -> List[Dict[str, Any]]:
     """What to ask the author about data that the code uses in another way than a document says.
 
-    Two documents can disagree, and only the author knows which one is right. A HIGH finding asks for the correction already.
+    Two documents can disagree, and only the author knows which one is right. A HIGH finding of the row asks for the correction already, when
+    it names what the document names: a row can differ in two ways, and its finding can be about the other one.
     """
-    topics, words = {q.get("topic") for q in asked}, _words_in(asked)
-    settled = {f["id"] for f in findings if rk.SEVERITY_RANK[f["severity"]] <= rk.SEVERITY_RANK["HIGH"] or f["title"][:90] in topics}
+    topics = {str(q.get("topic")) for q in asked}
     open_rows = []
     for row in rows:
         source, said, place = (str(row.get(name) or "").strip() for name in ("source", "spec_expected", "source_ref"))
+        if row["status"] != "DRIFT" or not source:
+            continue
         names = [name for name in dict.fromkeys(NAME_IN_TEXT_RE.findall(said)) if name.lower() not in source.lower()]
-        if row["status"] != "DRIFT" or not source or settled & set(row["finding_ids"]) or words & {name.lower() for name in names}:
+        its_own = [f for f in findings if f["id"] in row["finding_ids"]]
+        if names and _names_for_the_author(its_own, asked) & set(map(_plain_name, names)):
+            continue
+        if not names and any(_asks_for_a_correction(f) or f["title"][:90] in topics for f in its_own):
             continue
         quote = f"“{said}”" if said else ""
         in_english = ", ".join(f"`{name}`" for name in names) if LATIN_LETTER_WITH_A_MARK_RE.search(said) else quote
@@ -1730,22 +1768,23 @@ def _questions_about_sources(rows: Sequence[Dict[str, Any]], findings: Sequence[
 
 
 def _questions_about_files(
-    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, said: Sequence[Dict[str, Any]]
+    slice_data: Dict[str, Any], spec_data: Optional[Dict[str, Any]], results: "_LensResults", answers: SpecAnswers, for_the_author: Set[str]
 ) -> List[Dict[str, Any]]:
-    """What to ask the author when a document names a file for this change, and the review does not say that the new code has another one.
+    """What to ask the author when a document names a file for this change, and neither the new code nor a word for the author does.
 
-    `rk-biz` can see both and still write `MATCH`, because a second document agrees with the code. Only the author knows which document is right.
-    A page around the change that names nothing of the new code is about something else, and so are its files.
+    `rk-biz` can see both files and still write `MATCH`, because a second document agrees with the code. Or it says in a note why the first one is
+    wrong, or calls that document not about this change. All that is what a lens thinks. Only the author knows which document is right.
+    A page around the change that names nothing of the new code is about something else, and so are its files. A requirement that the lens puts
+    aside counts only for a file with a word of its own, such as `refunds_export.csv` in an export of orders.
     """
     named = (spec_data or {}).get("names_not_in_diff") or []
     if not named or not results.of_business_lens:
         return []
     sources = [str(row.get("source") or "") for row in results.data_sources]
-    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources) if answers.is_about_the_change(n.get("source_ref"))]
-    tables = (results.spec_coverage, results.business_truth_table, results.field_mapping_checks, results.data_sources)
-    differences = [row for table in tables for row in table if _status(row) not in MATCHED and id(row) not in results.not_checked]
-    words = _words_in([sources, differences, *said])
-    open_names = [n for n in names if n["name"].strip(".-").lower() not in words]
+    aside = _names_in([row for row in results.spec_coverage if row["status"] == OUT_OF_SCOPE])
+    names = [n for n in spec_ingest.files_for_the_change(slice_data, named, sources, aside) if answers.is_about_the_change(n.get("source_ref"))]
+    known = for_the_author | _files_in_use(results.data_sources)
+    open_names = [n for n in names if _plain_name(n["name"]) not in known]
     if not open_names:
         return []
     quotes = " ".join(f"`{n['name']}`" + (f": “{n.get('text')}”" if at < QUOTES_PER_QUESTION else "") for at, n in enumerate(open_names))
@@ -1797,7 +1836,6 @@ class _LensResults:
         self.field_mapping_checks: List[Dict[str, Any]] = []
         self.data_sources: List[Dict[str, Any]] = []
         self.input_limits: List[Dict[str, Any]] = []
-        self.not_checked: Set[int] = set()  # the `id()` of the rows that no lens wrote
         self.warnings: List[str] = []
         self.of_business_lens = [output for n, output in enumerate(lens_outputs, 1) if "biz" in _lens_names(_lens_name(output, n))]
         self.variant_matrix = list(probe_data.get("variant_matrix", []))
@@ -1915,7 +1953,6 @@ class _LensResults:
                     "note": why or f"Priority: {req.get('priority', 'MUST')}",
                 }
             )
-            self.not_checked |= {id(self.spec_coverage[-1])} if is_open else set()
         left_out = answers.fields_left_out() if self.of_business_lens else []
         if left_out:
             said = "{} field(s) of the spec are not in the results of rk-biz" if is_en else "{} trường của spec không có trong kết quả của rk-biz"
@@ -2249,9 +2286,10 @@ def verify_and_assemble(
         slice_data=slice_data, probe_data=probe_data, spec_data=spec_data, findings=[f for f in shown if not f.get("disproved")], perspective=perspective, rules=rules
     )
     brief = merge_ticket_brief(brief, brief_data)
-    asked = [*brief["reviewer_questions"], *_questions_about_limits(results.input_limits)]
+    asked = list(brief["reviewer_questions"])
     asked = [*_questions_about_sources(results.data_sources, findings, asked), *asked]
-    asked = [*_questions_about_files(slice_data, spec_data, results, answers, [*shown, *asked]), *asked]
+    asked = [*_questions_about_files(slice_data, spec_data, results, answers, _names_for_the_author(findings, asked)), *asked]
+    asked += _questions_about_limits(results.input_limits)  # they can name a file, and do not ask about it
     brief["reviewer_questions"] = sorted(asked, key=lambda q: rk.SEVERITY_RANK.get(str(q.get("priority")).upper(), rk.SEVERITY_RANK["MEDIUM"]))
     for part, rows, name in (("biz_summary", "user_flow", "action"), ("biz_summary", "key_business_rules", "rule"), ("tech_summary", "data_flow", "step")):
         brief[part] = {**brief[part], rows: known_sources.mark("Brief", brief[part][rows], name)}

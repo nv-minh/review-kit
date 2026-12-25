@@ -121,7 +121,7 @@ A finding of your own `custom_rules` or `custom_probes` that `rk-judge` disprove
 
 It also prints a warning when no result of `rk-biz` names a document of the pull request, and the page marks this document: maybe nobody compared the change with it.
 
-Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff` when its own name fits the change, such as `preview.csv` for a pull request about the preview, and no finding, difference or question mentions it.
+Two documents can name two files for one step, and `rk-biz` can then write `MATCH` for the one that the code uses. So the page asks the author about a data file of `names_not_in_diff` when its own name fits the change, such as `preview.csv` for a pull request about the preview. It does not ask when the author already reads this name, in another question or in a finding of at least `HIGH`, or when `rk-biz` has a row for the file as a source that the change uses. What a lens only notes, or sets aside, answers nothing. One exception is a requirement about a file whose name has a word of its own, such as `refunds_export.csv` for a pull request about the export of orders: a lens can set that aside.
 
 `rk probe --emit-review` sends its findings through the same gates as `rk verify`, but without a lens or a spec.
 
