@@ -163,6 +163,8 @@ A document in the background counts when it has at least three names of the new 
 
 There is neither for `--staged` and for a range without an end, because that change is no commit. A lens then reads the files in the folder.
 
+In another repository, `commit` is the version that the change is built with: the commit or the tag in the `go.mod` that most of the changed files belong to. The profile must have the `github` name of that repository. Without such a version, `commit` is the default branch, as it was when the pull request was last updated. When the clone does not have the version, `commit` is the default branch too, and `commit_not_here` is the version, such as `v1.4.0`. `rk prepare` prints the command that gets it.
+
 ## What the lenses get of the documents
 
 `rk pack` writes three things into the folder of the run:

@@ -396,8 +396,11 @@ def run_prepare_pipeline(
         warnings_list.append(f"`ssot` in the profile names {names}, but there is no such file: the lenses review without these rules")
     for clone in pack.get("clones") or []:
         if clone.get("commit_not_here"):
-            fetch = f"git -C {shlex.quote(clone['path'])} fetch origin pull/{clone['pr'].rpartition('#')[2]}/head"
-            warnings_list.append(f"the clone of `{clone['repo']}` does not have the commit of the pull request, so the lenses read other code around the change. Run `{fetch}`, and then this command again")
+            missing, wanted = f"`{clone['commit_not_here']}`, which the `go.mod` of the change names", "--tags origin"
+            if clone.get("pr"):
+                missing, wanted = "the commit of the pull request", f"origin pull/{clone['pr'].rpartition('#')[2]}/head"
+            fetch = f"git -C {shlex.quote(clone['path'])} fetch {wanted}"
+            warnings_list.append(f"the clone of `{clone['repo']}` does not have {missing}, so the lenses read other code around the change. Run `{fetch}`, and then this command again")
     for e in (inv_data or {}).get("discovery_log") or []:
         if e.get("status") == "stale":
             warnings_list.append(f"{e['target']} could not be read again ({e['note']}); using the copy saved by an earlier run")
