@@ -30,7 +30,7 @@ Run **ONLY** when `rk candidates "$RUN"` finds a candidate (`HIGH+` on `quick` a
    - **Sanitizer / Middleware Check:** Does an upstream router middleware, ORM parameterization, host allowlist, path canonicalizer, or authz interceptor already neutralize the risk?
    - **Decision:** Proven exploitable path (or live leaked secret / vulnerable newly added dependency / Trojan Source) → **`KEEP`** (`PROVEN`); sanitized, unreachable, or theoretical DoS/rate-limit noise → **`DROP`** (`disproved_by_judge`) with concrete code proof (for locked tool-origin/protected findings the kit keeps the finding and flags it `NEEDS_HUMAN_CHECK` with your proof, see Field contract); depends on runtime deployment config or external gateway → **`DOWNGRADE`** (`NEEDS_HUMAN_CHECK`).
 
-6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. Keep the one with the best proof. The verdict of each other one, also of one in `others`, gets `"decision": "KEEP"` and in `duplicate_of` the name of that one.
+6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. Keep the one with the best proof. The verdict of each other one, also of one in `others` and of a locked one (see Field contract), gets `"decision": "KEEP"` and in `duplicate_of` the name of that one. The page then shows the locked one.
 
 ### The scale of the lenses
 
