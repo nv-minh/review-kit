@@ -59,9 +59,10 @@ def shown(patch: str) -> List[Tuple[int, str]]:
 class ClonesTests(PipelineTestCase):
     """A lens also reads the code around the change. Without a place it searches the disk for it, and a clone can show another branch."""
 
-    def clones(self, sha: str = "", repos: Sequence[str] = (), **more: str) -> Any:
-        rules = {**RULES, "repos": [{"name": name, "default_branch": more.pop("branch", "main")} for name in repos]}
-        return build([new_file("src/a.py", "x = 1")], rules=rules, meta={"sha": sha, **more}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
+    def clones(self, sha: str = "", repos: Sequence[str] = (), files: Sequence[str] = ("src/a.py",), **more: str) -> Any:
+        rules = {**RULES, "repos": [{"name": name, "github": f"acme/{name}", "default_branch": more.pop("branch", "main")} for name in repos]}
+        diffs = [new_file(name, "x = 1") for name in files]
+        return build(diffs, rules=rules, meta={"sha": sha, **more}, sliced={"given": {"workspace": str(self.tmp / "work")}}).get("clones")
 
     def test_the_pack_says_where_the_code_is_and_which_commit_is_the_change(self) -> None:
         shop = self.make_repo("work/shop", {"src/a.py": "x = 0\n"})
@@ -107,6 +108,71 @@ class ClonesTests(PipelineTestCase):
         row = self.clones(repos=["shop-web"], updated_at="2026-03-04T08:00:00Z", branch="")[1]
         self.assertEqual(row.get("commit"), commits["2026-03-01"], "a clone does not always know its default branch")
 
+    def test_another_repository_is_read_at_the_version_that_the_change_is_built_with(self) -> None:
+        """The change called a function of an unreleased commit. The default branch did not have it, and no lens could read what it does."""
+        origin, api = self.make_repo("origin", {"api.proto": "v1"}), self.tmp / "work/api"
+        commits = {"release": self.git(origin, "rev-parse", "HEAD").strip()}
+        for tag in ("v1.4.0", "client/v2.0.0"):
+            self.git(origin, "tag", tag)
+        self.git(origin, "checkout", "-q", "-b", "new-call")
+        self.commit(origin, {"api.proto": "v1, and a new call"})
+        commits["unreleased"] = self.git(origin, "rev-parse", "HEAD").strip()
+        self.git(origin, "checkout", "-q", "main")
+        self.commit(origin, {"api.proto": "v2"})
+        commits["main"] = self.git(origin, "rev-parse", "HEAD").strip()
+        self.git(self.tmp, "clone", "-q", str(origin), str(api))
+        unreleased = f"v1.4.1-0.20260102030405-{commits['unreleased'][:12]}"
+        shop = self.make_repo("work/shop", {
+            "orders/go.mod": f"module github.com/acme/shop/orders\n\nrequire (\n\tgithub.com/acme/api-docs v0.1.0\n\tgithub.com/acme/api {unreleased}\n)\n",
+            "orders/tools/go.mod": "module github.com/acme/shop/orders/tools\n",
+            "mail/go.mod": "module github.com/acme/shop/mail\n\nrequire github.com/acme/api v1.4.0 // indirect\n",
+            "stock/go.mod": "module github.com/acme/shop/stock\n\nrequire github.com/Acme/api/client/v2 v2.0.0\n",
+            "cart/go.mod": f"module github.com/acme/shop/cart\n\nrequire github.com/acme/api v1.4.0\n\nreplace github.com/acme/api => github.com/acme/api {unreleased}\n\nexclude github.com/acme/api v1.4.0\n",
+            "stand/go.mod": f"module github.com/acme/shop/stand\n\nrequire github.com/acme/api v1.4.0\n\n// replace github.com/acme/api => github.com/acme/api {unreleased}\n",
+            "print/go.mod": "module github.com/acme/shop/print\n\nrequire github.com/acme/api v0.0.0-00010101000000-000000000000\n\nreplace github.com/acme/api => ../../api\n",
+        })
+        head = self.git(shop, "rev-parse", "HEAD").strip()
+        self.commit(shop, {"orders/go.mod": "module github.com/acme/shop/orders\n"})
+        for files, wanted in (
+            (["orders/main.go"], "unreleased"),
+            (["mail/main.go"], "release"),
+            (["stock/main.go"], "release"),
+            (["cart/main.go"], "unreleased"),
+            (["stand/main.go"], "release"),
+            (["print/main.go"], "main"),
+            (["web/a.ts"], "main"),
+            (["orders/tools/main.go"], "main"),
+            (["orders/a.go", "mail/a.go", "mail/b.go"], "release"),
+        ):
+            with self.subTest(files):
+                row = self.clones(head, repos=["api"], files=files, updated_at="2030-01-01T00:00:00Z")[1]
+                self.assertEqual(row, {"repo": "api", "path": str(api.resolve()), "commit": commits[wanted]})
+        for setting in ("[grep]\n\tlineNumber = true\n\tcolumn = true\n", "[color]\n\tui = always\n"):
+            with self.subTest(setting), unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": str(self.write("gitconfig", setting))}):
+                row = self.clones(head, repos=["api"], files=["mail/main.go"], updated_at="2030-01-01T00:00:00Z")[1]
+                self.assertEqual(row["commit"], commits["release"], "a person can set how their git shows results")
+
+    def test_a_version_that_the_clone_does_not_have_is_named(self) -> None:
+        """The default branch is still the best there is. But a lens must know that the change is built with other code."""
+        origin, api = self.make_repo("origin", {"api.proto": "v1"}), self.tmp / "work/api"
+        self.git(self.tmp, "clone", "-q", str(origin), str(api))
+        main, shop = self.git(api, "rev-parse", "HEAD").strip(), self.make_repo("work/shop", {"a.txt": "a"})
+        for version, missing in (("v1.4.1-0.20260102030405-0123456789ab", "0123456789ab"), ("v1.5.0", "v1.5.0")):
+            self.commit(shop, {"go.mod": f"module github.com/acme/shop\n\nrequire github.com/acme/api {version}\n"})
+            with self.subTest(version):
+                row = self.clones(self.git(shop, "rev-parse", "HEAD").strip(), repos=["api"], updated_at="2030-01-01T00:00:00Z")[1]
+                self.assertEqual(row, {"repo": "api", "path": str(api.resolve()), "commit": main, "commit_not_here": missing})
+
+    def test_a_version_is_only_a_version(self) -> None:
+        """A lens writes it into a command. The author of the change writes the `go.mod`."""
+        self.make_repo("work/api", {"api.proto": "v1"})
+        shop = self.make_repo("work/shop", {"a.txt": "a"})
+        for what, line in (("a command", "github.com/acme/api v1.4.0$(touch${IFS}x)"), ("a long path", f"github.com/acme/api{'/a' * 600_000} v1.4.0"), ("a long version", f"github.com/acme/api v1.4.0-{'a' * 1_200_000}")):
+            self.commit(shop, {"go.mod": f"module github.com/acme/shop\n\nrequire {line}\n"})
+            with self.subTest(what):
+                row = self.clones(self.git(shop, "rev-parse", "HEAD").strip(), repos=["api"], updated_at="2030-01-01T00:00:00Z")[1]
+                self.assertEqual(set(row), {"repo", "path"})
+
     def test_a_clone_that_does_not_have_the_change_is_a_warning(self) -> None:
         shop, gh = self.make_repo("work/shop", {"src/a.py": "x = 0\n"}), FakeGitHub()
         url = gh.add_pr("acme/shop", 5, [{"filename": "src/a.py", "patch": "@@ -1 +1 @@\n-x = 0\n+x = 1"}])
@@ -115,6 +181,25 @@ class ClonesTests(PipelineTestCase):
             with self.subTest(commit), gh.installed():
                 receipt, _ = self.prepare(prs=[url], workspace_root=self.tmp / "work", no_investigate=True, sca="off")
                 self.assertEqual([part for w in receipt.get("warnings", []) for part in w.split("`") if part.startswith("git ")], fetch)
+
+    def test_a_clone_without_the_version_that_the_change_uses_is_a_warning(self) -> None:
+        origin, api, gh = self.make_repo("origin", {"api.proto": "v1"}), self.tmp / "work/api", FakeGitHub()
+        self.git(self.tmp, "clone", "-q", str(origin), str(api))
+        shop = self.make_repo("work/shop", {"src/a.go": "package a\n", "go.mod": "module github.com/acme/shop\n\nrequire github.com/acme/api v1.5.0\n"})
+        url = gh.add_pr("acme/shop", 5, [{"filename": "src/a.go", "patch": "@@ -1 +1,2 @@\n package a\n+var x = 1"}])
+        gh.prs[("acme/shop", 5)]["meta"]["sha"] = self.git(shop, "rev-parse", "HEAD").strip()
+        profile = self.write_profile(repos=[{"name": "api", "github": "acme/api"}])
+
+        def warnings() -> List[str]:
+            with gh.installed():
+                receipt, _ = self.prepare(prs=[url], workspace_root=self.tmp / "work", no_investigate=True, sca="off", profile=profile)
+            return [w for w in receipt.get("warnings", []) if "clone" in w]
+
+        fetch = f"git -C {api.resolve()} fetch --tags origin"
+        self.assertEqual([(w.split("`")[1], w.split("`")[3], fetch in w) for w in warnings()], [("api", "v1.5.0", True)])
+        self.git(origin, "tag", "v1.5.0")
+        self.git(api, *fetch.split()[3:])
+        self.assertEqual(warnings(), [], "the command gets it")
 
     def test_a_repository_without_a_clone_is_not_there(self) -> None:
         self.assertIsNone(self.clones("a" * 40, repos=["shop", "shop-mail"]))

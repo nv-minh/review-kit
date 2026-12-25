@@ -17,7 +17,7 @@ Run **ONLY** when `rk candidates "$RUN"` finds a candidate (`HIGH+` on `quick` a
 1. `$RUN/judge-candidates.json`: `candidates` are the findings to check. `others` are the less severe ones, one line each, only for check 6.
 2. `$RUN/llm-pack.json` (`prod_diffs`, `prs`, `project_conventions`).
 3. What a finding cites in the documents: `rk find "$RUN" confluence:900#L24` prints the lines around that place, and `rk find "$RUN" <name>` all lines that have a name.
-4. The code around the change: `git -C <path> grep -n -F <name> <commit>`, and `git -C <path> show <commit>:<file> | sed -n '40,90p'`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
+4. The code around the change: `git -C <path> grep -n -F <name> <commit>`, and `git -C <path> show <commit>:<file> | sed -n '40,90p'`. `clones` in the pack has the `path` of each repository on this machine, and the `commit` to read: the change, or in another repository the version that the change is built with, else the default branch at that time. Where there is no `commit`, leave it out and read the files in the folder.
 
 ## Adversarial Checklist (Per Candidate)
 
@@ -30,7 +30,7 @@ Run **ONLY** when `rk candidates "$RUN"` finds a candidate (`HIGH+` on `quick` a
    - **Sanitizer / Middleware Check:** Does an upstream router middleware, ORM parameterization, host allowlist, path canonicalizer, or authz interceptor already neutralize the risk?
    - **Decision:** Proven exploitable path (or live leaked secret / vulnerable newly added dependency / Trojan Source) → **`KEEP`** (`PROVEN`); sanitized, unreachable, or theoretical DoS/rate-limit noise → **`DROP`** (`disproved_by_judge`) with concrete code proof (for locked tool-origin/protected findings the kit keeps the finding and flags it `NEEDS_HUMAN_CHECK` with your proof, see Field contract); depends on runtime deployment config or external gateway → **`DOWNGRADE`** (`NEEDS_HUMAN_CHECK`).
 
-6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. Keep the one with the best proof. The verdict of each other one, also of one in `others`, gets `"decision": "KEEP"` and in `duplicate_of` the name of that one.
+6. **One Defect, One Card:** Two findings are one defect when one correction removes both, also when their words, their files or their lenses differ. Keep the one with the best proof. The verdict of each other one, also of one in `others` and of a locked one (see Field contract), gets `"decision": "KEEP"` and in `duplicate_of` the name of that one. The page then shows the locked one.
 
 ### The scale of the lenses
 

@@ -29,6 +29,7 @@ A document often describes more than this change, for example every screen of a 
 1. **Bidirectional RTM (`spec_coverage[]`):**
    - **Forward (Spec → Code):** One row for each entry of `requirements` that is about this change, with its `id` as `req_id`. Classify it as `MATCH`, `DRIFT`, `MISSING`, `PARTIAL`, `UNTESTED`, or `UNVERIFIABLE`, citing exact `file:line` (`code_evidence`) and test function name from `test_index` (`test_evidence`).
    - A requirement of the ticket is always about this change. In doubt, write the row.
+   - What a later pull request will add, as this one or the ticket says, is `PARTIAL`, and the `note` names the place that says so. That is no defect. What the plan leaves out is one.
    - The `id` of every other requirement goes into `not_about_this_change`. One that is in neither place counts as `UNVERIFIABLE`: nobody checked it.
    - **Reverse (Code → Spec):** Flag undocumented behavior changes or unrequested mutations as `SCOPE_CREEP`.
 2. **Business Truth Table (`business_truth_table[]`):**

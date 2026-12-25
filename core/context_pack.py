@@ -25,6 +25,7 @@ import datetime as dt
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Set, Tuple
 
@@ -249,26 +250,68 @@ def _default_branch_at(clone: Path, branch: str, when: str) -> str:
     return next(filter(None, (_git_says(clone, "rev-list", "-1", f"--before={when}", ref, "--") for ref in refs)), "")
 
 
-def _list_clones(prs: Sequence[Dict[str, Any]], rules: Dict[str, Any], workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
+# A line of a `go.mod`, such as `github.com/acme/api/client v1.4.0`. A version without a release ends with the time and the commit.
+# The commit 000000000000 stands for code in a folder that a `replace` names.
+GO_MOD_LINE_RE = re.compile(
+    r"\s*(?:require\s+)?github\.com/([\w.-]+/[\w.-]+)((?:/[\w.-]{1,100}){0,9}?)(?:/v\d+)?\s+(v\d(?!\S*-0{12}\b)[\w.-]{0,100})(?:\+incompatible)?(?:\s|$)"
+)
+GO_COMMIT_RE = re.compile(r"[.-]\d{14}-([0-9a-f]{12})$")
+
+
+def _versions_in_go_mod(clone: Path, commit: str, files: Iterable[str]) -> Dict[str, str]:
+    """The commits and tags of other repositories (`owner/name`) that the code of these files is built with.
+
+    A repository can have a `go.mod` for each of its services. The one that most of the files belong to counts.
+    """
+    modules: Dict[str, Dict[str, str]] = {}
+    plain = ("--null", "--no-color", "--no-line-number", "--no-column")  # whatever a person has set for their own searches
+    for row in _git_says(clone, "grep", *plain, "-E", r"^module|github\.com/", *filter(None, [commit]), "--", "go.mod", "*/go.mod").splitlines():
+        name, _, line = row.partition("\0")
+        versions = modules.setdefault(name[len(f"{commit}:") if commit else 0 : -len("go.mod")], {})
+        replaced, _, used = line.partition("//")[0].rpartition("=>")
+        m = GO_MOD_LINE_RE.match(used)
+        if m and (replaced or m[1].lower() not in versions):
+            unreleased = GO_COMMIT_RE.search(m[3])
+            versions[m[1].lower()] = unreleased[1] if unreleased else f"{m[2]}/{m[3]}".lstrip("/")
+    around = ([folder for folder in modules if name.startswith(folder)] for name in files)
+    used_most = Counter(max(folders, key=len) for folders in around if folders).most_common(1)
+    return modules[used_most[0][0]] if used_most else {}
+
+
+def _list_clones(slice_data: Dict[str, Any], rules: Dict[str, Any], workspace_root: Optional[Path]) -> List[Dict[str, Any]]:
     """Where the code around the change is on this machine: the repositories of the change, then the others of the profile.
 
-    The files in a clone can be those of another branch. So `commit` is the change, and `commit_not_here` says that the clone does not have it.
-    In another repository it is the default branch, as it was when the pull request was last updated.
+    The files in a clone can be those of another branch. So `commit` is the change. In another repository it is the version that the change is built
+    with, or else the default branch, as it was when the pull request was last updated. `commit_not_here` is what the clone does not have of these.
     """
-    changed = [p for p in prs if p.get("repo")]
+    changed = [p for p in slice_data.get("prs") or [] if p.get("repo")]
     when = max((str(p.get("updated_at") or "") for p in changed), default="")
-    others = [r for r in rules.get("repos") or [] if isinstance(r, dict) and r.get("name") and r["name"] not in {p["repo"] for p in changed}]
     rows: List[Dict[str, Any]] = []
-    for pr in [*changed, *({"repo": r["name"], "default_branch": str(r.get("default_branch") or "")} for r in others)]:
+    versions: Dict[str, str] = {}
+
+    def commit_of(clone: Path, name: str) -> str:
+        return _git_says(clone, "rev-parse", "-q", "--verify", f"{name}^{{commit}}") if name else ""
+
+    for pr in changed:
         path = rk.resolve_repo_local_path(rules, str(pr["repo"]), workspace_root=workspace_root)
         if path is None:
             continue
-        row = {"repo": pr["repo"], "path": str(path.resolve()), "pr": pr.get("id")}
-        if pr.get("sha") and not pr.get("uncommitted"):
-            row["commit" if _git_says(path, "rev-parse", "-q", "--verify", f"{pr['sha']}^{{commit}}") else "commit_not_here"] = pr["sha"]
-        elif when and "default_branch" in pr:
-            row["commit"] = _default_branch_at(path, pr["default_branch"], when)
-        rows.append(rk.prune_empty(row))
+        commit = "" if pr.get("uncommitted") else str(pr.get("sha") or "")
+        is_here = not commit or bool(commit_of(path, commit))
+        rows.append(rk.prune_empty({"repo": pr["repo"], "path": str(path.resolve()), "pr": pr.get("id"), "commit" if is_here else "commit_not_here": commit}))
+        if is_here:
+            files = [f["filename"] for f in slice_data.get("logic_files") or [] if f.get("repo") == pr["repo"]]
+            versions = {**_versions_in_go_mod(path, commit, files), **versions}
+    for repo in rules.get("repos") or []:
+        if not isinstance(repo, dict) or not repo.get("name") or repo["name"] in {p["repo"] for p in changed}:
+            continue
+        path = rk.resolve_repo_local_path(rules, str(repo["name"]), workspace_root=workspace_root)
+        if path is None:
+            continue
+        version = versions.get(str(repo.get("github") or "").lower(), "")
+        built_with = commit_of(path, version)
+        latest = _default_branch_at(path, str(repo.get("default_branch") or ""), when) if when and not built_with else ""
+        rows.append(rk.prune_empty({"repo": repo["name"], "path": str(path.resolve()), "commit": built_with or latest, "commit_not_here": "" if built_with else version}))
     return rows
 
 
@@ -796,7 +839,7 @@ def build_llm_pack(
         "stats": slice_data.get("stats", {}),
         "signals": {key: value for name, names in (slice_data.get("signals") or {}).items() for key, value in _first(name, names, MAX_SIGNALS).items()},
         "prs": compact_prs,
-        **_first("clones", _list_clones(prs, rules, workspace_root), 40),
+        **_first("clones", _list_clones(slice_data, rules, workspace_root), 40),
         **({"spec": spec_pack.limits(spec_data)} if spec_data else {}),
         "reading_tour_outline": tour_outline,
         "static_findings": static_findings,

@@ -85,6 +85,8 @@ The other fields of a finding are optional.
 
 - `rk verify` prints a warning when the lens ran and its list is missing. An empty list is an answer: there is nothing to compare.
 - `status` is `MATCH`, `DRIFT` or `UNVERIFIABLE`. In `data_sources`, `DRIFT` says that the spec names another source for this step. In `input_limits`, it says that the largest input does not finish in time.
+- `access` is `read`, `write` or both. A row with another `access`, such as `not read`, does not say that the change uses the source.
+- A `note` is for the reviewer. The author does not read it, so it answers no question: `rk verify` still asks the author about the other source of a `DRIFT`, and about a file that only the documents name. It does not ask when the author reads that name in another question, or in a finding of at least `HIGH`.
 - A `DRIFT` in `data_sources` costs 10 points of the business score. The severity of the finding decides about the verdict. Without a finding, the row is still an open point: the verdict is `APPROVE_WITH_NOTES`.
 - When the judge drops all findings of a `DRIFT` row in `input_limits`, `rk verify` changes its status to `DISPROVED` and writes the note of the judge as `reason`.
 - `largest_input` and `time_limit` are empty when no document and no line of code states the number. `rk verify` then adds a question for the author to `ticket_brief.reviewer_questions[]`. Entry points that lack the same number share one question.
@@ -146,7 +148,7 @@ Every document that was found is in exactly one of two lists: `sources[]` when s
 | `sources[].ticket` | The key of the ticket that this file has, when nobody read the ticket itself. The name of the file or its first line begins with the key. |
 | `sources[].url` | The link of the document |
 | `sources[].requirements_kept`, `requirements_stated` | How many requirements of the document stayed, and how many it states. They are there only when some were left out. |
-| `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. The sentence is the one that is closest to the change; `more[]` has up to two others. |
+| `names_not_in_diff[]` | A data file or a table that a document names and no new line of the diff has: `name`, `kind` (`file` or `table`), the sentence as `text`, `source_ref`, `from`. Of several sentences, one in a document of the pull request comes first, and then one in a page with `names_the_code`. After that, a sentence comes before code and diagrams, and then the one that is closest to the change. `more[]` has up to two others. |
 | `limits_in_prose[]` | A sentence with a size, a number or a time, such as "up to 2 GB": `text`, `source_ref`, `from`. Sizes, short times, large numbers and all others take turns, of each kind the closest to the change first, and at most 120 stay. How long people work on the ticket, such as "ETA: 10h", comes last: it is no limit of the code. |
 | `from` in all these lists | `background` when the document is not one of the pull request itself, such as an epic or a page that a search found. It may be old or about something else. A document with `names_the_code` in the background counts nevertheless. |
 
@@ -160,6 +162,8 @@ A document in the background counts when it has at least three names of the new 
 - `commit_not_here` is that commit when the clone does not have it. `rk` does not fetch it, because it only reads in your repositories. `rk prepare` prints the command.
 
 There is neither for `--staged` and for a range without an end, because that change is no commit. A lens then reads the files in the folder.
+
+In another repository, `commit` is the version that the change is built with: the commit or the tag in the `go.mod` that most of the changed files belong to. The profile must have the `github` name of that repository. Without such a version, `commit` is the default branch, as it was when the pull request was last updated. When the clone does not have the version, `commit` is the default branch too, and `commit_not_here` is the version, such as `v1.4.0`. `rk prepare` prints the command that gets it.
 
 ## What the lenses get of the documents
 
